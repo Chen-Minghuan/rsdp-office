@@ -9,7 +9,7 @@ import type { AxisGuides, ContourOperation } from '~/utils/spatial/contourTransf
 import { obstacleLabel, windowLinePoints } from '~/utils/spatial/obstacles'
 import { useCanvasSpacePan } from '~/composables/useCanvasSpacePan'
 import { SPACE_ERROR_COLOR, spaceCategoryColor, type SpaceColorPair } from '~/utils/spatial/spaceColors'
-import { marqueeRect, polygonIntersectsMarquee } from '~/utils/spatial/marqueeSelection'
+import { clipMarquee, marqueeRect, polygonIntersectsMarquee } from '~/utils/spatial/marqueeSelection'
 
 const props = withDefaults(defineProps<{
   scene: SpatialSceneSnapshot | null
@@ -87,11 +87,13 @@ const isSelectedSpace = (spaceId: string) => props.selectedSpaceId === spaceId |
 const marqueeBox = computed(() => {
   const marquee = drag.value?.marquee
   if (!marquee?.moved) return null
+  const bounds = visibleMarquee(marquee.start, marquee.current)
+  if (!bounds) return null
   return {
-    x: Math.min(marquee.start.x, marquee.current.x),
-    y: Math.min(marquee.start.y, marquee.current.y),
-    width: Math.abs(marquee.current.x - marquee.start.x),
-    height: Math.abs(marquee.current.y - marquee.start.y),
+    x: bounds.minX,
+    y: bounds.minY,
+    width: bounds.maxX - bounds.minX,
+    height: bounds.maxY - bounds.minY,
   }
 })
 const problemSpaceIdSet = computed(() => new Set(props.problemSpaceIds || []))
@@ -290,6 +292,18 @@ function screenPoint(event: PointerEvent | WheelEvent) {
   const rect = svgRef.value!.getBoundingClientRect()
   return { x: event.clientX - rect.left, y: event.clientY - rect.top }
 }
+const canMarquee = computed(() => props.showOutline && props.tool === 'select'
+  && !props.pointerInSourceCoordinates && !props.interactionActive)
+
+function visibleMarquee(start: { x: number; y: number }, end: { x: number; y: number }) {
+  const bounds = svgRef.value!.getBoundingClientRect()
+  return clipMarquee(marqueeRect(start, end), {
+    minX: Math.max(0, -bounds.left),
+    minY: Math.max(0, -bounds.top),
+    maxX: Math.min(bounds.width, document.documentElement.clientWidth - bounds.left),
+    maxY: Math.min(bounds.height, document.documentElement.clientHeight - bounds.top),
+  })
+}
 function onSpaceDown(event: KeyboardEvent) {
   holdSpace(event, props.tool === 'select' && !props.interactionActive && !drag.value)
 }
@@ -317,6 +331,7 @@ function onPointerDown(event: PointerEvent) {
   const edgeIndex = element.getAttribute('data-edge-index')
   const boundaryEdge = element.getAttribute('data-boundary-edge')
   const obstacleId = props.obstacleEditing ? element.closest('[data-obstacle-id]')?.getAttribute('data-obstacle-id') : null
+  const startMarquee = canMarquee.value && event.button === 0 && !obstacleId && (!spaceId || event.shiftKey)
   if (obstacleId) {
     emit('selectObstacle', obstacleId)
     if (props.tool === 'select') emit('obstacleTransformStart', obstacleId, element.getAttribute('data-obstacle-handle') || 'move', svgToPoint(screen))
@@ -324,7 +339,7 @@ function onPointerDown(event: PointerEvent) {
   if (!props.pointerInSourceCoordinates && spaceId && !obstacleId) {
     emit('selectSpace', spaceId)
     // 选择模式允许整间拖动移动，但不提供缩放；顶点与轮廓编辑仍须显式进入编辑模式。
-    if (props.tool === 'select') {
+    if (props.tool === 'select' && !startMarquee) {
       emit('transformStart', spaceId, 'move', svgToPoint(screen))
     } else if (props.tool === 'edit') {
       if (vertexId) emit('selectVertex', spaceId, vertexId, { uniformScale: event.ctrlKey || event.metaKey })
@@ -335,7 +350,7 @@ function onPointerDown(event: PointerEvent) {
   }
   emit('pointerDown', svgToPoint(screen))
   if (!spaceId && !obstacleId && !props.pointerInSourceCoordinates) emit('blankPointerDown')
-  if (props.tool === 'select' && event.button === 0 && !props.pointerInSourceCoordinates && !props.interactionActive && !obstacleId) {
+  if (startMarquee) {
     drag.value.marquee = { start: screen, current: screen, moved: false }
   }
 }
@@ -376,12 +391,15 @@ function onPointerUp(event: PointerEvent) {
     const point = svgToPoint(screen)
     emit('pointerMove', point)
     emit('pointerUp', point)
-    if (start.marquee?.moved) {
-      const rect = marqueeRect(svgToPoint(start.marquee.start), svgToPoint(screen))
-      const ids = (props.scene?.spaces || [])
-        .filter(space => polygonIntersectsMarquee(space.designGeometry, rect))
-        .map(space => space.spaceId)
-      emit('marqueeSelect', ids)
+    if (canMarquee.value && start.marquee?.moved) {
+      const bounds = visibleMarquee(start.marquee.start, screen)
+      if (bounds) {
+        const rect = marqueeRect(svgToPoint({ x: bounds.minX, y: bounds.minY }), svgToPoint({ x: bounds.maxX, y: bounds.maxY }))
+        const ids = (props.scene?.spaces || [])
+          .filter(space => polygonIntersectsMarquee(space.designGeometry, rect))
+          .map(space => space.spaceId)
+        emit('marqueeSelect', ids)
+      }
     }
   }
   drag.value = null
@@ -396,6 +414,13 @@ function cancelDrag(pointerId?: number) {
   emit('pointerCancel')
   if (svgRef.value?.hasPointerCapture(start.pointerId)) svgRef.value.releasePointerCapture(start.pointerId)
 }
+function cancelMarquee() {
+  if (!drag.value?.marquee) return false
+  cancelDrag()
+  return true
+}
+defineExpose({ cancelMarquee })
+watch(canMarquee, enabled => { if (!enabled) cancelMarquee() })
 function onPointerCancel(event: PointerEvent) {
   if (drag.value?.spacePan && drag.value.pointerId === event.pointerId) event.stopPropagation()
   cancelDrag(event.pointerId)

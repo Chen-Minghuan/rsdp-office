@@ -81,7 +81,7 @@ try {
     assert.ok(box, '空间 ' + id + ' 应可见')
     return box
   }
-  const dragMarquee = async (ids, { assertBox = false } = {}) => {
+  const dragMarquee = async (ids, { assertBox = false, release = true } = {}) => {
     const boxes = await Promise.all(ids.map(spaceBox))
     const left = Math.min(...boxes.map(box => box.x))
     const top = Math.min(...boxes.map(box => box.y))
@@ -94,7 +94,7 @@ try {
     await page.mouse.move((start.x + end.x) / 2, (start.y + end.y) / 2, { steps: 2 })
     await page.mouse.move(end.x, end.y, { steps: 2 })
     if (assertBox) assert.equal(await page.getByTestId('space-marquee-box').isVisible(), true, '拖框期间显示选框')
-    await page.mouse.up()
+    if (release) await page.mouse.up()
   }
   const clickSpace = async id => {
     const box = await spaceBox(id)
@@ -107,8 +107,12 @@ try {
   const transact = async button => {
     const response = page.waitForResponse(result => new URL(result.url()).pathname.endsWith('/canvas/cart-transaction'))
     await button.click()
-    await response
-    await page.getByText('正在提交画布和选品…', { exact: true }).waitFor({ state: 'hidden' })
+    const envelope = await (await response).json()
+    await page.waitForFunction(() => {
+      const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+      return !store.canvasCartBusy
+    })
+    return envelope.code
   }
 
   await page.goto(baseUrl + '/canvas?floorId=OFFICE-PROJECT-001', { waitUntil: 'networkidle' })
@@ -155,6 +159,79 @@ try {
   await page.keyboard.press('Escape')
   assert.equal(await toolbarDelete.isVisible(), false, 'Esc 清空框选并隐藏按钮')
 
+  const marqueeBox = page.getByTestId('space-marquee-box')
+  await svg.evaluate(node => node.addEventListener('pointerdown', event => {
+    node.dataset.testPointerId = String(event.pointerId)
+  }, { once: true }))
+  await dragMarquee(['MARQUEE-A', 'MARQUEE-B'], { assertBox: true, release: false })
+  assert.equal(await svg.evaluate(node => node.hasPointerCapture(Number(node.dataset.testPointerId))), true)
+  await page.keyboard.press('Escape')
+  assert.equal(await marqueeBox.isVisible(), false, '拖框时按 Esc 立即移除选框')
+  assert.equal(await svg.evaluate(node => node.hasPointerCapture(Number(node.dataset.testPointerId))), false, 'Esc 释放指针捕获')
+  await page.mouse.up()
+  assert.equal(await toolbarDelete.isVisible(), false, '取消后松手不会提交多选')
+
+  const canvasBounds = await svg.boundingBox()
+  const right = canvasBounds.x + canvasBounds.width
+  const center = { x: canvasBounds.x + canvasBounds.width / 2, y: canvasBounds.y + canvasBounds.height / 2 }
+  const pan = async dx => {
+    await page.mouse.move(center.x, center.y)
+    await page.mouse.down({ button: 'middle' })
+    await page.mouse.move(center.x + dx, center.y, { steps: 4 })
+    await page.mouse.up({ button: 'middle' })
+  }
+  const dx = right + 20 - (await spaceBox('MARQUEE-B')).x
+  await pan(dx)
+  const visibleRoom = await spaceBox('MARQUEE-A')
+  const offscreenRoom = await spaceBox('MARQUEE-B')
+  assert.ok(visibleRoom.x < right && offscreenRoom.x > right, 'B 完全在画布右侧')
+  await page.mouse.move(visibleRoom.x + 5, visibleRoom.y + 5)
+  await page.keyboard.down('Shift')
+  await page.mouse.down()
+  await page.mouse.move(offscreenRoom.x + 10, visibleRoom.y + Math.min(80, visibleRoom.height / 2), { steps: 6 })
+  const clippedBox = await marqueeBox.boundingBox()
+  assert.ok(clippedBox && clippedBox.x + clippedBox.width <= right + 1, '选框裁剪至画布右边界')
+  await page.mouse.up()
+  await page.keyboard.up('Shift')
+  assert.deepEqual(await selectedSpaces.evaluateAll(nodes => nodes.map(node => node.getAttribute('data-space-id'))), ['MARQUEE-A'])
+  assert.equal(await toolbarDelete.isVisible(), false, '在侧栏松手不会框选或删除屏外房间')
+  await pan(-dx)
+
+  const outlineToggle = page.getByRole('switch', { name: '房间轮廓' })
+  const settings = page.getByTestId('review-underlay-settings-button')
+  const first = await spaceBox('MARQUEE-A'), second = await spaceBox('MARQUEE-B')
+  await dragMarquee(['MARQUEE-A', 'MARQUEE-B'])
+  await settings.click()
+  await outlineToggle.uncheck()
+  await settings.click()
+  assert.equal(await selectedSpaces.count(), 0)
+  assert.equal(await toolbarDelete.isVisible(), false, '关闭轮廓清除已有框选删除目标')
+  await page.mouse.move(first.x + 5, first.y + 5)
+  await page.mouse.down()
+  await page.mouse.move(second.x + 5, second.y + 35, { steps: 4 })
+  assert.equal(await marqueeBox.isVisible(), false, '轮廓隐藏期间停用拖框')
+  await page.mouse.up()
+  assert.equal(await toolbarDelete.isVisible(), false)
+  await settings.click()
+  await outlineToggle.check()
+  await settings.click()
+  assert.equal(await toolbarDelete.isVisible(), false, '重显轮廓不恢复旧框选')
+
+  const markLocked = locked => page.evaluate(value => {
+    const office = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    office.zones.find(zone => zone.id === 'MARQUEE-B').locked = value
+  }, locked)
+  await markLocked(true)
+  await dragMarquee(['MARQUEE-A', 'MARQUEE-B'])
+  assert.deepEqual(await selectedSpaces.evaluateAll(nodes => nodes.map(node => node.getAttribute('data-space-id'))), ['MARQUEE-A'])
+  assert.equal(await toolbarDelete.isVisible(), false, '框选跳过锁定房间')
+  await markLocked(false)
+  await dragMarquee(['MARQUEE-A', 'MARQUEE-B'])
+  await markLocked(true)
+  await toolbarDelete.waitFor({ state: 'hidden' })
+  assert.deepEqual(await selectedSpaces.evaluateAll(nodes => nodes.map(node => node.getAttribute('data-space-id'))), ['MARQUEE-A'])
+  await markLocked(false)
+
   await page.evaluate(() => {
     const workspace = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('workspace')
     workspace.currentProject.leader.permissions = ['READ']
@@ -169,13 +246,13 @@ try {
   await dragMarquee(['MARQUEE-A', 'MARQUEE-B'])
   const beforeFailure = await state()
   failure = { code: 409, message: '画布已变化，请刷新后重试' }
-  await transact(toolbarDelete)
+  assert.equal(await transact(toolbarDelete), 409)
   await page.getByRole('alert').filter({ hasText: '画布已变化' }).waitFor()
   assert.deepEqual(await state(), beforeFailure, '删除失败保留画布、历史和版本')
   assert.equal(await selectedSpaces.count(), 2, '删除失败保留框选高亮')
   assert.equal(await toolbarDelete.isVisible(), true, '删除失败保留批量删除按钮')
 
-  await transact(toolbarDelete)
+  assert.equal(await transact(toolbarDelete), 200)
   const afterDelete = await state()
   assert.deepEqual(afterDelete.zones, ['MARQUEE-C'], '删除全部框选空间')
   assert.equal(afterDelete.undo, beforeFailure.undo + 1, '批量删除只生成一次撤销记录')
@@ -184,7 +261,7 @@ try {
   assert.equal(await toolbarDelete.isVisible(), false)
 
   const undo = page.locator('.review-history button[aria-label="撤销"]')
-  await transact(undo)
+  assert.equal(await transact(undo), 200)
   assert.deepEqual((await state()).zones, ['MARQUEE-A', 'MARQUEE-B', 'MARQUEE-C'], '撤销恢复全部框选删除的空间')
   assert.equal(await toolbarDelete.isVisible(), false)
 
@@ -199,7 +276,7 @@ try {
   await page.keyboard.up('Space')
   assert.equal(await toolbarDelete.isVisible(), false, '空格临时平移不触发多选框或批量删除按钮')
   assert.deepEqual(errors, [])
-  console.log('空间框选与工具栏批量删除 UI 模拟通过，覆盖框选高亮、按钮位置与红色样式、数量显示条件、失败保留选择、原子删除和撤销恢复。')
+  console.log('空间框选与工具栏批量删除 UI 模拟通过，覆盖边界裁剪、隐藏轮廓、Esc 释放指针、原子删除和撤销。')
 } finally {
   if (browser) await browser.close()
   if (app.exitCode === null) {

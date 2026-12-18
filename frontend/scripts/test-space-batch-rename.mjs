@@ -92,6 +92,10 @@ const objects = [
   const plan = planZoneRenames(objects, [{ zoneId: 'Z2', name: 'P-会议室 B' }, { zoneId: 'Z2', name: 'S-会议室 B' }])
   assert.equal(plan.updates.size, 0)
   assert.equal(plan.skippedLocked, 1)
-  assert.deepEqual(planZoneRenames(objects, []), { updates: new Map(), skippedLocked: 0 })
+  assert.deepEqual(planZoneRenames(objects, []), { updates: new Map(), skippedLocked: 0, problem: null })
 }
-console.log('空间批量重命名纯函数 12 项通过。')
+assert.match(planZoneRenames(objects, [{ zoneId: 'Z1', name: '北'.repeat(40) + '-' + '长'.repeat(180) },
+  { zoneId: 'Z3', name: '北-办公区' }]).problem, /完整空间名称不能超过 200 个字符/)
+assert.equal(planZoneRenames(objects, [{ zoneId: 'Z1', name: '🪑'.repeat(200) }]).problem, null)
+assert.equal(planZoneRenames(objects, [{ zoneId: 'Z2', name: '长'.repeat(201) }]).problem, null, '锁定目标跳过长度校验')
+console.log('空间批量重命名纯函数通过，覆盖完整名称长度和锁定跳过。')

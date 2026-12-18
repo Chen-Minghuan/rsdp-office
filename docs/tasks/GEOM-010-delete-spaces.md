@@ -64,3 +64,9 @@
 - 新增 `frontend/app/utils/spatial/marqueeSelection.ts`、`frontend/scripts/test-space-marquee.mjs`（`pnpm test:space-marquee`）与 `frontend/scripts/e2e-space-marquee-delete.mjs`（`pnpm e2e:space-marquee`）。
 - 实际验证：`pnpm test:space-marquee` 12 项通过；`pnpm build` 通过；`pnpm e2e:space-marquee` 通过，覆盖单选不显示、多选高亮与按钮位于撤销左侧且为红色、普通单击/空白/Esc/权限变化清空、删除失败保留选择、原子删除与撤销恢复、空格平移不触发框选；`pnpm e2e:batch-delete` 回归通过；`git diff --check` 通过。
 - 全部 UI 验证使用 mock API；真实后端/数据库联调与人工业务验收未执行，未提交、未推送。
+
+## PR #120 合并评审修复
+
+拖框和选中范围都裁剪至可见画布。拖过边缘后在侧栏松手，仍只选中画布可见部分内与选框相交的真实房间轮廓。隐藏「房间轮廓」时取消当前拖框并清除已框选的删除目标。Esc 在拖动过程中立即移除选框并释放指针，后续松手也不再提交框选。
+
+保留 PR #121 直接拖动房间来移动的交互。用户可从空白处拖框，也可按住 Shift 从房间内拖框。框选与右栏勾选都跳过锁定房间，删除仍使用原有画布与选品事务。

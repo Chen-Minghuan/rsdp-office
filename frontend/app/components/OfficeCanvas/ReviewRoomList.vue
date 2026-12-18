@@ -4,7 +4,7 @@ import { ZONE_TYPES } from '~/utils/sample'
 import { ringProblem, zoneMeasurements, zoneGeometryProblem, zoneOverlapNames, zoneReviewMessage } from '~/utils/spatial/review'
 import { SPACE_ERROR_COLOR, type SpaceColorPair } from '~/utils/spatial/spaceColors'
 import { zoneSpaceColor } from '~/utils/spatial/spaceCategories'
-import { composeBatchRenameItems, type BatchRenameKind } from '~/utils/spatial/spaceBatchRename'
+import { composeBatchRenameItems, type BatchRenameKind, type ZoneRenameItem } from '~/utils/spatial/spaceBatchRename'
 
 const props = withDefaults(defineProps<{
   zones: ZoneObject[]
@@ -23,6 +23,7 @@ const props = withDefaults(defineProps<{
   allowSingleDelete?: boolean
   showSwatches?: boolean
   suppressWarnings?: boolean
+  renameMany?: (items: ZoneRenameItem[]) => Promise<boolean>
 }>(), {
   selectedId: null,
   readonly: false,
@@ -45,7 +46,6 @@ const emit = defineEmits<{
   delete: [zoneId: string]
   deleteMany: [zoneIds: string[]]
   rename: [zoneId: string, name: string]
-  renameMany: [items: Array<{ zoneId: string; name: string }>]
   locked: [zoneId: string]
   sketch: []
 }>()
@@ -57,9 +57,11 @@ const batchMode = ref(false), checkedZoneIds = ref<string[]>([])
 const showBatchRename = ref(false), batchPrefix = ref(''), batchSuffix = ref('')
 const displayedZones = computed(() => props.batchEnabled || showAllSpaces.value ? props.zones : props.zones.slice(0, 6))
 const checkedZoneIdSet = computed(() => new Set(checkedZoneIds.value))
-const allZonesChecked = computed(() => props.zones.length > 0 && props.zones.every(zone => checkedZoneIdSet.value.has(zone.id)))
+const selectableZones = computed(() => props.zones.filter(zone => !zone.locked))
+const allZonesChecked = computed(() => selectableZones.value.length > 0 && selectableZones.value.every(zone => checkedZoneIdSet.value.has(zone.id)))
 const canBatchDelete = computed(() => props.canBatchEdit && batchMode.value && checkedZoneIds.value.length > 0 && !props.reviewActionBlocked)
-const canBatchRename = computed(() => props.canBatchEdit && batchMode.value && checkedZoneIds.value.length > 0 && !props.reviewActionBlocked && !props.readonly)
+const hasBatchRename = computed(() => !!props.renameMany && props.canBatchEdit && batchMode.value && checkedZoneIds.value.length > 0 && !props.readonly)
+const canBatchRename = computed(() => hasBatchRename.value && !props.reviewActionBlocked)
 const canApplyPrefix = computed(() => canBatchRename.value && !!batchPrefix.value.trim())
 const canApplySuffix = computed(() => canBatchRename.value && !!batchSuffix.value.trim())
 const geometryProblems = computed(() => new Map(props.suppressWarnings ? [] : props.zones.map(zone => [zone.id, zoneGeometryProblem(zone)])))
@@ -166,18 +168,18 @@ function toggleBatchRename() {
   batchSuffix.value = ''
   showBatchRename.value = true
 }
-function applyBatchRename(kind: BatchRenameKind) {
-  if (!canBatchRename.value) return
+async function applyBatchRename(kind: BatchRenameKind) {
+  if (!canBatchRename.value || !props.renameMany) return
+  const draft = kind === 'prefix' ? batchPrefix : batchSuffix
+  const submitted = draft.value
   const items = composeBatchRenameItems(
     props.zones,
     checkedZoneIdSet.value,
     kind,
-    kind === 'prefix' ? batchPrefix.value : batchSuffix.value,
+    submitted,
   )
   if (!items.length) return
-  emit('renameMany', items)
-  if (kind === 'prefix') batchPrefix.value = ''
-  else batchSuffix.value = ''
+  if (await props.renameMany(items) && draft.value === submitted) draft.value = ''
 }
 function toggleZoneChecked(zoneId: string, event?: Event) {
   if (!props.canBatchEdit) return
@@ -193,11 +195,11 @@ function toggleZoneChecked(zoneId: string, event?: Event) {
     : [...checkedZoneIds.value, zoneId]
 }
 function selectAllZones() {
-  checkedZoneIds.value = allZonesChecked.value ? [] : props.zones.filter(zone => !zone.locked).map(zone => zone.id)
+  checkedZoneIds.value = allZonesChecked.value ? [] : selectableZones.value.map(zone => zone.id)
 }
 function selectZonesByStatus(label: '可用' | '待复核') {
   const completedLabels = new Set(['可用', '系统已核验'])
-  checkedZoneIds.value = props.zones.filter(zone => !zone.locked && completedLabels.has(status(zone)) === (label === '可用')).map(zone => zone.id)
+  checkedZoneIds.value = selectableZones.value.filter(zone => completedLabels.has(status(zone)) === (label === '可用')).map(zone => zone.id)
 }
 function deleteCheckedSpaces() {
   if (!props.canBatchEdit || props.reviewActionBlocked) return
@@ -240,7 +242,7 @@ function commitRoomRename(zoneId: string) {
       <button type="button" class="review-batch-rename" :class="{ active: showBatchRename }" data-testid="batch-rename-spaces" :aria-expanded="showBatchRename" title="为勾选空间批量添加前缀或后缀" @click="toggleBatchRename"><AppIcon name="pencil" size="3" />重命名</button>
       <button v-show="canBatchDelete" type="button" class="review-batch-delete" data-testid="batch-delete-spaces" title="删除勾选空间，可一次撤销恢复" @click="deleteCheckedSpaces"><AppIcon name="trash" size="3" />删除</button>
     </div>
-    <div v-if="showBatchRename && canBatchRename" class="review-batch-rename-panel" data-testid="batch-rename-panel">
+    <div v-if="showBatchRename && hasBatchRename" class="review-batch-rename-panel" data-testid="batch-rename-panel">
       <form class="review-batch-rename-row" @submit.prevent="applyBatchRename('prefix')">
         <span>前缀</span>
         <input v-model="batchPrefix" type="text" maxlength="40" placeholder="输入前缀" aria-label="批量重命名前缀" data-testid="batch-rename-prefix">

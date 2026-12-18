@@ -16,7 +16,7 @@ async function load(path) {
   cache.set(path.href, url)
   return url
 }
-const { marqueeRect, polygonIntersectsMarquee } = await import(await load(new URL('../app/utils/spatial/marqueeSelection.ts', import.meta.url)))
+const { clipMarquee, marqueeRect, polygonIntersectsMarquee } = await import(await load(new URL('../app/utils/spatial/marqueeSelection.ts', import.meta.url)))
 
 const geometry = outer => ({ type: 'POLYGON', coordinateSystem: 'WORLD_MM', outer, outerVertexIds: outer.map((_, index) => `V-${index}`), holes: [], holeVertexIds: [] })
 const box = (x1, y1, x2, y2) => ({ minX: x1, minY: y1, maxX: x2, maxY: y2 })
@@ -36,4 +36,7 @@ assert.equal(polygonIntersectsMarquee(lShape, box(3500, 500, 3800, 700)), true, 
 assert.equal(polygonIntersectsMarquee(square, box(2000, 1500, 2000, 1500)), true, '退化选框落在空间内')
 assert.equal(polygonIntersectsMarquee(square, box(5000, 5000, 5000, 5000)), false, '退化选框落在空间外')
 assert.equal(polygonIntersectsMarquee(null, box(0, 0, 100, 100)), false, '空几何不命中')
-console.log('空间框选几何判定 12 项通过。')
+assert.deepEqual(clipMarquee(box(-10, -20, 130, 250), box(0, 0, 100, 200)), box(0, 0, 100, 200))
+assert.equal(clipMarquee(box(110, 20, 130, 50), box(0, 0, 100, 200)), null)
+assert.equal(polygonIntersectsMarquee(square, clipMarquee(box(-100, -100, 4200, 3200), box(4050, 0, 5000, 4000))), false)
+console.log('空间框选几何判定通过，覆盖可见边界裁剪。')

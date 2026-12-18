@@ -1,4 +1,5 @@
 export type BatchRenameKind = 'prefix' | 'suffix'
+export const MAX_SPACE_NAME_LENGTH = 200
 
 export interface ZoneRenameItem {
   zoneId: string
@@ -43,5 +44,6 @@ export function planZoneRenames(objects: RenameTarget[], items: ZoneRenameItem[]
     if (target.locked) { lockedIds.add(target.id); continue }
     updates.set(item.zoneId, name)
   }
-  return { updates, skippedLocked: lockedIds.size }
+  const tooLong = [...updates.values()].some(name => Array.from(name).length > MAX_SPACE_NAME_LENGTH)
+  return { updates, skippedLocked: lockedIds.size, problem: tooLong ? `完整空间名称不能超过 ${MAX_SPACE_NAME_LENGTH} 个字符，请缩短前缀或后缀` : null }
 }

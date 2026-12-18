@@ -16,6 +16,16 @@ export function marqueeRect(a: { x: number; y: number }, b: { x: number; y: numb
   }
 }
 
+export function clipMarquee(rect: MarqueeRect, viewport: MarqueeRect): MarqueeRect | null {
+  const clipped = {
+    minX: Math.max(rect.minX, viewport.minX),
+    minY: Math.max(rect.minY, viewport.minY),
+    maxX: Math.min(rect.maxX, viewport.maxX),
+    maxY: Math.min(rect.maxY, viewport.maxY),
+  }
+  return clipped.minX > clipped.maxX || clipped.minY > clipped.maxY ? null : clipped
+}
+
 function pointInRect(point: { x: number; y: number }, rect: MarqueeRect) {
   return point.x >= rect.minX && point.x <= rect.maxX && point.y >= rect.minY && point.y <= rect.maxY
 }

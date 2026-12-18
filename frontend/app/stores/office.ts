@@ -1219,18 +1219,39 @@ export const useOfficeStore = defineStore('office', {
       if (queuedIds.length) this.queueAutoConfirmZones(queuedIds)
     },
 
-    /** 批量重命名与清单变更共用一次持久化提交和一条历史记录；锁定空间跳过并返回数量供界面提示。 */
-    renameZones(items: Array<{ zoneId: string; name: string }>) {
-      if (!canEditFloor(this.workspaceId) || this.canvasCartBusy) return { renamed: 0, skippedLocked: 0 }
-      const { updates, skippedLocked } = planZoneRenames(this.objects, items)
-      if (!updates.size) return { renamed: 0, skippedLocked }
-      this.objectUpdate(() => {
-        for (const object of this.objects) {
-          if (object.kind === 'zone' && updates.has(object.id)) object.name = updates.get(object.id)!
+    /** 服务端保存名称后才更新画布和撤销记录。 */
+    async renameZones(items: Array<{ zoneId: string; name: string }>) {
+      if (!canEditFloor(this.workspaceId) || this.canvasCartBusy) return { renamed: 0, skippedLocked: 0, problem: null }
+      const { updates, skippedLocked, problem } = planZoneRenames(this.objects, items)
+      if (problem || !updates.size) return { renamed: 0, skippedLocked, problem }
+
+      const priorContext = canvasSyncContext(this)
+      const hadPendingSave = !!persistTimer
+      const reviewAll = this.pendingAutoConfirmAll
+      const reviewIds = [...this.pendingAutoConfirmZoneIds]
+      const committed = await this.commitCanvasCart(() => {
+        const snapshot = canvasHistorySnapshot(this)
+        const objects = snapshot.objects.map(object => {
+          const name = updates.get(object.id)
+          return object.kind === 'zone' && name ? { ...object, name } : object
+        })
+        return {
+          target: { ...snapshot, objects, spaceTemplateDirty: true },
+          recordHistory: () => {
+            pushHistorySnapshot(this.undoStack, { ...snapshot, atomicCart: true })
+            this.redoStack = []
+          },
         }
-        this.spaceTemplateDirty = true
       })
-      return { renamed: updates.size, skippedLocked }
+      if (!committed && hadPendingSave && sameCanvasSyncContext(this, priorContext)) this.schedulePersist()
+      if (committed && (reviewAll || reviewIds.length)) {
+        this.pendingAutoConfirmAll = reviewAll
+        this.queueAutoConfirmZones(reviewIds)
+        const context = canvasSyncContext(this)
+        const revision = this.canvasRevision
+        void enqueueFloorSync(floorSyncKey(context.workspaceId, context.storageScope), () => this.autoConfirmReviewedSpaces(context, revision))
+      }
+      return { renamed: committed ? updates.size : 0, skippedLocked: committed ? skippedLocked : 0, problem: null }
     },
 
     deleteObject(id: string) {

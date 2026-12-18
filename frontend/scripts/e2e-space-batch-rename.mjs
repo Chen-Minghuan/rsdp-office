@@ -34,16 +34,18 @@ try {
     confirmed: true, reviewConfirmation: { status: 'CONFIRMED', confirmSource: 'MANUAL' }, ...extra,
   })
   const furniture = { id: 'FURN-A', kind: 'furniture', zoneId: 'RENAME-A', furnitureTemplateId: 'desk-straight', productId: '', label: '保留家具', x: 500, y: 500, w: 1200, h: 600, rotation: 0, layoutConfirmed: true }
+  const longName = '长'.repeat(180)
   let savedCanvas = {
     projectId: 'OFFICE-PROJECT-001', revision: 12, schemeToken: 'revision-12', files: [], mode: 'overview', designZoneId: null, blank: false,
     objects: [
       zone('RENAME-A', '会议室 A', 0), zone('RENAME-B', '会议室 B', 6000),
-      zone('RENAME-C', '锁定空间 C', 12000, { locked: true }), zone('RENAME-D', '未选空间 D', 18000),
+      zone('RENAME-C', '锁定空间 C', 12000, { locked: true }), zone('RENAME-D', longName, 18000),
       furniture,
     ],
   }
   let puts = 0
-  await context.route('**/api/v1/**', route => {
+  let saveGate, failNextSave
+  await context.route('**/api/v1/**', async route => {
     const request = route.request()
     const path = new URL(request.url()).pathname
     if (path === '/api/v1/office/projects' && request.method() === 'GET') {
@@ -54,6 +56,17 @@ try {
       }] } })
     }
     if (path.endsWith('/cart') && request.method() === 'GET') return route.fulfill({ json: { code: 200, data: [] } })
+    if (path.endsWith('/canvas/cart-transaction')) {
+      const { canvas, cart } = request.postDataJSON()
+      puts++
+      if (saveGate) await saveGate
+      if (failNextSave) {
+        failNextSave = false
+        return route.fulfill({ json: { code: 409, message: '空间名称已存在，请修改后重试' } })
+      }
+      savedCanvas = { ...savedCanvas, ...canvas, schemeToken: 'revision-' + canvas.revision }
+      return route.fulfill({ json: { code: 200, data: { canvas: savedCanvas, cart } } })
+    }
     if (path.endsWith('/canvas')) {
       if (request.method() === 'PUT') {
         const body = request.postDataJSON()
@@ -80,7 +93,9 @@ try {
     }))
   })
   const zoneNames = async () => Object.fromEntries((await state()).zones.map(item => [item.id, item.name]))
-  const waitPersist = () => page.waitForResponse(result => new URL(result.url()).pathname.endsWith('/canvas') && result.request().method() === 'PUT')
+  const isBatchSave = request => new URL(request.url()).pathname.endsWith('/canvas/cart-transaction') && request.method() === 'PUT'
+  const waitPersist = () => page.waitForResponse(result => isBatchSave(result.request()))
+  const waitCommit = () => page.getByText('正在提交画布和选品…', { exact: true }).waitFor({ state: 'hidden' })
   const waitStatus = text => page.getByRole('status').filter({ hasText: text }).waitFor()
   const toggle = page.getByTestId('batch-space-toggle')
   const renameButton = page.getByTestId('batch-rename-spaces')
@@ -119,13 +134,21 @@ try {
   const beforePrefix = await state()
   await prefixInput.fill('  北区  ')
   assert.equal(await prefixConfirm.isEnabled(), true)
+  let releaseSave
+  saveGate = new Promise(resolve => { releaseSave = resolve })
+  const firstRequest = page.waitForRequest(isBatchSave)
   const prefixSaved = waitPersist()
   await prefixConfirm.click()
+  await firstRequest
+  assert.deepEqual(await state(), beforePrefix, '收到保存回执前不改画布和历史')
+  assert.equal(await page.getByRole('status').filter({ hasText: '已批量重命名' }).count(), 0)
+  releaseSave()
+  saveGate = null
   await prefixSaved
   await waitStatus('已批量重命名 1 个空间')
   let current = await state()
   assert.deepEqual(await zoneNames(), {
-    'RENAME-A': '北区-会议室 A', 'RENAME-B': '会议室 B', 'RENAME-C': '锁定空间 C', 'RENAME-D': '未选空间 D',
+    'RENAME-A': '北区-会议室 A', 'RENAME-B': '会议室 B', 'RENAME-C': '锁定空间 C', 'RENAME-D': longName,
   })
   assert.deepEqual(current.objects.find(item => item.id === 'FURN-A'), beforePrefix.objects.find(item => item.id === 'FURN-A'), '批量改名不影响家具')
   assert.deepEqual(current.cart, beforePrefix.cart)
@@ -143,9 +166,10 @@ try {
   const suffixSaved = waitPersist()
   await suffixConfirm.click()
   await suffixSaved
+  await waitCommit()
   current = await state()
   assert.deepEqual(await zoneNames(), {
-    'RENAME-A': '北区-会议室 A-2026', 'RENAME-B': '会议室 B-2026', 'RENAME-C': '锁定空间 C', 'RENAME-D': '未选空间 D',
+    'RENAME-A': '北区-会议室 A-2026', 'RENAME-B': '会议室 B-2026', 'RENAME-C': '锁定空间 C', 'RENAME-D': longName,
   })
   assert.equal(current.undo, beforeSuffix.undo + 1, '两个空间的整批改名共用一条撤销记录')
   assert.equal(current.revision, beforeSuffix.revision + 1)
@@ -154,50 +178,69 @@ try {
   const undoPersist = waitPersist()
   await undoButton.click()
   await undoPersist
+  await waitCommit()
   assert.deepEqual(await zoneNames(), {
-    'RENAME-A': '北区-会议室 A', 'RENAME-B': '会议室 B', 'RENAME-C': '锁定空间 C', 'RENAME-D': '未选空间 D',
+    'RENAME-A': '北区-会议室 A', 'RENAME-B': '会议室 B', 'RENAME-C': '锁定空间 C', 'RENAME-D': longName,
   })
   assert.equal((await state()).redo, 1)
   const redoPersist = waitPersist()
   await redoButton.click()
   await redoPersist
+  await waitCommit()
   assert.deepEqual(await zoneNames(), {
-    'RENAME-A': '北区-会议室 A-2026', 'RENAME-B': '会议室 B-2026', 'RENAME-C': '锁定空间 C', 'RENAME-D': '未选空间 D',
+    'RENAME-A': '北区-会议室 A-2026', 'RENAME-B': '会议室 B-2026', 'RENAME-C': '锁定空间 C', 'RENAME-D': longName,
   })
 
   await checkbox('RENAME-A').uncheck()
   await checkbox('RENAME-B').uncheck()
   assert.equal(await panel.isVisible(), false, '清空勾选后关闭批量重命名面板')
   assert.equal(await commandbar.isVisible(), false)
-  await checkbox('RENAME-C').check()
-  await renameButton.click()
-  await panel.waitFor()
   const beforeLocked = await state()
   const putsBeforeLocked = puts
-  await prefixInput.fill('X')
-  await prefixConfirm.click()
-  await waitStatus('已锁定，请先解锁后再重命名空间')
-  assert.deepEqual(await state(), beforeLocked, '仅勾选锁定空间时不改动画布、历史与版本')
-  await page.waitForTimeout(1000)
-  assert.equal(puts, putsBeforeLocked, '仅锁定空间被跳过时不触发保存')
+  await checkbox('RENAME-C').click()
+  await waitStatus('已锁定，请先解锁')
+  assert.equal(await checkbox('RENAME-C').isChecked(), false, '锁定空间无法加入批量选择')
+  assert.equal(await renameButton.isVisible(), false)
+  assert.deepEqual(await state(), beforeLocked, '点击锁定勾选框时不改动画布、历史与版本')
+  assert.equal(puts, putsBeforeLocked, '锁定空间被跳过时不触发保存')
 
   await checkbox('RENAME-D').check()
+  await renameButton.click()
+  await panel.waitFor()
   const beforeMixed = await state()
+  const beforeInvalid = puts
+  await checkbox('RENAME-A').check()
+  await prefixInput.fill('北'.repeat(40))
+  await prefixConfirm.click()
+  await page.getByText('完整空间名称不能超过 200 个字符', { exact: false }).waitFor()
+  assert.equal(puts, beforeInvalid, '有任一完整名称过长时不发送保存请求')
+  assert.deepEqual(await state(), beforeMixed, '长度校验失败保留同批较短房间原名')
+  assert.equal(await prefixInput.inputValue(), '北'.repeat(40), '保留输入供用户修正')
+  await checkbox('RENAME-A').uncheck()
+
   await prefixInput.fill('东区')
+  failNextSave = true
+  const rejected = waitPersist()
+  await prefixConfirm.click()
+  await rejected
+  await page.getByRole('alert').filter({ hasText: '空间名称已存在' }).waitFor()
+  assert.deepEqual(await state(), beforeMixed, '服务端拒绝时保留之前的画布与撤销记录')
+  assert.equal(await prefixInput.inputValue(), '东区')
+  assert.equal(await page.getByRole('status').filter({ hasText: '已批量重命名 1 个空间' }).count(), 0)
+
   const mixedSaved = waitPersist()
   await prefixConfirm.click()
   await mixedSaved
-  await waitStatus('已批量重命名 1 个空间，跳过 1 个锁定空间')
+  await waitStatus('已批量重命名 1 个空间')
   current = await state()
   assert.deepEqual(await zoneNames(), {
-    'RENAME-A': '北区-会议室 A-2026', 'RENAME-B': '会议室 B-2026', 'RENAME-C': '锁定空间 C', 'RENAME-D': '东区-未选空间 D',
+    'RENAME-A': '北区-会议室 A-2026', 'RENAME-B': '会议室 B-2026', 'RENAME-C': '锁定空间 C', 'RENAME-D': '东区-' + longName,
   })
   assert.equal(current.undo, beforeMixed.undo + 1)
   assert.equal(current.revision, beforeMixed.revision + 1)
-  assert.equal(savedCanvas.objects.find(item => item.id === 'RENAME-D').name, '东区-未选空间 D')
+  assert.equal(savedCanvas.objects.find(item => item.id === 'RENAME-D').name, '东区-' + longName)
 
   await prefixInput.fill('草稿')
-  await checkbox('RENAME-C').uncheck()
   await checkbox('RENAME-D').uncheck()
   assert.equal(await panel.isVisible(), false, '零选择时关闭面板并丢弃草稿')
   assert.equal(await renameButton.isVisible(), false)
@@ -226,10 +269,10 @@ try {
   await page.getByRole('img', { name: '空间核对画布', exact: true }).waitFor()
   await page.locator('.review-room-item').nth(3).waitFor()
   assert.deepEqual(await zoneNames(), {
-    'RENAME-A': '北区-会议室 A-2026', 'RENAME-B': '会议室 B-2026', 'RENAME-C': '锁定空间 C', 'RENAME-D': '东区-未选空间 D',
+    'RENAME-A': '北区-会议室 A-2026', 'RENAME-B': '会议室 B-2026', 'RENAME-C': '锁定空间 C', 'RENAME-D': '东区-' + longName,
   }, '刷新后保留批量重命名结果')
   assert.deepEqual(errors, [])
-  console.log('空间批量重命名 UI 模拟通过，覆盖前缀/后缀、单次撤销重做、锁定跳过提示、草稿重置、READ 权限与刷新持久化。')
+  console.log('空间批量重命名 UI 模拟通过，覆盖保存前无成功提示、完整名称超长、服务端拒绝与重试、撤销重做和权限。')
 } finally {
   if (browser) await browser.close()
   if (app.exitCode === null) {

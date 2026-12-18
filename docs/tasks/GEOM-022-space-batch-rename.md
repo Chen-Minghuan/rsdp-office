@@ -1,16 +1,16 @@
 # GEOM-022 空间批量重命名
 
-状态：已通过纯函数、前端构建与模拟 UI 回归，待人工业务验收
+状态：已实现，待人工业务验收
 更新日期：2026-12-18
 负责人：张伟旭
-基线/交付版本：实现基线 `7104c223`（批量重命名提交 `2fd59d2e`）；本轮补测、纯函数抽取与文档在工作区，未提交
+基线/交付版本：实现基线 `7104c223`（批量重命名提交 `2fd59d2e`），PR #120 评审版本 `dfe9c498`
 关联：[GEOM-010 空间选择与批量删除](GEOM-010-delete-spaces.md)、[SPACE-001 房间设置面板](SPACE-001-room-settings-panel.md)、[开发规范](../development.md)
 
 ## 目标与验收
 
 触发：在 `/canvas?floorId=<楼层ID>` 空间核对右栏点击减号进入批量模式，勾选一个或多个空间后点击「重命名」，在前缀或后缀输入框中填写内容并点击「确认」。
 
-结果：仅已勾选空间按「前缀-原名」或「原名-后缀」更新名称；整批共用一个持久化提交和一条撤销记录；锁定空间跳过并明确提示。
+结果：仅已勾选空间按「前缀-原名」或「原名-后缀」更新名称；整批共用一个持久化提交和一条撤销记录；锁定空间无法介入勾选，点击时提示先解锁。
 
 - [x] 前缀/后缀仅作用于已勾选空间，前后空格去除，空白输入不可提交，提交后清空对应输入框。验证：`pnpm test:space-batch-rename`、`pnpm e2e:space-batch-rename`。
 - [x] 两个及以上空间整批改名只增加一条撤销记录和一次画布修订，设置 `spaceTemplateDirty`；撤销/重做恢复全部名称。验证：`pnpm e2e:space-batch-rename`。
@@ -57,3 +57,9 @@
 
 - 变更：`frontend/app/utils/spatial/spaceBatchRename.ts`（新增）、`frontend/app/stores/office.ts`、`frontend/app/components/OfficeCanvas/ReviewRoomList.vue`、`frontend/app/components/OfficeCanvas/SpaceReview.vue`、`frontend/scripts/test-space-batch-rename.mjs`、`frontend/scripts/e2e-space-batch-rename.mjs`、`frontend/package.json`、`docs/tasks/GEOM-022-space-batch-rename.md`、`docs/tasks/GEOM-010-delete-spaces.md`、`docs/status.md`、`docs/README.md`。
 - 下一步：使用真实后端项目与真实账号做人工业务验收，确认名称在刷新、其他账号及下游方案/效果图链路中的呈现；未执行真实数据库联调，当前结论仅基于模拟 API。
+
+## PR #120 合并评审修复
+
+前缀或后缀加到原名之后，按完整名称的 200 字符上限校验。任一可改房间超长时保留输入和本批原名。前端复用画布版本化事务，收到服务端成功回执才更新名称、登记撤销历史并清空已提交的输入。提交失败可以直接修改原输入重试。
+
+后端在楼层写锁下根据整批最终名称验证空间树唯一性，先腾出变动的旧名称，再写入最终名称。画布与结构树一起提交，已绑定空间保留节点与房间 ID。未参与改名的树节点仍占用其原名，发生重名时整批回滚。画布与空间树的撤销、重做沿用同一事务。
