@@ -153,7 +153,7 @@ export function facilityFootprintRing(zone: ZoneObject, facility: SpatialFacilit
 }
 
 /**
- * 操作净空环（画布坐标）：消防设备缺省使用 500mm 提示范围，其余占用型仅在人工标注 clearanceMm > 0 时存在。
+ * 操作净空环（画布坐标）：消防设备缺省使用 300mm 提示范围，其余占用型仅在人工标注 clearanceMm > 0 时存在。
  */
 export function facilityClearanceRing(zone: ZoneObject, facility: SpatialFacility): Array<[number, number]> | null {
   const clearance = Number.isFinite(facility.clearanceMm) && facility.clearanceMm! > 0
@@ -168,50 +168,78 @@ export function facilityClearanceRing(zone: ZoneObject, facility: SpatialFacilit
   return [[minX, minY], [maxX, minY], [maxX, maxY], [minX, maxY]]
 }
 
-/** 电源插座（及点位）到最近水平墙面与垂直墙面的两条正交净距辅助线（画布坐标）。 */
-export function facilityWallGuides(
+export interface WallGuideLine {
+  x1: number
+  y1: number
+  x2: number
+  y2: number
+  distanceMm: number
+}
+
+/** 任意画布点到最近水平墙面与垂直墙面的两条正交净距辅助线，并在斜墙/缺墙时给出可解释说明。 */
+export function pointWallGuides(
   zone: ZoneObject,
-  facility: SpatialFacility,
-): Array<{ x1: number; y1: number; x2: number; y2: number; distanceMm: number }> {
-  const ring = facilityFootprintRing(zone, facility)
+  cx: number,
+  cy: number,
+): { guides: WallGuideLine[]; note?: string } {
   const space = zoneRing(zone)
-  if (!ring?.length || space.length < 3) return []
-  const xs = ring.map(p => p[0]), ys = ring.map(p => p[1])
-  const cx = (Math.min(...xs) + Math.max(...xs)) / 2
-  const cy = (Math.min(...ys) + Math.max(...ys)) / 2
-  let leftX: number | null = null, rightX: number | null = null
-  let topY: number | null = null, bottomY: number | null = null
+  if (space.length < 3) return { guides: [], note: '当前空间缺少有效墙面轮廓' }
+  let leftHit: { coord: number; slanted: boolean } | null = null
+  let rightHit: { coord: number; slanted: boolean } | null = null
+  let topHit: { coord: number; slanted: boolean } | null = null
+  let bottomHit: { coord: number; slanted: boolean } | null = null
   for (let i = 0; i < space.length; i++) {
     const [x1, y1] = space[i]!, [x2, y2] = space[(i + 1) % space.length]!
+    const isHorizontal = Math.abs(y2 - y1) <= 1e-2
+    const isVertical = Math.abs(x2 - x1) <= 1e-2
+    const slanted = !isHorizontal && !isVertical
     if ((y1 <= cy && y2 >= cy) || (y2 <= cy && y1 >= cy)) {
       if (Math.abs(y2 - y1) > 1e-6) {
         const ix = x1 + ((cy - y1) / (y2 - y1)) * (x2 - x1)
-        if (ix <= cx && (leftX === null || ix > leftX)) leftX = ix
-        if (ix >= cx && (rightX === null || ix < rightX)) rightX = ix
+        if (ix <= cx && (!leftHit || ix > leftHit.coord)) leftHit = { coord: ix, slanted }
+        if (ix >= cx && (!rightHit || ix < rightHit.coord)) rightHit = { coord: ix, slanted }
       }
     }
     if ((x1 <= cx && x2 >= cx) || (x2 <= cx && x1 >= cx)) {
       if (Math.abs(x2 - x1) > 1e-6) {
         const iy = y1 + ((cx - x1) / (x2 - x1)) * (y2 - y1)
-        if (iy <= cy && (topY === null || iy > topY)) topY = iy
-        if (iy >= cy && (bottomY === null || iy < bottomY)) bottomY = iy
+        if (iy <= cy && (!topHit || iy > topHit.coord)) topHit = { coord: iy, slanted }
+        if (iy >= cy && (!bottomHit || iy < bottomHit.coord)) bottomHit = { coord: iy, slanted }
       }
     }
   }
-  const guides: Array<{ x1: number; y1: number; x2: number; y2: number; distanceMm: number }> = []
-  const hTarget = leftX !== null && rightX !== null
-    ? (cx - leftX <= rightX - cx ? leftX : rightX)
-    : leftX ?? rightX
-  if (hTarget !== null) {
-    guides.push({ x1: cx, y1: cy, x2: hTarget, y2: cy, distanceMm: Math.round(Math.abs(cx - hTarget)) })
+  const guides: WallGuideLine[] = []
+  let hitSlanted = false
+  const hTarget = leftHit && rightHit
+    ? (cx - leftHit.coord <= rightHit.coord - cx ? leftHit : rightHit)
+    : leftHit ?? rightHit
+  if (hTarget) {
+    if (hTarget.slanted) hitSlanted = true
+    guides.push({ x1: cx, y1: cy, x2: hTarget.coord, y2: cy, distanceMm: Math.round(Math.abs(cx - hTarget.coord)) })
   }
-  const vTarget = topY !== null && bottomY !== null
-    ? (cy - topY <= bottomY - cy ? topY : bottomY)
-    : topY ?? bottomY
-  if (vTarget !== null) {
-    guides.push({ x1: cx, y1: cy, x2: cx, y2: vTarget, distanceMm: Math.round(Math.abs(cy - vTarget)) })
+  const vTarget = topHit && bottomHit
+    ? (cy - topHit.coord <= bottomHit.coord - cy ? topHit : bottomHit)
+    : topHit ?? bottomHit
+  if (vTarget) {
+    if (vTarget.slanted) hitSlanted = true
+    guides.push({ x1: cx, y1: cy, x2: cx, y2: vTarget.coord, distanceMm: Math.round(Math.abs(cy - vTarget.coord)) })
   }
-  return guides
+  if (!guides.length) return { guides, note: '当前位置无有效正交参照墙面' }
+  if (guides.length === 1 || hitSlanted) return { guides, note: '附近包含斜墙或缺少正交墙面，仅显示可用方向净距' }
+  return { guides }
+}
+
+/** 电源插座（及点位）到最近水平墙面与垂直墙面的两条正交净距辅助线及说明（画布坐标）。 */
+export function facilityWallGuideInfo(zone: ZoneObject, facility: SpatialFacility): { guides: WallGuideLine[]; note?: string } {
+  const ring = facilityFootprintRing(zone, facility)
+  if (!ring?.length) return { guides: [] }
+  const xs = ring.map(p => p[0]), ys = ring.map(p => p[1])
+  return pointWallGuides(zone, (Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...ys) + Math.max(...ys)) / 2)
+}
+
+/** 电源插座（及点位）到最近水平墙面与垂直墙面的两条正交净距辅助线（画布坐标）。 */
+export function facilityWallGuides(zone: ZoneObject, facility: SpatialFacility): WallGuideLine[] {
+  return facilityWallGuideInfo(zone, facility).guides
 }
 
 /** 墙插吸附：将画布点投影到最近的空间墙边上。 */
@@ -284,7 +312,7 @@ export interface FacilityLayoutHint {
  * - 点位型：家具压住点位 → 提示接线/检修位置被遮挡；
  * - 线型（踢脚线）：不参与逐件提示（靠墙安装的全局提醒由 UI 文案承担）。
  */
-export function facilityLayoutHints(zone: ZoneObject, targets: Array<{ id: string; label?: string; ring: Array<[number, number]> }>): FacilityLayoutHint[] {
+export function facilityLayoutHints(zone: ZoneObject, targets: Array<{ id: string; label?: string; ring: Array<[number, number]>; role?: 'primary' | 'seat'; movable?: boolean }>): FacilityLayoutHint[] {
   const hints: FacilityLayoutHint[] = []
   for (const facility of facilitiesForZone(zone)) {
     if (facility.visible === false) continue
@@ -293,6 +321,7 @@ export function facilityLayoutHints(zone: ZoneObject, targets: Array<{ id: strin
     if (!notice) continue
     for (const target of targets) {
       if (target.ring.length < 3 || !ringsOverlap(notice, target.ring)) continue
+      if (facility.kind === 'FIRE_FACILITY' && (target.role === 'seat' || target.movable)) continue
       const name = target.label || target.id
       if (facility.kind === 'FIRE_FACILITY') {
         const range = Number.isFinite(facility.clearanceMm) && facility.clearanceMm! > 0 ? facility.clearanceMm! : FIRE_FACILITY_DEFAULT_CLEARANCE_MM
@@ -344,7 +373,7 @@ export function sanitizeFacilities(spaceId: string, raw: unknown): SpatialFacili
     const legacySize = sizeRaw && validPointMarkerSize({ widthMm: sizeRaw.widthMm as number, depthMm: sizeRaw.depthMm as number }) ? { widthMm: sizeRaw.widthMm as number, depthMm: sizeRaw.depthMm as number } : null
     // 旧版电源/弱电为单点标记：迁移为以点为中心的小矩形占地，沿用当时合法标记尺寸，超范围回退默认。
     let ring = points
-    if (isOutletKind(kind) && ring.length === 1) {
+    if ((isOutletKind(kind) || kind === 'POWER_OUTLET') && ring.length === 1) {
       const [cx, cy] = ring[0]
       const halfW = (legacySize?.widthMm ?? FACILITY_POINT_MARKER_MM) / 2
       const halfD = (legacySize?.depthMm ?? FACILITY_POINT_MARKER_MM) / 2

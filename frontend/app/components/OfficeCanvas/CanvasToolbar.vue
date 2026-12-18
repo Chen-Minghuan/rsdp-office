@@ -80,12 +80,21 @@ function closePopoverOnOutsidePointerDown(event: PointerEvent) {
   if (event.target instanceof Node && rootElement.value?.contains(event.target)) return
   openPopover.value = null
 }
+/** 单房间态按 Esc 优先收起已打开的标注菜单，避免同时退出当前绘制工具。 */
+function closePopoverOnEscape(event: KeyboardEvent) {
+  if (event.key !== 'Escape' || !openPopover.value || !canvasDismissedPopovers.has(openPopover.value)) return
+  event.preventDefault()
+  event.stopPropagation()
+  openPopover.value = null
+}
 onMounted(() => {
   window.addEventListener('keydown', onHistoryShortcut)
+  window.addEventListener('keydown', closePopoverOnEscape, true)
   document.addEventListener('pointerdown', closePopoverOnOutsidePointerDown, true)
 })
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onHistoryShortcut)
+  window.removeEventListener('keydown', closePopoverOnEscape, true)
   document.removeEventListener('pointerdown', closePopoverOnOutsidePointerDown, true)
 })
 

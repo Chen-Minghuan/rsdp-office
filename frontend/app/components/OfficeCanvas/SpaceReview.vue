@@ -258,7 +258,7 @@ const annotationFacilityColors: Record<SpatialFacilityKind, string> = {
   SKIRTING: '#7c3aed',
   POWER_OUTLET: '#2563eb',
   DATA_OUTLET: '#0891b2',
-  LIGHTING_POINT: '#d97706',
+  LIGHTING_POINT: '#eab308',
   PLUMBING: '#0284c7',
   ACCESS_PANEL: '#64748b',
 }

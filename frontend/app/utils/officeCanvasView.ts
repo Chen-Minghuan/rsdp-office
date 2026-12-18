@@ -75,3 +75,14 @@ export function canvasPointerWorld(point: { x: number; y: number }, viewport: { 
   const local = rotateCanvasVector({ x: (point.x - viewport.width / 2 - camera.panX) / camera.zoom, y: (point.y - viewport.height / 2 - camera.panY) / camera.zoom }, -rotation)
   return { x: local.x + world.minX + world.width / 2, y: local.y + world.minY + world.height / 2 }
 }
+
+/** 框选判定：exact=true 时仅完整包围才选中；false 时相交即选中。 */
+export function rectMatchesMarquee(
+  rect: { x: number; y: number; w: number; h: number },
+  bounds: { left: number; right: number; top: number; bottom: number },
+  exact = false,
+): boolean {
+  return exact
+    ? rect.x >= bounds.left && rect.x + rect.w <= bounds.right && rect.y >= bounds.top && rect.y + rect.h <= bounds.bottom
+    : rect.x < bounds.right && rect.x + rect.w > bounds.left && rect.y < bounds.bottom && rect.y + rect.h > bounds.top
+}

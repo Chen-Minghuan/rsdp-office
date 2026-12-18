@@ -74,6 +74,7 @@
     "test:space-boolean": "node scripts/test-space-boolean.mjs",
     "test:split-reassign": "node scripts/test-split-reassign.mjs",
     "test:zone-translation": "node scripts/test-zone-translation.mjs",
+    "test:marquee-selection": "node scripts/test-marquee-selection.mjs",
     "test:layout-regions": "node scripts/test-layout-regions.mjs",
     "test:bubble-contour": "node scripts/test-bubble-contour.mjs",
     "test:object-measurements": "node scripts/test-object-measurements.mjs",

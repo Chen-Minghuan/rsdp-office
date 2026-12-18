@@ -204,10 +204,13 @@
 }
 .toolbar-submenu-anchor { position:relative; }
 .toolbar-submenu-popover {
-  position:absolute; left:calc(100% + 6px); top:0; z-index:40;
+  position:absolute; left:calc(100% + 4px); top:0; z-index:40;
   display:flex; flex-direction:column; width:112px; padding:6px;
   border:1px solid #e5e7eb; border-radius:6px !important; background:#f8f8fa;
   box-shadow:0 4px 12px rgb(0 0 0 / 8%);
+}
+.toolbar-submenu-popover::before {
+  content:''; position:absolute; left:-14px; top:-6px; bottom:-6px; width:14px;
 }
 .toolbar-submenu-anchor > button.toolbar-constraint-item,
 .toolbar-submenu-popover > button.toolbar-constraint-item,

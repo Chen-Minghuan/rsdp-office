@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import type { SpatialFacilityKind, SpatialGeometry, SpatialObstacleKind, SpatialSceneSnapshot, SpatialSpace } from '~/types/spatial'
+import type { SpatialFacility, SpatialFacilityKind, SpatialGeometry, SpatialObstacleKind, SpatialSceneSnapshot, SpatialSpace } from '~/types/spatial'
+import FacilityGlyph from './FacilityGlyph.vue'
 import type { ZoneObject } from '~/types/office'
 import type { CameraTransform } from '~/utils/spatial/camera'
 import { fromScreen, toScreen } from '~/utils/spatial/camera'
@@ -263,10 +264,10 @@ const isAnnotationDrawingTool = computed(() => props.tool.startsWith('constraint
 const facilityColors: Record<SpatialFacilityKind, string> = {
   FIRE_FACILITY: '#e5534b',
   ELECTRICAL_BOX: '#d97706',
-  SKIRTING: '#7c3aed',
+  SKIRTING: '#8b5a2b',
   POWER_OUTLET: '#2563eb',
   DATA_OUTLET: '#0891b2',
-  LIGHTING_POINT: '#d97706',
+  LIGHTING_POINT: '#eab308',
   PLUMBING: '#0284c7',
   ACCESS_PANEL: '#64748b',
 }
@@ -291,6 +292,26 @@ function facilityPointWorldRing(point: [number, number], sizeMm?: { widthMm: num
   const halfW = (sizeMm?.widthMm || FACILITY_POINT_MARKER_MM) / 2
   const halfD = (sizeMm?.depthMm || FACILITY_POINT_MARKER_MM) / 2
   return [[point[0] - halfW, point[1] - halfD], [point[0] + halfW, point[1] - halfD], [point[0] + halfW, point[1] + halfD], [point[0] - halfW, point[1] + halfD]]
+}
+function facilityIconBox(facility: SpatialFacility) {
+  if (facility.shape === 'polyline') return null
+  const pts = facility.shape === 'point' && facility.pointsMm.length
+    ? facilityPointWorldRing(facility.pointsMm[0]!, facility.sizeMm)
+    : facility.pointsMm
+  if (pts.length < 3) return null
+  const screen = pts.map(([x, y]) => pointToSvg({ x, y }))
+  const xs = screen.map(p => p.x), ys = screen.map(p => p.y)
+  const minX = Math.min(...xs), maxX = Math.max(...xs)
+  const minY = Math.min(...ys), maxY = Math.max(...ys)
+  const size = Math.min((maxX - minX) * 0.66, (maxY - minY) * 0.66, 22)
+  if (size < 9) return null
+  const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2
+  const color = facility.kind === 'FIRE_FACILITY'
+    ? '#ffffff'
+    : facility.kind === 'LIGHTING_POINT'
+      ? '#a16207'
+      : facilityColors[facility.kind]
+  return { x: cx - size / 2, y: cy - size / 2, size, color }
 }
 function annotationDraftPath(draft: NonNullable<typeof props.annotationDraft>): string {
   const pts = draft.points
@@ -499,6 +520,15 @@ onBeforeUnmount(() => {
               <path v-if="facility.shape === 'polygon' && facility.pointsMm.length >= 3" :d="worldPointsPath(facility.pointsMm)" :fill="facilityColors[facility.kind]" :fill-opacity="facility.kind === 'FIRE_FACILITY' ? 0.85 : 0.2" :stroke="facilityColors[facility.kind]" stroke-width="1.8" />
               <path v-else-if="facility.shape === 'polyline' && facility.pointsMm.length >= 2" :d="worldPointsPath(facility.pointsMm, false)" fill="none" :stroke="facilityColors[facility.kind]" stroke-width="3" stroke-linecap="round" />
               <path v-else-if="facility.shape === 'point' && facility.pointsMm.length >= 1" :d="worldPointsPath(facilityPointWorldRing(facility.pointsMm[0]!, facility.sizeMm))" :fill="facilityColors[facility.kind]" fill-opacity="0.24" :stroke="facilityColors[facility.kind]" stroke-width="1.8" />
+              <FacilityGlyph
+                v-if="facilityIconBox(facility)"
+                :kind="facility.kind"
+                :sub-kind="facility.subKind"
+                :x="facilityIconBox(facility)!.x"
+                :y="facilityIconBox(facility)!.y"
+                :size="facilityIconBox(facility)!.size"
+                :color="facilityIconBox(facility)!.color"
+              />
             </template>
           </template>
         </template>

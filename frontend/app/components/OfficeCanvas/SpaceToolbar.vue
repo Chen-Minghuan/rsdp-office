@@ -39,6 +39,7 @@ const showUnderlay = defineModel<boolean>('showUnderlay', { required: true })
 const underlayOpacity = defineModel<number>('underlayOpacity', { required: true })
 
 const showToolbarLabels = useState<boolean>('space-toolbar-show-labels', () => true)
+const exactMarquee = useState<boolean>('space-canvas-exact-marquee', () => false)
 const dismissedToolHint = ref<string | null>(null)
 
 const defs: Record<string, { label: string; icon: string }> = {
@@ -134,7 +135,7 @@ function state(key: string): SpaceToolbarToolState {
           @update:percent="emit('zoomPercent', $event)" @fit="emit('fit')" @fit-all="emit('fitAll')" />
       </div>
       <CanvasSettingsMenu v-if="!hideSettings" v-model:open="settingsOpen" id-prefix="review-underlay" class="ml-1.5" :min-opacity-percent="10"
-        v-model:show-underlay="showUnderlay" v-model:underlay-opacity="underlayOpacity" v-model:show-outline="showOutline" v-model:show-dimensions="showDimensions" v-model:show-toolbar-labels="showToolbarLabels" />
+        v-model:show-underlay="showUnderlay" v-model:underlay-opacity="underlayOpacity" v-model:show-outline="showOutline" v-model:show-dimensions="showDimensions" v-model:show-toolbar-labels="showToolbarLabels" v-model:exact-marquee="exactMarquee" />
       <CanvasHelpMenu class="ml-1.5" />
     </div>
   </div>

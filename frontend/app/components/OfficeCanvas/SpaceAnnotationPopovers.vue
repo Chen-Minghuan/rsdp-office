@@ -29,7 +29,25 @@ const emit = defineEmits<{
 }>()
 
 const outletSubmenuOpen = ref(false)
-watch(() => props.openPopover, () => { outletSubmenuOpen.value = false })
+let outletCloseTimer: ReturnType<typeof setTimeout> | null = null
+function openOutletSubmenu() {
+  if (outletCloseTimer) { clearTimeout(outletCloseTimer); outletCloseTimer = null }
+  outletSubmenuOpen.value = true
+}
+function scheduleCloseOutletSubmenu() {
+  if (outletCloseTimer) clearTimeout(outletCloseTimer)
+  outletCloseTimer = setTimeout(() => {
+    outletSubmenuOpen.value = false
+    outletCloseTimer = null
+  }, 120)
+}
+onBeforeUnmount(() => {
+  if (outletCloseTimer) { clearTimeout(outletCloseTimer); outletCloseTimer = null }
+})
+watch(() => props.openPopover, () => {
+  if (outletCloseTimer) { clearTimeout(outletCloseTimer); outletCloseTimer = null }
+  outletSubmenuOpen.value = false
+})
 
 const channels = computed<LayoutChannel[]>(() => props.zone?.layoutPreferences?.channels || [])
 const zoneBounds = computed(() => props.zone ? canvasZoneBounds(props.zone) : { minX: 0, minY: 0, maxX: 0, maxY: 0 })
@@ -102,7 +120,7 @@ function addChannel(orientation: LayoutChannel['orientation']) {
         </svg>
         <span>消防设备</span>
       </button>
-      <div class="toolbar-submenu-anchor" @mouseenter="outletSubmenuOpen = true" @mouseleave="outletSubmenuOpen = false">
+      <div class="toolbar-submenu-anchor" @mouseenter="openOutletSubmenu" @mouseleave="scheduleCloseOutletSubmenu">
         <button type="button" class="toolbar-constraint-item" data-testid="facility-tool-POWER_OUTLET" @click="outletSubmenuOpen = !outletSubmenuOpen">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
             <circle cx="12" cy="12" r="8.5" />
