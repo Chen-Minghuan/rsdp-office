@@ -301,7 +301,8 @@ public class OfficeProjectService {
         project.setProjectId(IdGenerator.spatialId("OPRJ"));
         project.setName(projectName);
         project.setStatus("DESIGNING");
-        project.setCustomerRequirements(request.getCustomerRequirements() == null ? "" : request.getCustomerRequirements());
+        project.setCustomerRequirements(DecisionRequirementTextComposer.normalizeNumbering(
+            request.getCustomerRequirements() == null ? "" : request.getCustomerRequirements()));
         project.setRequirementsRevision(1);
         project.setSpaceStructureRevision(0);
         project.setWorkspaceId(workspaceId);
@@ -486,7 +487,8 @@ public class OfficeProjectService {
         if (request == null || request.getCustomerRequirements() == null) {
             throw new BusinessException("客户需求不能为空");
         }
-        projectMapper.updateRequirements(projectId, request.getCustomerRequirements(), LocalDateTime.now());
+        projectMapper.updateRequirements(projectId,
+            DecisionRequirementTextComposer.normalizeNumbering(request.getCustomerRequirements()), LocalDateTime.now());
         OfficeDesignProject project = requireProject(projectId);
         List<OfficeDesignFloor> floors = floors(projectId);
         List<OfficeProjectMember> members = members(projectId);
@@ -1012,7 +1014,7 @@ public class OfficeProjectService {
         dto.setCanAddMembers(rights.add());
         dto.setCanRemoveMembers(rights.add() && rights.remove());
         dto.setCanGrantPermissions(rights.grant());
-        dto.setCustomerRequirements(project.getCustomerRequirements());
+        dto.setCustomerRequirements(DecisionRequirementTextComposer.normalizeNumbering(project.getCustomerRequirements()));
         dto.setRequirementsRevision(project.getRequirementsRevision());
         List<OfficeProjectMember> ordered = members.stream()
             .sorted(Comparator.comparing((OfficeProjectMember member) -> !OfficeProjectMember.ROLE_LEADER.equals(member.getRole())))

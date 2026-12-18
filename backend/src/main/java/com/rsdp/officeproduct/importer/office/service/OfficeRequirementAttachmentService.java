@@ -58,7 +58,8 @@ public class OfficeRequirementAttachmentService {
                 .eq("project_id", projectId).orderByAsc("created_at", "attachment_id"))
             .stream().map(OfficeRequirementAttachmentService::toDto).toList();
         return new OfficeRequirementAttachmentSnapshotDto(
-            attachments, project.getRequirementsRevision(), project.getCustomerRequirements());
+            attachments, project.getRequirementsRevision(),
+            DecisionRequirementTextComposer.normalizeNumbering(project.getCustomerRequirements()));
     }
 
     @Transactional

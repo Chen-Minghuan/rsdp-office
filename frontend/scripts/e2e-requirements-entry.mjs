@@ -122,7 +122,7 @@ try {
   const checklistItems = section.getByTestId('requirement-checklist-item')
   await checklistItems.first().waitFor()
   assert.equal(await checklistItems.count(), 5)
-  assert.match(await checklistItems.nth(4).innerText(), /^5、1\.2 米以上净高$/, '行首小数未被当作列表编号')
+  assert.match(await checklistItems.nth(4).innerText(), /^5\. 1\.2 米以上净高$/, '行首小数未被当作列表编号')
   assert.equal(await section.getByRole('checkbox').count(), 0, '需求要点不再提供勾选按钮')
   assert.equal(await section.locator('.box').count(), 0)
   assert.equal(summaryPostRequests, 0, '进入页面不自动调用百炼生成要点')
@@ -143,7 +143,7 @@ try {
   await firstEdit.press('Enter')
   await firstEditResponse
   await section.getByLabel('编辑需求要点 1').waitFor({ state: 'detached' })
-  assert.match(await checklistItems.nth(0).innerText(), /^1、会议室配置圆桌与会议椅$/)
+  assert.match(await checklistItems.nth(0).innerText(), /^1\. 会议室配置圆桌与会议椅$/)
   assert.equal(patchBodies.at(-1).customerRequirements,
     '1、会议室配置圆桌与会议椅\n2、开放办公区需要 60 个工位\n3、会议室保留投影设备与白板\n4、预留客户接待区\n1.2 米以上净高')
   const editsAfterEnter = patchBodies.length
@@ -153,7 +153,7 @@ try {
   await cancelEdit.fill('临时修改不应保存')
   await cancelEdit.press('Escape')
   await section.getByLabel('编辑需求要点 2').waitFor({ state: 'detached' })
-  assert.match(await checklistItems.nth(1).innerText(), /^2、开放办公区需要 60 个工位$/, 'Esc 取消恢复原文')
+  assert.match(await checklistItems.nth(1).innerText(), /^2\. 开放办公区需要 60 个工位$/, 'Esc 取消恢复原文')
   assert.equal(patchBodies.length, editsAfterEnter, 'Esc 不触发保存')
 
   await checklistItems.nth(2).click()
@@ -163,14 +163,14 @@ try {
   await section.locator('.bar-title').click()
   await blurResponse
   await section.getByLabel('编辑需求要点 3').waitFor({ state: 'detached' })
-  assert.match(await checklistItems.nth(2).innerText(), /^3、会议室保留投影与白板$/)
+  assert.match(await checklistItems.nth(2).innerText(), /^3\. 会议室保留投影与白板$/, '失焦自动保存')
   assert.equal(patchBodies.at(-1).customerRequirements,
     '1、会议室配置圆桌与会议椅\n2、开放办公区需要 60 个工位\n3、会议室保留投影与白板\n4、预留客户接待区\n1.2 米以上净高')
   await page.reload({ waitUntil: 'networkidle' })
   await checklistItems.first().waitFor()
-  assert.match(await checklistItems.nth(0).innerText(), /^1、会议室配置圆桌与会议椅$/, '刷新后保留修改后的要点')
-  assert.match(await checklistItems.nth(2).innerText(), /^3、会议室保留投影与白板$/)
-  assert.match(await checklistItems.nth(4).innerText(), /^5、1\.2 米以上净高$/, '编辑其它条目不得把行首小数 1.2 改成 2')
+  assert.match(await checklistItems.nth(0).innerText(), /^1\. 会议室配置圆桌与会议椅$/, '刷新后保留修改后的要点')
+  assert.match(await checklistItems.nth(2).innerText(), /^3\. 会议室保留投影与白板$/)
+  assert.match(await checklistItems.nth(4).innerText(), /^5\. 1\.2 米以上净高$/, '编辑其它条目不得把行首小数 1.2 改成 2')
   assert.equal(summaryPostRequests, 0, '行内编辑与刷新均不调用百炼')
 
   // 搜索：全部保留、高亮、默认定位第一条、上下循环
@@ -257,8 +257,8 @@ try {
   assert.equal(patchBodies.at(-1).customerRequirements, '1、最终确认结论\n保留独立办公室')
   assert.deepEqual(attachments.map(item => item.fileName), ['最终需求.pdf'])
   await checklistItems.first().waitFor()
-  assert.match(await checklistItems.nth(0).innerText(), /^1、最终确认结论$/)
-  assert.match(await checklistItems.nth(1).innerText(), /^2、保留独立办公室$/)
+  assert.match(await checklistItems.nth(0).innerText(), /^1\. 最终确认结论$/)
+  assert.match(await checklistItems.nth(1).innerText(), /^2\. 保留独立办公室$/)
   assert.equal(summaryPostRequests, 0, '保存后不调用百炼重新生成要点')
 
   // 重新打开回读保存结果
