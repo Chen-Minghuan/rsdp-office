@@ -62,7 +62,8 @@ public class OfficeModuleRecommendationService {
     }
 
     private boolean sameModule(JsonNode a, JsonNode b) {
-        return Objects.equals(a.path("furnitureTemplateId"), b.path("furnitureTemplateId"))
+        return Objects.equals(OfficeFurnitureRelevance.selectionTemplateId(a.path("furnitureTemplateId").asText("")),
+                OfficeFurnitureRelevance.selectionTemplateId(b.path("furnitureTemplateId").asText("")))
             && Objects.equals(a.path("moduleSnapshot"), b.path("moduleSnapshot"))
             && Objects.equals(a.path("heightMm"), b.path("heightMm"))
             && a.path("w").decimalValue().compareTo(b.path("w").decimalValue()) == 0
@@ -358,7 +359,7 @@ public class OfficeModuleRecommendationService {
 
     private String groupKey(JsonNode module) {
         String raw = String.join("|",
-            module.path("furnitureTemplateId").asText(""),
+            OfficeFurnitureRelevance.selectionTemplateId(module.path("furnitureTemplateId").asText("")),
             module.path("moduleSnapshot").toString(),
             module.path("heightMm").asText(""),
             module.path("w").asText(""),

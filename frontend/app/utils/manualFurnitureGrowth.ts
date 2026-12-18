@@ -1,8 +1,9 @@
 import type { FurnitureObject } from '~/types/office'
 import { furnitureById } from '~/utils/manualFurniture'
-import { attachManualFurnitureSideContact, normalizeManualFurnitureGroups, type ManualFurnitureIdFactory } from './manualFurnitureGroup'
+import { attachManualFurnitureSideContact, continuationPairTemplate, lPairMergeFromDesks, normalizeManualFurnitureGroups, straightPairMerge, type ManualFurnitureIdFactory } from './manualFurnitureGroup'
 import { yDeskGeometry, type YDeskArm } from './yDeskGeometry'
 import { furnitureIntersects } from './meetingFurnitureCollision'
+import { rotatedFurnitureFootprint } from './layoutConstraints'
 import { hasSelectedProduct } from './catalogSelection'
 
 export type ManualGrowthCombination = 'mirror' | 'same'
@@ -40,9 +41,17 @@ function sourceTemplateId(item: FurnitureObject) {
 function supportedKind(item: FurnitureObject) {
   const id = sourceTemplateId(item)
   if (id === 'desk-y') return 'y'
-  if (id === 'desk-l' || id === 'desk-screen-l') return 'l'
+  if (id === 'desk-l' || id === 'desk-screen-l' || id === 'desk-l-pair') return 'l'
   if (id === 'desk-straight') return 'straight'
+  if (id === 'desk-four-hidden' || id === 'desk-four-open') return 'four'
+  if (id === 'desk-pair') return 'pair-desk'
   return ''
+}
+
+/** 四人桌左右新增的续桌是对桌；对桌自身扩展仍复制对桌。 */
+function rowContinuationTemplate(source: FurnitureObject) {
+  if (supportedKind(source) !== 'four') return null
+  return continuationPairTemplate(source)
 }
 
 function localVector(item: FurnitureObject, x: number, y: number) {
@@ -68,10 +77,22 @@ function unitMap(items: FurnitureObject[]) {
   return result
 }
 
+/*** 行/对桌扩展加号固定在家具旋转后外接框的上/下/左/右中点，不随家具角度歪斜。 */
+function fixedHandlePoint(source: FurnitureObject, kind: ManualGrowthAnchor, fallback: { x: number, y: number }) {
+  if (!['row-left', 'row-right', 'pair-back', 'pair-front'].includes(kind)) return fallback
+  const rect = rotatedFurnitureFootprint(source)
+  const centerX = rect.x + rect.w / 2, centerY = rect.y + rect.h / 2
+  if (kind === 'row-left') return { x: rect.x, y: centerY }
+  if (kind === 'row-right') return { x: rect.x + rect.w, y: centerY }
+  if (kind === 'pair-back') return { x: centerX, y: rect.y }
+  return { x: centerX, y: rect.y + rect.h }
+}
+
 function handle(source: FurnitureObject, anchorId: string, kind: ManualGrowthAnchor, unitKind: 'single' | 'pair', point: { x: number, y: number }, armIndex?: number): ManualGrowthHandle {
+  const fixed = fixedHandlePoint(source, kind, point)
   return {
     key: kind === 'y-arm' ? `${source.id}:y-arm:${armIndex}` : `${source.id}:${anchorId}`,
-    sourceId: source.id, anchorId, kind, unitKind, x: point.x, y: point.y,
+    sourceId: source.id, anchorId, kind, unitKind, x: fixed.x, y: fixed.y,
     ...(kind === 'pair-back' || kind === 'pair-front' ? { maxCount: supportedKind(source) === 'l' ? undefined : 1 } : {}),
     ...(armIndex == null ? {} : { armIndex }),
   }
@@ -89,16 +110,35 @@ function worldYArm(item: FurnitureObject, arm: YDeskArm) {
 }
 
 function yStraightPreview(source: FurnitureObject, world: ReturnType<typeof worldYArm>) {
-  const template = furnitureById.get('desk-straight-desk-only')!
+  const template = continuationPairTemplate(source)
   const angle = Math.atan2(world.axis.y, world.axis.x) * 180 / Math.PI
-  const base = {
-    ...clearAutomaticLayout(source), w: template.widthMm, h: template.depthMm,
-    furnitureTemplateId: template.id, label: template.name,
-  }
-  return [0, 1].map(partIndex => positionedCopy(base, `preview-y-straight-${partIndex}`, {
-    x: world.anchor.x + world.axis.x * template.widthMm / 2 + world.edge.x * (partIndex === 0 ? -1 : 1) * template.depthMm / 2,
-    y: world.anchor.y + world.axis.y * template.widthMm / 2 + world.edge.y * (partIndex === 0 ? -1 : 1) * template.depthMm / 2,
-  }, angle + partIndex * 180, partIndex === 0 ? undefined : true))
+  const radial = template.widthMm / 2
+  return [{
+    ...clearAutomaticLayout(source), id: 'preview-y-straight',
+    w: template.widthMm, h: template.depthMm,
+    x: world.anchor.x + world.axis.x * radial - template.widthMm / 2,
+    y: world.anchor.y + world.axis.y * radial - template.depthMm / 2,
+    rotation: normalizeAngle(angle), mirrorX: undefined, mirrorY: undefined,
+    furnitureTemplateId: template.id, label: template.name, wingWidthMm: undefined,
+    ...(template.heightMm ? { heightMm: template.heightMm } : {}), moduleSnapshot: undefined,
+  } as FurnitureObject]
+}
+
+function yPairAttachment(
+  source: FurnitureObject, id: string, point: { x: number, y: number }, flowAngle: number,
+  template: ReturnType<typeof continuationPairTemplate>, parentId: string, parentAnchorId: string,
+  chainOrder: number, step: number,
+): FurnitureObject {
+  return {
+    ...clearAutomaticLayout(source), id,
+    x: point.x - template.widthMm / 2, y: point.y - template.depthMm / 2,
+    w: template.widthMm, h: template.depthMm,
+    rotation: normalizeAngle(flowAngle), mirrorX: undefined, mirrorY: undefined,
+    furnitureTemplateId: template.id, label: template.name, wingWidthMm: undefined,
+    ...(template.heightMm ? { heightMm: template.heightMm } : {}), moduleSnapshot: undefined,
+    manualChainOrder: chainOrder, manualFlowAngle: flowAngle, manualFlowStepMm: step,
+    manualParentId: parentId, manualParentAnchorId: parentAnchorId,
+  } as FurnitureObject
 }
 
 /** Attach arm 0 of a new Y to the clicked port; its other two arms stay available. */
@@ -124,7 +164,11 @@ function worldYChainTerminal(item: FurnitureObject) {
   const angle = (item.manualFlowAngle ?? item.rotation) * Math.PI / 180
   const axis = { x: Math.cos(angle), y: Math.sin(angle) }
   const step = item.manualFlowStepMm || item.w
-  const chainCenter = center(item), edge = worldYChainEdge(item)
+  const chainCenter = center(item)
+  if (supportedKind(item) === 'pair-desk') {
+    return { anchor: { x: chainCenter.x + axis.x * step / 2, y: chainCenter.y + axis.y * step / 2 }, axis }
+  }
+  const edge = worldYChainEdge(item)
   const lateral = (item.manualChainOrder % 2 === 0 ? 1 : -1) * item.h / 2
   const origin = { x: chainCenter.x - edge.x * lateral, y: chainCenter.y - edge.y * lateral }
   return { anchor: { x: origin.x + axis.x * step / 2, y: origin.y + axis.y * step / 2 }, axis }
@@ -161,7 +205,7 @@ export function manualFurnitureGrowthHandles(items: FurnitureObject[]): ManualGr
       if (growthPositionOpen(yStraightPreview(item, world), items)) growthTypes.push('straight')
       if (growthPositionOpen([yDeskAttachment(item, 'preview-y', world.anchor, world.axis)], items)) growthTypes.push('y')
       if (!growthTypes.length) return
-      handles.push({ ...handle(item, anchorId, 'y-arm', 'pair', world.anchor, index), growthTypes })
+      handles.push({ ...handle(item, anchorId, 'y-arm', 'single', world.anchor, index), growthTypes })
     })
   }
   for (const unit of unitMap(items).values()) {
@@ -180,17 +224,24 @@ export function manualFurnitureGrowthHandles(items: FurnitureObject[]): ManualGr
       const growthTypes: ManualGrowthType[] = ['straight']
       if (growthPositionOpen([yDeskAttachment(chainItem, 'preview-y-chain', terminal.anchor, terminal.axis)], items)) growthTypes.push('y')
       handles.push({
-        ...handle(chainItem, 'y-chain', 'y-chain', chainItem.manualChainOrder % 2 ? 'single' : 'pair', terminal.anchor),
+        ...handle(chainItem, 'y-chain', 'y-chain', 'single', terminal.anchor),
         growthTypes,
       })
       continue
     }
     const pair = primary.manualUnitKind === 'pair' && unit.length > 1
+    const kind = supportedKind(primary)
+    const continuation = rowContinuationTemplate(primary)
     for (const direction of [-1, 1]) {
       const anchorId = direction < 0 ? 'row-left' : 'row-right'
-      const delta = localVector(primary, direction * primary.w, 0)
+      const delta = localVector(primary, direction * (continuation ? (primary.w + continuation.widthMm) / 2 : primary.w), 0)
       const combinations = growthCombinations(primary, items, combination => ordered.map((member, index) => {
         const origin = center(member)
+        if (continuation) {
+          const memberDelta = localVector(member, direction * (member.w + continuation.widthMm) / 2, 0)
+          return rowChildAt(member, `preview-row-${index}`, { x: origin.x + memberDelta.x, y: origin.y + memberDelta.y },
+            continuation, growthMirror(member, combination))
+        }
         return positionedCopy(member, `preview-row-${index}`, { x: origin.x + delta.x, y: origin.y + delta.y },
           member.rotation, growthMirror(member, combination))
       }))
@@ -213,10 +264,16 @@ export function manualFurnitureGrowthHandles(items: FurnitureObject[]): ManualGr
         handles.push({ ...handle(member, anchorId, anchorId, 'single', localPoint(member, direction * member.w / 2, 0)), combinations })
       }
     }
-    // 直线对桌不能再叠第三件；L 的凹形占地允许每件继续向实际开放方向组合。
-    if (!pair || supportedKind(primary) === 'l') for (const member of pair ? ordered : [primary]) {
+    // 直线对桌不能再叠第三件；L 的凹形占地允许每件继续向实际开放方向组合。四人桌与对桌只允许左右扩展。
+    if (['straight', 'l'].includes(kind) && (!pair || kind === 'l')) for (const member of pair ? ordered : [primary]) {
       for (const anchorId of ['pair-back', 'pair-front'] as const) {
         const direction = anchorId === 'pair-back' ? -1 : 1
+        if (supportedKind(member) === 'straight') {
+          const merged = straightPairMerge(member, direction)
+          if (!items.every(item => item.id === member.id || !furnitureIntersects(merged, item))) continue
+          handles.push(handle(member, anchorId, anchorId, 'single', localPoint(member, 0, direction * member.h / 2)))
+          continue
+        }
         const combinations = growthCombinations(member, items, combination => [positionedCopy(member, 'preview-pair',
           localPoint(member, 0, direction * member.h), pairGrowthRotation(member, combination), pairGrowthMirror(member, combination))])
         if (!combinations.length) continue
@@ -247,6 +304,18 @@ function positionedCopy(source: FurnitureObject, id: string, point: { x: number,
   return {
     ...clearAutomaticLayout(source), id, x: point.x - source.w / 2, y: point.y - source.h / 2,
     rotation: normalizeAngle(rotation), ...(mirrorX == null ? { mirrorX: undefined } : { mirrorX }),
+  } as FurnitureObject
+}
+
+/** 续桌可使用不同于来源的模板（四人桌 → 对桌）；尺寸按实际子模板落位。 */
+function rowChildAt(source: FurnitureObject, id: string, point: { x: number, y: number }, replacement: ReturnType<typeof furnitureById.get> | null, mirrorX = source.mirrorX) {
+  if (!replacement) return positionedCopy(source, id, point, source.rotation, mirrorX)
+  const w = replacement.widthMm, h = replacement.depthMm
+  return {
+    ...clearAutomaticLayout(source), id, x: point.x - w / 2, y: point.y - h / 2, w, h,
+    rotation: normalizeAngle(source.rotation), ...(mirrorX == null ? { mirrorX: undefined } : { mirrorX }),
+    furnitureTemplateId: replacement.id, label: replacement.name,
+    ...(replacement.heightMm ? { heightMm: replacement.heightMm } : {}), moduleSnapshot: undefined,
   } as FurnitureObject
 }
 
@@ -305,9 +374,30 @@ export function planManualFurnitureGrowth(
 
   if (current.kind === 'pair-back' || current.kind === 'pair-front') {
     const direction = current.kind === 'pair-back' ? -1 : 1
+    if (supportedKind(source) === 'straight') {
+      const merged = straightPairMerge(source, direction)
+      const standalone = !source.manualGroupId && !source.manualUnitId && !source.manualParentId
+      patch(standalone
+        ? {
+          ...merged, manualGroupId: undefined, manualUnitId: undefined, manualUnitIndex: undefined,
+          manualUnitKind: undefined, manualPartIndex: undefined, manualParentId: undefined,
+          manualParentAnchorId: undefined, manualDeskRole: undefined,
+        }
+        : { ...merged, manualGroupId: groupId, manualUnitId: sourceUnitId, manualUnitKind: 'single', manualPartIndex: 0 })
+      const scopeIds = new Set(items.map(item => item.id))
+      const combined = items.map(item => updates.get(item.id) || item)
+      const normalized = normalizeManualFurnitureGroups(combined)
+      return {
+        groupId,
+        updates: normalized.filter(item => scopeIds.has(item.id)),
+        additions: [],
+      }
+    }
     const step = localVector(source, 0, direction * source.h)
     let parent = updates.get(source.id) || source
     let parentCenter = center(parent)
+    const sourceUnit = unitMap(items).get(source.manualUnitId || `item:${source.id}`) || [source]
+    const mergeableSingle = supportedKind(source) === 'l' && sourceUnit.length === 1 && source.manualUnitKind !== 'pair'
     for (let index = 0; index < count; index++) {
       const extendCurrentUnit = index === 0 && source.manualUnitKind !== 'pair'
       const childUnitId = extendCurrentUnit ? sourceUnitId : idFactory('mu')
@@ -316,6 +406,20 @@ export function planManualFurnitureGrowth(
       const point = { x: parentCenter.x + step.x, y: parentCenter.y + step.y }
       const child = positionedCopy(parent, idFactory('f'), point,
         pairGrowthRotation(parent, combination), pairGrowthMirror(parent, combination))
+      if (index === 0 && count === 1 && mergeableSingle) {
+        const merged = lPairMergeFromDesks(source, child)
+        if (merged) {
+          const standalone = !source.manualGroupId && !source.manualUnitId && !source.manualParentId
+          patch(standalone
+            ? {
+              ...merged, manualGroupId: undefined, manualUnitId: undefined, manualUnitIndex: undefined,
+              manualUnitKind: undefined, manualPartIndex: undefined, manualParentId: undefined,
+              manualParentAnchorId: undefined, manualDeskRole: undefined,
+            }
+            : { ...merged, manualGroupId: groupId, manualUnitId: sourceUnitId, manualUnitKind: 'single', manualPartIndex: 0 })
+          break
+        }
+      }
       const addition = attachManualFurnitureSideContact(items.concat(additions), {
         ...child, manualGroupId: groupId, manualUnitId: childUnitId, manualUnitIndex: childUnitIndex,
         manualUnitKind: extendCurrentUnit ? 'pair' as const : 'single' as const,
@@ -331,11 +435,70 @@ export function planManualFurnitureGrowth(
     const direction = current.anchorId === 'row-left' ? -1 : 1
     if (current.unitKind === 'single') {
       let parent = updates.get(source.id) || source
-      const step = localVector(source, direction * source.w, 0)
       let parentCenter = center(parent)
-      for (let index = 1; index <= count; index++) {
-        const point = { x: parentCenter.x + step.x, y: parentCenter.y + step.y }
-        const child = positionedCopy(parent, idFactory('f'), point, parent.rotation, growthMirror(parent, combination))
+      const flow = localVector(source, direction, 0)
+      const sourceUnit = unitMap(items).get(source.manualUnitId || `item:${source.id}`) || [source]
+      const mergeableSingle = supportedKind(source) === 'l' && sourceUnit.length === 1 && source.manualUnitKind !== 'pair'
+      if (mergeableSingle && combination === 'mirror' && count > 1) {
+        const nodes: FurnitureObject[] = [source]
+        for (let index = 1; index <= count; index++) {
+          const point = { x: parentCenter.x + flow.x * source.w * index, y: parentCenter.y + flow.y * source.w * index }
+          const child = rowChildAt(parent, idFactory('f'), point, null, growthMirror(parent, combination))
+          nodes.push(child)
+          parent = child
+        }
+        const modules: FurnitureObject[] = []
+        for (let index = 0; index < nodes.length;) {
+          const first = nodes[index]!, second = nodes[index + 1]
+          const merged = second ? lPairMergeFromDesks(first, second) : null
+          if (merged) {
+            modules.push({ ...merged, id: first.id })
+            index += 2
+          } else {
+            modules.push(first)
+            index += 1
+          }
+        }
+        let previousId: string | undefined
+        modules.forEach((module, index) => {
+          const item: FurnitureObject = {
+            ...module,
+            manualGroupId: groupId,
+            manualUnitId: index === 0 ? sourceUnitId : idFactory('mu'),
+            manualUnitIndex: index === 0 ? source.manualUnitIndex ?? 0 : nextUnitIndex++,
+            manualUnitKind: 'single',
+            manualPartIndex: 0,
+            manualParentId: index === 0 ? source.manualParentId : previousId,
+            manualParentAnchorId: index === 0 ? source.manualParentAnchorId : current.anchorId,
+            manualDeskRole: index === 0 ? source.manualDeskRole : undefined,
+            manualChainOrder: undefined,
+            manualFlowAngle: undefined,
+            manualFlowStepMm: undefined,
+          }
+          if (index === 0) patch(item)
+          else additions.push(item)
+          previousId = item.id
+        })
+      } else for (let index = 1; index <= count; index++) {
+        const replacement = rowContinuationTemplate(parent)
+        const childWidth = replacement?.widthMm ?? parent.w
+        const distance = parent.w / 2 + childWidth / 2
+        const point = { x: parentCenter.x + flow.x * distance, y: parentCenter.y + flow.y * distance }
+        const child = rowChildAt(parent, idFactory('f'), point, replacement, growthMirror(parent, combination))
+        if (index === 1 && count === 1 && mergeableSingle) {
+          const merged = lPairMergeFromDesks(source, child)
+          if (merged) {
+            const standalone = !source.manualGroupId && !source.manualUnitId && !source.manualParentId
+            patch(standalone
+              ? {
+                ...merged, manualGroupId: undefined, manualUnitId: undefined, manualUnitIndex: undefined,
+                manualUnitKind: undefined, manualPartIndex: undefined, manualParentId: undefined,
+                manualParentAnchorId: undefined, manualDeskRole: undefined,
+              }
+              : { ...merged, manualGroupId: groupId, manualUnitId: sourceUnitId, manualUnitKind: 'single', manualPartIndex: 0 })
+            break
+          }
+        }
         additions.push({
           ...child, manualGroupId: groupId, manualUnitId: idFactory('mu'), manualUnitIndex: nextUnitIndex++,
           manualUnitKind: 'single', manualPartIndex: 0, manualParentId: parent.id, manualParentAnchorId: current.anchorId,
@@ -389,77 +552,50 @@ export function planManualFurnitureGrowth(
   } else if (current.kind === 'y-arm') {
     const arm = yDeskGeometry(source.w, source.h).arms[current.armIndex!]!
     const world = worldYArm(source, arm)
-    const angle = Math.atan2(world.axis.y, world.axis.x) * 180 / Math.PI
-    const template = furnitureById.get('desk-straight-desk-only')!
-    const chain: FurnitureObject[] = []
-    let parentId = source.id
-    const total = count * 2
-    for (let order = 1; order <= total; order++) {
-      const pairIndex = Math.floor((order - 1) / 2), partIndex = (order - 1) % 2
-      const radial = template.widthMm * (pairIndex + 0.5)
-      const lateral = (partIndex === 0 ? -1 : 1) * template.depthMm / 2
-      const id = idFactory('f')
-      const base: FurnitureObject = {
-        id, kind: 'furniture', zoneId: source.zoneId, productId: '',
-        x: world.anchor.x + world.axis.x * radial + world.edge.x * lateral - template.widthMm / 2,
-        y: world.anchor.y + world.axis.y * radial + world.edge.y * lateral - template.depthMm / 2,
-        w: template.widthMm, h: template.depthMm, rotation: normalizeAngle(angle + partIndex * 180),
-        mirrorX: partIndex === 0 ? undefined : true,
-        label: template.name, furnitureTemplateId: template.id, layoutConfirmed: false,
-        manualGroupId: groupId, manualChainOrder: order, manualFlowAngle: angle, manualFlowStepMm: template.widthMm,
-        manualParentId: parentId, manualParentAnchorId: order === 1 ? current.anchorId : 'y-chain',
-      }
-      chain.push(base)
-      additions.push(base)
-      parentId = id
+    const flowAngle = Math.atan2(world.axis.y, world.axis.x) * 180 / Math.PI
+    const template = continuationPairTemplate(source)
+    const step = template.widthMm
+    let parent = source
+    let parentAnchor = current.anchorId
+    for (let index = 1; index <= count; index++) {
+      const radial = step * (index - 0.5)
+      const point = { x: world.anchor.x + world.axis.x * radial, y: world.anchor.y + world.axis.y * radial }
+      const child = yPairAttachment(source, idFactory('f'), point, flowAngle, template, parent.id, parentAnchor, index, step)
+      Object.assign(child, {
+        manualGroupId: groupId, manualUnitId: idFactory('mu'), manualUnitIndex: nextUnitIndex++,
+        manualUnitKind: 'single' as const, manualPartIndex: 0,
+      })
+      additions.push(child)
+      parent = child
+      parentAnchor = 'y-chain'
     }
-    assignChainUnits(chain, idFactory, () => nextUnitIndex++)
   } else {
-    let terminal = source
-    const chain: FurnitureObject[] = [{ ...terminal }]
-    while (terminal.manualChainOrder && terminal.manualChainOrder > 1 && terminal.manualParentId) {
-      const parent = items.find(item => item.id === terminal.manualParentId)
-      if (!parent?.manualChainOrder) break
-      chain.unshift({ ...parent })
-      terminal = parent
+    const legacyTail = supportedKind(source) === 'straight'
+    const flowAngle = source.manualFlowAngle ?? source.rotation
+    const radians = flowAngle * Math.PI / 180
+    const axis = { x: Math.cos(radians), y: Math.sin(radians) }
+    const template = continuationPairTemplate(source)
+    const step = template.widthMm
+    const sourceCenter = center(source)
+    let tailCenter = sourceCenter
+    if (legacyTail) {
+      const edge = worldYChainEdge(source)
+      const lastOrder = source.manualChainOrder || 1
+      const lateral = ((lastOrder - 1) % 2 === 0 ? -1 : 1) * source.h / 2
+      tailCenter = { x: sourceCenter.x - edge.x * lateral, y: sourceCenter.y - edge.y * lateral }
     }
     const lastOrder = source.manualChainOrder || 1
-    const total = current.unitKind === 'pair' ? count * 2 : count
-    const flowAngle = source.manualFlowAngle ?? 0
-    const angle = flowAngle * Math.PI / 180
-    const axis = { x: Math.cos(angle), y: Math.sin(angle) }
-    const edge = worldYChainEdge(source)
-    const step = source.manualFlowStepMm || source.w
-    const sourcePairIndex = Math.floor((lastOrder - 1) / 2), sourcePart = (lastOrder - 1) % 2
-    const sourceCenter = center(source), sourceLateral = (sourcePart === 0 ? -1 : 1) * source.h / 2
-    const anchor = {
-      x: sourceCenter.x - axis.x * step * (sourcePairIndex + 0.5) - edge.x * sourceLateral,
-      y: sourceCenter.y - axis.y * step * (sourcePairIndex + 0.5) - edge.y * sourceLateral,
-    }
-    const baseMirror = sourcePart === 0 ? source.mirrorX : !source.mirrorX
-    const baseRotation = sourcePart === 0 ? source.rotation : source.rotation - 180
     let parent = source
-    for (let offset = 1; offset <= total; offset++) {
-      const order = lastOrder + offset
-      const pairIndex = Math.floor((order - 1) / 2), partIndex = (order - 1) % 2
-      const radial = step * (pairIndex + 0.5), lateral = (partIndex === 0 ? -1 : 1) * source.h / 2
-      const id = idFactory('f')
-      const child = positionedCopy(source, id, {
-        x: anchor.x + axis.x * radial + edge.x * lateral,
-        y: anchor.y + axis.y * radial + edge.y * lateral,
-      }, baseRotation + partIndex * 180, partIndex === 0 ? baseMirror : !baseMirror)
-      child.manualGroupId = groupId
-      child.manualChainOrder = order
-      child.manualFlowAngle = source.manualFlowAngle
-      child.manualFlowStepMm = step
-      child.manualParentId = parent.id
-      child.manualParentAnchorId = 'y-chain'
-      chain.push(child)
+    for (let offset = 1; offset <= count; offset++) {
+      const point = { x: tailCenter.x + axis.x * step * offset, y: tailCenter.y + axis.y * step * offset }
+      const child = yPairAttachment(source, idFactory('f'), point, flowAngle, template, parent.id, 'y-chain', lastOrder + offset, step)
+      Object.assign(child, {
+        manualGroupId: groupId, manualUnitId: idFactory('mu'), manualUnitIndex: nextUnitIndex++,
+        manualUnitKind: 'single' as const, manualPartIndex: 0,
+      })
       additions.push(child)
       parent = child
     }
-    assignChainUnits(chain, idFactory, () => nextUnitIndex++)
-    for (const item of chain) if (items.some(sourceItem => sourceItem.id === item.id)) updates.set(item.id, { ...item })
   }
 
   const scopeIds = new Set(items.map(item => item.id))
@@ -470,23 +606,5 @@ export function planManualFurnitureGrowth(
     groupId,
     updates: normalized.filter(item => scopeIds.has(item.id)),
     additions: normalized.filter(item => additionIds.has(item.id)),
-  }
-}
-
-function assignChainUnits(chain: FurnitureObject[], idFactory: ManualFurnitureIdFactory, nextUnitIndex: () => number) {
-  for (const item of chain) {
-    const order = item.manualChainOrder || 0
-    if (order % 2 === 1) {
-      item.manualUnitId ||= idFactory('mu')
-      item.manualUnitIndex ??= nextUnitIndex()
-      item.manualUnitKind = chain.some(candidate => candidate.manualChainOrder === order + 1) ? 'pair' : 'single'
-      item.manualPartIndex = 0
-    } else {
-      const previous = chain.find(candidate => candidate.manualChainOrder === order - 1)
-      item.manualUnitId = previous?.manualUnitId || item.manualUnitId || idFactory('mu')
-      item.manualUnitIndex = previous?.manualUnitIndex ?? item.manualUnitIndex ?? nextUnitIndex()
-      item.manualUnitKind = 'pair'
-      item.manualPartIndex = 1
-    }
   }
 }

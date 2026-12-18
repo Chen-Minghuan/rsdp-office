@@ -89,4 +89,48 @@ assert.equal(footprintsOverlap(yDesk, { ...chair, x: 0, y: 0, w: 80, h: 80 }), f
 assert.equal(footprintsOverlap(yDesk, { ...chair, x: 1050, y: 900, w: 120, h: 120 }), true, 'Y 桌中心实体判重叠')
 assert.ok(furnitureFootprintRings({ ...yDesk, rotation: 37 }).length >= 10, '任意角度保留 Y 形轮廓')
 
+const { workstationSeatGeometries } = await import(await load(new URL('../app/utils/furniture3d/workstationSeating.ts', import.meta.url)))
+for (const [templateId, width, kind] of [['desk-four-hidden-desk-only', 2400, 'four-desk'], ['desk-four-open-desk-only', 2800, 'four-desk'], ['desk-pair-desk-only', 1200, 'pair-desk']]) {
+  const fourDesk = { ...lDesk, x: 0, y: 0, w: width, h: 1200, furnitureTemplateId: templateId, rotation: 0 }
+  assert.deepEqual(furnitureFootprintRings(fourDesk), [[[0, 0], [width, 0], [width, 1200], [0, 1200]]], `${templateId} 占满整块矩形`)
+  assert.equal(footprintsOverlap(fourDesk, { ...chair, x: width - 100, y: 100, w: 80, h: 80 }), true, `${templateId} 角部为实体`)
+  assert.equal(footprintsOverlap(fourDesk, { ...chair, x: width, y: 0, w: 80, h: 80 }), false, `${templateId} 仅接触边不算重叠`)
+  const seatCount = kind === 'four-desk' ? 4 : 2
+  const seats = workstationSeatGeometries({ w: width, h: 1200, furnitureTemplateId: templateId.replace('-desk-only', '') }, kind)
+  assert.equal(seats.length, seatCount, `${templateId} 配椅数量`)
+  assert.deepEqual(seats.map(seat => seat.mirrorY), Array.from({ length: seatCount }, (_, index) => index % 2 === 0), '上侧椅背朝外、下侧椅背朝外')
+}
+const pairSeats = workstationSeatGeometries({ w: 1200, h: 1200, furnitureTemplateId: 'desk-pair' }, 'pair-desk')
+assert.deepEqual(pairSeats.map(seat => seat.cx), [456, 456], '对桌前后各一把椅居中在左侧台面区域，避开右侧柜体')
+
+const lPairDesk = { ...lDesk, x: 0, y: 0, w: 1400, h: 2800, furnitureTemplateId: 'desk-l-pair-desk-only', rotation: 0 }
+const ringBounds = ring => {
+  const xs = ring.map(point => point[0]), ys = ring.map(point => point[1])
+  const x = Math.min(...xs), y = Math.min(...ys)
+  return { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y }
+}
+const lPairRings = furnitureFootprintRings(lPairDesk)
+assert.equal(lPairRings.length, 2, 'L 型对桌按左通长 + 右中段两块判定')
+rect(ringBounds(lPairRings[0]), { x: 0, y: 0, w: 550, h: 2800 }, 'L 型对桌左侧通长台面')
+rect(ringBounds(lPairRings[1]), { x: 550, y: 750, w: 850, h: 1300 }, 'L 型对桌右侧中段台面')
+assert.equal(footprintsOverlap(lPairDesk, { ...chair, x: 1000, y: 100, w: 200, h: 200 }), false, 'L 型对桌右上缺口可放椅子')
+assert.equal(footprintsOverlap(lPairDesk, { ...chair, x: 1000, y: 1000, w: 200, h: 200 }), true, 'L 型对桌中段实体判重叠')
+const lPairSeats = workstationSeatGeometries({ w: 1400, h: 2800, furnitureTemplateId: 'desk-l-pair' }, 'pair-desk')
+assert.equal(lPairSeats.length, 2, 'L 型对桌配 2 把椅')
+assert.deepEqual(lPairSeats.map(seat => seat.cy), [375, 2425], 'L 型对桌上下两把椅分别落在右上/右下缺口')
+assert.deepEqual(lPairSeats.map(seat => seat.mirrorY), [true, false], 'L 型对桌上下椅朝向相反')
+const lPairRowDesk = { ...lPairDesk, w: 2800, h: 1400 }
+const lPairRowRings = furnitureFootprintRings(lPairRowDesk)
+assert.equal(lPairRowRings.length, 2, '横向 L 型对桌按顶部通长 + 中央翼板两块判定')
+rect(ringBounds(lPairRowRings[0]), { x: 0, y: 0, w: 2800, h: 650 }, '横向 L 型对桌顶部通长台面')
+rect(ringBounds(lPairRowRings[1]), { x: 850, y: 650, w: 1100, h: 750 }, '横向 L 型对桌中央翼板')
+assert.equal(footprintsOverlap(lPairRowDesk, { ...chair, x: 100, y: 900, w: 200, h: 200 }), false, '横向 L 型对桌左下缺口可放椅子')
+assert.equal(footprintsOverlap(lPairRowDesk, { ...chair, x: 1200, y: 900, w: 200, h: 200 }), true, '横向 L 型对桌中央翼板判重叠')
+const lPairRowSeats = workstationSeatGeometries({ w: 2800, h: 1400, furnitureTemplateId: 'desk-l-pair' }, 'pair-desk')
+assert.equal(lPairRowSeats.length, 2, '横向 L 型对桌配 2 把椅')
+assert.deepEqual(lPairRowSeats.map(seat => seat.cx), [357, 2443], '横向 L 型对桌左右各一把椅落在顶部台面下方')
+assert.deepEqual(lPairRowSeats.map(seat => seat.cy), [1025, 1025])
+assert.deepEqual(lPairRowSeats.map(seat => seat.mirrorY), [false, false])
+
+
 console.log('furniture-footprint: all assertions passed')
