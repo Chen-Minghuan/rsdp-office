@@ -433,6 +433,30 @@ try {
   assert.match(channelRotate.result || '', /通道/, '旋转压占通道时明确拒绝')
   assert.equal(channelRotate.unchanged, true, '旋转压占通道不写入且不产生修订')
 
+  const rotationPreviewDesks = [
+    { item: furniture('ROTATE-STRAIGHT', 'desk-straight-desk-only', 2200, 3600, 1200, 600), key: 'ROTATE-STRAIGHT:row-right' },
+    { item: furniture('ROTATE-L', 'desk-l', 2200, 3600, 1400, 1400), key: 'ROTATE-L:row-right' },
+    { item: furniture('ROTATE-LPAIR', 'desk-l-pair-desk-only', 2200, 3600, 2800, 1400), key: 'ROTATE-LPAIR:row-right' },
+    { item: furniture('ROTATE-Y', 'desk-y-desk-only', 4200, 3600, 2312, 2010), key: 'ROTATE-Y:y-arm:0' },
+    { item: furniture('ROTATE-FOUR', 'desk-four-hidden-desk-only', 2200, 3600, 2400, 1200), key: 'ROTATE-FOUR:row-right' },
+    { item: furniture('ROTATE-PAIR', 'desk-pair-desk-only', 2200, 3600, 1200, 1200), key: 'ROTATE-PAIR:row-right' },
+  ]
+  for (const entry of rotationPreviewDesks) {
+    await reset([zone, entry.item])
+    await item(entry.item.id).click()
+    assert.ok(await handle(entry.key).isVisible(), `${entry.item.furnitureTemplateId} 选中后正常显示加号`)
+    const rotateInput = page.getByLabel('家具旋转角度（度，顺时针为正）')
+    await rotateInput.fill('30')
+    assert.equal(await page.getByTestId('manual-growth-handle').count(), 0, `${entry.item.furnitureTemplateId} 旋转预览期间隐藏全部加号`)
+    assert.equal((await items())[0].rotation, 0, `${entry.item.furnitureTemplateId} 预览期间不落库`)
+    await rotateInput.evaluate(element => element.blur())
+    await page.waitForFunction(id => {
+      const office = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+      return office.objects.find(object => object.id === id)?.rotation === 30
+    }, entry.item.id)
+    assert.ok(await page.getByTestId('manual-growth-handle').count() > 0, `${entry.item.furnitureTemplateId} 旋转确认后按新入口重新显示加号`)
+  }
+
   await reset([zone, furniture('L-SAME', 'desk-l', 2200, 2200, 1400, 1400)])
   await item('L-SAME').click()
   await handle('L-SAME:row-right').click()

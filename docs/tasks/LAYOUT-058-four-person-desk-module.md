@@ -88,6 +88,6 @@
 ## 2026-12-18 L桌批量镜像合并、加号固定与批量变换检查
 
 - L 桌左右镜像批量扩展按相邻两桌轮廓逐对合并为横向 `desk-l-pair`（数量 3 → 2 张对桌，数量 2 → 对桌 + 单桌，数量 4 → 2 张对桌 + 单桌；多模块保留同一行组、主续与父级关系；同向批量不变）。
-- 扩展加号移除 `title` 提示浮层；行/对桌加号位置继续跟随家具真实添加入口并随家具旋转定位，按钮本身保持正向、不参与旋转；Y 臂加号沿真实臂向。
+- 扩展加号移除 `title` 提示浮层；行/对桌加号位置继续跟随家具真实添加入口并随家具旋转定位，按钮本身保持正向、不参与旋转；Y 臂加号沿真实臂向。旋转预览（角度输入或尺寸弹窗旋转预览）期间对所有可扩展模块隐藏加号并取消扩展弹层，旋转提交/放弃后在确认位置重新显示。
 - 批量操作检查：`rotateFurnitureGroup` 补只读拦截与通道占用校验（与镜像一致）；补齐 L 型对桌整组复制（关系重映射）、整组旋转/镜像、四人桌旋转/镜像/复制端到端断言。修复职员L型对桌 3D 模型竖向 `mirrorX` 未翻转台面侧向的问题并补 3D 断言。
-- 验证：`test-manual-furniture-growth`、`test-furniture-footprint`、`test-furniture3d`、`pnpm build`、`pnpm e2e:manual-desk-groups`（含批量合并、无 title、L 型对桌整组复制/旋转/镜像、四人桌变换、通道旋转拒绝）通过；`pnpm e2e:multi-furniture` 停在基线既有「拖动」文案断言（见 `docs/status.md` 既有记录），未计通过。未提交，待用户实测。
+- 验证：`test-manual-furniture-growth`、`test-furniture-footprint`、`test-furniture3d`、`pnpm build`、`pnpm e2e:manual-desk-groups`（含批量合并、无 title、直线/L/L型对桌/Y/四人桌/对桌旋转预览隐藏加号与确认后恢复、L 型对桌整组复制/旋转/镜像、四人桌变换、通道旋转拒绝）通过；`pnpm e2e:multi-furniture` 停在基线既有「拖动」文案断言（见 `docs/status.md` 既有记录），未计通过。未提交，待用户实测。

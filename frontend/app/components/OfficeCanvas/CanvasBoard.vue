@@ -1181,7 +1181,8 @@ const growthBusy = ref(false)
 let growthOperation = 0
 const growthHandles = computed(() => {
   if (props.readOnly || props.productMatchActive || mode.value !== 'design' || tool.value !== 'select'
-    || placing.value || channelPlacing.value || obstaclePlacing.value || activeReference.value || activePreview.value || drag.value || growthBusy.value) return []
+    || placing.value || channelPlacing.value || obstaclePlacing.value || activeReference.value || activePreview.value || drag.value || growthBusy.value
+    || rotatePreview.value != null || props.sizeRotationPreview != null) return []
   const selected = new Set(selectedFurnitureIds.value)
   if (!selected.size) return []
   const selectedUnits = new Set(selectedFurnitureItems.value.filter(item => !hasSelectedProduct(item)).map(item => item.manualUnitId).filter(Boolean))
@@ -1312,6 +1313,7 @@ function rotatePreviewItem(item: FurnitureObject) {
 const rotateProblem = ref('')
 function onRotateAngleInput() {
   rotateProblem.value = ''
+  if (growthEditor.value) cancelManualGrowth()
   if (!rotatePreview.value) rotatePreview.value = { ids: [...selectedFurnitureIds.value], scope: rotateScope.value }
 }
 function discardRotatePreview() {
