@@ -284,6 +284,31 @@ class OfficeDecisionCardServiceTest {
     }
 
     @Test
+    void appendsAfterChineseNumberedRequirements() {
+        var next = new LinkedHashMap<String, OfficeDecisionAnswerDto>();
+        next.put("delivery", answer(Map.of("tier", "30_45"), "confirmed"));
+        next.put("quality", answer(Map.of("mode", "ALL_B"), "confirmed"));
+        next.put("layout", answer(Map.of("pattern", "COMPACT_120"), "confirmed"));
+        next.put("redlines", answer(Map.of("elevatorLimit", true), "confirmed"));
+        String existing = "1、项目位置在苏州。\n2、保留三间独立会议室。\n3、接待区简洁明亮。\n4、员工区注重耐用。\n5、预算按经济型控制。\n6、现场须结合图纸核对通道净距。\n7、项目分批到货。";
+
+        String merged = DecisionRequirementTextComposer.merge(existing, Map.of(), next);
+
+        assertEquals("""
+            1. 项目位置在苏州。
+            2. 保留三间独立会议室。
+            3. 接待区简洁明亮。
+            4. 员工区注重耐用。
+            5. 预算按经济型控制。
+            6. 现场须结合图纸核对通道净距。
+            7. 项目分批到货。
+            8. 项目交付周期为30~45天
+            9. 家具品质要求为全空间B级
+            10. 开放办公区采用1.2m紧凑型对坐排布
+            11. 项目合规与限制要求：货梯/门洞尺寸受限，优先可拆装家具""", merged);
+    }
+
+    @Test
     void saveBlankSkipSavesNothingAndKeepsRequirementsUnchanged() {
         project.setCustomerRequirements("");
         when(projects.selectByIdForUpdate("OPRJ-1")).thenReturn(project);

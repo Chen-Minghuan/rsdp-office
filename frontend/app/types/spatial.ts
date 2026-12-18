@@ -167,7 +167,15 @@ export interface LayoutRegion {
   wallOffsetsMm?: Array<{ edgeIndex: number; distanceMm: number }>
 }
 
-export type SpatialFacilityKind = 'FIRE_FACILITY' | 'ELECTRICAL_BOX' | 'SKIRTING' | 'POWER_OUTLET' | 'DATA_OUTLET'
+export type SpatialFacilityKind =
+  | 'FIRE_FACILITY'
+  | 'ELECTRICAL_BOX'
+  | 'SKIRTING'
+  | 'POWER_OUTLET'
+  | 'DATA_OUTLET'
+  | 'LIGHTING_POINT'
+  | 'PLUMBING'
+  | 'ACCESS_PANEL'
 
 /**
  * 设施/点位标注（GEOM-018）：与障碍物分开建模——
@@ -181,6 +189,7 @@ export type SpatialFacilityKind = 'FIRE_FACILITY' | 'ELECTRICAL_BOX' | 'SKIRTING
 export interface SpatialFacility {
   facilityId: string
   kind: SpatialFacilityKind
+  subKind?: 'floor' | 'wall'
   spaceId: string
   name?: string
   shape: 'point' | 'polyline' | 'polygon'

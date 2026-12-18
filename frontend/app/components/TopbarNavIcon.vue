@@ -20,6 +20,10 @@ defineProps<{ name: string }>()
       <path d="M4 11.5 12 4l8 7.5" />
       <path d="M6 10.5V19a1 1 0 0 0 1 1h3v-5.5h4V20h3a1 1 0 0 0 1-1v-8.5" />
     </template>
+    <template v-else-if="name === 'productCanvas'">
+      <rect x="4" y="5" width="16" height="14" rx="2" />
+      <path d="M9 10h6M9 14h4" />
+    </template>
     <template v-else-if="name === 'proposalBook'">
       <rect x="4" y="4" width="16" height="16" rx="2.2" />
       <path d="M10 8.6 15.6 12 10 15.4Z" />

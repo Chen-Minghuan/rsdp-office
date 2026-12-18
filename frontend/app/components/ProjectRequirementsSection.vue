@@ -221,7 +221,7 @@ function openEntry() {
                   @blur="saveEdit(item)"
                 ></textarea>
               </template>
-              <span v-else class="req-text">{{ item.index + 1 }}、<template v-for="(part, partIndex) in splitRequirementHighlights(item.text, keyword)" :key="partIndex"><mark v-if="part.match" class="req-highlight">{{ part.text }}</mark><template v-else>{{ part.text }}</template></template></span>
+              <span v-else class="req-text">{{ item.index + 1 }}. <template v-for="(part, partIndex) in splitRequirementHighlights(item.text, keyword)" :key="partIndex"><mark v-if="part.match" class="req-highlight">{{ part.text }}</mark><template v-else>{{ part.text }}</template></template></span>
             </div>
           </div>
           <p v-if="editError" class="req-error" role="alert">{{ editError }}</p>

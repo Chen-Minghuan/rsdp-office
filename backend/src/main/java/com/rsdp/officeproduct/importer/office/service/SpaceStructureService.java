@@ -257,7 +257,7 @@ public class SpaceStructureService {
         }
     }
 
-    private static String temporaryName() {
+    static String temporaryName() {
         return "__space_structure_" + UUID.randomUUID();
     }
 

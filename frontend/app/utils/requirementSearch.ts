@@ -78,5 +78,5 @@ export function replaceRequirementPoint(text: string, index: number, nextText: s
 }
 
 export function formatRequirementPoints(points: string[]): string {
-  return points.map((point, index) => `${index + 1}、${point}`).join('\n')
+  return points.map((point, index) => `${index + 1}. ${point}`).join('\n')
 }

@@ -1,5 +1,6 @@
 package com.rsdp.officeproduct.importer.office.service;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.office.dto.OfficeRequirementAnalysisDto;
 import com.rsdp.officeproduct.importer.office.entity.OfficeDesignProject;
@@ -22,22 +23,26 @@ public class OfficeRequirementPreviewService {
     private final OfficeRequirementAttachmentMapper attachmentMapper;
     private final OfficeRequirementAttachmentService attachmentService;
     private final RequirementsSummaryClient summaryClient;
+    private final ObjectMapper objectMapper;
 
     public OfficeRequirementPreviewService(OfficeProjectAccessService accessService,
                                            OfficeDesignProjectMapper projectMapper,
                                            OfficeRequirementAttachmentMapper attachmentMapper,
                                            OfficeRequirementAttachmentService attachmentService,
-                                           RequirementsSummaryClient summaryClient) {
+                                           RequirementsSummaryClient summaryClient,
+                                           ObjectMapper objectMapper) {
         this.accessService = accessService;
         this.projectMapper = projectMapper;
         this.attachmentMapper = attachmentMapper;
         this.attachmentService = attachmentService;
         this.summaryClient = summaryClient;
+        this.objectMapper = objectMapper;
     }
 
     public OfficeRequirementAnalysisDto analyze(String projectId, List<MultipartFile> files, List<String> attachmentIds) {
         accessService.requirePermission(projectId, OfficeProjectPermission.EDIT);
-        if (!StringUtils.hasText(projectId) || projectMapper.selectById(projectId) == null) {
+        OfficeDesignProject project = StringUtils.hasText(projectId) ? projectMapper.selectById(projectId) : null;
+        if (project == null) {
             throw new BusinessException("项目不存在");
         }
         List<String> sources = new ArrayList<>();
@@ -67,10 +72,12 @@ public class OfficeRequirementPreviewService {
         String conclusion = "";
         for (int index = 0; index < keyPoints.size(); index++) {
             if (index > 0) conclusion += "\n";
-            conclusion += (index + 1) + "、" + keyPoints.get(index);
+            conclusion += (index + 1) + ". " + keyPoints.get(index);
         }
+        var decisionAnswers = DecisionRequirementTextComposer.parseAnswers(objectMapper, project.getDecisionAnswers());
         OfficeRequirementAnalysisDto response = new OfficeRequirementAnalysisDto();
-        response.setConclusion(conclusion);
+        response.setConclusion(DecisionRequirementTextComposer.combineWithDecisionAnswers(
+            project.getCustomerRequirements(), conclusion, decisionAnswers));
         return response;
     }
 }

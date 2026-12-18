@@ -399,8 +399,7 @@ function onWindowKeydown(event: KeyboardEvent) {
   if (!event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
   const key = event.key.toLowerCase()
   if (key !== 'z' && key !== 'y') return
-  if (key === 'z' && !store.undoStack.length) return
-  if (key === 'y' && !store.redoStack.length) return
+  if (!store.canvasHistoryAvailable(key === 'z' ? 'undo' : 'redo')) return
   event.preventDefault()
   if (key === 'z') store.undo()
   else store.redo()

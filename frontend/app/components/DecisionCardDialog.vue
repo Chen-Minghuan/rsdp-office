@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {
   DECISION_ROOMS, DECISION_STYLES, budgetQualityConflict, budgetRangeWan, decisionAnswerFromState,
-  defaultDecisionAnswer, initialDecisionState,
+  decisionStepError, defaultDecisionAnswer, initialDecisionState,
   type DecisionAnswer, type DecisionCategory, type DecisionProfile,
 } from '~/utils/decisionCard'
 
@@ -36,8 +36,11 @@ const progressLabel = computed(() => currentIndex.value >= 0
   ? `第 ${currentIndex.value + 1} / ${props.steps.length} 题`
   : `修订项 · 共 ${props.steps.length} 题`)
 const isLast = computed(() => isRevisionView.value || currentIndex.value >= props.steps.length - 1)
+const validationAttempted = ref(false)
+const activeValidationError = computed(() => decisionStepError(activeStep.value, (state as Record<string, any>)[activeStep.value]))
 function selectBrief(category: DecisionCategory) {
   if (props.saving) return
+  validationAttempted.value = false
   activeCategory.value = category
 }
 
@@ -61,6 +64,7 @@ const conflictVisible = computed(() => budgetQualityConflict(
 ))
 watch(conflictVisible, (visible) => {
   if (visible && !state.budget.conflictResolution) state.budget.conflictResolution = 'CAP_BUDGET'
+  else if (!visible && state.budget.conflictResolution) state.budget.conflictResolution = null
 }, { immediate: true })
 
 const budgetTags = computed(() => {
@@ -202,8 +206,8 @@ function briefRedlinesText(value: Record<string, any>, source: string) {
   if (value.noneExplicit) return source === 'default' ? '暂无特殊限制（默认）' : '暂无特殊限制'
   return '暂无特殊限制（默认）'
 }
-const briefRows = computed(() => BRIEF_META.map(meta => {
-  const category = meta.id
+function buildBriefRow(category: DecisionCategory) {
+  const meta = BRIEF_META.find(item => item.id === category) || BRIEF_META[0]!
   const selected = decisionAnswerFromState(category, (state as Record<string, any>)[category])
   const prefill = props.contextAnswers?.[category]
   let source: 'ai' | 'confirmed' | 'default' = 'default'
@@ -227,9 +231,14 @@ const briefRows = computed(() => BRIEF_META.map(meta => {
     else badge = { text: '已确认', cls: 'status-confirmed' }
   } else badge = { text: '待补充(默认)', cls: 'status-default' }
   return { id: category, label: meta.label, text, badge, muted: source === 'default' }
-}))
+}
+const briefRows = computed(() => {
+  const order = props.steps.length ? props.steps : BRIEF_META.map(meta => meta.id)
+  return order.map(buildBriefRow)
+})
 
 function selectDelivery(tier: string) {
+  if (props.saving) return
   state.delivery.tier = tier
   if (tier === 'LE_10') {
     if (!state.delivery.urgentSplitMode) state.delivery.urgentSplitMode = 'WORKSTATION_ONLY_10'
@@ -239,20 +248,34 @@ function selectDelivery(tier: string) {
   }
 }
 function toggleUrgentZone(id: string) {
+  if (props.saving) return
   const list = state.delivery.urgentZones
-  state.delivery.urgentZones = list.includes(id) ? list.filter(item => item !== id) : [...list, id]
+  if (list.includes(id)) {
+    if (list.length <= 1) return
+    state.delivery.urgentZones = list.filter(item => item !== id)
+  } else {
+    state.delivery.urgentZones = [...list, id]
+  }
 }
 function selectQuality(mode: string) {
+  if (props.saving) return
   state.quality.mode = mode
   if (mode === 'SPLIT' && !state.quality.highZones.length) {
     state.quality.highZones = ['reception', 'executive', 'boardroom']
   }
 }
 function toggleHighZone(id: string) {
+  if (props.saving) return
   const list = state.quality.highZones
-  state.quality.highZones = list.includes(id) ? list.filter(item => item !== id) : [...list, id]
+  if (list.includes(id)) {
+    if (list.length <= 1) return
+    state.quality.highZones = list.filter(item => item !== id)
+  } else {
+    state.quality.highZones = [...list, id]
+  }
 }
 function selectBudget(tier: string) {
+  if (props.saving) return
   state.budget.tier = tier
   if (tier === 'UNKNOWN') {
     state.budget.customWan = ''
@@ -263,6 +286,7 @@ function selectBudget(tier: string) {
   if (conflictVisible.value && !state.budget.conflictResolution) state.budget.conflictResolution = 'CAP_BUDGET'
 }
 function inputBudget(value: string) {
+  if (props.saving) return
   state.budget.tier = 'CUSTOM'
   state.budget.customWan = value
   if (conflictVisible.value && !state.budget.conflictResolution) state.budget.conflictResolution = 'CAP_BUDGET'
@@ -271,20 +295,29 @@ function inputBudgetEvent(event: Event) {
   inputBudget((event.target as HTMLInputElement).value)
 }
 function inputTargetSeats(event: Event) {
+  if (props.saving) return
   state.layout.targetSeats = (event.target as HTMLInputElement).value
 }
+function clearTargetSeats() {
+  if (props.saving) return
+  state.layout.targetSeats = ''
+}
 function selectLayout(pattern: string) {
+  if (props.saving) return
   state.layout.pattern = pattern
   if (pattern === 'COMPACT_120' && state.layout.compactPref === 'UNKNOWN') state.layout.compactPref = 'COMFORT_AISLE'
 }
 function selectStyle(tone: string) {
+  if (props.saving) return
   state.style.tone = tone
 }
 function toggleRedline(key: 'bidding' | 'noLacquer' | 'elevatorLimit' | 'catalogLimit') {
+  if (props.saving) return
   state.redlines.noneExplicit = false
   state.redlines[key] = !state.redlines[key]
 }
 function toggleNoneExplicit() {
+  if (props.saving) return
   state.redlines.bidding = false
   state.redlines.noLacquer = false
   state.redlines.elevatorLimit = false
@@ -292,8 +325,20 @@ function toggleNoneExplicit() {
   state.redlines.noneExplicit = true
 }
 function toggleBiddingTag(code: string) {
+  if (props.saving) return
   const list = state.redlines.biddingTags
-  state.redlines.biddingTags = list.includes(code) ? list.filter(item => item !== code) : [...list, code]
+  if (list.includes(code)) {
+    if (list.length <= 1) return
+    state.redlines.biddingTags = list.filter(item => item !== code)
+  } else {
+    state.redlines.biddingTags = [...list, code]
+  }
+}
+function firstInvalidStep(): DecisionCategory | null {
+  for (const { id } of BRIEF_META) {
+    if (decisionStepError(id, (state as Record<string, any>)[id])) return id
+  }
+  return null
 }
 function buildCompleted(): DecisionProfile {
   const completed: DecisionProfile = {}
@@ -312,15 +357,36 @@ function buildCompleted(): DecisionProfile {
 }
 function nextStep() {
   if (props.saving) return
-  if (isLast.value) emit('complete', { answers: buildCompleted() })
-  else activeCategory.value = props.steps[currentIndex.value + 1]!
+  if (decisionStepError(activeStep.value, (state as Record<string, any>)[activeStep.value])) {
+    validationAttempted.value = true
+    return
+  }
+  if (isLast.value) {
+    const invalid = firstInvalidStep()
+    if (invalid) {
+      activeCategory.value = invalid
+      validationAttempted.value = true
+      return
+    }
+    emit('complete', { answers: buildCompleted() })
+  } else {
+    validationAttempted.value = false
+    activeCategory.value = props.steps[currentIndex.value + 1]!
+  }
 }
 function previousStep() {
   if (props.saving || currentIndex.value <= 0) return
+  validationAttempted.value = false
   activeCategory.value = props.steps[currentIndex.value - 1]!
 }
 function skipOrClose() {
   if (props.saving) return
+  const invalid = firstInvalidStep()
+  if (invalid) {
+    activeCategory.value = invalid
+    validationAttempted.value = true
+    return
+  }
   emit('complete', { answers: buildCompleted() })
 }
 function closeDialog() {
@@ -350,7 +416,7 @@ function closeDialog() {
           </div>
         </header>
 
-        <div class="decision-body">
+        <div class="decision-body" :inert="saving">
           <aside class="decision-brief" aria-label="项目需求画像">
             <div class="decision-project" data-testid="decision-project-info">
               <div class="decision-project-name">{{ projectName }}</div>
@@ -550,7 +616,7 @@ function closeDialog() {
                     <span class="decision-option-sub">可输入客户给定的明确总价，或交由系统按品质分级匹配中位价</span>
                     <span v-if="state.budget.tier === 'CUSTOM' || state.budget.tier === 'UNKNOWN'" class="decision-inline-input" @click.stop>
                       <span>明确总价：</span>
-                      <input type="number" min="1" class="decision-num-input" placeholder="例如 80" :value="state.budget.customWan" data-testid="decision-custom-budget-input" @input="inputBudgetEvent">
+                      <input type="number" min="1" :disabled="saving" class="decision-num-input" placeholder="例如 80" :value="state.budget.customWan" data-testid="decision-custom-budget-input" @input="inputBudgetEvent">
                       <span>万元</span>
                       <button type="button" class="decision-chip" :class="{ selected: state.budget.tier === 'UNKNOWN' }" data-testid="decision-budget-unknown" @click.stop="selectBudget('UNKNOWN')">暂时不清楚（按品质预估）</button>
                     </span>
@@ -617,9 +683,9 @@ function closeDialog() {
                 <div class="decision-followup-title">⚡ 追问：客户是否有明确的工位总数底线？（方便布局引擎优先排够人数）</div>
                 <div class="decision-inline-input">
                   <span>目标至少排：</span>
-                  <input type="number" min="1" class="decision-num-input" placeholder="如 120" :value="state.layout.targetSeats" data-testid="decision-target-seats-input" @input="inputTargetSeats">
+                  <input type="number" min="1" :disabled="saving" class="decision-num-input" placeholder="如 120" :value="state.layout.targetSeats" data-testid="decision-target-seats-input" @input="inputTargetSeats">
                   <span>个工位</span>
-                  <button type="button" class="decision-chip" :class="{ selected: !String(state.layout.targetSeats).trim() }" data-testid="decision-comfort-aisle" @click="state.layout.targetSeats = ''">尽量多排但保过道舒适（默认）</button>
+                  <button type="button" class="decision-chip" :class="{ selected: !String(state.layout.targetSeats).trim() }" data-testid="decision-comfort-aisle" @click="clearTargetSeats">尽量多排但保过道舒适（默认）</button>
                 </div>
               </div>
               <div v-if="state.layout.pattern === 'CREATIVE_Y120'" class="decision-followup" data-testid="decision-followup-layout-CREATIVE_Y120">
@@ -637,8 +703,8 @@ function closeDialog() {
             </template>
 
             <template v-else-if="activeStep === 'style'">
-              <div class="decision-kicker">动态槽位 · 风格基调（未检测到参考图）</div>
-              <h2 class="decision-q-title">尚未上传风格参考图，项目整体更偏向哪种空间调性？</h2>
+              <div class="decision-kicker">动态槽位 · 风格基调{{ hasReferenceImages ? '' : '（未检测到参考图）' }}</div>
+              <h2 class="decision-q-title">{{ hasReferenceImages ? '项目整体更偏向哪种空间调性？' : '尚未上传风格参考图，项目整体更偏向哪种空间调性？' }}</h2>
               <p class="decision-q-sub">映射 RSeries 脚型家族权重与变体材料库主色盘；如无特殊要求可跳过。</p>
               <div class="decision-style-grid">
                 <button v-for="option in DECISION_STYLES" :key="option.code" type="button" class="decision-option" :class="{ selected: state.style.tone === option.code }" :data-testid="`decision-option-style-${option.code}`" @click="selectStyle(option.code)">
@@ -657,7 +723,7 @@ function closeDialog() {
                 </button>
               </div>
               <div class="decision-quick-redlines">
-                <div class="decision-quick-label">如有“一票否决”的特殊红线可顺手勾选（不占新题，可选）：</div>
+                <div class="decision-quick-label">如有“一票否决”的特殊红线可顺手勾选（与合规与限制题同步，可选）：</div>
                 <div class="decision-chip-group">
                   <button type="button" class="decision-chip" :class="{ selected: state.redlines.bidding }" data-testid="decision-quick-bidding" @click="toggleRedline('bidding')">{{ state.redlines.bidding ? '✓ ' : '' }}政企招投标资质要求</button>
                   <button type="button" class="decision-chip" :class="{ selected: state.redlines.noLacquer }" data-testid="decision-quick-noLacquer" @click="toggleRedline('noLacquer')">{{ state.redlines.noLacquer ? '✓ ' : '' }}禁油漆 / 即装即住</button>
@@ -667,7 +733,7 @@ function closeDialog() {
             </template>
 
             <template v-else-if="activeStep === 'redlines'">
-              <div class="decision-kicker">动态槽位 · 合规与交付红线（已从参考图识别风格）</div>
+              <div class="decision-kicker">动态槽位 · 合规与交付红线{{ hasReferenceImages ? '（已从参考图识别风格）' : '' }}</div>
               <h2 class="decision-q-title">最后确认：项目有没有以下“一票否决”的特殊限制？（可多选）</h2>
               <p class="decision-q-sub">直接写入 RSDP 选品硬过滤红线，避免辛辛苦苦排完方案后被合规或搬运卡死。</p>
               <div class="decision-options">
@@ -741,11 +807,12 @@ function closeDialog() {
           <div class="decision-footer-left">
             <button type="button" class="decision-btn-ghost" :disabled="currentIndex <= 0 || saving" data-testid="decision-prev" @click="previousStep">← 上一题</button>
             <p v-if="saveError" role="alert" class="decision-save-error" data-testid="decision-save-error">{{ saveError }}</p>
+            <p v-else-if="validationAttempted && activeValidationError" role="alert" class="decision-save-error" data-testid="decision-validation-error">{{ activeValidationError }}</p>
             <span v-else class="decision-hint">支持点选「不清楚」或随时跳过，后期可修订</span>
           </div>
           <div class="decision-footer-right">
             <button type="button" class="decision-btn-skip" :disabled="saving" data-testid="decision-skip" @click="skipOrClose">{{ saving ? '保存中…' : '保存并跳过（用默认策略进入）' }}</button>
-            <button type="button" class="decision-btn-primary" :disabled="saving" data-testid="decision-next" @click="nextStep">{{ isRevisionView ? '保存并返回画布 →' : isLast ? '完成并进入空间编辑 →' : '下一题 →' }}</button>
+            <button type="button" class="decision-btn-primary" :disabled="saving" data-testid="decision-next" @click="nextStep">{{ isLast ? '完成并进入空间编辑 →' : '下一题 →' }}</button>
           </div>
         </footer>
       </div>
@@ -798,6 +865,7 @@ function closeDialog() {
 .decision-close:hover { background: rgba(255, 255, 255, 0.28); }
 .decision-close:disabled { opacity: 0.5; cursor: not-allowed; }
 .decision-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 330px minmax(0, 1fr); overflow: hidden; }
+.decision-body[inert] { pointer-events: none; }
 .decision-brief { background: #F8FAFC; border-right: 1px solid #E2E8F0; padding: 16px 18px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; }
 .decision-project { background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 12px !important; padding: 12px 14px; flex-shrink: 0; }
 .decision-project-name { font-size: 16px; font-weight: 800; color: #0F172A; margin-bottom: 6px; }
