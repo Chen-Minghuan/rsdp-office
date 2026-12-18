@@ -52,6 +52,24 @@ async function scenario(role, canManageStatus) {
 try {
   const owner = await scenario('DEALER', true)
   const { page } = owner
+  const sidebar = page.getByTestId('app-sidebar')
+  const sidebarHead = sidebar.locator('.sidebar-head')
+  await sidebarHead.waitFor()
+  assert.equal(await sidebarHead.getByRole('link', { name: '返回项目列表', exact: true }).count(), 0, '项目列表页隐藏侧栏返回项目列表按钮')
+  const activitySection = sidebar.getByRole('region', { name: '最近项目动态' })
+  await activitySection.waitFor()
+  assert.equal(await activitySection.evaluate(element => getComputedStyle(element).maxHeight), '260px', '项目动态区域已向上拉长')
+  await sidebar.getByTestId('spatial-structure-tree').waitFor()
+  await sidebar.getByTestId('project-requirements-section').waitFor()
+  const sidebarTop = await sidebar.evaluate(element => {
+    const top = selector => element.querySelector(selector)?.getBoundingClientRect().top ?? -1
+    return {
+      activity: top('[aria-label="最近项目动态"]'),
+      tree: top('[data-testid="spatial-structure-tree"]'),
+      requirements: top('[data-testid="project-requirements-section"]'),
+    }
+  })
+  assert.ok(sidebarTop.activity > sidebarTop.tree && sidebarTop.activity > sidebarTop.requirements, '项目动态位于空间结构树和项目需求下方')
   const cards = page.getByRole('region', { name: '项目阶段筛选' })
   const list = page.getByRole('region', { name: '项目列表', exact: true })
   assert.equal(await cards.getByRole('button', { name: /全部项目/ }).innerText(), '全部项目\n3')
@@ -80,7 +98,32 @@ try {
   owner.accept()
   owner.delayNextList()
   await page.getByRole('navigation', { name: '主导航' }).getByRole('link', { name: '项目工作台', exact: true }).click()
-  await page.getByRole('link', { name: '返回项目列表', exact: true }).click()
+  const sidebarBack = sidebarHead.getByRole('link', { name: '返回项目列表', exact: true })
+  await sidebarBack.waitFor()
+  const [sidebarHeadBox, sidebarBackBox] = await Promise.all([sidebarHead.boundingBox(), sidebarBack.boundingBox()])
+  assert.ok(sidebarHeadBox && sidebarBackBox)
+  assert.ok(sidebarBackBox.y - sidebarHeadBox.y <= 7, '返回项目列表按钮贴近侧栏头部上沿')
+  assert.ok(sidebarHeadBox.x + sidebarHeadBox.width - sidebarBackBox.x - sidebarBackBox.width <= 10, '返回项目列表按钮贴近侧栏右上角')
+  const headerBack = page.getByTestId('project-bench-page').getByRole('link', { name: '返回项目列表', exact: true })
+  await headerBack.waitFor()
+  const headerBackBox = await headerBack.boundingBox()
+  const headerBackRadius = Number.parseFloat(await headerBack.evaluate(element => getComputedStyle(element).borderRadius))
+  assert.ok(headerBackBox && Math.abs(headerBackBox.width - headerBackBox.height) <= 1, '返回箭头按钮应为等宽高')
+  assert.ok(headerBackRadius >= headerBackBox.width / 2 - 1, '返回箭头按钮应为圆形')
+  assert.equal(await headerBack.evaluate(element => getComputedStyle(element).position), 'static', '返回箭头按钮无需相对定位偏移')
+  const headerBackLayout = await headerBack.evaluate(element => {
+    const scroll = element.closest('.project-bench-scroll')?.getBoundingClientRect()
+    const overview = document.querySelector('[data-testid="project-bench-overview"]')?.getBoundingClientRect()
+    const rect = element.getBoundingClientRect()
+    return { clipped: scroll ? rect.top < scroll.top - 0.5 : true, gapToOverview: overview ? overview.top - rect.top : 0 }
+  })
+  assert.equal(headerBackLayout.clipped, false, '返回箭头按钮不得被滚动容器裁切')
+  assert.ok(headerBackLayout.gapToOverview >= 37.5 && headerBackLayout.gapToOverview <= 38.5, '返回箭头按钮保留上移后的位置')
+  const headerBackIconBox = await headerBack.locator('svg').boundingBox()
+  assert.ok(headerBackIconBox
+    && Math.abs((headerBackIconBox.x + headerBackIconBox.width / 2) - (headerBackBox.x + headerBackBox.width / 2)) <= 1
+    && Math.abs((headerBackIconBox.y + headerBackIconBox.height / 2) - (headerBackBox.y + headerBackBox.height / 2)) <= 1, '返回箭头图标在圆内保持居中')
+  await sidebarBack.click()
   await page.getByRole('combobox', { name: '总部办公的项目阶段' }).selectOption('COMPLETED')
   await page.getByRole('combobox', { name: '总部办公的项目阶段' }).waitFor()
   await page.waitForTimeout(1200)
