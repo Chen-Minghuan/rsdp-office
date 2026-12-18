@@ -76,6 +76,36 @@ try {
   const editor = page.locator('section[data-testid="reference-images-editor"], section[data-testid="floor-reference-editor"]')
     .filter({ hasText: '楼层参考图' })
   await editor.waitFor()
+  // 空状态：参考图编辑器撑满右侧栏，上传按钮在剩余高度内纵向居中。
+  const referencePanel = page.locator('.floor-reference-panel')
+  assert.ok(await editor.evaluate(element => element.classList.contains('floor-reference-editor-empty')), '空列表编辑器带空状态类名')
+  const emptyLayout = await page.evaluate(() => {
+    const panel = document.querySelector('.floor-reference-panel')
+    const editorElement = panel?.querySelector('.floor-reference-editor')
+    const uploadButton = editorElement?.querySelector('[data-testid="upload-reference-image"]')
+    if (!panel || !editorElement || !uploadButton) return null
+    const panelRect = panel.getBoundingClientRect()
+    const editorRect = editorElement.getBoundingClientRect()
+    const buttonRect = uploadButton.getBoundingClientRect()
+    const header = editorElement.querySelector('h3')?.getBoundingClientRect()
+    return {
+      panelDisplay: getComputedStyle(panel).display,
+      panelDirection: getComputedStyle(panel).flexDirection,
+      editorFlexGrow: getComputedStyle(editorElement).flexGrow,
+      panelHeight: panelRect.height, editorHeight: editorRect.height,
+      headerBottom: header?.bottom ?? null,
+      buttonCenter: buttonRect.top + buttonRect.height / 2,
+      editorCenter: editorRect.top + editorRect.height / 2,
+    }
+  })
+  assert.ok(emptyLayout, '空状态存在参考图面板与上传按钮')
+  assert.equal(emptyLayout.panelDisplay, 'flex', '参考图面板为纵向弹性布局')
+  assert.equal(emptyLayout.panelDirection, 'column')
+  assert.equal(emptyLayout.editorFlexGrow, '1', '参考图编辑器撑满右侧栏剩余高度')
+  assert.ok(Math.abs(emptyLayout.panelHeight - emptyLayout.editorHeight) <= 2, `空状态编辑器高度应与面板一致，实际 ${emptyLayout.editorHeight}/${emptyLayout.panelHeight}`)
+  assert.ok(emptyLayout.headerBottom !== null && emptyLayout.buttonCenter > emptyLayout.headerBottom, '上传按钮位于标题下方')
+  assert.ok(Math.abs(emptyLayout.buttonCenter - emptyLayout.editorCenter) < 40, `空状态上传按钮应纵向居中，偏差 ${emptyLayout.buttonCenter - emptyLayout.editorCenter}`)
+  assert.equal(await referencePanel.count(), 1)
   const names = () => editor.locator('[data-testid="reference-image-names"]')
   const uploadInput = editor.locator('input[type="file"]')
   const isReferencesPut = request => request.method() === 'PUT' && request.url().includes('/references')

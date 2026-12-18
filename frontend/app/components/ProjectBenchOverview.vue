@@ -319,16 +319,31 @@ function onProposalDateSave(date: string) {
 const todayStamp = ref(new Date().toDateString())
 function refreshToday() { todayStamp.value = new Date().toDateString() }
 function refreshBudget() { pricingRevision.value++ }
+function confirmZoneOverwrite() {
+  if (upload.isApplying) return
+  void upload.confirmZoneOverwrite()
+}
+function cancelZoneOverwrite() {
+  if (upload.isApplying) return
+  upload.cancelZoneOverwrite()
+}
+function onZoneOverwriteKeydown(event: KeyboardEvent) {
+  if (event.key !== 'Escape' || !upload.zoneOverwritePending || upload.isApplying) return
+  event.preventDefault()
+  cancelZoneOverwrite()
+}
 let todayTimer: ReturnType<typeof setInterval> | undefined
 onMounted(() => {
   todayTimer = setInterval(refreshToday, 60_000)
   document.addEventListener('visibilitychange', refreshToday)
   window.addEventListener('office:pricing-changed', refreshBudget)
+  window.addEventListener('keydown', onZoneOverwriteKeydown)
 })
 onBeforeUnmount(() => {
   clearInterval(todayTimer)
   document.removeEventListener('visibilitychange', refreshToday)
   window.removeEventListener('office:pricing-changed', refreshBudget)
+  window.removeEventListener('keydown', onZoneOverwriteKeydown)
 })
 
 const proposalDays = computed(() => {
@@ -672,7 +687,8 @@ const DECISION_PREFETCH_WAIT_MS = 10_000
 const decisionProceeding = ref(false)
 const decisionWaiting = ref(false)
 const decisionModalOpen = ref(false)
-const overviewModalOpen = computed(() => showProposalDate.value || drawingPreviewOpen.value || decisionModalOpen.value)
+const overviewModalOpen = computed(() => showProposalDate.value || drawingPreviewOpen.value || decisionModalOpen.value
+  || upload.zoneOverwritePending)
 const decisionModalRevision = ref<number | null>(null)
 const decisionModalSteps = ref<DecisionCategory[]>([])
 const decisionContextAnswers = ref<DecisionProfile>({})
@@ -1332,6 +1348,36 @@ async function confirmRoomReview(zone: ZoneObject) {
       @complete="completeDecisionCard"
       @close="decisionModalOpen = false"
     />
+    <Teleport to="body">
+      <div v-if="upload.zoneOverwritePending" data-testid="overwrite-zones-dialog"
+        class="fixed inset-0 z-[95] grid place-items-center bg-black/35 p-4"
+        role="dialog" aria-modal="true" aria-labelledby="overwrite-zones-title" @click.self="cancelZoneOverwrite">
+        <div class="w-full max-w-md rounded-2xl bg-white p-6 text-neutral-900 shadow-2xl">
+          <div class="flex items-start justify-between gap-3">
+            <div>
+              <h2 id="overwrite-zones-title" class="text-lg font-bold">当前画布已有空间</h2>
+              <p class="mt-2 text-sm leading-6 text-neutral-600">当前画布上已有空间，是否全部删除并使用最新识别结果？</p>
+            </div>
+            <button type="button" aria-label="关闭" :disabled="upload.isApplying"
+              class="rounded-lg p-2 text-neutral-500 hover:bg-neutral-100 disabled:cursor-not-allowed disabled:opacity-50"
+              @click="cancelZoneOverwrite"><AppIcon name="close" /></button>
+          </div>
+          <p class="mt-3 rounded-xl bg-red-50 px-4 py-3 text-xs leading-5 text-red-700">
+            清空后将删除当前楼层的全部空间及其中内容，包括家具、泡泡图、设施和购物车，并应用最新识别结果。
+          </p>
+          <p v-if="upload.zoneOverwriteError" role="alert" data-testid="overwrite-zones-error"
+            class="mt-2 text-xs text-red-700">{{ upload.zoneOverwriteError }}</p>
+          <div class="mt-5 flex justify-end gap-3">
+            <button type="button" data-testid="overwrite-zones-cancel" :disabled="upload.isApplying"
+              class="rounded-xl border border-line px-4 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50"
+              @click="cancelZoneOverwrite">取消</button>
+            <button type="button" data-testid="overwrite-zones-confirm" :disabled="upload.isApplying"
+              class="rounded-xl bg-red-600 px-4 py-2 text-sm font-semibold text-white hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-50"
+              @click="confirmZoneOverwrite">{{ upload.isApplying ? '清空中…' : '清空' }}</button>
+          </div>
+        </div>
+      </div>
+    </Teleport>
   </div>
 </template>
 

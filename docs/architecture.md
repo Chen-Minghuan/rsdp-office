@@ -71,6 +71,8 @@ Viewport（平移、缩放）独立于上述物理几何
 
 2026-12-15 项目总览参考图支持上传：`POST /api/v1/office/projects/{projectId}/reference-image`（multipart `file`）要求项目 EDIT 权限，仅允许 JPG/PNG 且不超过 10MB，文件写入后端 `uploads/project-cover/`，文件名为“项目 ID + 原格式扩展名”（如 `OPRJ-xxx.png` / `.jpg`），更换格式时清理旧扩展名文件；`GET /api/v1/office/projects/{projectId}/reference-image` 要求项目 READ 权限，无上传文件时返回 404，前端回退固定默认参考图。项目级 `referenceImages` 字段与旧 `PATCH /references` 仍保持退役。
 
+2026-12-18 UPLOAD-004/005/006：仅上传未识别图片时 `/canvas` 正常显示并使用 IndexedDB 本地上传图片作底图；项目总览上传楼层图纸后默认不自动识别，由用户点击「识别图纸」触发，识别完成仅在画布为空时自动应用，画布已有空间时弹窗确认清空覆盖（删除全部空间及家具/泡泡图/设施/购物车并应用最新结果）或取消丢弃本次结果，其他已有设计编辑时提示并保留原稿；旧 `?view=drawing` 图纸识别页与 `ProjectDrawingRecognition.vue` 已删除，带 `floorId` 的旧地址重定向到同楼层总览，仅 `?view=drawing` 回到项目列表；新建项目侧栏仅保留项目名称、成员和楼层规划，客户需求在创建后从项目总览左侧栏编辑；楼层参考图空状态撑满右侧栏并居中上传入口。见 [UPLOAD-004](tasks/UPLOAD-004-canvas-entry-guard.md)、[UPLOAD-005](tasks/UPLOAD-005-canvas-local-underlay.md)、[UPLOAD-006](tasks/UPLOAD-006-project-create-overview-and-retire-drawing-page.md)、[UPLOAD-007](tasks/UPLOAD-007-overwrite-zones-on-recognition.md)。
+
 2026-12-16 项目总览房间进度表为具备 EDIT 权限的成员提供逐行/复选框选择、当前筛选结果全选、取消与批量删除。删除复用 `office.deleteZones(ids)` 及画布/选品原子事务，不新增后端接口；项目、楼层、账号作用域或权限变化清空临时选择，失败保留选择并显示原因。房间名链接占满名称单元格，其他行内链接、按钮和输入控件不触发行选择；空间编辑入口固定在视口右下角。见 [PROJECT-008](tasks/PROJECT-008-overview-space-batch-actions.md)。
 
 2026-12-16 空间核对右栏与单空间设计右栏支持指针和键盘拖宽，最小宽度分别为 200px/240px，上限均为视口宽度一半；设计侧栏在 1100px 及以下沿用窄屏布局。拖宽只影响 CSS 显示尺寸，不写业务数据，也不改变世界坐标或毫米几何。见 [UI-002](tasks/UI-002-canvas-panel-resize.md)。
@@ -107,13 +109,13 @@ Office 系统管理员标记存于 `office_user.is_system_admin`，PostgreSQL �
 
 2026-11-14 历史项目归属与账号隔离（TENANT-002）：本机旧 `OFFICE-PROJECT-001` 保留原项目/楼层 ID 和全部画布修订，补录为「示例经销商」工作区项目，`dealer1` 任负责人、`designer1` 任协作者；其他环境不得复用本机工作区 ID，需逐环境确认归属。前端项目列表只接受服务端真实项目，空列表显示空状态、失败显示错误，不再生成默认项目或请求默认画布。登录与退出在重置 Pinia 后按 Nuxt baseURL 完整跳转；认证开启时，项目选择、画布 localStorage、识别 sessionStorage、效果图待提交参数和 IndexedDB 文件记录均包含会话用户 ID，项目/画布初始化与保存响应同时校验用户作用域和楼层，过期响应不得覆盖新账号。旧未分账号的默认草稿仅由该项目负责人迁移一次；IndexedDB 旧原图按授权楼层读取并复制到当前用户记录键，不删除旧文件。认证关闭的开发模式保留原缓存键。见 [TENANT-002](tasks/TENANT-002-project-ownership-session-isolation.md)。
 
-当前上传页和 office_canvas.files_json 使用零或一张当前图纸；后端保存拒绝多文件。旧草稿恢复时优先选择与底图同名的文件，否则保留首个。更换文件只更新上传文件和二进制缓存、清除上传页旧识别预览，不删除已保存几何或历史识别；见 [UPLOAD-001](tasks/UPLOAD-001-single-drawing.md)。
+当前项目总览上传和 office_canvas.files_json 使用零或一张当前图纸；后端保存拒绝多文件。旧草稿恢复时优先选择与底图同名的文件，否则保留首个。更换文件只更新上传文件和二进制缓存、清除旧识别预览，不删除已保存几何或历史识别；见 [UPLOAD-001](tasks/UPLOAD-001-single-drawing.md)。
 
-当前上传记录带 drawingId（同名同大小重传也更新）、analysisId、analysisPageNumber、appliedAnalysisId，原样保存在现有 files_json，无新增表。前端 floorPlan.sourceDrawingId 关联本地来源；旧草稿仅保留有限名称兼容。上传页和空间页按当前任务进入；未识别/识别中/失败显示当前图纸提示或预览，不展示旧几何。进入空间明确应用新图，导入前保留撤销快照，跨图替换移除旧坐标对象和模板；同分析恢复只补来源、不覆盖设计编辑，appliedAnalysisId 防止清空后的空间重填。详见 [UPLOAD-002](tasks/UPLOAD-002-drawing-canvas-handoff.md)。
+当前上传记录带 drawingId（同名同大小重传也更新）、analysisId、analysisPageNumber、appliedAnalysisId，原样保存在现有 files_json，无新增表。前端 floorPlan.sourceDrawingId 关联本地来源；旧草稿仅保留有限名称兼容。项目总览和空间页按当前任务进入；仅上传未识别图片时空间页显示本地底图并保留已有几何，识别中/失败保留进度与错误提示。总览识别完成仅在画布为空时自动应用；画布已有空间时弹窗确认，清空通过画布与选品事务删除全部空间及内容（家具、泡泡图、设施、购物车等）后应用最新识别结果，取消丢弃本次结果并保留原稿；其他已有编辑时提示并保留原稿；导入前保留撤销快照，跨图替换移除旧坐标对象和模板；同分析恢复只补来源、不覆盖设计编辑，appliedAnalysisId 防止清空后的空间重填。旧 `?view=drawing` 图纸识别页已下线，带 `floorId` 的旧地址重定向到同楼层总览，详见 [UPLOAD-006](tasks/UPLOAD-006-project-create-overview-and-retire-drawing-page.md)。详见 [UPLOAD-002](tasks/UPLOAD-002-drawing-canvas-handoff.md)。
 
-图片/PDF 上传页通过 `/api/v1/floor-plan/analyze` 的 `background=true` 启用后台识别（直连 Qwen）。先事务保存原图和独立分析 ID，再后台转换并事务发布标准预览，之后并行请求房间/尺寸候选与独立房名框，两者完成后校正轮廓并事务保存房间。GET 在 analyzing 时即可返回 previewUrl；processing 记录实际阶段、耗时和缓存命中。前端每秒查询，刷新/导航后从 sessionStorage 续查同一任务，完成或失败停查。保存状态与 DONE 进度分次提交，客户端同时等待进度终态。结果由用户应用到画布，不自动覆盖设计稿。未指定 background、CAD、外部 RSDP_VISION_URL 服务兼容同步协议。
+项目总览的楼层图纸上传通过 `/api/v1/floor-plan/analyze` 的 `background=true` 启用后台识别（直连 Qwen）。先事务保存原图和独立分析 ID，再后台转换并事务发布标准预览，之后并行请求房间/尺寸候选与独立房名框，两者完成后校正轮廓并事务保存房间。GET 在 analyzing 时即可返回 previewUrl；processing 记录实际阶段、耗时和缓存命中。前端每秒查询，刷新/导航后从 sessionStorage 续查同一任务，完成或失败停查。保存状态与 DONE 进度分次提交，客户端同时等待进度终态。总览上传默认不自动识别，由用户点击「识别图纸」创建任务；识别完成仅在画布为空时自动应用到画布，画布已有空间时弹窗确认清空覆盖或取消丢弃本次结果，其他已有设计稿时保留编辑并提示。未指定 background、CAD、外部 RSDP_VISION_URL 服务兼容同步协议。
 
-图片描摹稿在当前 `ProjectFile.trace` 保存版本、底图、坐标范围、Y 轴方向与毫米比例。已识别图纸使用其既有预览范围及楼层资产地址。未识别位图使用有大小上限的光栅预览。恢复楼层时依据保存的图纸记录重建底图，旧识别任务的 URL 不触发替换。替换草稿核对楼层和上一个画布修订。清空旧方案时，服务端在同一事务保存画布和删除该楼层选品。停止查看进度只停浏览器轮询，保留原识别编号供续查。见 [UPLOAD-003](tasks/UPLOAD-003-drawing-workbench-redesign.md)。
+图片描摹稿在当前 `ProjectFile.trace` 保存版本、底图、坐标范围、Y 轴方向与毫米比例。已识别图纸使用其既有预览范围及楼层资产地址。未识别位图使用有大小上限的光栅预览。恢复楼层时依据保存的图纸记录重建底图，旧识别任务的 URL 不触发替换。替换草稿核对楼层和上一个画布修订。清空旧方案时，服务端在同一事务保存画布和删除该楼层选品。停止查看进度只停浏览器轮询，保留原识别编号供续查。旧图纸识别页的描摹入口已随 [UPLOAD-006](tasks/UPLOAD-006-project-create-overview-and-retire-drawing-page.md) 下线，既有 `ProjectFile.trace` 数据与恢复兼容保留。见 [UPLOAD-003](tasks/UPLOAD-003-drawing-workbench-redesign.md)。
 
 识别上传的历史参数 `projectId` 必须传当前楼层 ID。认证开启时，后端先从楼层查所属项目，再按画布接口的规则检查访问权限。读取识别结果、确认空间及尺寸标定按分析记录对应的楼层鉴权。识别后台任务使用提交时已保存的分析记录执行。
 
@@ -399,7 +401,7 @@ RSDP 商品详情的 `GET /api/v1/products/{rspuId}` 返回主档 `materialTags`
 
 ## 7. 当前迁移重点
 
-空间核对总览内联手动画区：`SpaceReview` 的「画新空间」工具逐点描出新空间多边形，经 `store.addDrawnZone` 建为正式 ZoneObject（`source: user_annotation`、`geometrySource: manual_geometry`、`evidenceKind: MANUAL`）。无图纸的空白画布直接以毫米建空间（默认视野 12000×8000mm）；已识别但未校准的底图上以源单位记录，随两点校准统一换算；已校准毫米场景按世界毫米存储。画区分形状模块与逐点描两种方式：矩形/L 形/U 形模块拖出包围盒一次生成轮廓（`sketchShapePolygon`），支持旋转角度输入（绕包围盒中心，屏幕顺时针为正，毫米场景按坐标系取反符号；端点先取整再旋转以保持直角），毫米场景自动取整 100mm；逐点描保留沿墙精描。画区与描边/编辑共用同一相机逆变换，支持撤销、Esc 取消与改名（SpatialInspector）。已画空间可在选择工具条输入角度旋转：`store.rotateZone` 绕面积质心旋转存储环（Y 向下坐标系正角即屏幕顺时针），建筑约束同步旋转并经 zoneLayoutProblem 校验，旋转后非轴对齐矩形停用宽/深数值编辑、保留异形轮廓。独立 `/manual-canvas` 手动布局沙盒页已删除（页面、组件、store 与专用相机移除，共享家具模板/图例类型保留）；无图纸时从上传页「手动画图」入口进入空白毫米画布（`store.startHandDrawing` 清空图纸/识别/空间并进撤销快照），再用「画新空间」逐点或形状模块绘制。
+空间核对总览内联手动画区：`SpaceReview` 的「新建房间」工具逐点描出新空间多边形，经 `store.addDrawnZone` 建为正式 ZoneObject（`source: user_annotation`、`geometrySource: manual_geometry`、`evidenceKind: MANUAL`）。无图纸的空白画布直接以毫米建空间（默认视野 12000×8000mm）；已识别但未校准的底图上以源单位记录，随两点校准统一换算；已校准毫米场景按世界毫米存储。画区分形状模块与逐点描两种方式：矩形/L 形/U 形模块拖出包围盒一次生成轮廓（`sketchShapePolygon`），支持旋转角度输入（绕包围盒中心，屏幕顺时针为正，毫米场景按坐标系取反符号；端点先取整再旋转以保持直角），毫米场景自动取整 100mm；逐点描保留沿墙精描。画区与描边/编辑共用同一相机逆变换，支持撤销、Esc 取消与改名（SpatialInspector）。已画空间可在选择工具条输入角度旋转：`store.rotateZone` 绕面积质心旋转存储环（Y 向下坐标系正角即屏幕顺时针），建筑约束同步旋转并经 zoneLayoutProblem 校验，旋转后非轴对齐矩形停用宽/深数值编辑、保留异形轮廓。独立 `/manual-canvas` 手动布局沙盒页已删除（页面、组件、store 与专用相机移除，共享家具模板/图例类型保留）；旧图纸识别页的「手动画图」入口与 `store.startHandDrawing` 已随 UPLOAD-006 下线；无图纸楼层直接进入空间编辑画布，用工具栏「新建房间」逐点或形状模块绘制（无图纸空白画布默认毫米）。
 
 本轮 `/canvas` 的空间核对使用 `SpaceReview` / `SpatialCanvas`：来源范围和设计多边形共用相机，矩形毫米编辑与异形顶点拖动更新 polygon，面积从几何派生。旧 `CanvasBoard` 保留给单空间排版，仅渲染当前 designZoneId 的空间、家具及显式归属的局部内容；原始图纸按同一来源到毫米变换作为可调透明度对照层显示，不单独适屏或改变几何。柱、门洞、窗和禁放区统一在布局选品中创建与编辑，空间总览不再提供建筑标注编辑入口，已有约束继续显示并参与排版避让。视图范围取当前多边形，内容偏移、指针逆变换与适屏共用世界原点；负坐标与远坐标不需平移设计数据。整层底图及全部空间仍在核对总览展示，旧 px 草稿不会被猜测为已校准。
 

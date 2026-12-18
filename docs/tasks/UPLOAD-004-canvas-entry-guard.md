@@ -24,5 +24,5 @@
 - `pnpm build`：通过。
 - `pnpm e2e:canvas-entry-guard`：通过。先建立「旧会议室」及旧方案，再上传 `1.png` 不识别；整页访问 `/canvas?floorId=OFLR-EB1403C1` 显示画布（`.space-review`），保留 `1.png` 上传记录、「旧会议室」空间与 `OLD-ANALYSIS` 方案，不再显示识别提示页。`/canvas?floorId=ARBITRARY-ID` 跳回 `/workspace/project-bench` 且不显示画布；`/canvas?floorId=OFLR-OTHER-0001` 正常显示空白画布且不携带上传楼层图纸与空间。
 - `git diff --check`：通过。
-- 当前分支既有 UI 回归脚本与最新界面文案/结构不一致，仍失败于本次未改动的旧断言或选择器：`e2e:drawing-entry`、`e2e:space-review-race` 等待旧按钮「画新空间」；`e2e:overview-upload` 方案列非断行空格断言；`e2e:project-floors`、`e2e:admin-audit` 等待旧需求面板文案/标签。未修改这些无关脚本。
+- 当前分支既有 UI 回归脚本与最新界面文案/结构不一致，仍失败于本次未改动的旧断言或选择器：`e2e:drawing-entry`、`e2e:space-review-race` 等待旧按钮「画新空间」；`e2e:overview-upload` 方案列非断行空格断言；`e2e:project-floors`、`e2e:admin-audit` 等待旧需求面板文案/标签。未修改这些无关脚本。上述陈旧断言随后在本分支 UPLOAD-006 与测试补全中同步修正（其中 `e2e:project-floors` 侧栏客户需求输入由本分支前序提交 `79dff65d` 移除，`e2e:overview-upload` 方案列断言随总览列渲染改动更新）。
 - 未执行真实后端/PostgreSQL 联调与人工浏览器验收；未识别上传图片的底图显示见 [UPLOAD-005](UPLOAD-005-canvas-local-underlay.md)。

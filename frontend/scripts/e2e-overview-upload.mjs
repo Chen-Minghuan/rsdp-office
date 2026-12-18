@@ -44,6 +44,7 @@ try {
   let analysisSequence = 0
   let activeAnalysisId = ''
   const analysisRequests = []
+  const cartTransactions = []
   const analysisSources = new Map()
   const recognitionReadIds = []
   const analysisFloors = new Map()
@@ -142,6 +143,18 @@ try {
         return respond(result).catch(() => {})
       }
       return respond(result)
+    }
+    if (path.endsWith('/canvas/cart-transaction') && request.method() === 'PUT') {
+      const body = request.postDataJSON()
+      cartTransactions.push(body)
+      return respond({
+        canvas: {
+          projectId: 'OFFICE-PROJECT-001', revision: body.canvas.revision, schemeToken: `revision-${body.canvas.revision}`,
+          files: body.canvas.files, mode: body.canvas.mode, designZoneId: body.canvas.designZoneId,
+          blank: body.canvas.blank, objects: body.canvas.objects,
+        },
+        cart: body.cart,
+      })
     }
     return respond(path.includes('/canvas') || path.endsWith('/OFFICE-PROJECT-001') ? null : [])
   })
@@ -376,7 +389,9 @@ try {
   await page.getByTestId('floor-drawing-upload-entry').getByText('replacement.png', { exact: true }).waitFor()
   assert.equal(analysisSequence, postsBeforeButtonDrop, '替换图纸上传完成后不自动识别')
   await page.getByTestId('overview-recognize-drawing').click()
-  await page.getByText('识别已完成；为保护现有设计编辑，未自动应用。', { exact: true }).waitFor()
+  const overwriteDialog = page.getByTestId('overwrite-zones-dialog')
+  await overwriteDialog.waitFor()
+  assert.match(await overwriteDialog.innerText(), /当前画布上已有空间，是否全部删除并使用最新识别结果/)
   assert.equal(analysisSequence, postsBeforeButtonDrop + 1, '按钮原有拖放区域不得与页面拖放重复上传')
   assert.equal(analysisSources.get(activeAnalysisId), 'replacement.png')
   const zonesAfterReplacement = await page.evaluate(() => {
@@ -384,6 +399,16 @@ try {
     return JSON.stringify(store.zones)
   })
   assert.equal(zonesAfterReplacement, zonesBeforeReplacement, '再次识别不得自动覆盖已有空间编辑')
+  await page.getByTestId('overwrite-zones-cancel').click()
+  await overwriteDialog.waitFor({ state: 'hidden' })
+  assert.equal(await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return JSON.stringify(store.zones)
+  }), zonesBeforeReplacement, '取消覆盖不得改动已有空间')
+  assert.equal(await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return store.files[0]?.analysisId || ''
+  }), '', '取消覆盖丢弃本次识别结果')
 
   await spaceButton.click()
   await page.waitForURL(url => url.pathname === '/canvas' && url.searchParams.get('floorId') === 'OFFICE-PROJECT-001' && !url.searchParams.has('zoneId'), { timeout: 10000 })
@@ -424,11 +449,45 @@ try {
   assert.equal(analysisSequence, postsBeforePdf + 1, '查询失败后续查同一任务，不重新识别')
   assert.equal(activeAnalysisId, pdfAnalysisId)
   complete = true
-  await page.getByText('识别已完成；为保护现有设计编辑，未自动应用。', { exact: true }).waitFor()
+  await overwriteDialog.waitFor()
   assert.equal(await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     return JSON.stringify(store.zones)
   }), zonesBeforeReplacement, 'PDF 续查完成也不得覆盖已有空间')
+  await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    const zone = store.zones[0]
+    zone.layoutRegions = [{ regionId: 'REGION-1', spaceId: zone.id, name: '泡泡一', shape: 'rect' }]
+    zone.facilities = [{ facilityId: 'FACILITY-1', spaceId: zone.id, kind: 'OUTLET' }]
+    store.objects.push({
+      id: 'FURNITURE-1', kind: 'furniture', zoneId: zone.id, x: 0, y: 0, w: 1200, h: 600,
+      rotation: 0, productId: 'PRODUCT-1', label: '旧家具',
+    })
+    store.cart.push({ id: 'CART-1', productId: 'PRODUCT-1', zoneId: zone.id, zoneName: zone.name, qty: 1 })
+  })
+  const overwriteResponse = page.waitForResponse(result => new URL(result.url()).pathname.endsWith('/canvas/cart-transaction'))
+  await page.getByTestId('overwrite-zones-confirm').click()
+  await overwriteResponse
+  await overwriteDialog.waitFor({ state: 'hidden' })
+  assert.equal(cartTransactions.length, 1, '清空覆盖只提交一次画布与选品事务')
+  const clearedRequest = cartTransactions[0]
+  assert.equal(clearedRequest.canvas.mode, 'overview')
+  assert.deepEqual(clearedRequest.cart, [], '清空覆盖需同时删除购物车内容')
+  assert.equal(clearedRequest.canvas.objects.filter(object => object.kind !== 'zone').length, 0,
+    '清空覆盖请求不得残留旧家具或空间内容')
+  const clearedState = await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return JSON.parse(JSON.stringify({
+      objects: store.objects, cart: store.cart, zones: store.zones.map(zone => zone.id),
+    }))
+  })
+  assert.deepEqual(clearedState.cart, [], '清空后购物车为空')
+  assert.equal(clearedState.objects.some(object => object.kind === 'furniture'), false, '清空后家具已删除')
+  assert.ok(clearedState.objects.every(object => object.kind === 'zone' && object.sourceAnalysisId === pdfAnalysisId),
+    '清空后应用最新识别结果生成的空间')
+  assert.ok(clearedState.objects.every(object => !object.layoutRegions?.length && !object.facilities?.length),
+    '清空后空间内的泡泡图与设施已删除')
+  assert.deepEqual(clearedState.zones.sort(), ['ROOM-1', 'ROOM-2'])
 
   const floorNavigation = page.getByRole('navigation', { name: '项目总览楼层' })
   await page.getByRole('button', { name: '新增楼层', exact: true }).click()

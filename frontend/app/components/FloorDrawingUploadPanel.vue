@@ -91,7 +91,7 @@ async function confirmStopRecognitionTracking() {
         @change="onFileChange"
       >
 
-      <div @drop.prevent="canEdit && upload.onDrop($event)" @dragover.prevent="canEdit">
+      <div @drop.prevent="canEdit && upload.onDrop($event)" @dragover.prevent>
         <slot name="trigger" :open-file-picker="openFilePicker" :busy="upload.busy" :editable="canEdit"
           :recognizing="recognitionActive" :progress-percent="recognitionPercent" :progress-stage="recognitionStageLabel" />
         <RecognitionProgress

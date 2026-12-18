@@ -1224,7 +1224,59 @@ export const useOfficeStore = defineStore('office', {
       return deleted
     },
 
-    async commitCanvasCart(prepare: () => { target: CanvasHistorySnapshot; recordHistory: () => void }) {
+    /** 清空当前楼层全部空间及其内容（家具、泡泡图、设施、购物车等），并一次性应用最新识别结果。 */
+    async replaceFloorWithRecognition(source: FloorPlanAnalysisResponse, floorId: string): Promise<{ ok: boolean; error?: string }> {
+      if (!canEditFloor(this.workspaceId) || this.workspaceId !== floorId) return { ok: false, error: '当前楼层不支持编辑' }
+      if (this.canvasCartBusy) return { ok: false, error: '画布正在保存，请稍后重试' }
+      const drawing = this.files[0]
+      if (!drawing || !source || source.analysisId !== drawing.analysisId) {
+        return { ok: false, error: '识别结果与当前图纸任务不一致，请重新识别' }
+      }
+      if (source.projectId && source.projectId !== floorId) return { ok: false, error: '识别结果不属于当前楼层' }
+      if (recognitionRunning(source) || source.status === 'failed' || !source.rooms?.length) {
+        return { ok: false, error: '当前图纸未识别出可用空间，请重新识别' }
+      }
+      if (tracePlanForFile(drawing)) return { ok: false, error: '当前楼层为描摹草稿，无法应用识别结果' }
+      if (this.zones.some(zone => zone.locked)) return { ok: false, error: '存在已锁定空间，请先解锁后再清空' }
+      const plan = { ...source, sourceDrawingId: source.sourceDrawingId || drawing.drawingId }
+      const newZones = recognizedZones(plan)
+      const applied = await this.commitCanvasCart(() => {
+        const snapshot = canvasHistorySnapshot(this)
+        const existingZoneIds = new Set(snapshot.objects
+          .filter((object): object is ZoneObject => object.kind === 'zone')
+          .map(zone => zone.id))
+        const retainedObjects = snapshot.objects.filter((object) => {
+          if (object.kind === 'zone') return false
+          const zoneId = 'zoneId' in object ? object.zoneId : undefined
+          return !zoneId || !existingZoneIds.has(zoneId)
+        })
+        const target: CanvasHistorySnapshot = {
+          ...snapshot,
+          objects: [...retainedObjects, ...newZones],
+          blank: false,
+          floorPlan: plan,
+          spaceTemplate: null,
+          spaceTemplateDirty: true,
+          cart: [],
+        }
+        return { target, recordHistory: () => {
+          pushHistorySnapshot(this.undoStack, { ...snapshot, atomicCart: true })
+          this.redoStack = []
+        } }
+      }, { forceOverview: true })
+      if (!applied) return { ok: false, error: this.syncError || '清空空间并应用识别结果失败，请稍后重试' }
+      this.floorPlanError = null
+      this.activeZoneId = null
+      const nextDrawing = this.files[0]
+      if (nextDrawing && nextDrawing.analysisId === plan.analysisId) {
+        nextDrawing.appliedAnalysisId = plan.analysisId
+        this.saveLocal()
+      }
+      return { ok: true }
+    },
+
+    async commitCanvasCart(prepare: () => { target: CanvasHistorySnapshot; recordHistory: () => void },
+      options: { forceOverview?: boolean } = {}) {
       const context = canvasSyncContext(this)
       if (this.canvasCartBusy || !canEditFloor(context.workspaceId)) return false
       if (!canWriteCanvas(this, context)) {
@@ -1241,7 +1293,7 @@ export const useOfficeStore = defineStore('office', {
         if (!canWriteCanvas(this, context)) return false
         const { target, recordHistory } = prepare()
         const revision = Math.max(this.canvasRevision, this.savedCanvasRevision) + 1
-        const retainRoom = this.canvasMode === 'design' && target.objects.some(item => item.kind === 'zone'
+        const retainRoom = !options.forceOverview && this.canvasMode === 'design' && target.objects.some(item => item.kind === 'zone'
           && item.id === this.designZoneId && !zoneLayoutProblem(item))
         const drawing = this.files[0]
         const files = drawing && target.traceDrawingId && drawing.drawingId === target.traceDrawingId
