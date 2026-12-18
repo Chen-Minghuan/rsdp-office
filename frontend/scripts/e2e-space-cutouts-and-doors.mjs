@@ -75,8 +75,9 @@ try {
       if (request.method() === 'PUT') canvas = { ...canvas, ...request.postDataJSON() }
       return ok(canvas)
     }
-    if (path.endsWith('/spaces/A/review-confirm')) {
-      return ok({ spaceId: 'A', status: 'CONFIRMED', confirmSource: 'SYSTEM_AUTO', canvasRevision: canvas.revision })
+    const confirm = path.match(/\/spaces\/([^/]+)\/review-confirm$/)
+    if (confirm) {
+      return ok({ spaceId: decodeURIComponent(confirm[1]), status: 'CONFIRMED', confirmSource: 'SYSTEM_AUTO', canvasRevision: canvas.revision })
     }
     return ok([])
   })
@@ -147,7 +148,7 @@ try {
   await openRoom('CORNER')
   await page.locator('[data-obstacle-id="CORNER-DOOR"]').click()
   const revisionBefore = await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').canvasRevision)
-  await page.getByTestId('design-constraint-editor').getByRole('button', { name: '换向', exact: true }).click()
+  await page.getByTestId('constraint-rotate').click()
   await page.getByText('门洞旋转后无法按原尺寸贴墙，已保留原几何', { exact: true }).waitFor()
   assert.deepEqual((await object('CORNER')).obstacles, [cornerDoor], '换向失败保留原门洞')
   await page.getByTestId('constraint-mirror-horizontal').click()
@@ -168,8 +169,59 @@ try {
     assert.deepEqual((await object(nearEnd.id)).obstacles, [nearEndDoor], '短侧只剩 300 mm，门扇仍保留 900 mm 半径')
     assert.equal(await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').canvasRevision), nearEndRevision)
   }
+
+  const roomA = room('INTERSECTION-A', '相交 A', rect(0, 0))
+  const roomB = room('INTERSECTION-B', '相交 B', rect(3000, 0))
+  canvas = { ...canvas, revision: canvas.revision + 100, mode: 'overview', designZoneId: null,
+    schemeToken: 'intersection-fixture', objects: [roomA, roomB, desk(roomA)] }
+  await page.goto(root)
+  const boundary = id => overview.locator(`[data-layer="design"] [data-space-id="${id}"] path`).first()
+  await boundary(roomA.id).waitFor()
+  const chooseRoom = async (id, fraction) => {
+    const box = await boundary(id).boundingBox()
+    assert.ok(box)
+    await page.mouse.click(box.x + box.width * fraction, box.y + box.height / 2)
+  }
+  await page.getByTestId('tool-split').click()
+  await chooseRoom(roomA.id, 0.25)
+  await chooseRoom(roomB.id, 0.75)
+  await page.getByText('已拆分「相交 A」与「相交 B」的重叠部分，可撤销', { exact: true }).waitFor()
+  assert.equal((await object(roomA.id)).w, 3000)
+  assert.equal((await object(roomB.id)).w, 3000)
+  assert.equal((await object('DESK-' + roomA.id)).zoneId, roomA.id, '拆分按实际位置保留家具归属')
+  await page.getByRole('button', { name: '撤销', exact: true }).click()
+  await page.waitForFunction(id => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return store.zones.find(zone => zone.id === id)?.w === 4000 && !store.canvasCartBusy
+  }, roomA.id)
+
+  await chooseRoom(roomA.id, 0.25)
+  await page.getByTestId('toolbar-channels').click()
+  await page.getByTestId('add-channel-vertical').click()
+  assert.equal((await object(roomA.id)).layoutPreferences.channels.length, 1, '全层态能保存通道标注')
+  const confirmIntersection = async () => {
+    await page.getByTestId('tool-subtract').click()
+    await page.getByTestId('subtract-mode-zones').click()
+    await chooseRoom(roomA.id, 0.25)
+    await chooseRoom(roomB.id, 0.75)
+    await page.getByTestId('geometry-guard-dialog').waitFor()
+  }
+  await confirmIntersection()
+  assert.equal(await page.getByTestId('geometry-guard-row').count(), 2)
+  await page.getByTestId('geometry-guard-merge-undo').click()
+  assert.ok(await object('DESK-' + roomA.id), '取消交集剔除保留原家具')
+  await page.keyboard.press('Escape')
+  await confirmIntersection()
+  await page.getByTestId('geometry-guard-merge-clear').click()
+  await page.getByText('已保留「相交 A」与「相交 B」的相交区域并生成新空间，原两个空间已删除，可撤销', { exact: true }).waitFor()
+  assert.equal(await object(roomA.id), undefined)
+  assert.equal(await object(roomB.id), undefined)
+  assert.equal(await object('DESK-' + roomA.id), undefined)
+  const remaining = canvas.objects.filter(item => item.kind === 'zone')
+  assert.equal(remaining.length, 1)
+  assert.equal(remaining[0].w, 1000, '新空间只保留交集')
   assert.deepEqual(errors, [])
-  console.log('柱形剔除隔离、斜墙外开门保存与墙角换向失败反馈通过（模拟 API）')
+  console.log('柱形剔除、门洞、全层通道、空间拆分和交集剔除回归通过（模拟 API）')
 } finally {
   await browser?.close()
   app.kill()

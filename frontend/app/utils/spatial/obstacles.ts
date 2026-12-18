@@ -106,6 +106,31 @@ function snapWindowToZone(zone: ZoneObject, obstacle: SpatialObstacle, tolerance
   return { obstacle: next, snapped: true, edgeIndex: wall.edgeIndex }
 }
 
+/** 将线段按窗贴墙规则吸附到空间最近且长度足够的墙边。 */
+export function snapLineToZoneWall(
+  zone: ZoneObject,
+  start: [number, number],
+  end: [number, number],
+  toleranceMm = Infinity,
+): [[number, number], [number, number]] | null {
+  const temp = windowLineObstacle(zone.id, { x: start[0], y: start[1] }, { x: end[0], y: end[1] })
+  if (!temp) return null
+  const snapped = snapWindowToZone(zone, temp, toleranceMm)
+  if (snapped.snapped) {
+    const pts = windowLinePoints(snapped.obstacle)
+    if (pts.length === 2) return [pts[0]!, pts[1]!]
+  }
+  const length = Math.hypot(end[0] - start[0], end[1] - start[1])
+  const center = { x: (start[0] + end[0]) / 2, y: (start[1] + end[1]) / 2 }
+  const wall = nearestWindowWall(zone, center, length)
+  if (!wall || wall.distance > toleranceMm) return null
+  const offset = Math.max(length / 2, Math.min(wall.length - length / 2, (center.x - wall.a[0]) * wall.ux + (center.y - wall.a[1]) * wall.uy))
+  return [
+    [wall.a[0] + (offset - length / 2) * wall.ux, wall.a[1] + (offset - length / 2) * wall.uy],
+    [wall.a[0] + (offset + length / 2) * wall.ux, wall.a[1] + (offset + length / 2) * wall.uy],
+  ]
+}
+
 export function rectangleObstacle(spaceId: string, kind: SpatialObstacleKind, start: { x: number; y: number }, end: { x: number; y: number }, obstacleId = createUuid()): SpatialObstacle | null {
   if (kind === 'DOOR_CLEARANCE') return doorClearanceObstacle(spaceId, start, end, obstacleId)
   const minX = Math.min(start.x, end.x), maxX = Math.max(start.x, end.x)

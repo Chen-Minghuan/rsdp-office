@@ -124,7 +124,9 @@
 | [空间轮廓自由变换](tasks/GEOM-007-free-contour-transform.md) | 八点缩放、内部平移、等比拉角、整边推拉及视图缩放 |
 | [空间边框/面积修改的内容拦截](tasks/GEOM-021-space-geometry-content-guard.md) | 逐空间撤销/清空、共享选品原子保存及校准坐标保护 |
 | [沿墙轮廓修正](tasks/GEOM-006-wall-contour-correction.md) | 入口/退台完整边界、补转折点、沿墙重描与撤销恢复 |
-| [删除不参与排版的空间](tasks/GEOM-010-delete-spaces.md) | 删除空间及关联内容、撤销与刷新后保持空稿 |
+| [删除不参与排版的空间](tasks/GEOM-010-delete-spaces.md) | 删除空间及关联内容、撤销与刷新后保持空稿；画布框选与工具栏批量删除 |
+| [空间批量重命名](tasks/GEOM-022-space-batch-rename.md) | 空间核对批量模式前缀/后缀改名、锁定跳过、单次撤销与保存 |
+| [设计画布背景与空间内部填充](tasks/UI-003-canvas-zone-fill.md) | 单空间设计画布深灰背景、浅灰内部填充层与仅描边轮廓 |
 | [单空间视图隔离](tasks/GEOM-005-single-space-view.md) | 当前房间/家具隔离、底图留在总览、负坐标适屏与视图回归 |
 | [空间模板与布局复用](tasks/GEOM-004-space-template.md) | 彩色整层模板、保存/读取、独立布局副本与来源版本 |
 | [空间复核确认门禁与一键复核](tasks/FLOW-004-review-gate-and-batch-confirm.md) | 全部空间确认复核才能进入排版、一键复核批量确认、徽标统一 |
@@ -300,6 +302,15 @@ pnpm e2e:catalog-selection
 如未安装 Playwright 浏览器，可设置 `PLAYWRIGHT_EXECUTABLE_PATH` 为本机 Chrome/Chromium 可执行文件路径。`BASE_URL` 和 `OUT_DIR` 可覆盖测试地址与截图目录。
 
 原设计流程冒烟测试也可使用 `MOCK_API=1 pnpm e2e:smoke` 隔离真实后端，避免受到现有项目状态影响或修改真实画布与方案。
+
+空间核对批量重命名：勾选空间后在右栏点击「重命名」添加前缀或后缀；先执行 `pnpm build`，再运行纯函数与模拟 UI 验证：
+
+```bash
+pnpm test:space-batch-rename
+pnpm e2e:space-batch-rename
+```
+
+设计画布区域填充：先执行 `pnpm build`，再运行 `pnpm e2e:canvas-zone-fill`（API 模拟），核对深灰背景、浅灰内部填充独立图层、真实轮廓、仅描边轮廓与指针穿透。
 
 ## 与正式项目的边界
 

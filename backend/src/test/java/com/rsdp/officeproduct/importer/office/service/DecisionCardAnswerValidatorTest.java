@@ -91,6 +91,21 @@ class DecisionCardAnswerValidatorTest {
     }
 
     @Test
+    void explicitEmptySelectionsAreRejectedInsteadOfDefaulted() {
+        BusinessException urgentZones = assertThrows(BusinessException.class,
+            () -> DecisionCardAnswerValidator.normalize("delivery", Map.of(
+                "tier", "LE_10", "urgentSplitMode", "CUSTOM_10", "urgentZones", List.of())));
+        assertTrue(urgentZones.getMessage().contains("急用空间"));
+        assertThrows(BusinessException.class,
+            () -> DecisionCardAnswerValidator.normalize("delivery", Map.of(
+                "tier", "LE_10", "urgentSplitMode", "CUSTOM_10", "urgentZones", List.of("unknown-room"))));
+        assertThrows(BusinessException.class,
+            () -> DecisionCardAnswerValidator.normalize("quality", Map.of("mode", "SPLIT", "highZones", List.of())));
+        assertThrows(BusinessException.class,
+            () -> DecisionCardAnswerValidator.normalize("redlines", Map.of("bidding", true, "biddingTags", List.of())));
+    }
+
+    @Test
     void redlinesRejectsEmptySelectionAndUnknownCodes() {
         assertThrows(BusinessException.class,
             () -> DecisionCardAnswerValidator.normalize("redlines", Map.of()));

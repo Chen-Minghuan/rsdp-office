@@ -239,6 +239,56 @@ try {
   assert.equal(await referencesSection.getByTestId('floor-reference-thumb-1').getAttribute('aria-pressed'), 'true')
   assert.equal(await referencesSection.getByTestId('floor-reference-thumb-0').getAttribute('aria-pressed'), 'false')
 
+  // 大预览滚轮缩放：默认适配显示，最小不低于默认大小，最大 3 倍，以鼠标位置为中心并可拖动查看
+  const preview = referencesSection.getByTestId('floor-reference-preview')
+  const previewBox = await preview.boundingBox()
+  assert.ok(previewBox)
+  const previewCenterX = previewBox.x + previewBox.width / 2
+  const previewCenterY = previewBox.y + previewBox.height / 2
+  const previewTransform = () => previewImage.evaluate(image => {
+    const transform = getComputedStyle(image).transform
+    if (transform === 'none') return { scale: 1, x: 0, y: 0 }
+    const matrix = new DOMMatrixReadOnly(transform)
+    return { scale: matrix.a, x: matrix.e, y: matrix.f }
+  })
+  const initialTransform = await previewTransform()
+  assert.ok(Math.abs(initialTransform.scale - 1) < 0.001 && Math.abs(initialTransform.x) < 0.001 && Math.abs(initialTransform.y) < 0.001, '大预览默认按适配比例显示')
+  await page.mouse.move(previewCenterX, previewCenterY - 20)
+  await page.mouse.wheel(0, -300)
+  await page.waitForFunction(() => {
+    const image = document.querySelector('[data-testid="floor-reference-preview-image"]')
+    return new DOMMatrixReadOnly(getComputedStyle(image).transform).a > 1.05
+  })
+  const zoomedTransform = await previewTransform()
+  assert.ok(zoomedTransform.scale > 1 && zoomedTransform.scale < 3, '滚轮向上应放大参考图')
+  assert.ok(zoomedTransform.y > 0, '应以鼠标位置为中心放大')
+  for (let index = 0; index < 8; index++) await page.mouse.wheel(0, 500)
+  await page.waitForFunction(() => {
+    const image = document.querySelector('[data-testid="floor-reference-preview-image"]')
+    const matrix = new DOMMatrixReadOnly(getComputedStyle(image).transform)
+    return Math.abs(matrix.a - 1) < 0.001 && Math.abs(matrix.e) < 0.001 && Math.abs(matrix.f) < 0.001
+  })
+  await page.mouse.move(previewCenterX, previewCenterY)
+  for (let index = 0; index < 12; index++) await page.mouse.wheel(0, -500)
+  await page.waitForFunction(() => {
+    const image = document.querySelector('[data-testid="floor-reference-preview-image"]')
+    return Math.abs(new DOMMatrixReadOnly(getComputedStyle(image).transform).a - 3) < 0.001
+  })
+  const maxZoomTransform = await previewTransform()
+  assert.ok(maxZoomTransform.scale <= 3.001, '放大倍数最高 3 倍')
+  await page.mouse.move(previewCenterX, previewCenterY)
+  await page.mouse.down()
+  await page.mouse.move(previewCenterX + 18, previewCenterY + 12, { steps: 4 })
+  await page.mouse.up()
+  const draggedTransform = await previewTransform()
+  assert.ok(draggedTransform.x > 5 && draggedTransform.y > 5, '放大后拖动应能查看其它区域')
+  await referencesSection.getByTestId('floor-reference-thumb-0').click()
+  await page.waitForFunction(() => document.querySelector('[data-testid="floor-reference-preview-image"]')?.getAttribute('src')?.endsWith('/pop-1.png'))
+  const resetTransform = await previewTransform()
+  assert.ok(Math.abs(resetTransform.scale - 1) < 0.001 && Math.abs(resetTransform.x) < 0.001 && Math.abs(resetTransform.y) < 0.001, '切换参考图后应恢复默认大小')
+  await referencesSection.getByTestId('floor-reference-thumb-1').click()
+  await page.waitForFunction(() => document.querySelector('[data-testid="floor-reference-preview-image"]')?.getAttribute('src')?.endsWith('/pop-2.png'))
+
   // 缩略图区域内部可滚动，悬停滚轮即可下滑
   const scrollInfo = await thumbs.evaluate(element => ({
     scrollHeight: element.scrollHeight, clientHeight: element.clientHeight, overflowY: getComputedStyle(element).overflowY,

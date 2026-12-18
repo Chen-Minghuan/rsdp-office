@@ -83,7 +83,7 @@ class OfficeCanvasFloorValidationTest {
 
         var order = inOrder(canvases, spaceStructures);
         order.verify(canvases).insert(any(OfficeCanvas.class));
-        order.verify(spaceStructures).syncFloorFromCanvas("FLOOR-SYNC");
+        order.verify(spaceStructures).syncFloorFromCanvas("FLOOR-SYNC", java.util.Set.of());
     }
 
     @Test void resetFloorDataAlsoClearsStructureBindingsAndRestoresFloorMode() {

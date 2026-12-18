@@ -78,6 +78,46 @@ class SpaceStructurePostgresTest {
     }
 
     @Test
+    void canvasBatchRenameAppliesFinalNamesAndSupportsUndoAndSwaps() {
+        Fixture fixture = fixture("画布批量改名");
+        var base = canvas.saveCanvas(twoRooms(fixture, 1, null, "会议室", "北区-会议室"));
+        var initialTree = structure.get(fixture.projectId());
+
+        var renamed = saveBatch(fixture, base, "北区-会议室", "北区-北区-会议室");
+        assertRoomNames(fixture, renamed, "北区-会议室", "北区-北区-会议室");
+        assertEquals(initialTree.revision() + 1, structure.get(fixture.projectId()).revision());
+
+        var undone = saveBatch(fixture, renamed, "会议室", "北区-会议室");
+        assertRoomNames(fixture, undone, "会议室", "北区-会议室");
+
+        var swapped = saveBatch(fixture, undone, "北区-会议室", "会议室");
+        assertRoomNames(fixture, swapped, "北区-会议室", "会议室");
+    }
+
+    @Test
+    void invalidBatchNamesLeaveCanvasAndTreeAtOriginalRevision() {
+        Fixture fixture = fixture("画布批量改名回滚");
+        String original = "长".repeat(180);
+        var base = canvas.saveCanvas(twoRooms(fixture, 1, null, original, "会议室"));
+        var initialTree = structure.get(fixture.projectId());
+
+        var collision = assertThrows(BusinessException.class, () -> saveBatch(fixture, base, "会议室", "会议室"));
+        assertEquals(409, collision.getCode());
+        assertTrue(collision.getMessage().contains("已存在"));
+        assertRoomNames(fixture, base, original, "会议室");
+
+        var tooLong = assertThrows(BusinessException.class,
+            () -> saveBatch(fixture, base, "北".repeat(40) + "-" + original, "北-会议室"));
+        assertTrue(tooLong.getMessage().contains("200"));
+        assertRoomNames(fixture, base, original, "会议室");
+        assertEquals(initialTree.revision(), structure.get(fixture.projectId()).revision());
+
+        String atLimit = "北".repeat(19) + "-" + original;
+        var accepted = saveBatch(fixture, base, atLimit, "北-会议室");
+        assertRoomNames(fixture, accepted, atLimit, "北-会议室");
+    }
+
+    @Test
     void treeWaitsForCanvasBeforeReadingRevisionOrWritingRows() throws Exception {
         Fixture fixture = fixture("空间并发改名");
         CanvasDto base = canvas.saveCanvas(drawing(fixture.floorId(), 1, null, "原名"));
@@ -185,6 +225,29 @@ class SpaceStructurePostgresTest {
         save.setObjects(List.of(Map.of("id", "CZ-1", "kind", "zone", "name", name,
             "source", "recognition", "x", 0, "y", 0, "w", 4000, "h", 3000)));
         return save;
+    }
+
+    private static SaveCanvasRequest twoRooms(Fixture fixture, int revision, String token, String first, String second) {
+        var request = drawing(fixture.floorId(), revision, token, first);
+        request.setObjects(List.of(request.getObjects().getFirst(), Map.of("id", "CZ-2", "kind", "zone", "name", second,
+            "source", "recognition", "x", 5000, "y", 0, "w", 4000, "h", 3000)));
+        return request;
+    }
+
+    private CanvasDto saveBatch(Fixture fixture, CanvasDto base, String first, String second) {
+        var request = twoRooms(fixture, base.getRevision() + 1, base.getSchemeToken(), first, second);
+        request.setExpectedCanvasRevision(base.getRevision());
+        return canvas.saveCanvasAndCart(fixture.floorId(), new CanvasCartTransaction(request, List.of(), List.of())).canvas();
+    }
+
+    private void assertRoomNames(Fixture fixture, CanvasDto expected, String first, String second) {
+        var saved = canvas.getCanvas(fixture.floorId());
+        assertEquals(expected.getRevision(), saved.getRevision());
+        assertEquals(expected.getSchemeToken(), saved.getSchemeToken());
+        assertEquals(List.of(first, second), saved.getObjects().stream().map(item -> ((Map<?, ?>) item).get("name")).toList());
+        var spaces = structure.get(fixture.projectId()).floors().getFirst().ungroupedSpaces();
+        assertEquals(List.of("CZ-1", "CZ-2"), spaces.stream().map(SpaceStructureDto.Space::canvasZoneId).toList());
+        assertEquals(List.of(first, second), spaces.stream().map(SpaceStructureDto.Space::name).toList());
     }
 
     private static SpaceStructureDto rename(SpaceStructureDto tree, String name) {

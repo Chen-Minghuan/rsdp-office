@@ -26,11 +26,94 @@ const uploadError = ref('')
 const fileInput = ref<HTMLInputElement | null>(null)
 const error = computed(() => uploadError.value || referenceSaver.errorFor(projectId.value, floorId.value))
 
+const PREVIEW_MIN_ZOOM = 1
+const PREVIEW_MAX_ZOOM = 3
+const previewEl = ref<HTMLElement | null>(null)
+const previewImageEl = ref<HTMLImageElement | null>(null)
+const previewZoom = ref(PREVIEW_MIN_ZOOM)
+const previewPanX = ref(0)
+const previewPanY = ref(0)
+const isDraggingPreview = ref(false)
+let dragStart: { pointerId: number, clientX: number, clientY: number, panX: number, panY: number } | null = null
+
+function resetPreviewZoom() {
+  previewZoom.value = PREVIEW_MIN_ZOOM
+  previewPanX.value = 0
+  previewPanY.value = 0
+  isDraggingPreview.value = false
+  dragStart = null
+}
+
+function clampPreviewPan(zoom: number, x: number, y: number) {
+  const element = previewEl.value
+  const boxWidth = element?.clientWidth || 0
+  const boxHeight = element?.clientHeight || 0
+  if (!element || !boxWidth || !boxHeight) return { x: 0, y: 0 }
+  const naturalWidth = previewImageEl.value?.naturalWidth || boxWidth
+  const naturalHeight = previewImageEl.value?.naturalHeight || boxHeight
+  const fit = Math.min(boxWidth / naturalWidth, boxHeight / naturalHeight)
+  const maxX = Math.max(0, (naturalWidth * fit * zoom - boxWidth) / 2)
+  const maxY = Math.max(0, (naturalHeight * fit * zoom - boxHeight) / 2)
+  return { x: Math.min(maxX, Math.max(-maxX, x)), y: Math.min(maxY, Math.max(-maxY, y)) }
+}
+
+function setPreviewPan(zoom: number, x: number, y: number) {
+  const clamped = clampPreviewPan(zoom, x, y)
+  previewPanX.value = clamped.x
+  previewPanY.value = clamped.y
+}
+
+function onPreviewWheel(event: WheelEvent) {
+  if (!selectedImage.value || !previewEl.value) return
+  event.preventDefault()
+  if (!event.deltaY) return
+  const rect = previewEl.value.getBoundingClientRect()
+  const originX = event.clientX - (rect.left + rect.width / 2)
+  const originY = event.clientY - (rect.top + rect.height / 2)
+  const current = previewZoom.value
+  const next = Math.min(PREVIEW_MAX_ZOOM, Math.max(PREVIEW_MIN_ZOOM, current * Math.exp(-event.deltaY * 0.0015)))
+  if (next === current) return
+  if (next === PREVIEW_MIN_ZOOM) {
+    resetPreviewZoom()
+    return
+  }
+  const ratio = next / current
+  const nextX = originX - ratio * (originX - previewPanX.value)
+  const nextY = originY - ratio * (originY - previewPanY.value)
+  previewZoom.value = next
+  setPreviewPan(next, nextX, nextY)
+}
+
+function onPreviewPointerDown(event: PointerEvent) {
+  if (!selectedImage.value || previewZoom.value <= PREVIEW_MIN_ZOOM || event.button !== 0) return
+  dragStart = { pointerId: event.pointerId, clientX: event.clientX, clientY: event.clientY, panX: previewPanX.value, panY: previewPanY.value }
+  isDraggingPreview.value = true
+  ;(event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId)
+  event.preventDefault()
+}
+
+function onPreviewPointerMove(event: PointerEvent) {
+  if (!dragStart || event.pointerId !== dragStart.pointerId) return
+  setPreviewPan(previewZoom.value, dragStart.panX + event.clientX - dragStart.clientX, dragStart.panY + event.clientY - dragStart.clientY)
+}
+
+function endPreviewDrag(event: PointerEvent) {
+  if (!dragStart || event.pointerId !== dragStart.pointerId) return
+  dragStart = null
+  isDraggingPreview.value = false
+}
+
+function onPreviewImageLoad() {
+  setPreviewPan(previewZoom.value, previewPanX.value, previewPanY.value)
+}
+
 watch([projectId, floorId], () => {
   selectedUrl.value = null
   deleteMode.value = false
   uploadError.value = ''
+  resetPreviewZoom()
 })
+watch(() => selectedImage.value?.url ?? null, resetPreviewZoom)
 watch(() => images.value.map(image => image.url).join('|'), () => {
   if (selectedUrl.value && !images.value.some(image => image.url === selectedUrl.value)) selectedUrl.value = null
   if (!images.value.length) deleteMode.value = false
@@ -99,9 +182,12 @@ async function removeImage(index: number) {
         aria-label="上传楼层参考图" data-testid="sidebar-reference-file-input" @change="pickFiles">
     </div>
     <div class="ref-body flex min-h-0 flex-1 flex-col">
-      <div class="ref-preview" data-testid="floor-reference-preview">
-        <img v-if="selectedImage" :src="sameOriginAssetUrl(selectedImage.url)" :alt="selectedImage.name || '参考图'"
-          data-testid="floor-reference-preview-image" class="h-full w-full object-contain">
+      <div ref="previewEl" class="ref-preview" :class="{ 'is-zoomed': previewZoom > PREVIEW_MIN_ZOOM, 'is-dragging': isDraggingPreview }"
+        data-testid="floor-reference-preview" @wheel="onPreviewWheel" @pointerdown="onPreviewPointerDown"
+        @pointermove="onPreviewPointerMove" @pointerup="endPreviewDrag" @pointercancel="endPreviewDrag" @lostpointercapture="endPreviewDrag">
+        <img v-if="selectedImage" ref="previewImageEl" :src="sameOriginAssetUrl(selectedImage.url)" :alt="selectedImage.name || '参考图'"
+          data-testid="floor-reference-preview-image" class="h-full w-full object-contain" draggable="false"
+          :style="{ transform: `translate(${previewPanX}px, ${previewPanY}px) scale(${previewZoom})` }" @load="onPreviewImageLoad">
         <p v-else class="ref-preview-empty">本区域不可动<br>点击下列小图，展示在此区域</p>
       </div>
       <div class="ref-thumbs" data-testid="floor-reference-thumbs">
@@ -135,7 +221,10 @@ async function removeImage(index: number) {
 .bar-icon-btn.active { background: rgba(255, 255, 255, .18); }
 .bar-icon-btn svg { width: 17px; height: 17px; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .ref-body { padding: 8px 10px 6px; gap: 6px; }
-.ref-preview { display: flex; align-items: center; justify-content: center; flex: 1.4 1 0; min-height: 0; overflow: hidden; border: 1px solid #b9b2d6; border-radius: 4px !important; background: #eef1fb; }
+.ref-preview { position: relative; display: flex; align-items: center; justify-content: center; flex: 1.4 1 0; min-height: 0; overflow: hidden; border: 1px solid #b9b2d6; border-radius: 4px !important; background: #eef1fb; touch-action: none; user-select: none; }
+.ref-preview.is-zoomed { cursor: grab; }
+.ref-preview.is-dragging { cursor: grabbing; }
+.ref-preview img { transform-origin: center center; }
 .ref-preview-empty { color: #26262b; font-size: 12.5px; line-height: 1.7; text-align: center; }
 .ref-thumbs { flex: 1 1 0; min-height: 0; overflow-y: auto; scrollbar-width: thin; scrollbar-color: #d8d5d5 transparent; }
 .thumb-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; align-content: start; }

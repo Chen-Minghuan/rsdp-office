@@ -767,7 +767,6 @@ async function decisionExtractionWithin(ms: number): Promise<DecisionExtractResp
   if (decisionPrefetch.value.key === key && decisionPrefetch.value.status === 'ready' && decisionPrefetch.value.data) {
     return decisionPrefetch.value.data
   }
-  if (decisionPrefetch.value.key === key && decisionPrefetch.value.status === 'error') return null
   const pending = decisionPrefetch.value.key === key && decisionPrefetch.value.status === 'loading' && decisionPrefetchPromise
     ? decisionPrefetchPromise
     : startDecisionPrefetch()
@@ -811,7 +810,7 @@ async function openCanvasEdit() {
     const profile = data ? normalizeDecisionProfile(data.answers) : {}
     decisionStats.value = data?.stats ?? fallbackDecisionStats()
     decisionContextAnswers.value = profile
-    decisionModalSteps.value = orderedQuestionIds(profile, decisionHasReferenceImages.value)
+    decisionModalSteps.value = orderedQuestionIds(profile)
     decisionSaveError.value = ''
     decisionModalKey.value++
     decisionModalOpen.value = true

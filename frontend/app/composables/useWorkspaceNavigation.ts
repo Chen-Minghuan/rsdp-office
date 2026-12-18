@@ -18,11 +18,12 @@ export function useWorkspaceNavigation() {
   const links = computed(() => {
     const floorId = workspace.currentFloorId || undefined
     return [
-      { id: 'products', label: '产品库', to: '/products' },
-      { id: 'workbench', label: '项目工作台', to: floorId ? projectOverviewRoute(floorId) : projectBenchPath },
-      { id: 'space', label: '空间编辑', to: { path: '/canvas', query: { floorId } } },
-      { id: 'proposalBook', label: '提案册', to: { path: '/proposal-book', query: { floorId } } },
-      { id: 'proposal', label: '全案清单', to: { path: '/proposal', query: { floorId } } },
+      { id: 'products', label: '产品库', to: '/products', pending: false },
+      { id: 'workbench', label: '项目工作台', to: floorId ? projectOverviewRoute(floorId) : projectBenchPath, pending: false },
+      { id: 'space', label: '空间编辑', to: { path: '/canvas', query: { floorId } }, pending: false },
+      { id: 'productCanvas', label: '产品画布', to: null, pending: true },
+      { id: 'proposalBook', label: '提案册', to: { path: '/proposal-book', query: { floorId } }, pending: false },
+      { id: 'proposal', label: '全案清单', to: { path: '/proposal', query: { floorId } }, pending: false },
     ]
   })
   const activeLink = computed(() => {

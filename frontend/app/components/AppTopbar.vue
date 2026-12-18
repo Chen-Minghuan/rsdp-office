@@ -1,29 +1,17 @@
 <script setup lang="ts">
-import { homepagePath, productSchemeRoute } from '~/utils/projectBenchRoutes'
+import { homepagePath } from '~/utils/projectBenchRoutes'
 const { isDataEntry } = useAuth()
-const { links, activeLink, isDesignWorkflow, floorReady } = useWorkspaceNavigation()
+const { links, activeLink } = useWorkspaceNavigation()
 const visibleLinks = computed(() => isDataEntry.value ? links.value.filter(link => link.id === 'products') : links.value)
 const workspace = useWorkspaceStore()
-const store = useOfficeStore()
 const route = useRoute()
+const { notify } = useNotify()
 const auditProject = computed(() => {
   const quoteProject = route.path === '/workspace/quotes'
     ? workspace.projects.find(project => project.projectId === workspace.quoteProjectId)
     : undefined
   return quoteProject?.auditView ? quoteProject : workspace.currentProject
 })
-const showTemplate = ref(false)
-const sidebarCollapsed = useState('app-sidebar-collapsed', () => false)
-const showDesignContext = computed(() => isDesignWorkflow.value && floorReady.value)
-const isProposalPage = computed(() => route.path === '/proposal')
-const showNavExpand = computed(() => isProposalPage.value && sidebarCollapsed.value)
-watch(showDesignContext, visible => { if (!visible) showTemplate.value = false })
-
-function openTemplateLayout(zoneId: string) {
-  showTemplate.value = false
-  // 模板副本是新空间，不能沿用旧图纸 analysisId，否则刷新会被旧识别结果覆盖；实验参数可保留。
-  return navigateTo(productSchemeRoute(workspace.currentFloorId, zoneId, { renderExperiment: route.query.renderExperiment }))
-}
 </script>
 
 <template>
@@ -32,17 +20,28 @@ function openTemplateLayout(zoneId: string) {
       <span class="text-2xl font-black tracking-tight">RSDP</span>
       <span class="text-[10px] leading-tight text-neutral-600">办公空间<br>智能设计平台</span>
     </NuxtLink>
-    <nav :class="isDataEntry ? 'grid order-3 w-full grid-cols-1 items-center gap-1 text-center md:order-2 md:w-auto' : 'grid order-3 w-full grid-cols-5 items-center gap-1 text-center md:order-2 md:w-auto md:flex-1'" aria-label="主导航">
-      <NuxtLink
-        v-for="link in visibleLinks"
-        :key="link.id"
-        :to="link.to"
-        :aria-current="activeLink === link.id ? 'page' : undefined"
-        class="topbar-link"
-      >
-        <TopbarNavIcon :name="link.id" />
-        <span>{{ link.label }}</span>
-      </NuxtLink>
+    <nav :class="isDataEntry ? 'grid order-3 w-full grid-cols-1 items-center gap-1 text-center md:order-2 md:w-auto' : 'grid order-3 w-full grid-cols-6 items-center gap-1 text-center md:order-2 md:w-auto md:flex-1'" aria-label="主导航">
+      <template v-for="link in visibleLinks" :key="link.id">
+        <button
+          v-if="link.pending || !link.to"
+          type="button"
+          class="topbar-link"
+          title="产品画布功能待开发"
+          @click="notify({ message: '产品画布功能即将上线，敬请期待', type: 'info', scopeId: 'product-canvas' })"
+        >
+          <TopbarNavIcon :name="link.id" />
+          <span>{{ link.label }}</span>
+        </button>
+        <NuxtLink
+          v-else
+          :to="link.to"
+          :aria-current="activeLink === link.id ? 'page' : undefined"
+          class="topbar-link"
+        >
+          <TopbarNavIcon :name="link.id" />
+          <span>{{ link.label }}</span>
+        </NuxtLink>
+      </template>
     </nav>
     <AppUserSession variant="topbar" class="order-2 ml-auto w-48 sm:w-56 md:order-3 md:w-64" />
     <span v-if="auditProject?.auditView" data-testid="audit-view-badge"
@@ -50,11 +49,6 @@ function openTemplateLayout(zoneId: string) {
       title="系统管理员巡查视图：可查看全部工作区项目，修改和导出不可用">
       {{ auditProject.workspaceName || '未归属工作区' }} · 只读查看
     </span>
-    <OfficeCanvasSpaceTemplateDialog
-      v-if="showTemplate && showDesignContext"
-      @close="showTemplate = false"
-      @layout="openTemplateLayout"
-    />
   </header>
 </template>
 

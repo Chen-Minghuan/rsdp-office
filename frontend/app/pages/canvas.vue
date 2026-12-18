@@ -25,6 +25,11 @@ const temporaryPanning = ref(false)
 const boardDragging = ref(false)
 const selectedId = ref<string | null>(null)
 const selectedFurnitureIds = ref<string[]>([])
+const annotationLocked = computed({
+  get: () => !!store.designZoneId && store.annotationsLockedForZone(store.designZoneId),
+  set: locked => { store.annotationLockedZoneId = locked ? store.designZoneId : null },
+})
+onBeforeUnmount(() => { store.annotationLockedZoneId = null })
 const layoutPreview = ref<LayoutPreview | null>(null)
 const roomLayoutPasteActive = computed(() => !!layoutPreview.value?.roomLayoutPaste)
 const roomLayoutPasteBusy = ref(false)
@@ -269,6 +274,7 @@ const floorPlanImageUrl = computed(() => {
 })
 const boardRef = ref<{
   fitBoard: () => void
+  fitAllBoard: () => void
   rotateView: (degrees: number) => void
   zoomBy: (factor: number) => void
   setZoomPercent: (percent: number) => void
@@ -545,7 +551,9 @@ watch([
 }, { immediate: true })
 
 watch(() => store.designZoneId, (id, oldId) => {
-  if (id === oldId || store.canvasMode !== 'design') return
+  if (id === oldId) return
+  store.annotationLockedZoneId = null
+  if (store.canvasMode !== 'design') return
   if (layoutPreview.value?.roomLayoutPaste) layoutPreview.value = null
   selectedId.value = null
   tool.value = 'select'
@@ -589,6 +597,10 @@ function fitBoard() {
   boardRef.value?.fitBoard()
 }
 
+function fitAllBoard() {
+  boardRef.value?.fitAllBoard()
+}
+
 watch(() => store.designZoneId && store.canEnterZoneLayout(store.designZoneId), (confirmed) => {
   if (!confirmed && store.canvasMode === 'design') store.setCanvasMode('overview')
 })
@@ -621,6 +633,7 @@ watch(() => store.designZoneId && store.canEnterZoneLayout(store.designZoneId), 
       <div class="flex-1 min-w-0 flex flex-col overflow-hidden border-y border-r border-line bg-white" :class="{ 'scheme-board': isProductScheme }">
         <OfficeCanvasToolbar
           v-model:tool="tool"
+          v-model:annotation-locked="annotationLocked"
           v-model:show-dimensions="showDimensions"
           v-model:measure-link-active="measureLinkActive"
           v-model:show-underlay="showUnderlay"
@@ -636,15 +649,17 @@ watch(() => store.designZoneId && store.canEnterZoneLayout(store.designZoneId), 
           :temporary-panning="temporaryPanning"
           :object-dragging="boardDragging"
           :canvas-height="canvasViewportHeight"
-          :read-only="canvasReadOnly || designZoneLocked"
-          :can-mirror="!canvasReadOnly && !!boardRef?.canMirrorSelection"
-          :can-rotate="!canvasReadOnly && !!boardRef?.canRotateSelection"
+          :read-only="canvasReadOnly"
+          :locked="designZoneLocked"
+          :can-mirror="!canvasReadOnly && !designZoneLocked && !!boardRef?.canMirrorSelection"
+          :can-rotate="!canvasReadOnly && !designZoneLocked && !!boardRef?.canRotateSelection"
           @undo="!canvasReadOnly && !roomLayoutPasteActive && store.undo()"
           @redo="!canvasReadOnly && !roomLayoutPasteActive && store.redo()"
           @zoom-in="boardRef?.zoomBy(1.2)"
           @zoom-out="boardRef?.zoomBy(1 / 1.2)"
           @zoom-percent="boardRef?.setZoomPercent($event)"
           @fit="fitBoard"
+          @fit-all="fitAllBoard"
           @render="openRenderPreview()"
           @white-model="showWhiteModel = true"
           @rotate="boardRef?.rotateView($event)"
@@ -673,6 +688,7 @@ watch(() => store.designZoneId && store.canEnterZoneLayout(store.designZoneId), 
         </div>
         <OfficeCanvasBoard ref="boardRef" v-model:view-rotation="viewRotation" v-model:layout-preview="layoutPreview" v-model:reference-editing="referenceEditing"
           v-model:tool="tool" v-model:selected-id="selectedId" v-model:selected-furniture-ids="selectedFurnitureIds" v-model:snap-enabled="snapEnabled" v-model:measure-link-active="measureLinkActive"
+          v-model:annotation-locked="annotationLocked"
           :mode="mode" :show-dimensions="showDimensions" :floor-plan-image-url="floorPlanImageUrl" :show-underlay="showUnderlay"
           :underlay-opacity="underlayOpacity" :show-outline="showOutline" :show-original="showOriginal" :size-rotation-preview="sizeRotationPreview"
           :updating-scheme="schemeBusy" :read-only="canvasReadOnly" :product-match-active="!!productMatch" :product-match-targets="productMatch?.preview.targets || []" :product-match-selected-ids="productMatch?.selectedIds || []"

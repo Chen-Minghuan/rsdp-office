@@ -34,7 +34,8 @@ import { OFFICE_LAYOUT_SPACING } from '~/utils/officeAutoLayout'
 import { normalizePolygon, polygonBoundsMm, mapRoomType } from '~/utils/floorPlan'
 import { geometryForZone, planScaleMm, ringProblem, ringsOverlap, zoneRing, zoneLayoutProblem } from '~/utils/spatial/review'
 import { inferRectangleFrame, polygonCentroid, resizeRectangle, rotateRing } from '~/utils/spatial/geometry'
-import { planColumnCutouts, subtractRings, unionRings } from '~/utils/spatial/boolean'
+import { differenceRings, intersectRings, planColumnCutouts, subtractRings, unionRings } from '~/utils/spatial/boolean'
+import { planSplitReassignment, type SplitPiece } from '~/utils/spatial/splitReassign'
 import type { SpaceTemplate } from '~/types/spaceTemplate'
 import { captureSpaceTemplate, templateMatches, templateLayoutProblem, zonesFromTemplate, templatePlan } from '~/utils/spatial/spaceTemplate'
 import { applyDesignCorrections } from '~/utils/spatial/designCorrections'
@@ -50,6 +51,7 @@ import { layoutSourceKey, furnitureSeatCount, confirmedLayoutProblem, confirmedL
 import { mixedOfficeSeats, mixedOfficeUnits, mixedPlacementProblem } from '~/utils/mixedLayout'
 import { clampChannelsToZone } from '~/utils/layoutChannels'
 import { detectTranslation, shiftZoneOwnedObjects, translateZonePatch } from '~/utils/spatial/zoneTranslation'
+import { MAX_SPACE_NAME_LENGTH, planZoneRenames } from '~/utils/spatial/spaceBatchRename'
 import { proposalFurnitureCartMismatches, type ProposalFurnitureCartMismatch } from '~/utils/proposalFurnitureGate'
 import { normalizeCustomerComment } from '~/utils/proposalCustomerComment'
 import { planCartLineReduction, planZoneContentClear, planZoneDeletion } from '~/utils/cartLineReduction'
@@ -89,6 +91,54 @@ function invalidateMigratedZoneLayouts(objects: OfficeObject[], zoneIds: string[
     if (object.kind === 'furniture' && zoneIds.includes(object.zoneId)) object.layoutConfirmed = false
   })
 }
+function derivedZoneName(baseName: string, suffix: string): string {
+  const clean = Array.from(baseName.trim() || '空间')
+  return clean.slice(0, MAX_SPACE_NAME_LENGTH - suffix.length).join('') + suffix
+}
+
+function nextDerivedZoneName(baseName: string, existingNames: Set<string>): string {
+  let index = 2
+  let candidate = derivedZoneName(baseName, ` ${index}`)
+  while (existingNames.has(candidate)) {
+    index++
+    candidate = derivedZoneName(baseName, ` ${index}`)
+  }
+  existingNames.add(candidate)
+  return candidate
+}
+
+function buildDerivedZone(template: ZoneObject, ring: Array<[number, number]>, name: string, toneIndex: number): ZoneObject {
+  const bounds = polygonBoundsMm(ring)!
+  const asMm = template.reviewUnit === 'mm'
+  const scale = template.mmPerSourceUnit ?? 1
+  const tone = (['blue', 'green', 'pink', 'yellow', 'purple'] as const)[toneIndex % 5]
+  return {
+    id: uid('zone'),
+    kind: 'zone',
+    x: bounds.minX,
+    y: bounds.minY,
+    w: bounds.maxX - bounds.minX,
+    h: bounds.maxY - bounds.minY,
+    name,
+    zoneType: template.zoneType,
+    seats: 0,
+    note: '',
+    tone,
+    polygon: ring,
+    sourcePolygon: ring.map(([x, y]) => [x / scale, y / scale] as [number, number]),
+    reviewUnit: template.reviewUnit,
+    mmPerSourceUnit: scale,
+    pixelToMeter: asMm ? 0.001 : template.pixelToMeter,
+    actualWidthMm: asMm ? bounds.maxX - bounds.minX : undefined,
+    actualDepthMm: asMm ? bounds.maxY - bounds.minY : undefined,
+    source: 'user_annotation',
+    geometrySource: 'manual_geometry',
+    evidenceKind: 'MANUAL',
+    sourceYAxis: template.sourceYAxis,
+    confirmed: false,
+  }
+}
+
 let cartMutationQueue = Promise.resolve()
 const floorSyncQueues = new Map<string, Promise<void>>()
 let persistTimer: ReturnType<typeof setTimeout> | null = null
@@ -196,6 +246,8 @@ interface OfficeState {
   schemeToken: string | null
   canvasMode: CanvasMode
   designZoneId: string | null
+  /** 当前房间的会话标注锁，不写入草稿或历史快照。 */
+  annotationLockedZoneId: string | null
   cart: CartItem[]
   activeZoneId: string | null
   undoStack: string[]
@@ -297,6 +349,25 @@ function canvasHistorySnapshot(state: CanvasHistoryState, traceDrawingId = state
     spaceTemplate, spaceTemplateDirty, cart, traceDrawingId, trace }
 }
 
+type HistoryDirection = 'undo' | 'redo'
+
+function roomAnnotationsKey(objects: OfficeObject[], zoneId: string) {
+  const zone = objects.find((object): object is ZoneObject => object.kind === 'zone' && object.id === zoneId)
+  return zone ? JSON.stringify([
+    zone.obstacles ?? [],
+    zone.layoutRegions ?? [],
+    zone.facilities ?? [],
+    zone.layoutPreferences?.channels ?? [],
+    zone.layoutPreferences?.exclusions ?? [],
+  ]) : null
+}
+
+function changesLockedAnnotations(state: OfficeState, target: CanvasHistorySnapshot) {
+  const zoneId = state.designZoneId
+  return !!zoneId && state.annotationLockedZoneId === zoneId && state.canvasMode === 'design'
+    && roomAnnotationsKey(state.objects, zoneId) !== roomAnnotationsKey(target.objects, zoneId)
+}
+
 function invalidateCanvasZoneLayout(canvas: GeometryCanvas, zoneId: string) {
   canvas.objects.forEach(object => {
     if (object.kind === 'furniture' && object.zoneId === zoneId) object.layoutConfirmed = false
@@ -349,6 +420,7 @@ function defaultState(): OfficeState {
     schemeToken: null,
     canvasMode: 'overview',
     designZoneId: null,
+    annotationLockedZoneId: null,
     cart: [],
     activeZoneId: null,
     undoStack: [],
@@ -542,7 +614,7 @@ function loadLocalState(workspaceId: string): Partial<OfficeState> {
     } else if (workspaceId === LEGACY_WORKSPACE_ID && !authEnabled) {
       localStorage.removeItem(LEGACY_STORAGE_KEY)
     }
-    const { undoStack, redoStack, workspaceId: storedWorkspaceId, initialized, loading, apiReady, products, catalogStatus, savedCanvasRevision, canvasCartBusy, ...rest } = parsed
+    const { undoStack, redoStack, workspaceId: storedWorkspaceId, initialized, loading, apiReady, products, catalogStatus, savedCanvasRevision, canvasCartBusy, annotationLockedZoneId, ...rest } = parsed
     return { ...rest, customModules: restoreCustomModules(rest.customModules), furniturePlacement: null, furnitureClipboard: null, roomLayoutClipboard: null, pendingRoomLayoutPaste: null, channelClipboard: null, channelPlacement: null, obstacleClipboard: null, obstaclePlacement: null }
   } catch {
     return {}
@@ -563,6 +635,13 @@ export const useOfficeStore = defineStore('office', {
   getters: {
     drawingName: (state): string => state.files[0]?.name || state.floorPlan?.sourceName || '办公空间',
     canEditCurrentFloor: (state): boolean => canEditFloor(state.workspaceId),
+    annotationsLockedForZone: state => (zoneId: string) =>
+      state.annotationLockedZoneId === zoneId && state.canvasMode === 'design' && state.designZoneId === zoneId,
+    canvasHistoryAvailable: state => (direction: HistoryDirection) => {
+      const snapshot = (direction === 'undo' ? state.undoStack : state.redoStack).at(-1)
+      if (!snapshot) return false
+      return !state.annotationLockedZoneId || !changesLockedAnnotations(state, JSON.parse(snapshot) as CanvasHistorySnapshot)
+    },
     zones: (state): ZoneObject[] => state.objects.filter((o) => o.kind === 'zone') as ZoneObject[],
     activeZone: (state): ZoneObject | null => {
       const list = (state.objects.filter((o) => o.kind === 'zone') as ZoneObject[])
@@ -847,7 +926,7 @@ export const useOfficeStore = defineStore('office', {
 
     saveLocal() {
       if (typeof window === 'undefined' || !this.workspaceId || !canEditFloor(this.workspaceId)) return
-      const { furniturePlacement, furnitureClipboard, roomLayoutClipboard, pendingRoomLayoutPaste, channelClipboard, channelPlacement, obstacleClipboard, obstaclePlacement, syncState, syncError, savedCanvasRevision, canvasCartBusy, lastManualFurnitureEdit, reviewFocusZoneId, pendingAutoConfirmAll, pendingAutoConfirmZoneIds, redoStack, products, catalogStatus, ...persisted } = this.$state
+      const { furniturePlacement, furnitureClipboard, roomLayoutClipboard, pendingRoomLayoutPaste, channelClipboard, channelPlacement, obstacleClipboard, obstaclePlacement, syncState, syncError, savedCanvasRevision, canvasCartBusy, annotationLockedZoneId, lastManualFurnitureEdit, reviewFocusZoneId, pendingAutoConfirmAll, pendingAutoConfirmZoneIds, redoStack, products, catalogStatus, ...persisted } = this.$state
       const trace = this.files[0]?.trace
       const payload = { ...persisted, floorPlan: trace?.id === this.floorPlan?.analysisId ? null : this.floorPlan, undoStack: [] }
       try {
@@ -1175,6 +1254,41 @@ export const useOfficeStore = defineStore('office', {
       if (queuedIds.length) this.queueAutoConfirmZones(queuedIds)
     },
 
+    /** 服务端保存名称后才更新画布和撤销记录。 */
+    async renameZones(items: Array<{ zoneId: string; name: string }>) {
+      if (!canEditFloor(this.workspaceId) || this.canvasCartBusy) return { renamed: 0, skippedLocked: 0, problem: null }
+      const { updates, skippedLocked, problem } = planZoneRenames(this.objects, items)
+      if (problem || !updates.size) return { renamed: 0, skippedLocked, problem }
+
+      const priorContext = canvasSyncContext(this)
+      const hadPendingSave = !!persistTimer
+      const reviewAll = this.pendingAutoConfirmAll
+      const reviewIds = [...this.pendingAutoConfirmZoneIds]
+      const committed = await this.commitCanvasCart(() => {
+        const snapshot = canvasHistorySnapshot(this)
+        const objects = snapshot.objects.map(object => {
+          const name = updates.get(object.id)
+          return object.kind === 'zone' && name ? { ...object, name } : object
+        })
+        return {
+          target: { ...snapshot, objects, spaceTemplateDirty: true },
+          recordHistory: () => {
+            pushHistorySnapshot(this.undoStack, { ...snapshot, atomicCart: true })
+            this.redoStack = []
+          },
+        }
+      })
+      if (!committed && hadPendingSave && sameCanvasSyncContext(this, priorContext)) this.schedulePersist()
+      if (committed && (reviewAll || reviewIds.length)) {
+        this.pendingAutoConfirmAll = reviewAll
+        this.queueAutoConfirmZones(reviewIds)
+        const context = canvasSyncContext(this)
+        const revision = this.canvasRevision
+        void enqueueFloorSync(floorSyncKey(context.workspaceId, context.storageScope), () => this.autoConfirmReviewedSpaces(context, revision))
+      }
+      return { renamed: committed ? updates.size : 0, skippedLocked: committed ? skippedLocked : 0, problem: null }
+    },
+
     deleteObject(id: string) {
       if (!canEditFloor(this.workspaceId)) return false
       const target = this.objects.find(object => object.id === id)
@@ -1275,7 +1389,7 @@ export const useOfficeStore = defineStore('office', {
       return { ok: true }
     },
 
-    async commitCanvasCart(prepare: () => { target: CanvasHistorySnapshot; recordHistory: () => void },
+    async commitCanvasCart(prepare: () => { target: CanvasHistorySnapshot; recordHistory: () => void } | null,
       options: { forceOverview?: boolean } = {}) {
       const context = canvasSyncContext(this)
       if (this.canvasCartBusy || !canEditFloor(context.workspaceId)) return false
@@ -1291,7 +1405,9 @@ export const useOfficeStore = defineStore('office', {
       cancelScheduledPersist()
       const operation = enqueueCartMutation(() => enqueueFloorSync(floorSyncKey(context.workspaceId, context.storageScope), async () => {
         if (!canWriteCanvas(this, context)) return false
-        const { target, recordHistory } = prepare()
+        const prepared = prepare()
+        if (!prepared) return false
+        const { target, recordHistory } = prepared
         const revision = Math.max(this.canvasRevision, this.savedCanvasRevision) + 1
         const retainRoom = !options.forceOverview && this.canvasMode === 'design' && target.objects.some(item => item.kind === 'zone'
           && item.id === this.designZoneId && !zoneLayoutProblem(item))
@@ -1452,38 +1568,167 @@ export const useOfficeStore = defineStore('office', {
       }, { clearIds, reviewIds: [keepId, ...overlapIds.filter(id => id !== dropId)] })
     },
 
-    /** GEOM-014 剔除：targetId 轮廓减去 cutterId 轮廓（cutter 保持不动）。
-     *  结果必须仍是单环无孔洞，否则拒绝且不改动数据；目标空间确认与排版失效，越界家具由排版校验提示。 */
-    async subtractZone(targetId: string, cutterId: string, clearIds: string[] = []) {
-      const target = this.zones.find(zone => zone.id === targetId)
-      const cutter = this.zones.find(zone => zone.id === cutterId)
-      if (!target || !cutter || targetId === cutterId) return '请选择两个不同的空间'
-      if (target.locked || cutter.locked) return '已锁定，请先解锁后再剔除空间'
-      if (target.reviewUnit !== cutter.reviewUnit) return '两个空间的单位基准不一致，请先完成尺寸校准'
-      if (!ringsOverlap(zoneRing(target), zoneRing(cutter))) return '两个空间没有重叠区域，无需剔除'
-      const result = subtractRings(zoneRing(target), zoneRing(cutter))
+    /** 剔除区域：取两空间交集，删除原两个空间，只保留交集生成的新空间，并与选品清单原子保存/撤销。 */
+    async subtractZone(firstId: string, secondId: string): Promise<string | null> {
+      if (!canEditFloor(this.workspaceId)) return '当前为只读查看模式'
+      if (this.canvasCartBusy) return '正在保存画布与选品，请稍候'
+      const first = this.zones.find(zone => zone.id === firstId)
+      const second = this.zones.find(zone => zone.id === secondId)
+      if (!first || !second || firstId === secondId) return '请选择两个不同的空间'
+      if (first.locked || second.locked) return '已锁定，请先解锁后再剔除空间'
+      if (first.reviewUnit !== second.reviewUnit) return '两个空间的单位基准不一致，请先完成尺寸校准'
+      if (!ringsOverlap(zoneRing(first), zoneRing(second))) return '两个空间没有重叠区域，无法取交集'
+      const result = intersectRings(zoneRing(first), zoneRing(second))
       if ('problem' in result) return result.problem
-      const ring = result.ring
-      const bounds = polygonBoundsMm(ring)
-      if (!bounds) return '剔除结果无效'
-      const overlapIds = this.overlappingZoneIdsFor(target)
-      return this.commitReviewGeometry(canvas => {
-        const target = canvas.objects.find((object): object is ZoneObject => object.kind === 'zone' && object.id === targetId)!
-        target.polygon = ring
-        target.x = bounds.minX
-        target.y = bounds.minY
-        target.w = bounds.maxX - bounds.minX
-        target.h = bounds.maxY - bounds.minY
-        target.actualWidthMm = target.reviewUnit === 'mm' ? target.w : undefined
-        target.actualDepthMm = target.reviewUnit === 'mm' ? target.h : undefined
-        target.geometrySource = 'manual_geometry'
-        target.confirmed = false
-        target.confirmedAt = undefined
-        invalidateSpaceReview(target)
-        canvas.spaceTemplate = null
-        canvas.spaceTemplateDirty = true
-        invalidateCanvasZoneLayout(canvas, targetId)
-      }, { clearIds, reviewIds: [targetId, cutterId, ...overlapIds] })
+      if (!result.rings.length || result.rings.some(ring => !polygonBoundsMm(ring))) return '交集结果无效'
+      const overlapIds = [...this.overlappingZoneIdsFor(first), ...this.overlappingZoneIdsFor(second)]
+      const deletedIds = new Set([firstId, secondId])
+      const usedNames = new Set(this.zones.filter(zone => !deletedIds.has(zone.id)).map(zone => zone.name))
+      const baseName = derivedZoneName(first.name, '（交集）')
+      const baseZoneCount = this.zones.length
+      const created = result.rings.map((ring, index) => {
+        const name = index === 0 && !usedNames.has(baseName)
+          ? (usedNames.add(baseName), baseName)
+          : nextDerivedZoneName(baseName, usedNames)
+        return buildDerivedZone(first, ring, name, baseZoneCount + index)
+      })
+      try {
+        planZoneDeletion(this.objects, this.cart, deletedIds, createUuid)
+      } catch (error) {
+        return error instanceof Error ? error.message : '选品清单校验失败，请重试'
+      }
+      const reviewAll = this.pendingAutoConfirmAll
+      const reviewIds = [...this.pendingAutoConfirmZoneIds, ...created.map(zone => zone.id), ...overlapIds]
+        .filter(id => !deletedIds.has(id))
+      const committed = await this.commitCanvasCart(() => {
+        const snapshot = canvasHistorySnapshot(this)
+        const plan = planZoneDeletion(snapshot.objects, snapshot.cart, deletedIds, createUuid)
+        const nextObjects = [...plan.next.objects, ...created]
+        const target = {
+          ...snapshot,
+          objects: nextObjects,
+          cart: plan.next.cart,
+          spaceTemplate: null,
+          spaceTemplateDirty: true,
+          blank: !nextObjects.some(item => item.kind === 'zone'),
+        }
+        return {
+          target,
+          recordHistory: () => {
+            pushHistorySnapshot(this.undoStack, { ...snapshot, ...plan.undo, atomicCart: true })
+            this.redoStack = []
+          },
+        }
+      })
+      if (!committed) return this.syncError || '画布和选品保存失败，请重试'
+      if (!this.activeZoneId || deletedIds.has(this.activeZoneId)) {
+        this.activeZoneId = created[0]?.id || this.zones[0]?.id || null
+      }
+      this.saveLocal()
+      if (this.canvasMode === 'overview' && ((first.reviewUnit === 'mm' && created.length) || reviewAll)) {
+        this.pendingAutoConfirmAll = reviewAll
+        this.queueAutoConfirmZones(reviewIds)
+        const context = canvasSyncContext(this)
+        const revision = this.canvasRevision
+        void enqueueFloorSync(floorSyncKey(context.workspaceId, context.storageScope), () => this.autoConfirmReviewedSpaces(context, revision))
+      }
+      return null
+    },
+
+    /** 拆分空间：去掉两空间相交部分（A - B 与 B - A），按实际位置重分配家具/选品/标注并原子保存。 */
+    async splitZones(firstId: string, secondId: string): Promise<string | null> {
+      if (!canEditFloor(this.workspaceId)) return '当前为只读查看模式'
+      if (this.canvasCartBusy) return '正在保存画布与选品，请稍候'
+      const first = this.zones.find(zone => zone.id === firstId)
+      const second = this.zones.find(zone => zone.id === secondId)
+      if (!first || !second || firstId === secondId) return '请选择两个不同的空间'
+      if (first.locked || second.locked) return '已锁定，请先解锁后再拆分空间'
+      if (first.reviewUnit !== second.reviewUnit) return '两个空间的单位基准不一致，请先完成两点校准'
+      if (!ringsOverlap(zoneRing(first), zoneRing(second))) return '两个空间没有重叠区域，无需拆分'
+      const resA = differenceRings(zoneRing(first), zoneRing(second))
+      if ('problem' in resA) return resA.problem
+      const resB = differenceRings(zoneRing(second), zoneRing(first))
+      if ('problem' in resB) return resB.problem
+      if (!resA.rings.length && !resB.rings.length) return '两个空间完全重合，拆分后不剩任何区域'
+      const overlapIds = [...this.overlappingZoneIdsFor(first), ...this.overlappingZoneIdsFor(second)]
+      const usedNames = new Set(this.zones.map(zone => zone.name))
+      const baseZoneCount = this.zones.length
+
+      const buildPieces = (zone: ZoneObject, rings: Array<Array<[number, number]>>): SplitPiece[] => {
+        const validRings = rings.filter(ring => !!polygonBoundsMm(ring))
+        if (!validRings.length) return []
+        const mainRing = validRings[0]!
+        const bounds = polygonBoundsMm(mainRing)!
+        const mainZone: ZoneObject = {
+          ...zone,
+          polygon: mainRing,
+          x: bounds.minX,
+          y: bounds.minY,
+          w: bounds.maxX - bounds.minX,
+          h: bounds.maxY - bounds.minY,
+          actualWidthMm: zone.reviewUnit === 'mm' ? bounds.maxX - bounds.minX : undefined,
+          actualDepthMm: zone.reviewUnit === 'mm' ? bounds.maxY - bounds.minY : undefined,
+          geometrySource: 'manual_geometry',
+          confirmed: false,
+          confirmedAt: undefined,
+          reviewConfirmation: zone.reviewConfirmation?.status === 'CONFIRMED'
+            ? { ...zone.reviewConfirmation, status: 'STALE' }
+            : zone.reviewConfirmation,
+        }
+        const pieces: SplitPiece[] = [{ zone: mainZone, ring: mainRing }]
+        validRings.slice(1).forEach((extraRing, idx) => {
+          const derived = buildDerivedZone(zone, extraRing, nextDerivedZoneName(zone.name, usedNames), baseZoneCount + idx)
+          pieces.push({ zone: derived, ring: extraRing })
+        })
+        return pieces
+      }
+
+      const sourceSplits = new Map<string, SplitPiece[]>([
+        [first.id, buildPieces(first, resA.rings)],
+        [second.id, buildPieces(second, resB.rings)],
+      ])
+      const previewPlan = planSplitReassignment(this.objects, this.cart, sourceSplits, createUuid)
+      if ('problem' in previewPlan) return previewPlan.problem
+
+      const deletedIds = new Set(previewPlan.deletedZoneIds)
+      const touchedIds = previewPlan.touchedZoneIds
+      const reviewAll = this.pendingAutoConfirmAll
+      const reviewIds = [...this.pendingAutoConfirmZoneIds, ...touchedIds, ...overlapIds]
+        .filter(id => !deletedIds.has(id))
+
+      const committed = await this.commitCanvasCart(() => {
+        const snapshot = canvasHistorySnapshot(this)
+        const plan = planSplitReassignment(snapshot.objects, snapshot.cart, sourceSplits, createUuid)
+        if ('problem' in plan) throw new Error(plan.problem)
+        const target = {
+          ...snapshot,
+          objects: plan.objects,
+          cart: plan.cart,
+          spaceTemplate: null,
+          spaceTemplateDirty: true,
+          blank: !plan.objects.some(item => item.kind === 'zone'),
+        }
+        return {
+          target,
+          recordHistory: () => {
+            pushHistorySnapshot(this.undoStack, { ...snapshot, atomicCart: true })
+            this.redoStack = []
+          },
+        }
+      })
+      if (!committed) return this.syncError || '画布和选品保存失败，请重试'
+      if (!this.activeZoneId || deletedIds.has(this.activeZoneId)) {
+        this.activeZoneId = touchedIds[0] || this.zones[0]?.id || null
+      }
+      this.saveLocal()
+      if (this.canvasMode === 'overview' && ((first.reviewUnit === 'mm' && touchedIds.length) || reviewAll)) {
+        this.pendingAutoConfirmAll = reviewAll
+        this.queueAutoConfirmZones(reviewIds)
+        const context = canvasSyncContext(this)
+        const revision = this.canvasRevision
+        void enqueueFloorSync(floorSyncKey(context.workspaceId, context.storageScope), () => this.autoConfirmReviewedSpaces(context, revision))
+      }
+      return null
     },
 
     /** 统一校验所有裁剪轮廓，跳过弹窗中选择「撤销」的空间。 */
@@ -1993,7 +2238,10 @@ export const useOfficeStore = defineStore('office', {
         this.updateZonePolygon(id, o.polygon.map(([px, py]) => [px + x - o.x, py + y - o.y]))
         return
       }
-      if (o.kind === 'furniture') this.lastManualFurnitureEdit = { zoneId: o.zoneId, at: Date.now() }
+      if (o.kind === 'furniture') {
+        o.layoutConfirmed = false
+        this.lastManualFurnitureEdit = { zoneId: o.zoneId, at: Date.now() }
+      }
       o.x = x
       o.y = y
       this.canvasRevision++
@@ -2008,15 +2256,17 @@ export const useOfficeStore = defineStore('office', {
       return this.changeCanvasHistory('redo')
     },
 
-    changeCanvasHistory(direction: 'undo' | 'redo') {
+    changeCanvasHistory(direction: HistoryDirection) {
       if (this.canvasCartBusy || !canEditFloor(this.workspaceId)) return
       const from = direction === 'undo' ? this.undoStack : this.redoStack
       const to = direction === 'undo' ? this.redoStack : this.undoStack
       const snapshot = from.at(-1)
       if (!snapshot) return
       const target = JSON.parse(snapshot) as CanvasHistorySnapshot
+      if (changesLockedAnnotations(this, target)) return
       if (target.atomicCart) {
         return this.commitCanvasCart(() => {
+          if (changesLockedAnnotations(this, target)) return null
           const inverse = canvasHistorySnapshot(this)
           return { target, recordHistory: () => {
             from.pop()
@@ -2444,6 +2694,7 @@ export const useOfficeStore = defineStore('office', {
 
     saveZoneObstacle(zoneId: string, obstacle: SpatialObstacle) {
       if (!canEditFloor(this.workspaceId)) return '当前为只读查看模式'
+      if (this.annotationsLockedForZone(zoneId)) return '已锁定标注，请先开锁'
       const zone = this.zones.find(item => item.id === zoneId)
       if (!zone || obstacle.spaceId !== zoneId) return '建筑约束归属无效'
       if (zone.locked) return '已锁定，请先解锁后再修改建筑约束'
@@ -2463,7 +2714,7 @@ export const useOfficeStore = defineStore('office', {
     },
 
     removeZoneObstacle(zoneId: string, obstacleId: string) {
-      if (!canEditFloor(this.workspaceId)) return false
+      if (!canEditFloor(this.workspaceId) || this.annotationsLockedForZone(zoneId)) return false
       const zone = this.zones.find(item => item.id === zoneId)
       if (!zone || !zone.obstacles?.some(item => item.obstacleId === obstacleId)) return false
       if (zone.locked) return false
@@ -2486,6 +2737,7 @@ export const useOfficeStore = defineStore('office', {
     /** GEOM-016 保存/更新单个布置区（绘制、拖动、顶点编辑提交）：完整校验（含须在空间净轮廓内）后落库。 */
     saveZoneLayoutRegion(zoneId: string, region: LayoutRegion): string | null {
       if (!canEditFloor(this.workspaceId)) return '当前为只读查看模式'
+      if (this.annotationsLockedForZone(zoneId)) return '已锁定标注，请先开锁'
       const zone = this.zones.find(item => item.id === zoneId)
       if (!zone || region.spaceId !== zoneId) return '布置区归属无效'
       if (zone.locked) return '已锁定，请先解锁后再修改布置区'
@@ -2507,6 +2759,7 @@ export const useOfficeStore = defineStore('office', {
      */
     updateZoneLayoutRegions(zoneId: string, layoutRegions: LayoutRegion[]): string | null {
       if (!canEditFloor(this.workspaceId)) return '当前为只读查看模式'
+      if (this.annotationsLockedForZone(zoneId)) return '已锁定标注，请先开锁'
       const zone = this.zones.find(item => item.id === zoneId)
       if (!zone) return '空间不存在'
       if (zone.locked) return '已锁定，请先解锁后再修改布置区'
@@ -2525,6 +2778,7 @@ export const useOfficeStore = defineStore('office', {
     /** GEOM-018 保存/更新设施标注（校验通过才落库）；提示型对象，不使排版确认失效。 */
     saveZoneFacility(zoneId: string, facility: SpatialFacility): string | null {
       if (!canEditFloor(this.workspaceId)) return '当前为只读查看模式'
+      if (this.annotationsLockedForZone(zoneId)) return '已锁定标注，请先开锁'
       const zone = this.zones.find(item => item.id === zoneId)
       if (!zone || facility.spaceId !== zoneId) return '设施标注归属无效'
       if (zone.locked) return '已锁定，请先解锁后再修改设施标注'
@@ -2538,7 +2792,7 @@ export const useOfficeStore = defineStore('office', {
     },
 
     removeZoneFacility(zoneId: string, facilityId: string): boolean {
-      if (!canEditFloor(this.workspaceId)) return false
+      if (!canEditFloor(this.workspaceId) || this.annotationsLockedForZone(zoneId)) return false
       const zone = this.zones.find(item => item.id === zoneId)
       if (!zone || !zone.facilities?.some(item => item.facilityId === facilityId)) return false
       if (zone.locked) return false
@@ -3024,11 +3278,13 @@ export const useOfficeStore = defineStore('office', {
       if (this.apiReady) syncCartLineReductions(toDelete, toUpdate, workspaceId, this.schemeToken)
     },
 
-    updateZoneChannels(zoneId: string, channels: LayoutChannel[]) {
-      if (!canEditFloor(this.workspaceId)) return false
+    updateZoneChannels(zoneId: string, channels: LayoutChannel[], fromReview = false) {
+      if (!canEditFloor(this.workspaceId) || this.canvasCartBusy || this.annotationsLockedForZone(zoneId)) return false
       const zone = this.zones.find(zone => zone.id === zoneId)
-      if (!zone || this.canvasMode !== 'design' || this.designZoneId !== zoneId || !this.canEnterZoneLayout(zoneId)) return false
-      if (zone.locked) return false
+      if (!zone || zone.locked) return false
+      if (fromReview) {
+        if (this.canvasMode !== 'overview' || zone.reviewUnit !== 'mm' || zoneLayoutProblem(zone)) return false
+      } else if (this.canvasMode !== 'design' || this.designZoneId !== zoneId || !this.canEnterZoneLayout(zoneId)) return false
       // 通道（含净距）钳制在空间包围盒内，不允许拖出或输入到空间外。
       const clamped = clampChannelsToZone(zone, channels)
       this.objectUpdate(() => {

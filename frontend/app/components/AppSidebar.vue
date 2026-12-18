@@ -8,6 +8,8 @@ const workspace = useWorkspaceStore()
 const showProjectActivity = computed(() => route.path === projectBenchPath
   && !auth.isDataEntry.value && (!authEnabled || !!auth.user.value && auth.user.value.role !== 'ADMIN')
   && workspace.projects.length > 0)
+const { isProjectBench, isProjectOverview, isProjectDrawing } = useWorkspaceNavigation()
+const isProjectList = computed(() => isProjectBench.value && !isProjectOverview.value && !isProjectDrawing.value)
 const props = defineProps<{ collapsible?: boolean }>()
 const isCanvasPage = computed(() => route.name === 'canvas' || route.path.replace(/\/$/, '') === '/canvas')
 const mobileOpen = ref(false)
@@ -168,14 +170,13 @@ onBeforeUnmount(() => {
       <template v-else>
         <div v-if="workspace.currentProject" class="sidebar-head flex flex-none items-center justify-between gap-2">
           <strong class="min-w-0 truncate text-[15px] font-bold text-[#1a1a1e]" :title="workspace.currentProject.projectName">{{ workspace.currentProject.projectName }}</strong>
-          <NuxtLink :to="projectBenchPath" class="sidebar-back-btn flex-none">返回项目列表</NuxtLink>
+          <NuxtLink v-if="!isProjectList" :to="projectBenchPath" class="sidebar-back-btn flex-none">返回项目列表</NuxtLink>
         </div>
         <nav v-if="isAdmin" class="sidebar-admin-nav flex flex-none flex-wrap items-center" aria-label="工作区导航">
           <NuxtLink to="/products/admin" exact-active-class="font-semibold"><AppIcon name="cube" size="3.5" />商品管理</NuxtLink>
           <NuxtLink to="/admin/oversight" exact-active-class="font-semibold"><AppIcon name="chartPie" size="3.5" />经销区监管</NuxtLink>
           <NuxtLink to="/users" exact-active-class="font-semibold"><AppIcon name="user" size="3.5" />经销区管理</NuxtLink>
         </nav>
-        <ProjectActivitySidebar v-if="showProjectActivity" class="sidebar-activity flex-none" />
         <div
           ref="splitRoot"
           class="sidebar-split flex min-h-0 flex-1 flex-col"
@@ -201,6 +202,7 @@ onBeforeUnmount(() => {
             <ProjectRequirementsSection class="split-pane split-pane-req" />
           </template>
         </div>
+        <ProjectActivitySidebar v-if="showProjectActivity" class="sidebar-activity flex-none" />
       </template>
     </div>
     <div
@@ -221,7 +223,7 @@ onBeforeUnmount(() => {
 .app-sidebar { background: #f9f6f6; }
 .sidebar-content { scrollbar-width: none; }
 .sidebar-head { padding: 10px 14px 8px 16px; }
-.sidebar-back-btn { padding: 3px 7px; border: 1px solid #d9d5d5; border-radius: 4px !important; background: transparent; font-size: 11px; line-height: 1.2; color: #6f6c6c; }
+.sidebar-back-btn { position: relative; top: -5px; right: -6px; padding: 3px 7px; border: 1px solid #d9d5d5; border-radius: 4px !important; background: transparent; font-size: 11px; line-height: 1.2; color: #6f6c6c; }
 .sidebar-back-btn:hover { border-color: #b9b4b4; color: #4d4852; }
 
 .split-pane { min-height: 0; overflow: hidden; flex-basis: 0; }
@@ -238,7 +240,7 @@ onBeforeUnmount(() => {
 .sidebar-admin-nav { gap: 4px 12px; padding: 6px 14px; border-bottom: 1px solid #e8e5e5; }
 .sidebar-admin-nav a { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 600; color: #5b2a80; }
 .sidebar-admin-nav a:hover { text-decoration: underline; }
-.sidebar-activity { border-bottom: 1px solid #e8e5e5; overflow-y: auto; max-height: 190px; }
+.sidebar-activity { border-bottom: 1px solid #e8e5e5; overflow-y: auto; max-height: 260px; }
 
 .sidebar-resize-handle {
   position: absolute;

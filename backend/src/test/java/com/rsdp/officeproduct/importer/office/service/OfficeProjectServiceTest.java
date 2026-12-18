@@ -446,6 +446,14 @@ class OfficeProjectServiceTest {
         assertTrue(updated.getUpdatedAt().isAfter(created.getUpdatedAt()) || updated.getUpdatedAt().equals(created.getUpdatedAt()));
     }
 
+    @Test void normalizesRequirementNumberingOnSave() {
+        var created = service.createProject(request("项目", List.of("一层")));
+        var update = new UpdateOfficeRequirementsRequest();
+        update.setCustomerRequirements("1、交期30天\n2、预算80万\n2.1m 桌宽保持原样");
+        var updated = service.updateRequirements(created.getProjectId(), update);
+        assertEquals("1. 交期30天\n2. 预算80万\n2.1m 桌宽保持原样", updated.getCustomerRequirements());
+    }
+
     @Test void updatesProjectAndFloorNamesWithoutChangingIds() {
         var created = service.createProject(request("项目", List.of("一层", "二层")));
         var projectUpdate = new UpdateOfficeProjectRequest();
