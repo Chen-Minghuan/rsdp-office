@@ -41,6 +41,7 @@ import type { SpaceTemplate } from '~/types/spaceTemplate'
 import { captureSpaceTemplate, templateMatches, templateLayoutProblem, zonesFromTemplate, templatePlan } from '~/utils/spatial/spaceTemplate'
 import { applyDesignCorrections } from '~/utils/spatial/designCorrections'
 import { drawingMatchesPlan, recognitionRunning } from '~/utils/drawingContext'
+import { shouldAdoptRemoteCanvas } from '~/utils/canvasCacheSync'
 import { tracePlanForFile } from '~/utils/drawingTrace'
 import { drawingFileKind } from '~/utils/drawingUpload'
 import { createUuid } from '~/utils/uuid'
@@ -625,6 +626,9 @@ function loadLocalState(workspaceId: string): Partial<OfficeState> {
     // 旧示例底图已下线，已保存的空间和来源标记继续保留。
     if (parsed.floorPlan?.previewUrl === '/examples/office-review.svg') delete parsed.floorPlan.previewUrl
     parsed.files = singleDrawing(parsed.files, parsed.floorPlan?.sourceName)
+    // 旧缓存未记录服务端确认修订号时按已同步处理，避免旧草稿永久压住远端新版本；
+    // 本地修订领先远端的情况仍由 canvasCacheSync 保护。
+    if (!Number.isFinite(parsed.savedCanvasRevision)) parsed.savedCanvasRevision = parsed.canvasRevision || 1
     const objects = parsed.objects ?? []
     const changedLayoutZones = migrateLegacyCanvasObjects(objects)
     if (changedLayoutZones.length) {
@@ -638,7 +642,7 @@ function loadLocalState(workspaceId: string): Partial<OfficeState> {
     } else if (workspaceId === LEGACY_WORKSPACE_ID && !authEnabled) {
       localStorage.removeItem(LEGACY_STORAGE_KEY)
     }
-    const { undoStack, redoStack, workspaceId: storedWorkspaceId, initialized, loading, apiReady, products, catalogStatus, savedCanvasRevision, canvasCartBusy, annotationLockedZoneId, ...rest } = parsed
+    const { undoStack, redoStack, workspaceId: storedWorkspaceId, initialized, loading, apiReady, products, catalogStatus, canvasCartBusy, annotationLockedZoneId, ...rest } = parsed
     return { ...rest, customModules: restoreCustomModules(rest.customModules), furniturePlacement: null, furnitureClipboard: null, roomLayoutClipboard: null, pendingRoomLayoutPaste: null, channelClipboard: null, channelPlacement: null, obstacleClipboard: null, obstaclePlacement: null }
   } catch {
     return {}
@@ -785,20 +789,22 @@ export const useOfficeStore = defineStore('office', {
 
         this.apiReady = canvasResult.available
         const canvas = canvasResult.canvas
-        this.savedCanvasRevision = canvas?.revision ?? 1
         const remoteFiles = canvas ? singleDrawing(canvas.files, this.floorPlan?.sourceName) : []
-        const localDrawing = this.files[0]
-        // 上传后尚未同步到远端的当前图纸不能被旧画布覆盖，否则会丢失“已上传、待识别”的拦截依据。
-        const localDrawingUnsynced = !!localDrawing?.drawingId
-          && !remoteFiles.some(file => file.drawingId === localDrawing.drawingId)
-        const schemeChanged = canvas != null && canvas.schemeToken !== this.schemeToken
-        if (canvas && Array.isArray(canvas.objects) && !localDrawingUnsynced
-          && (schemeChanged || canvas.revision >= this.canvasRevision)) {
+        const adoptRemoteCanvas = canvas != null && shouldAdoptRemoteCanvas({
+          localRevision: this.canvasRevision,
+          localSavedRevision: this.savedCanvasRevision,
+          localSchemeToken: this.schemeToken,
+          remoteRevision: canvas.revision,
+          remoteSchemeToken: canvas.schemeToken,
+          remoteObjects: canvas.objects,
+        })
+        if (canvas && adoptRemoteCanvas) {
           this.objects = canvas.objects
           this.files = remoteFiles
           this.canvasMode = canvas.mode
           this.designZoneId = canvas.designZoneId
           this.canvasRevision = canvas.revision
+          this.savedCanvasRevision = canvas.revision
           this.schemeToken = canvas.schemeToken
           this.blank = canvas.blank
           this.syncState = 'saved'
@@ -950,7 +956,7 @@ export const useOfficeStore = defineStore('office', {
 
     saveLocal() {
       if (typeof window === 'undefined' || !this.workspaceId || !canEditFloor(this.workspaceId)) return
-      const { furniturePlacement, furnitureClipboard, roomLayoutClipboard, pendingRoomLayoutPaste, channelClipboard, channelPlacement, obstacleClipboard, obstaclePlacement, syncState, syncError, savedCanvasRevision, canvasCartBusy, annotationLockedZoneId, lastManualFurnitureEdit, reviewFocusZoneId, pendingAutoConfirmAll, pendingAutoConfirmZoneIds, redoStack, products, catalogStatus, ...persisted } = this.$state
+      const { furniturePlacement, furnitureClipboard, roomLayoutClipboard, pendingRoomLayoutPaste, channelClipboard, channelPlacement, obstacleClipboard, obstaclePlacement, syncState, syncError, canvasCartBusy, annotationLockedZoneId, lastManualFurnitureEdit, reviewFocusZoneId, pendingAutoConfirmAll, pendingAutoConfirmZoneIds, redoStack, products, catalogStatus, ...persisted } = this.$state
       const trace = this.files[0]?.trace
       const payload = { ...persisted, floorPlan: trace?.id === this.floorPlan?.analysisId ? null : this.floorPlan, undoStack: [] }
       try {
@@ -974,6 +980,7 @@ export const useOfficeStore = defineStore('office', {
           throw new Error('当前画布已变化，请重试')
         }
         this.savedCanvasRevision = saved.revision ?? payload.revision
+        this.saveLocal()
         return { revision: payload.revision, schemeToken: context.schemeToken }
       })
     },
@@ -1090,10 +1097,8 @@ export const useOfficeStore = defineStore('office', {
           if (!canWriteCanvas(this, context)) return false
           if (saved) this.savedCanvasRevision = saved.revision ?? payload.revision
           if (this.canvasRevision !== payload.revision) return false
-          if (saved?.objects) {
-            this.mergeServerReviewConfirmations(saved.objects)
-            this.saveLocal()
-          }
+          if (saved?.objects) this.mergeServerReviewConfirmations(saved.objects)
+          if (saved) this.saveLocal()
           // 普通编辑可以在等待旧版复核回执期间继续；只更新与送审版本匹配的状态。
           const syncedRevision = await this.autoConfirmReviewedSpaces(context, payload.revision)
           if (canWriteCanvas(this, context) && this.canvasRevision === syncedRevision) {

@@ -128,6 +128,7 @@
     "e2e:channel-copy": "node scripts/e2e-channel-copy.mjs",
     "test:space-structure": "node scripts/test-space-structure.mjs",
     "test:drawing-context": "node scripts/test-drawing-context.mjs",
+    "test:canvas-cache-sync": "node scripts/test-canvas-cache-sync.mjs",
     "test:requirement-search": "node scripts/test-requirement-search.mjs",
     "e2e:space-structure": "node scripts/e2e-space-structure.mjs",
     "e2e:requirements-entry": "node scripts/e2e-requirements-entry.mjs",

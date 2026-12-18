@@ -69,3 +69,25 @@
 
 - 变更：`frontend/app/composables/useFloorDrawingUpload.ts`、`frontend/app/pages/canvas.vue`、`frontend/app/utils/recognitionTask.ts`、`frontend/app/stores/office.ts`、`frontend/app/components/OfficeCanvas/SpaceReview.vue`、`frontend/scripts/e2e-canvas-entry-guard.mjs`、`frontend/scripts/e2e-overwrite-recognition.mjs`、`frontend/package.json`、相关文档。
 - 下一步：使用真实后端与真实图纸/账号做人工业务验收；本地底图在校准前按图片像素边界显示，校准后按毫米换算，真实样本比例仍需实测。
+
+## 2026-12-18 已同步本地缓存可被远端新版本更新
+
+### 问题
+
+`office.ts` 初始化画布时只要本地图纸 `drawingId` 不在远端 `files` 中，就把整份本地缓存判为未同步并跳过远端画布。其他浏览器换图并保存后，旧浏览器刷新仍会看到旧图纸、旧房间，看不到服务器上已经保存的新图纸和房间改动。
+
+### 改动
+
+- `frontend/app/utils/canvasCacheSync.ts`：新增 `localCanvasHasUnsyncedChanges`、`shouldAdoptRemoteCanvas`，只在本地修订大于最近一次服务端确认修订、或本地修订领先远端时保护本地草稿；已同步缓存允许按修订号或方案令牌采纳远端画布。
+- `frontend/app/stores/office.ts`：本地缓存持久化 `savedCanvasRevision`；旧缓存缺少该字段时以本地 `canvasRevision` 补齐，并继续按“本地修订领先远端”保护待上传/待同步场景。初始化不再用图纸 ID 差异判断未同步；仅在采纳远端时更新 `savedCanvasRevision`。保存成功路径（`flushPersistToApi`、`flushSchemeCanvas`）持久化确认修订号。
+- `frontend/app/utils/moduleProductSelection.ts`：服务端返回模块选品结果时同步更新 `savedCanvasRevision`。
+- `frontend/scripts/e2e-canvas-entry-guard.mjs`：增加已同步缓存刷新采纳远端新图纸/新房间、以及本地未同步草稿不被远端覆盖的模拟回归；同时把上一提交 `8f4694a9` 后过期的未校准底图新空间单位断言从 `mm` 改为 `source`。
+- `frontend/scripts/test-canvas-cache-sync.mjs`、`frontend/package.json`：新增纯函数测试 `test:canvas-cache-sync`。
+
+### 验证
+
+- `pnpm build` 通过。
+- `pnpm test:canvas-cache-sync` 通过。
+- `pnpm e2e:canvas-entry-guard`、`pnpm e2e:overview-upload`、`pnpm e2e:workflows` 通过（均为模拟 API）。
+- `pnpm test:product-application-state` 通过。
+- 未执行真实后端/PostgreSQL 联调、人工业务验收、独立 lint/typecheck 与统一 CI。

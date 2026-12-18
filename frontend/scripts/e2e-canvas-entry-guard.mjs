@@ -37,11 +37,22 @@ try {
       { projectId: 'OFFICE-PROJECT-001', floorId: 'OFLR-EB1403C1', name: '1F', sortOrder: 1 },
       { projectId: 'OFFICE-PROJECT-001', floorId: 'OFLR-OTHER-0001', name: '2F', sortOrder: 2 },
       { projectId: 'OFFICE-PROJECT-001', floorId: 'OFLR-FRESH-0001', name: '3F', sortOrder: 3 },
+      { projectId: 'OFFICE-PROJECT-001', floorId: 'OFLR-SYNCED-0001', name: '4F', sortOrder: 4 },
     ],
   }
   let canvasRecord = {
     projectId: 'OFLR-EB1403C1', objects: [], files: [], mode: 'overview', designZoneId: null,
     revision: 5, schemeToken: 'tok', blank: false,
+  }
+  const syncedZone = name => ({
+    id: name === '旧房间' ? 'OLD-ROOM' : 'NEW-ROOM', kind: 'zone', x: 0, y: 0, w: 4000, h: 3000,
+    name, zoneType: 'MEETING_ROOM', reviewUnit: 'mm', evidenceKind: 'MANUAL',
+    polygon: [[0, 0], [4000, 0], [4000, 3000], [0, 3000]],
+  })
+  const syncedFile = (drawingId, name) => ({ drawingId, name, size: 10, type: 'PNG', mock: false })
+  let syncedCanvasRecord = {
+    projectId: 'OFLR-SYNCED-0001', objects: [syncedZone('旧房间')], files: [syncedFile('D-OLD', 'old.png')],
+    mode: 'overview', designZoneId: null, revision: 5, schemeToken: 'tok', blank: false,
   }
   await context.route('**/api/v1/**', async route => {
     const request = route.request()
@@ -50,10 +61,15 @@ try {
     if (path === '/api/v1/office/projects') return respond([project])
     if (path === '/api/v1/office/project-activity') return respond({ items: [], nextCursor: null })
     if (path.endsWith('/canvas') && request.method() === 'GET') {
+      if (path.includes('/OFLR-SYNCED-0001/')) return respond(syncedCanvasRecord)
       return respond(path.includes('/OFLR-EB1403C1/') ? canvasRecord : null)
     }
     if (path.endsWith('/canvas') && request.method() === 'PUT') {
       const payload = request.postDataJSON()
+      if (path.includes('/OFLR-SYNCED-0001/')) {
+        syncedCanvasRecord = { ...syncedCanvasRecord, ...payload, revision: payload.revision, schemeToken: 'tok' }
+        return respond(syncedCanvasRecord)
+      }
       canvasRecord = { ...payload, revision: (canvasRecord?.revision || 1) + (canvasRecord ? 1 : 0), schemeToken: 'tok' }
       return respond(canvasRecord)
     }
@@ -155,7 +171,7 @@ try {
     return store.zones.map(zone => ({ name: zone.name, reviewUnit: zone.reviewUnit }))
   })
   assert.equal(drawn.length, 2, '底图上可继续新建空间')
-  assert.equal(drawn[1].reviewUnit, 'mm', '新空间沿用毫米画布')
+  assert.equal(drawn[1].reviewUnit, 'source', '未识别且未校准的底图上新空间按源像素记录，等待两点校准')
   assert.ok(await underlay.isVisible(), '画区后底图仍保留')
   assert.ok(uploaded.drawingId, '上传记录带 drawingId')
 
@@ -221,6 +237,64 @@ try {
   await page.mouse.up()
   await page.waitForFunction(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').zones.length === 1)
   assert.ok(await freshUnderlay.isVisible(), '全新楼层画区后底图仍展示')
+  // 已同步的本地缓存：其他浏览器换图并保存新房间后，刷新应采纳服务器的新版本。
+  const syncedFloorId = 'OFLR-SYNCED-0001'
+  const syncedState = () => page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return {
+      workspaceId: store.workspaceId,
+      initialized: store.initialized,
+      files: store.files.map(file => ({ name: file.name, drawingId: file.drawingId })),
+      zones: store.zones.map(zone => zone.name),
+      canvasRevision: store.canvasRevision,
+      savedCanvasRevision: store.savedCanvasRevision,
+    }
+  })
+  const waitSyncedFloor = () => page.waitForFunction(floorId => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return store.initialized && store.workspaceId === floorId
+  }, syncedFloorId)
+  await page.goto(baseUrl + '/workspace/project-bench?view=overview&floorId=' + syncedFloorId, { waitUntil: 'networkidle' })
+  await page.getByTestId('project-bench-overview').waitFor()
+  await waitSyncedFloor()
+  const syncedInitial = await syncedState()
+  assert.equal(syncedInitial.files[0]?.drawingId, 'D-OLD')
+  assert.deepEqual(syncedInitial.zones, ['旧房间'])
+  await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    store.saveLocal()
+  })
+  syncedCanvasRecord = {
+    ...syncedCanvasRecord,
+    objects: [syncedZone('新房间')], files: [syncedFile('D-NEW', 'new.png')], revision: 6,
+  }
+  await page.reload({ waitUntil: 'networkidle' })
+  await page.getByTestId('project-bench-overview').waitFor()
+  await waitSyncedFloor()
+  const syncedUpdated = await syncedState()
+  assert.equal(syncedUpdated.files[0]?.drawingId, 'D-NEW', '已同步缓存刷新后采纳服务器新图纸')
+  assert.equal(syncedUpdated.files[0]?.name, 'new.png')
+  assert.deepEqual(syncedUpdated.zones, ['新房间'], '已同步缓存刷新后采纳服务器新房间')
+  assert.equal(syncedUpdated.canvasRevision, 6)
+  assert.equal(syncedUpdated.savedCanvasRevision, 6)
+
+  // 本地确有未同步草稿时，即使远端修订更靠前也不能覆盖本地状态。
+  await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    store.$patch({ canvasRevision: store.canvasRevision + 1 })
+    store.saveLocal()
+  })
+  syncedCanvasRecord = {
+    ...syncedCanvasRecord,
+    objects: [syncedZone('远端房间')], files: [syncedFile('D-REMOTE', 'remote.png')], revision: 7,
+  }
+  await page.reload({ waitUntil: 'networkidle' })
+  await page.getByTestId('project-bench-overview').waitFor()
+  await waitSyncedFloor()
+  const syncedProtected = await syncedState()
+  assert.equal(syncedProtected.files[0]?.drawingId, 'D-NEW', '未同步本地草稿不被远端新版本覆盖')
+  assert.deepEqual(syncedProtected.zones, ['新房间'])
+
   assert.deepEqual(errors, [])
   console.log('画布入口回归通过')
 } finally {
