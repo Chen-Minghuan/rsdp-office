@@ -73,6 +73,7 @@ try {
   await page.getByTestId('tab-product-selection').click()
   await catalog().waitFor()
   assert.equal(await catalog().locator('[data-module-id="desk-l-rounded"]').count(), 0, '职员圆角 L 桌并入 L 型屏风卡位，不再出现在目录')
+  assert.equal(await catalog().locator('[data-module-id="desk-screen-l-desk-only"]').count(), 0, '弧形职员L桌并入职员L桌，不再单独出现在目录')
   await choose('desk-l')
   assert.equal(await automaticModule.inputValue(), 'desk-l', '选择职员 L 桌模块')
   await choose('desk-screen-l')
@@ -92,11 +93,15 @@ try {
     comments.forEach(node => node.remove())
     return { id: card.dataset.moduleId, name: card.getAttribute('aria-label'), geometry: glyph.innerHTML }
   }))
-  assert.equal(modules.length, 70)
+  assert.equal(modules.length, 72)
+  assert.equal(await catalog().locator('[data-module-id="desk-four-hidden-desk-only"]').count(), 1, '职员四人桌 2400 出现在目录')
+  assert.equal(await catalog().locator('[data-module-id="desk-four-open-desk-only"]').count(), 0, '四人桌不再区分隐藏/不隐藏柜')
+  assert.equal(await catalog().locator('[data-module-id="desk-pair-desk-only"]').count(), 1, '职员直线对桌 1200 出现在目录')
+  assert.equal(await catalog().locator('[data-module-id="desk-l-pair-desk-only"]').count(), 1, '职员L型对桌 1400×2800 出现在目录')
   assert.equal(await catalog().locator('details').count(), 9)
   assert.ok(modules.every(module => module.name && module.geometry.includes('<')), '每个目录项都有名称与参数化线稿')
   assert.equal(modules.some(module => module.id === 'desk-u' || module.id === 'desk-l-rounded'), false, '不暴露隐藏目录项')
-  const seatedDeskIds = ['desk-straight', 'desk-screen-straight', 'desk-screen-l', 'desk-l', 'desk-manager', 'desk-manager-double', 'desk-manager-l', 'desk-executive', 'desk-executive-l']
+  const seatedDeskIds = ['desk-straight', 'desk-screen-straight', 'desk-l', 'desk-manager', 'desk-manager-double', 'desk-manager-l', 'desk-executive', 'desk-executive-l']
   for (const id of seatedDeskIds) {
     assert.equal(await catalog().locator(`[data-module-id="${id}"]`).count(), 0, `${id} 带椅预设不再出现在目录`)
     assert.equal(await catalog().locator(`[data-module-id="${id}-desk-only"]`).count(), 1, `${id} 保留对应单桌`)

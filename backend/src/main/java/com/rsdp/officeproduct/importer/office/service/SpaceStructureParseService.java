@@ -4,7 +4,9 @@ import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.config.SpaceStructureProperties;
 import com.rsdp.officeproduct.importer.office.dto.SpaceDocumentInspectDto;
 import com.rsdp.officeproduct.importer.office.dto.SpaceStructureDraftDto;
+import com.rsdp.officeproduct.importer.office.dto.SpaceStructureDto;
 import com.rsdp.officeproduct.importer.service.SpaceStructureClient;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 import org.springframework.web.multipart.MultipartFile;
@@ -17,6 +19,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 
+@Slf4j
 @Service
 public class SpaceStructureParseService {
 
@@ -29,15 +32,18 @@ public class SpaceStructureParseService {
     private final SpaceStructureProperties properties;
     private final SpaceStructureDocumentTextExtractor extractor;
     private final SpaceStructureClient client;
+    private final SpaceStructureService structureService;
 
     public SpaceStructureParseService(OfficeProjectAccessService accessService,
                                       SpaceStructureProperties properties,
                                       SpaceStructureDocumentTextExtractor extractor,
-                                      SpaceStructureClient client) {
+                                      SpaceStructureClient client,
+                                      SpaceStructureService structureService) {
         this.accessService = accessService;
         this.properties = properties;
         this.extractor = extractor;
         this.client = client;
+        this.structureService = structureService;
     }
 
     public SpaceDocumentInspectDto inspect(String projectId, MultipartFile file) {
@@ -74,7 +80,31 @@ public class SpaceStructureParseService {
             throw new BusinessException("文档提取文字不能超过 " + properties.getMaxExtractedTextChars()
                 + " 字，请缩小页码范围后重试");
         }
-        return assignColors(client.parseStructure(sourceText.toString()));
+        return assignColors(client.parseStructure(sourceText.toString(), loadExistingStructure(projectId)));
+    }
+
+    private SpaceStructureClient.ExistingStructure loadExistingStructure(String projectId) {
+        try {
+            SpaceStructureDto structure = structureService.get(projectId);
+            if (structure == null || structure.floors() == null) {
+                return new SpaceStructureClient.ExistingStructure(List.of());
+            }
+            List<SpaceStructureClient.ExistingFloor> floors = new ArrayList<>();
+            for (SpaceStructureDto.Floor floor : structure.floors()) {
+                if (floor == null) continue;
+                List<String> zoneNames = new ArrayList<>();
+                if (floor.zones() != null) {
+                    for (SpaceStructureDto.Zone zone : floor.zones()) {
+                        if (zone != null && StringUtils.hasText(zone.name())) zoneNames.add(zone.name().trim());
+                    }
+                }
+                floors.add(new SpaceStructureClient.ExistingFloor(floor.floorName(), zoneNames));
+            }
+            return new SpaceStructureClient.ExistingStructure(floors);
+        } catch (RuntimeException error) {
+            log.warn("读取项目 {} 现有空间结构失败，AI 解析将不使用命名参考：{}", projectId, error.getMessage());
+            return new SpaceStructureClient.ExistingStructure(List.of());
+        }
     }
 
     private SpaceStructureDraftDto assignColors(SpaceStructureDraftDto draft) {

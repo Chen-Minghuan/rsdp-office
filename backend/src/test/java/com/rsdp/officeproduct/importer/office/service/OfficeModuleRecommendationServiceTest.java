@@ -149,6 +149,77 @@ class OfficeModuleRecommendationServiceTest {
             .map(candidate -> candidate.getProduct()).toList());
     }
 
+    @Test void fourDeskModuleMatchesFourPersonStaffTaiOnly() {
+        var module = (Map<String,Object>) canvas.getObjects().get(1);
+        module.put("furnitureTemplateId", "desk-four-open");
+        module.put("w", 2800);
+        module.put("h", 1200);
+        ((Map<String,Object>) canvas.getObjects().get(2)).put("x", 4000);
+        var four = sku("FOUR", "2800", "1200");
+        four.setName("2.8米四人位职员台");
+        four.setCategoryPath(List.of("办公家具"));
+        var meeting = sku("MEET", "2800", "1200");
+        meeting.setName("2.8米会议桌");
+        meeting.setCategoryPath(List.of("办公家具"));
+        var two = sku("TWO", "1400", "1200");
+        two.setName("1.4米双人位职员台");
+        two.setCategoryPath(List.of("办公家具"));
+        when(office.listOfficeProducts()).thenReturn(List.of(meeting, two, four));
+        assertEquals(List.of("FOUR"), service.recommend("P", request()).getCandidates().stream()
+            .map(candidate -> candidate.getProduct().getId()).toList());
+    }
+
+    @Test void pairDeskModuleMatchesDoubleStaffTaiOnly() {
+        var module = (Map<String,Object>) canvas.getObjects().get(1);
+        module.put("furnitureTemplateId", "desk-pair");
+        module.put("w", 1200);
+        module.put("h", 1200);
+        ((Map<String,Object>) canvas.getObjects().get(2)).put("x", 4000);
+        var doubleDesk = sku("DOUBLE", "1200", "1200");
+        doubleDesk.setName("1.2米双人位职员台");
+        doubleDesk.setCategoryPath(List.of("办公家具"));
+        var meeting = sku("MEET", "1200", "1200");
+        meeting.setName("1.2米会议桌");
+        meeting.setCategoryPath(List.of("办公家具"));
+        when(office.listOfficeProducts()).thenReturn(List.of(meeting, doubleDesk));
+        assertEquals(List.of("DOUBLE"), service.recommend("P", request()).getCandidates().stream()
+            .map(candidate -> candidate.getProduct().getId()).toList());
+    }
+
+    @Test void lPairDeskModuleRecognizesOfficeDeskCategoryAndMatchesSize() {
+        var module = (Map<String,Object>) canvas.getObjects().get(1);
+        module.put("furnitureTemplateId", "desk-l-pair-desk-only");
+        module.put("w", 1400);
+        module.put("h", 2800);
+        ((Map<String,Object>) canvas.getObjects().get(2)).put("x", 4000);
+        var lPair = sku("LPAIR", "1400", "2800");
+        lPair.setName("1.4米职员台");
+        lPair.setCategoryPath(List.of("办公家具"));
+        when(office.listOfficeProducts()).thenReturn(List.of(lPair));
+        var result = service.recommend("P", request());
+        assertEquals("办公桌", result.getTargetCategory());
+        assertEquals(List.of("LPAIR"), result.getCandidates().stream()
+            .map(candidate -> candidate.getProduct().getId()).toList());
+    }
+
+    @Test void arcLDeskSharesLDeskSelectionModuleAndCategory() {
+        var arc = (Map<String,Object>) canvas.getObjects().get(1);
+        arc.put("furnitureTemplateId", "desk-screen-l");
+        arc.put("w", 1400);
+        arc.put("h", 1400);
+        var l = (Map<String,Object>) canvas.getObjects().get(2);
+        l.put("furnitureTemplateId", "desk-l");
+        l.put("w", 1400);
+        l.put("h", 1400);
+        l.put("x", 3000);
+        l.put("rotation", 0);
+        var result = service.recommend("P", request());
+        assertEquals(2, result.getSameModuleCount());
+        assertEquals("办公桌", result.getTargetCategory());
+        assertEquals("desk-l", OfficeFurnitureRelevance.selectionTemplateId("desk-screen-l"));
+        assertEquals("desk-l-desk-only", OfficeFurnitureRelevance.selectionTemplateId("desk-screen-l-desk-only"));
+    }
+
     @Test void executiveModuleRecognizesFittingExecutiveTaiInBroadOfficeCategory() {
         var module = (Map<String,Object>) canvas.getObjects().get(1);
         module.put("furnitureTemplateId", "desk-executive");

@@ -5,6 +5,8 @@ import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.rsdp.officeproduct.importer.service.spatial.SpaceCategoryCompatibility;
 import com.rsdp.officeproduct.importer.common.AccessDeniedException;
 import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.entity.FloorPlanAnalysis;
@@ -35,6 +37,7 @@ import com.rsdp.officeproduct.importer.office.dto.CreateOfficeProjectRequest;
 import com.rsdp.officeproduct.importer.office.dto.OfficeFloorDto;
 import com.rsdp.officeproduct.importer.office.dto.OfficeProjectBudgetDto;
 import com.rsdp.officeproduct.importer.office.dto.OfficeProjectDto;
+import com.rsdp.officeproduct.importer.office.dto.OfficeSpaceCategory;
 import com.rsdp.officeproduct.importer.office.dto.ProjectMemberDto;
 import com.rsdp.officeproduct.importer.office.dto.ProjectReferenceImage;
 import com.rsdp.officeproduct.importer.office.dto.UpdateOfficeProjectRequest;
@@ -80,6 +83,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeMap;
+import java.util.UUID;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -89,6 +94,8 @@ import static com.rsdp.officeproduct.importer.office.service.OfficeProjectAccess
 @Service
 @RequiredArgsConstructor
 public class OfficeProjectService {
+
+    private static final String CUSTOM_DISPLAY_CATEGORY = "CUSTOM:";
 
     private static final int MAX_REFERENCE_IMAGES = 10;
     private static final String REFERENCE_URL_PREFIX = "/uploads/images/";
@@ -682,6 +689,59 @@ public class OfficeProjectService {
         if (floor == null) throw new BusinessException("楼层不存在");
         return catalog.forFloor(floorId, floor.getProjectId(), products,
             isFactorySales(accessService.currentUserOrNull()), selection);
+    }
+
+    @Transactional(readOnly = true)
+    public List<OfficeSpaceCategory> listSpaceCategories(String projectId) {
+        accessService.requireProjectRead(projectId);
+        var categories = new TreeMap<String, OfficeSpaceCategory>();
+        floorMapper.listSpaceCategoryRules(projectId).forEach(rule -> categories.put(rule.name(), rule));
+        for (OfficeSpaceCategory used : floorMapper.listUsedSpaceCategories(projectId)) {
+            if (!StringUtils.hasText(used.name())) continue;
+            OfficeSpaceCategory rule = categories.get(used.name());
+            if (rule == null) {
+                categories.put(used.name(), new OfficeSpaceCategory(used.name(), null, true, used.color()));
+            } else if (rule.available() && rule.color() == null && Objects.equals(rule.generation(), used.generation())) {
+                categories.put(rule.name(), new OfficeSpaceCategory(rule.name(), rule.generation(), true, used.color()));
+            }
+        }
+        return List.copyOf(categories.values());
+    }
+
+    @Transactional
+    public OfficeSpaceCategory setSpaceCategoryAvailable(String projectId, String rawName, boolean available) {
+        accessService.requirePermission(projectId, OfficeProjectPermission.EDIT);
+        String name = rawName == null ? "" : rawName.strip();
+        if (name.isEmpty() || name.codePointCount(0, name.length()) > 40 || name.codePoints().anyMatch(Character::isISOControl)) {
+            throw new BusinessException("自定义分类须为 1 至 40 个字符");
+        }
+        workspaceLocks.lockProject(projectId);
+        if (available) floorMapper.activateSpaceCategory(projectId, name);
+        else floorMapper.archiveSpaceCategory(projectId, name, UUID.randomUUID().toString());
+        return floorMapper.listSpaceCategoryRules(projectId).stream().filter(rule -> name.equals(rule.name()))
+            .findFirst().orElseThrow(() -> new BusinessException("自定义分类未保存"));
+    }
+
+    /** 老草稿和方案快照保留原文，恢复到当前画布时按项目分类代次处理。 */
+    void filterArchivedSpaceCategories(String floorId, JsonNode objects) {
+        if (!objects.isArray()) return;
+        var categorized = new ArrayList<ObjectNode>();
+        for (JsonNode object : objects) {
+            if (object instanceof ObjectNode zone && "zone".equals(zone.path("kind").asText())) {
+                SpaceCategoryCompatibility.normalize(zone);
+                if (zone.path("displayCategory").asText().startsWith(CUSTOM_DISPLAY_CATEGORY)) categorized.add(zone);
+            }
+        }
+        if (categorized.isEmpty()) return;
+        var rules = floorMapper.spaceCategoryRulesForFloor(floorId).stream()
+            .collect(Collectors.toMap(OfficeSpaceCategory::name, Function.identity()));
+        for (ObjectNode zone : categorized) {
+            String category = zone.path("displayCategory").asText().substring(CUSTOM_DISPLAY_CATEGORY.length());
+            OfficeSpaceCategory rule = rules.get(category);
+            if (rule != null && (!rule.available() || !Objects.equals(rule.generation(), zone.path("displayCategoryGeneration").asText(null)))) {
+                zone.remove(List.of("displayCategory", "displayCategoryColor", "displayCategoryGeneration"));
+            }
+        }
     }
 
     public void requireFloor(String floorId) {

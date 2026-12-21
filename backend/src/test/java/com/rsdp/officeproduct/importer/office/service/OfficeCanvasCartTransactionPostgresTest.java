@@ -104,6 +104,51 @@ class OfficeCanvasCartTransactionPostgresTest {
     }
 
     @Test
+    void undoSplitRestoresOverlappingFurnitureWithSeparateCartRows() throws Exception {
+        withDatabase((jdbc, service, catalog, proposals) -> {
+            var a = zone("A", 0);
+            var b = zone("B", 3000);
+            var third = zone("C", 9000);
+            var overlapDesk = furniture("overlap-desk", "A", 3450, "shared").put("w", 400);
+            var thirdDesk = furniture("third-desk", "C", 9500, "shared");
+            var original = List.of(a, b, third, overlapDesk, thirdDesk);
+            jdbc.update("""
+                insert into office_canvas(project_id, revision, scheme_token, objects_json)
+                values (?, 8, 'initial', cast(? as jsonb))
+                """, FLOOR, json.writeValueAsString(original));
+            service.addCartItem(FLOOR, row("shared", "C", 2), "initial");
+            var initial = service.getCanvas(FLOOR);
+            var previous = service.listCart(FLOOR);
+
+            var splitA = a.deepCopy().put("w", 3000);
+            splitA.set("polygon", json.valueToTree(List.of(List.of(0, 0), List.of(3000, 0), List.of(3000, 3000), List.of(0, 3000))));
+            var splitB = b.deepCopy().put("x", 4000).put("w", 3000);
+            splitB.set("polygon", json.valueToTree(List.of(List.of(4000, 0), List.of(7000, 0), List.of(7000, 3000), List.of(4000, 3000))));
+            var remaining = List.of(splitA, splitB, third, thirdDesk);
+            var split = service.saveCanvasAndCart(FLOOR, change(initial, remaining, previous, List.of(row("shared", "C", 1))));
+            assertEquals(3000, savedObject(split.canvas(), "A").path("w").asInt());
+
+            var wrongOwner = assertThrows(BusinessException.class, () ->
+                service.saveCanvasAndCart(FLOOR, change(split.canvas(), original, split.cart(), previous)));
+            assertEquals("保留家具与选品清单不一致，请重新操作", wrongOwner.getMessage());
+            assertEquals(split.cart(), service.listCart(FLOOR));
+            assertEquals(split.canvas(), service.getCanvas(FLOOR));
+
+            when(catalog.variant("OFFICE-LOCAL-PRODUCT", PRODUCT)).thenReturn(null);
+            var reboundDesk = overlapDesk.deepCopy();
+            reboundDesk.withObject("/productSelection").put("cartLineId", "restored-a");
+            var restoredCart = List.of(row("shared", "C", 1), row("restored-a", "A", 1));
+            var restored = service.saveCanvasAndCart(FLOOR, change(split.canvas(),
+                List.of(a, b, third, reboundDesk, thirdDesk), split.cart(), restoredCart));
+            assertEquals(4000, savedObject(restored.canvas(), "A").path("w").asInt());
+            assertEquals(4000, savedObject(restored.canvas(), "B").path("w").asInt());
+            assertEquals("restored-a", savedObject(restored.canvas(), "overlap-desk").path("productSelection").path("cartLineId").asText());
+            assertEquals("shared", savedObject(restored.canvas(), "third-desk").path("productSelection").path("cartLineId").asText());
+            assertEquals(restoredCart, service.listCart(FLOOR));
+        });
+    }
+
+    @Test
     void pasteStripsUnavailableNewSelectionButKeepsFurnitureAndHistoricBindings() throws Exception {
         withDatabase((jdbc, service, catalog, proposals) -> {
             String available = "OFFICE-LOCAL-AVAILABLE";

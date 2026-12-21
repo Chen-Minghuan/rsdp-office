@@ -383,6 +383,7 @@ function rebuild() {
       const model = kind ? buildProceduralFurniture({
         kind, templateId: item?.moduleSnapshot?.glyphTemplateId || item?.furnitureTemplateId,
         w: volume.w, d: volume.d, heightMm: volume.heightMm, screen: !!item?.furnitureTemplateId?.includes('screen'),
+        wingWidthMm: item?.wingWidthMm,
         mirrorX: item?.mirrorX, mirrorY: item?.mirrorY, seed: furnitureSeed(item?.id), referenceL: referenceL || undefined,
       }) : null
       if (model) {

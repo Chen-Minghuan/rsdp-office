@@ -9,6 +9,8 @@ const workspace = useWorkspaceStore()
 const auth = useAuth()
 const officeApi = useOfficeApi()
 const referenceSaver = useFloorReferenceSaver()
+const { isCollapsed, togglePanel } = useSidebarPanels()
+const referencesCollapsed = computed(() => isCollapsed('references'))
 
 const canEdit = computed(() => !workspace.currentProject?.auditView && (!authEnabled || auth.user.value?.role === 'DEALER'
   || projectPermissionsFor(workspace.currentProject, auth.user.value?.userId).includes('EDIT')))
@@ -167,16 +169,19 @@ async function removeImage(index: number) {
   <section class="ref-section flex min-h-0 min-w-0 flex-col" data-testid="floor-references-section" aria-label="参考图">
     <div class="bar flex flex-none items-center justify-between">
       <h2 class="bar-title">参考图</h2>
-      <span v-if="canChange" class="bar-icons">
-        <button type="button" class="bar-icon-btn" aria-label="上传参考图" title="上传参考图"
-          :disabled="uploading || saving" data-testid="sidebar-upload-reference" @click="fileInput?.click()">
-          <svg viewBox="0 0 20 20"><path d="M15.4 6.9A6.3 6.3 0 1 1 4.6 6.9" /><line x1="10" y1="14.2" x2="10" y2="4.2" /><path d="M6.9 7.1L10 4l3.1 3.1" /></svg>
-        </button>
-        <button type="button" class="bar-icon-btn" :class="{ active: deleteMode }" :aria-pressed="deleteMode"
-          aria-label="删除参考图" :title="deleteMode ? '退出删除状态' : '删除参考图'"
-          :disabled="uploading || saving || !images.length" data-testid="sidebar-toggle-reference-delete" @click="toggleDeleteMode">
-          <svg viewBox="0 0 20 20"><path d="M13.8 3.2l3 3L7.5 15.5l-4 1 1-4L13.8 3.2z" /><line x1="12" y1="5" x2="15" y2="8" /></svg>
-        </button>
+      <span class="bar-icons">
+        <template v-if="canChange">
+          <button type="button" class="bar-icon-btn" aria-label="上传参考图" title="上传参考图"
+            :disabled="uploading || saving" data-testid="sidebar-upload-reference" @click="fileInput?.click()">
+            <svg viewBox="0 0 20 20"><path d="M15.4 6.9A6.3 6.3 0 1 1 4.6 6.9" /><line x1="10" y1="14.2" x2="10" y2="4.2" /><path d="M6.9 7.1L10 4l3.1 3.1" /></svg>
+          </button>
+          <button type="button" class="bar-icon-btn" :class="{ active: deleteMode }" :aria-pressed="deleteMode"
+            aria-label="删除参考图" :title="deleteMode ? '退出删除状态' : '删除参考图'"
+            :disabled="uploading || saving || !images.length" data-testid="sidebar-toggle-reference-delete" @click="toggleDeleteMode">
+            <svg viewBox="0 0 20 20"><path d="M13.8 3.2l3 3L7.5 15.5l-4 1 1-4L13.8 3.2z" /><line x1="12" y1="5" x2="15" y2="8" /></svg>
+          </button>
+        </template>
+        <SidebarPanelToggle :collapsed="referencesCollapsed" label="参考图" :has-actions="canChange" @toggle="togglePanel('references')" />
       </span>
       <input v-if="canChange" ref="fileInput" type="file" :accept="FLOOR_REFERENCE_ACCEPT" multiple class="hidden"
         aria-label="上传楼层参考图" data-testid="sidebar-reference-file-input" @change="pickFiles">
@@ -213,6 +218,8 @@ async function removeImage(index: number) {
 
 <style scoped>
 .ref-section { background: #f9f6f6; }
+.ref-section.is-collapsed > :not(.bar) { display: none; }
+.ref-section.is-collapsed .bar-icon-btn { display: none; }
 .bar { height: 36px; padding: 0 12px 0 15px; background: #7733a2; }
 .bar-title { color: #fff; font-size: 19px; font-weight: 700; letter-spacing: .6px; line-height: 1; }
 .bar-icons { display: flex; align-items: center; gap: 9px; }

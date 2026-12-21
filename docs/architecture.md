@@ -79,6 +79,8 @@ Viewport（平移、缩放）独立于上述物理几何
 
 2026-12-18 空间核对画布在选择工具下从空白处左键拖框，也可按住 Shift 从房间内拖框。直接拖动房间可移动。选框先裁剪到可见画布，再按同一相机变换与真实外轮廓计算相交，锁定房间跳过。隐藏房间轮廓时停止框选并清空选择，Esc 释放正在拖框的指针捕获。框选独立于右栏勾选。至少框选两个可操作空间时显示「批量删除」，删除复用 `office.deleteZones(ids)` 原子事务与一条撤销记录。见 [GEOM-010](tasks/GEOM-010-delete-spaces.md#pr-120-合并评审修复)。
 
+空间拆分按当前画布列出需要清空的结构内容，弹窗打开后底层画布停止接收键盘操作。画布或清单变化时刷新明细并重新确认。清空和拆分在同一画布与购物车事务提交，撤销时受影响的旧共享选品行按原房间拆分并重绑家具。见 [GEOM-021](tasks/GEOM-021-space-geometry-content-guard.md#pr-125-合并与评审修复)。
+
 2026-11-25 楼层级参考图（PROJECT-005）：`office_design_floor.reference_images` 为 **text 列**，存同一 `[{url, name}]` JSON 契约，由服务层 Jackson 序列化/解析（解析失败按空列表降级）。`PUT /api/v1/office/projects/{projectId}/floors/{floorId}/references` 整体替换（null/空列表即清空），使用共享参考图校验（≤10 张、仅本站 `/uploads/images/` 前缀、拒绝 `..`、名称 ≤200 字符），要求项目 EDIT 权限并核验楼层归属。前端项目总览页按楼层编辑（无 EDIT 权限不显示入口，后端仍独立鉴权），上传期间禁用重复上传和删除，保存期间禁用编辑；请求前固定项目/楼层 ID、按楼层记录保存状态，成功后回写原楼层缓存；画布工具栏「参考图」弹层只读展示当前楼层参考图。方案页展示“最近确认的楼层商品小计”，取最新 CONFIRMED 报价快照中当前楼层行小计合计（缺价行不计入、红色提示行数），且仅当报价行与页面商品按 productId+数量严格一致时展示。该比较不核验空间或布局版本，小计始终标为历史快照并显示报价版本和确认时间，不含项目级费用、不替代当前方案核价；演示数据不生成历史报价。见 [PROJECT-005](tasks/PROJECT-005-floor-reference-images.md)。
 
 2026-11-28 楼层删除（WORKSPACE-007）：`DELETE /api/v1/office/projects/{projectId}/floors/{floorId}` 要求项目 EDIT 权限并核验楼层归属，项目仅剩一个楼层时拒绝（项目至少保留一个楼层）。删除在单事务内按子表→父表清理以楼层 ID 为 `project_id` 隔离键的全部数据：识别批次（`floor_plan_analysis` 及 `floor_plan_room`/`floor_plan_scene_revision`）、遗留空间链路（`floor_plan_document`→`page`→`source_scene` 与 `floor_plan_design_scene`→`operation_receipt`/`confirmation`/`calibration`/`design_revision`）、`office_canvas`、`office_cart`、`office_room_scheme`、`office_proposal_confirmation`（沿用 `resetProjectData` 惯例先置 `retired` 再硬删，解决其到 `office_design_floor` 的无级联 FK）、`office_render_preview`、`office_space_template`，最后删除 `office_design_floor` 行并审计 `FLOOR_DELETED`；历史报价单（`office_quotation`/`office_quotation_line` 快照）与 `image_assets`/`/uploads` 文件保留。前端删除立即执行（不并入设置弹窗保存批处理），删除激活楼层时重置画布并切换到同项目剩余楼层，清理该楼层 localStorage 草稿与 IndexedDB 图纸缓存。见 [WORKSPACE-007](tasks/WORKSPACE-007-floor-delete.md)。
@@ -198,7 +200,11 @@ Y 轴方向、平移、缩放、旋转使用明确可逆变换处理，不能各
 
 当前工作台可生成彩色 SVG 模板预览、保存/读取/导出 JSON，并以模板创建可撤销布局副本。编辑后的几何/名称/用途与模板比较，提示模板过期；排版单元记录 spaceTemplateId/templateSpaceId。直接进入布局自动捕获本地快照，本地与数据库保存状态区分。使用模板后移除旧识别地址，防止刷新重导入原图覆盖模板副本。
 
-空间模板在快照中分别保留标准用途 `category`、可选展示分类 `displayCategory` 和可选分类基色 `displayCategoryColor`。历史模板缺展示字段时沿用标准用途和默认配色。纯展示改动使当前模板待更新，空间复核与家具排版确认按实际标准用途和几何变化失效。
+空间模板在快照中分别保留标准用途 `category`、可选展示分类 `displayCategory`、分类基色 `displayCategoryColor` 和分类代次 `displayCategoryGeneration`。历史模板缺展示字段时沿用标准用途和默认配色。纯展示改动使当前模板待更新，空间复核与家具排版确认按实际标准用途和几何变化失效。
+
+项目自定义展示分类按项目和分类名称登记在 `office_space_category_rule`。项目各楼层共享分类，历史画布中在用的自定义分类也可作为候选。删除分类会更换代次，当前画布的读写按可用状态和代次清除失效的展示字段，保留标准用途与历史快照。同名重建后，显式选用新分类的房间保存新代次。
+
+旧草稿和空间模板的 `spaceCategory` 与 `spaceCategoryGeneration` 在读取时转换为当前展示分类和代次。已有展示分类优先，模板和画布历史数据保持原文。楼层候选兼容两种字段，新建分类仍使用空代次。
 
 此功能不等于已迁移完整 DesignScene 写队列或建筑约束排版：模板可保留孔洞/建筑层，但兼容 Office Canvas 不能处理这些层时明确阻止使用，不静默丢弃。当前实际编辑稿只含房间轮廓，未提取层仍为 UNKNOWN。完整布局几何/推荐/方案确认快照依既定任务推进。
 

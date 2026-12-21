@@ -189,6 +189,7 @@ public class OfficeService {
         accessService.requireFloorPermission(projectId, OfficeProjectPermission.EDIT);
         workspaceLocks.lockWorkspace(projectId);
         projectService.requireFloorForWrite(projectId);
+        projectService.filterArchivedSpaceCategories(projectId, objects);
         // 阶段判断必须用库内原始 mode：读取投影会把失效 design 降级为 overview，
         // 用降级值会把"已在排版模式内的继续保存"误判为进入转换而误拦。
         OfficeCanvas latestRow = latestCanvas(projectId);
@@ -325,19 +326,18 @@ public class OfficeService {
         var persisted = readCart(floorId);
         var change = OfficeCanvasCartPolicy.plan(floorId, persisted, transaction.previousCart(),
             transaction.cart(), previousObjects, objects);
-        var previousBindings = new HashSet<FurnitureBinding>();
+        var previousBindings = new HashSet<HistoricalSelection>();
         for (JsonNode item : previousObjects) {
-            if (hasCartBinding(item)) previousBindings.add(FurnitureBinding.from(item));
+            if (hasCartBinding(item)) previousBindings.add(furnitureBinding(item));
         }
         var candidates = new ArrayList<ObjectNode>();
         var bindings = objectMapper.createArrayNode();
         for (JsonNode item : objects) {
             if (!(item instanceof ObjectNode furniture) || !hasCartBinding(furniture)
-                || previousBindings.contains(FurnitureBinding.from(furniture))) continue;
+                || previousBindings.contains(furnitureBinding(furniture))) continue;
             candidates.add(furniture);
             bindings.addObject().put("kind", "furniture").put("id", furniture.path("id").asText())
-                .put("zoneId", furniture.path("zoneId").asText()).put("productId", furniture.path("productId").asText())
-                .putObject("productSelection").put("cartLineId", furniture.path("productSelection").path("cartLineId").asText());
+                .put("zoneId", furniture.path("zoneId").asText()).put("productId", furniture.path("productId").asText());
         }
         if (candidates.isEmpty()) return change;
 
@@ -348,8 +348,7 @@ public class OfficeService {
             JsonNode selection = furniture.path("productSelection");
             String variantId = furniture.path("productId").asText();
             String lineId = selection.path("cartLineId").asText();
-            if (historical.contains(new HistoricalSelection(furniture.path("id").asText(),
-                furniture.path("zoneId").asText(), variantId, lineId))) continue;
+            if (historical.contains(furnitureBinding(furniture))) continue;
             String rspuId = selection.path("product").path("rspuId").asText("");
             if (variantId.equals(selection.path("product").path("id").asText(variantId))
                 && availability.computeIfAbsent(List.of(rspuId, variantId), key -> currentSelectionAvailable(key.get(0), key.get(1)))) continue;
@@ -380,11 +379,9 @@ public class OfficeService {
             && StringUtils.hasText(item.path("productSelection").path("cartLineId").asText());
     }
 
-    private record FurnitureBinding(String id, String zoneId, String variantId) {
-        static FurnitureBinding from(JsonNode furniture) {
-            return new FurnitureBinding(furniture.path("id").asText(), furniture.path("zoneId").asText(),
-                furniture.path("productId").asText());
-        }
+    private static HistoricalSelection furnitureBinding(JsonNode furniture) {
+        return new HistoricalSelection(furniture.path("id").asText(), furniture.path("zoneId").asText(),
+            furniture.path("productId").asText());
     }
 
     private boolean currentSelectionAvailable(String rspuId, String variantId) {
@@ -739,6 +736,7 @@ public class OfficeService {
         var objects = readJsonList(c.getObjectsJson());
         if (projectForRead) {
             JsonNode displayObjects = objectMapper.valueToTree(objects);
+            projectService.filterArchivedSpaceCategories(c.getProjectId(), displayObjects);
             // 快照可能来自旧系数或其他身份。只在响应副本中去价，前端从楼层选品接口取得当前价格。
             if (accessService.enforcementEnabled() || OfficeProjectAccessService.isFactorySales(accessService.currentUserOrNull())) {
                 RenderPreviewScene.removeSelectionPrices(displayObjects);

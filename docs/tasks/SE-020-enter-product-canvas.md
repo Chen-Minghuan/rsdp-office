@@ -38,6 +38,7 @@
 | 2026-12-18 | 工作区，模拟 API | `corepack pnpm build` | 通过 | — |
 | 2026-12-18 | 工作区，模拟 API | `corepack pnpm e2e:topbar-nav` | 通过；覆盖 6 项导航顺序、产品画布/提案册占位页与高亮、数据录入员单入口 | `e2e:workflows` 未运行 |
 | 2026-12-18 | — | `git diff --check` | 通过 | 真实后端与人工业务验收未执行 |
+| 2026-12-21 | PR #124 合并版本，模拟 API | `pnpm build`、`pnpm e2e:topbar-nav`、`pnpm e2e:workflows` | 通过，覆盖三个入口和跳转保留楼层 ID | 真实后端与人工业务验收未执行 |
 
 ## 交付与下一步
 

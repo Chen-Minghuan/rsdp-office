@@ -14,7 +14,11 @@ const selection = await import(await moduleUrl('../app/utils/furniture3d/selecti
 const { furnitureKeyboardDelta } = await import(await moduleUrl('../app/utils/furniture3d/keyboard.ts'))
 const threeUrl = new URL('../node_modules/three/build/three.module.js', import.meta.url).href
 const roundedBoxUrl = new URL('../node_modules/three/examples/jsm/geometries/RoundedBoxGeometry.js', import.meta.url).href
-const procedural = await import(await moduleUrl('../app/utils/furniture3d/procedural.ts', { 'three/addons/geometries/RoundedBoxGeometry.js': roundedBoxUrl, three: threeUrl, '../yDeskGeometry': await moduleUrl('../app/utils/yDeskGeometry.ts') }))
+const procedural = await import(await moduleUrl('../app/utils/furniture3d/procedural.ts', {
+  'three/addons/geometries/RoundedBoxGeometry.js': roundedBoxUrl, three: threeUrl,
+  '../yDeskGeometry': await moduleUrl('../app/utils/yDeskGeometry.ts'),
+  '../lPairDeskGeometry': await moduleUrl('../app/utils/lPairDeskGeometry.ts'),
+}))
 const THREE = await import(threeUrl)
 const { buildWindowModel } = await import(await moduleUrl('../app/utils/furniture3d/windowModel.ts', { three: threeUrl }))
 const { buildDoorModel } = await import(await moduleUrl('../app/utils/furniture3d/doorModel.ts', { three: threeUrl }))
@@ -122,12 +126,39 @@ for (const mirrorX of [false, true]) {
   assert.equal(hits.length, 0, '目录 L 桌按 2D 轮廓留出配椅缺口，镜像后也不把椅放进侧翼')
 }
 
-for (const [kind, w, d, h] of [['table', 2800, 1200, 750], ['oval-table', 2800, 1200, 750], ['round-table', 1000, 1000, 750], ['sofa', 1600, 850, 720], ['cabinet', 1200, 450, 900], ['counter', 2200, 700, 1050], ['plant', 500, 500, 1300], ['wall', 1800, 100, 1600], ['u-desk', 2000, 1600, 750], ['y-desk', 2312, 2010, 750]]) {
+for (const [kind, w, d, h] of [['table', 2800, 1200, 750], ['oval-table', 2800, 1200, 750], ['round-table', 1000, 1000, 750], ['sofa', 1600, 850, 720], ['cabinet', 1200, 450, 900], ['counter', 2200, 700, 1050], ['plant', 500, 500, 1300], ['wall', 1800, 100, 1600], ['u-desk', 2000, 1600, 750], ['y-desk', 2312, 2010, 750], ['four-desk', 2400, 1200, 750], ['four-desk', 2800, 1200, 750], ['pair-desk', 1200, 1200, 750]]) {
   const model = buildProceduralFurniture({ kind, w, d, heightMm: h })
   assert.ok(model, `${kind} 应有示意模型`)
   const f = footprintOf(model)
   assert.ok(f.w <= w + 0.01 && f.d <= d + 0.01, `${kind} 占地不得超出业务尺寸：${f.w.toFixed(1)}×${f.d.toFixed(1)} 超 ${w}×${d}`)
   assert.ok(f.minY >= -0.01, `${kind} 底面落地`)
+}
+
+const lPairModel = buildProceduralFurniture({ kind: 'pair-desk', templateId: 'desk-l-pair', w: 1400, d: 2800, heightMm: 750 })
+assert.ok(lPairModel, '职员L型对桌应有示意模型')
+const lpf = footprintOf(lPairModel)
+assert.ok(lpf.w <= 1400.01 && lpf.d <= 2800.01 && lpf.minY >= -0.01, '职员L型对桌模型占地不得超出业务尺寸且底面落地')
+for (const [wingWidthMm, wing] of [[550, 400], [300, 300]]) {
+  const resized = buildProceduralFurniture({ kind: 'pair-desk', templateId: 'desk-l-pair', w: 1400, d: 1600, heightMm: 750, wingWidthMm })
+  resized.updateMatrixWorld(true)
+  const hitTop = x => new THREE.Raycaster(new THREE.Vector3(x - 700, 1600, 700), new THREE.Vector3(0, -1, 0))
+    .intersectObject(resized, true).length > 0
+  assert.equal(hitTop(wing - 1), true, '白模有侧翼边内的台面')
+  assert.equal(hitTop(wing + 1), false, '白模侧翼边外留空，与碰撞边界一致')
+}
+const lPairRowModel = buildProceduralFurniture({ kind: 'pair-desk', templateId: 'desk-l-pair', w: 2800, d: 1400, heightMm: 750 })
+assert.ok(lPairRowModel, '横向职员L型对桌应有示意模型')
+const lprf = footprintOf(lPairRowModel)
+assert.ok(lprf.w <= 2800.01 && lprf.d <= 1400.01 && lprf.minY >= -0.01, '横向职员L型对桌模型占地不得超出业务尺寸且底面落地')
+for (const mirrorX of [false, true]) {
+  const mirroredPair = buildProceduralFurniture({ kind: 'pair-desk', templateId: 'desk-l-pair', w: 1400, d: 2800, heightMm: 750, mirrorX })
+  mirroredPair.updateMatrixWorld(true)
+  const solidX = mirrorX ? 425 : -425
+  const emptyX = -solidX
+  const solidHits = new THREE.Raycaster(new THREE.Vector3(solidX, 1600, 1000), new THREE.Vector3(0, -1, 0)).intersectObject(mirroredPair, true)
+  const emptyHits = new THREE.Raycaster(new THREE.Vector3(emptyX, 1600, 1000), new THREE.Vector3(0, -1, 0)).intersectObject(mirroredPair, true)
+  assert.ok(solidHits.length > 0, `竖向职员L型对桌 mirrorX=${mirrorX} 通长台面应在${mirrorX ? '右' : '左'}侧`)
+  assert.equal(emptyHits.length, 0, `竖向职员L型对桌 mirrorX=${mirrorX} 另一侧中段应留出配椅缺口`)
 }
 
 assert.equal(buildProceduralFurniture({ kind: 'unknown-kind', w: 1000, d: 600, heightMm: 750 }), null, '未知类别回退白模方块')

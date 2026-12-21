@@ -15,7 +15,7 @@ const colors = await import(colorsUrl)
 const {
   SPACE_DISPLAY_CATEGORIES, displayCategoryLabel, displayCategoryOptions, customDisplayCategory,
   zoneDisplayCategory, zoneTypeForDisplayCategory, clearHeightOrDefault,
-  zoneSpaceColor, savedCustomCategoryColor, allocateCustomCategoryColor,
+  zoneSpaceColor, savedCustomCategoryColor, allocateCustomCategoryColor, normalizeLegacyDisplayCategory,
 } = categories
 const { spaceCategoryColor, colorPairFromBase, SPACE_CATEGORY_COLORS } = colors
 
@@ -27,6 +27,15 @@ assert.deepEqual(SPACE_DISPLAY_CATEGORIES.map(option => option.label),
 const legacy = { zoneType: 'MEETING_ROOM' }
 assert.equal(zoneDisplayCategory(legacy), 'MEETING_ROOM')
 assert.equal(legacy.displayCategory, undefined, '读取回退不修改原对象')
+const legacyDraft = { zoneType: 'MEETING_ROOM', spaceCategory: ' 员工 ', spaceCategoryGeneration: 'legacy-generation' }
+normalizeLegacyDisplayCategory(legacyDraft)
+assert.equal(legacyDraft.displayCategory, 'CUSTOM:员工')
+assert.equal(legacyDraft.displayCategoryGeneration, 'legacy-generation')
+assert.equal(legacyDraft.zoneType, 'MEETING_ROOM')
+assert.equal('spaceCategory' in legacyDraft, false)
+const editedDraft = { ...legacyDraft, displayCategory: 'BATHROOM', spaceCategory: '员工', spaceCategoryGeneration: 'old' }
+normalizeLegacyDisplayCategory(editedDraft)
+assert.equal(editedDraft.displayCategory, 'BATHROOM', '已保存的新分类优先')
 assert.equal(displayCategoryLabel('MEETING_ROOM'), '会议')
 assert.equal(displayCategoryLabel('TRAINING_ROOM'), '培训室', '历史分类保留既有文案')
 assert.equal(displayCategoryLabel(customDisplayCategory(' 贵宾接待 ')), '贵宾接待', '自定义分类名去首尾空白')
@@ -39,7 +48,7 @@ assert.equal(standardZoneType('CUSTOM:贵宾接待'), undefined)
 // 单向同步：展示分类 → 标准用途
 assert.equal(zoneTypeForDisplayCategory('MEETING_ROOM', 'OPEN_OFFICE'), 'MEETING_ROOM')
 assert.equal(zoneTypeForDisplayCategory('BATHROOM', 'OPEN_OFFICE'), 'BATHROOM')
-assert.equal(zoneTypeForDisplayCategory(customDisplayCategory('贵宾接待'), 'MEETING_ROOM'), 'OTHER', '自定义分类不改变排版语义')
+assert.equal(zoneTypeForDisplayCategory(customDisplayCategory('贵宾接待'), 'MEETING_ROOM'), 'MEETING_ROOM', '自定义分类保留房间标准用途')
 assert.equal(zoneTypeForDisplayCategory('NOT-A-TYPE', 'MEETING_ROOM'), 'MEETING_ROOM', '未知值保留原标准用途')
 
 // 候选：9 项内置 + 楼层内自定义分类 + 当前历史分类

@@ -318,6 +318,11 @@ try {
   await page.mouse.down()
   await page.mouse.move(handleBox.x + handleBox.width / 2, handleBox.y + handleBox.height / 2 + 120)
   await page.mouse.up()
+  // The expandable panels animate their flex sizes, including changes from the splitter.
+  await Promise.all([treeSection, requirementsSection].map(pane => pane.evaluate(async element => {
+    await new Promise(resolve => requestAnimationFrame(resolve))
+    await Promise.all(element.getAnimations().map(animation => animation.finished))
+  })))
   const [grownTreeBox, shrunkReqBox] = await Promise.all([treeSection.boundingBox(), requirementsSection.boundingBox()])
   assert.ok(grownTreeBox.height > initialTreeBox.height + 60, '向下拖动分隔条应增大空间结构树高度')
   assert.ok(shrunkReqBox.height < initialReqBox.height - 60, '向下拖动分隔条应减小项目需求高度')

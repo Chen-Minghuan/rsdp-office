@@ -24,6 +24,16 @@ const project = {
   referenceImages: [],
   floors: [{ projectId: 'PROJECT-NAV', floorId: 'FLOOR-NAV', name: '1F', sortOrder: 1 }],
 }
+const canvas = {
+  projectId: 'FLOOR-NAV', revision: 5, schemeToken: 'NAV-SCHEME', mode: 'overview', designZoneId: null, files: [], blank: false,
+  objects: [
+    { id: 'NAV-ROOM', kind: 'zone', name: '导航测试房间', zoneType: 'OPEN_OFFICE', x: 0, y: 0, w: 8000, h: 6000,
+      reviewUnit: 'mm', evidenceKind: 'MANUAL', geometrySource: 'manual_geometry', confirmed: true,
+      reviewConfirmation: { status: 'CONFIRMED', confirmSource: 'MANUAL' }, polygon: [[0, 0], [8000, 0], [8000, 6000], [0, 6000]] },
+    { id: 'NAV-DESK', kind: 'furniture', zoneId: 'NAV-ROOM', label: '办公桌', furnitureTemplateId: 'desk-straight-desk-only',
+      productId: '', x: 2500, y: 2500, w: 1200, h: 600, rotation: 0, layoutConfirmed: true },
+  ],
+}
 
 async function mockApi(context, role) {
   const dataEntry = role === 'DATA_ENTRY'
@@ -36,6 +46,7 @@ async function mockApi(context, role) {
     const ok = data => route.fulfill({ json: { code: 200, data } })
     if (path === '/api/v1/office/projects') return ok(dataEntry ? [] : [project])
     if (path === '/api/v1/office/projects/budgets') return ok({})
+    if (path === '/api/v1/office/projects/FLOOR-NAV/canvas') return ok(route.request().method() === 'GET' ? canvas : null)
     if (path === '/api/v1/products/capabilities') return ok({ managed: true })
     if (path === '/api/v1/products/page') return ok({ rows: [], total: 0, catalogTotal: 0, activeTotal: 0, page: 1, size: 20 })
     if (path === '/api/v1/products/browse') return ok({ rows: [], total: 0, catalogTotal: 0, localTotal: 0, canManageLocal: dataEntry })
@@ -136,6 +147,20 @@ try {
   await page.getByRole('heading', { name: '产品画布', exact: true }).waitFor()
   await page.getByText('敬请期待', { exact: false }).waitFor()
   assert.equal(await productCanvas.getAttribute('aria-current'), 'page', '产品画布页应高亮产品画布入口')
+
+  const expectProductCanvas = async entry => {
+    await entry.click()
+    await page.waitForURL(url => url.pathname === '/product-canvas' && url.searchParams.get('floorId') === 'FLOOR-NAV')
+    await page.getByTestId('product-canvas-page').waitFor()
+  }
+  await page.goto(baseUrl + '/canvas?floorId=FLOOR-NAV', { waitUntil: 'networkidle' })
+  await expectProductCanvas(page.getByTestId('enter-product-canvas'))
+  await page.goto(baseUrl + '/canvas?floorId=FLOOR-NAV&mode=design&zoneId=NAV-ROOM&view=products', { waitUntil: 'networkidle' })
+  const selectStep = page.getByTestId('scheme-step-select')
+  await selectStep.waitFor()
+  if (await selectStep.getAttribute('aria-pressed') !== 'true') await selectStep.click()
+  await expectProductCanvas(page.getByTestId('design-enter-product-canvas').getByTestId('enter-product-canvas'))
+
   assert.deepEqual(errors, [])
   await workspaceContext.close()
 
@@ -184,7 +209,7 @@ try {
   await entryPage.waitForURL(url => url.pathname === '/products')
   assert.deepEqual(entryErrors, [])
 
-  console.log('Topbar navigation passed: 6 icon links in order, 产品画布 and 提案册 placeholders, 全案清单 rename, data-entry single 产品库 entry with local management inside.')
+  console.log('Topbar navigation passed: 6 links, all 3 产品画布 entries with floor context, 提案册 placeholder, and the data-entry navigation.')
 } finally {
   await browser?.close()
   app?.kill('SIGTERM')

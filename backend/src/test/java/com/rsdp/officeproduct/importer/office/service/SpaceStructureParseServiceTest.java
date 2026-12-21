@@ -3,6 +3,7 @@ package com.rsdp.officeproduct.importer.office.service;
 import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.config.SpaceStructureProperties;
 import com.rsdp.officeproduct.importer.office.dto.SpaceStructureDraftDto;
+import com.rsdp.officeproduct.importer.office.dto.SpaceStructureDto;
 import com.rsdp.officeproduct.importer.service.SpaceStructureClient;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -22,6 +23,7 @@ class SpaceStructureParseServiceTest {
     private SpaceStructureProperties properties;
     private SpaceStructureDocumentTextExtractor extractor;
     private SpaceStructureClient client;
+    private SpaceStructureService structureService;
     private SpaceStructureParseService service;
 
     @BeforeEach
@@ -32,7 +34,8 @@ class SpaceStructureParseServiceTest {
         properties.setMaxExtractedTextChars(100_000);
         extractor = mock(SpaceStructureDocumentTextExtractor.class);
         client = mock(SpaceStructureClient.class);
-        service = new SpaceStructureParseService(access, properties, extractor, client);
+        structureService = mock(SpaceStructureService.class);
+        service = new SpaceStructureParseService(access, properties, extractor, client, structureService);
     }
 
     @Test
@@ -54,7 +57,12 @@ class SpaceStructureParseServiceTest {
             new SpaceStructureDocumentTextExtractor.PageText(1, "1F 会议区 会议室", null),
             new SpaceStructureDocumentTextExtractor.PageText(2, "", new byte[200]))));
         when(client.transcribePage(any())).thenReturn("1F 接待区 前台");
-        when(client.parseStructure(anyString())).thenReturn(new SpaceStructureDraftDto(List.of(
+        when(structureService.get(PROJECT_ID)).thenReturn(new SpaceStructureDto(PROJECT_ID, List.of(
+            new SpaceStructureDto.Floor("OFLR-1", "1F", 0, List.of(
+                new SpaceStructureDto.Zone("Z1", "会议区", "#FACC15", 0, List.of()),
+                new SpaceStructureDto.Zone("Z2", "接待区", "#22C55E", 1, List.of())), List.of()),
+            new SpaceStructureDto.Floor("OFLR-2", "2F", 1, List.of(), List.of()))));
+        when(client.parseStructure(anyString(), any())).thenReturn(new SpaceStructureDraftDto(List.of(
             new SpaceStructureDraftDto.Floor("1F", List.of(
                 new SpaceStructureDraftDto.Zone("会议区", null, List.of("会议室")),
                 new SpaceStructureDraftDto.Zone("接待区", null, List.of("前台"))),
@@ -66,8 +74,15 @@ class SpaceStructureParseServiceTest {
         verify(access).requirePermission(PROJECT_ID, OfficeProjectPermission.EDIT);
         verify(extractor).extract("pdf", pdf, "1-2");
         verify(client).transcribePage(any());
+        verify(structureService).get(PROJECT_ID);
         verify(client).parseStructure(argThat(text ->
-            text != null && text.contains("1F 会议区 会议室") && text.contains("1F 接待区 前台")));
+            text != null && text.contains("1F 会议区 会议室") && text.contains("1F 接待区 前台")),
+            argThat(existing -> existing != null
+                && existing.floors().size() == 2
+                && existing.floors().get(0).floorName().equals("1F")
+                && existing.floors().get(0).zoneNames().equals(List.of("会议区", "接待区"))
+                && existing.floors().get(1).floorName().equals("2F")
+                && existing.floors().get(1).zoneNames().isEmpty()));
         assertEquals(2, draft.floors().get(0).zones().size());
         String firstColor = draft.floors().get(0).zones().get(0).color();
         String secondColor = draft.floors().get(0).zones().get(1).color();
@@ -85,8 +100,9 @@ class SpaceStructureParseServiceTest {
         for (int index = 0; index < 13; index++) {
             zones.add(new SpaceStructureDraftDto.Zone("分区" + index, null, List.of("空间" + index)));
         }
-        when(client.parseStructure(anyString())).thenReturn(new SpaceStructureDraftDto(List.of(
+        when(client.parseStructure(anyString(), any())).thenReturn(new SpaceStructureDraftDto(List.of(
             new SpaceStructureDraftDto.Floor("1F", zones, List.of()))));
+        when(structureService.get(PROJECT_ID)).thenReturn(new SpaceStructureDto(PROJECT_ID, List.of()));
         MockMultipartFile file = new MockMultipartFile("file", "空间.docx",
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document", docx);
 
@@ -107,6 +123,26 @@ class SpaceStructureParseServiceTest {
             new SpaceStructureDocumentTextExtractor.PageText(1, "  ", null))));
         BusinessException empty = assertThrows(BusinessException.class, () -> service.parse(PROJECT_ID, pdf, null));
         assertTrue(empty.getMessage().contains("未读取到"));
+        verify(structureService, never()).get(anyString());
         verifyNoInteractions(client);
+    }
+
+    @Test
+    void parseStillWorksWhenExistingStructureCannotBeLoaded() {
+        byte[] docx = "PK-docx".getBytes(StandardCharsets.UTF_8);
+        when(extractor.extract(eq("docx"), any(), any())).thenReturn(new SpaceStructureDocumentTextExtractor.ExtractedDocument(0, List.of(
+            new SpaceStructureDocumentTextExtractor.PageText(0, "一楼 会议区 会议室", null))));
+        when(structureService.get(PROJECT_ID)).thenThrow(new BusinessException("空间结构读取失败"));
+        when(client.parseStructure(anyString(), any())).thenReturn(new SpaceStructureDraftDto(List.of(
+            new SpaceStructureDraftDto.Floor("一楼", List.of(
+                new SpaceStructureDraftDto.Zone("会议区", null, List.of("会议室"))), List.of()))));
+        MockMultipartFile file = new MockMultipartFile("file", "空间.docx",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document", docx);
+
+        var draft = service.parse(PROJECT_ID, file, null);
+
+        assertEquals("一楼", draft.floors().get(0).floorName());
+        verify(client).parseStructure(eq("一楼 会议区 会议室"), argThat(existing ->
+            existing != null && existing.floors().isEmpty()));
     }
 }
