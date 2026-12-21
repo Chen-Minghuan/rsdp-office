@@ -33,6 +33,7 @@ import { zoneRing, zoneLayoutProblem } from '~/utils/spatial/review'
 import { cloneReferenceEditing } from '~/utils/layoutReference'
 import { canSetManualFurnitureMain, manualFurnitureGroupIds, manualFurnitureWholeGroupSelected, rotateManualFurnitureItems } from '~/utils/manualFurnitureGroup'
 import { manualFurnitureGrowthHandles, manualFurnitureHasCombinationOptions, type ManualGrowthCombination, type ManualGrowthHandle, type ManualGrowthType } from '~/utils/manualFurnitureGrowth'
+import { furnitureLockedProblem } from '~/utils/furnitureLock'
 
 const notifyService = useNotify()
 const canvasNotifyScope = 'canvas-board'
@@ -1163,6 +1164,7 @@ watch(measureLinkActive, active => {
 watch(() => store.designZoneId, clearMeasurement)
 
 const selectedFurnitureItems = computed(() => furniture.value.filter(item => selectedFurnitureIds.value.includes(item.id)))
+const selectedFurnitureLocked = computed(() => selectedFurnitureItems.value.length > 0 && selectedFurnitureItems.value.every(item => item.locked))
 const selectedWholeManualGroup = computed(() => manualFurnitureWholeGroupSelected(selectedFurnitureIds.value, furniture.value))
 const canSetManualMain = computed(() => !props.readOnly && selectedFurnitureItems.value.length === 1
   && canSetManualFurnitureMain(furniture.value, selectedFurnitureItems.value[0]!.id))
@@ -1187,9 +1189,10 @@ const growthHandles = computed(() => {
   if (!selected.size) return []
   const selectedUnits = new Set(selectedFurnitureItems.value.filter(item => !hasSelectedProduct(item)).map(item => item.manualUnitId).filter(Boolean))
   return manualFurnitureGrowthHandles(furniture.value).filter(handle => {
-    if (selected.has(handle.sourceId)) return true
     const source = furniture.value.find(item => item.id === handle.sourceId)
-    return !!source?.manualUnitId && selectedUnits.has(source.manualUnitId)
+    if (!source || source.locked) return false
+    if (selected.has(handle.sourceId)) return true
+    return !!source.manualUnitId && selectedUnits.has(source.manualUnitId)
   }).map(handle => {
     const screen = projectOverlayPoint(handle.x, handle.y)
     const source = furniture.value.find(item => item.id === handle.sourceId)
@@ -1313,6 +1316,8 @@ function rotatePreviewItem(item: FurnitureObject) {
 const rotateProblem = ref('')
 function onRotateAngleInput() {
   rotateProblem.value = ''
+  const locked = furnitureLockedProblem(selectedFurnitureItems.value, '旋转家具')
+  if (locked) { rotateProblem.value = locked; report(locked, 'warning'); return }
   if (growthEditor.value) cancelManualGrowth()
   if (!rotatePreview.value) rotatePreview.value = { ids: [...selectedFurnitureIds.value], scope: rotateScope.value }
 }
@@ -1423,6 +1428,15 @@ function furnitureStatusBadgeStyle(entry: { item: FurnitureObject; badge: string
     transform: 'translate(-50%, -50%)',
   }
 }
+/** 锁标识使用固定屏幕像素，避免随画布缩放变得不可见；跟随家具实际占地右上角。 */
+const furnitureLockBadges = computed(() => {
+  if (mode.value !== 'design') return []
+  return displayedFurniture.value.filter(item => item.locked).map(item => {
+    const footprint = officeFurnitureFootprint(dragFurnitureItem(item))
+    const screen = projectOverlayPoint(footprint.x + footprint.w, footprint.y)
+    return { item, style: { left: screen.x + 'px', top: screen.y + 'px', transform: 'translate(-35%, -65%)' } }
+  })
+})
 const dragSnapGuides = ref<{ x: number | null; y: number | null }>({ x: null, y: null })
 watch(selectedId, id => {
   // 侧栏或右键等其他入口改选对象时，同样取消旧泡泡图选中。
@@ -1455,6 +1469,8 @@ function deleteSelection() {
   if (activeReference.value) { deleteReferenceSelection(activeReference.value); return }
   if (mode.value === 'design' && selectedFurnitureIds.value.length && store.designZoneId) {
     const ids = [...selectedFurnitureIds.value]
+    const locked = furnitureLockedProblem(selectedFurnitureItems.value, '删除家具')
+    if (locked) { report(locked, 'warning'); return }
     if (store.deleteFurnitureGroup(ids, store.designZoneId)) {
       reportFurnitureDeletion(ids)
       selectedFurnitureIds.value = []
@@ -1500,6 +1516,30 @@ function duplicateSelection() {
   const result = store.duplicateFurnitureGroup(selectedFurnitureIds.value, store.designZoneId)
   report(result, result?.startsWith('已复制') ? 'warning' : 'error')
   if (!result || result.startsWith('已复制')) selectCopiedFurniture(before)
+}
+
+function toggleSelectedFurnitureLock() {
+  if (props.readOnly || mode.value !== 'design' || activeReference.value || !selectedFurnitureIds.value.length) return
+  const items = selectedFurnitureItems.value
+  const nextLocked = !items.every(item => item.locked)
+  const result = store.setFurnitureLocked(items.map(item => item.id), nextLocked)
+  if (result) report(result, 'error')
+  else report(nextLocked ? '已锁定所选家具，可撤销；锁定后可选中查看但不可拖动或删除' : '已解锁所选家具，可撤销', 'success')
+}
+
+function copySelectedFurnitureStyle() {
+  if (props.readOnly || mode.value !== 'design' || activeReference.value) return
+  if (selectedFurnitureIds.value.length !== 1) { report('请选择一件家具复制样式', 'warning'); return }
+  const result = store.copyFurnitureStyle(selectedFurnitureIds.value[0]!)
+  report(result || '已复制样式，选中目标家具后按 Ctrl+Alt+V 粘贴', result ? 'error' : 'success')
+}
+
+function pasteSelectedFurnitureStyle() {
+  if (props.readOnly || mode.value !== 'design' || !store.designZoneId || activeReference.value) return
+  if (!selectedFurnitureIds.value.length) { report('请先选择要粘贴样式的家具', 'warning'); return }
+  const result = store.pasteFurnitureStyle(selectedFurnitureIds.value, store.designZoneId)
+  if (result === '样式相同，无需更新') { report(result, 'info'); return }
+  report(result || '已粘贴样式，可撤销；仅更新款式/尺寸等样式字段', result ? 'error' : 'success')
 }
 
 const facilityClipboard = ref<SpatialFacility | null>(null)
@@ -2567,7 +2607,11 @@ function onPointerDown(e: PointerEvent) {
           : groupIds.length > 1 ? groupIds : selectedFurnitureIds.value.includes(id) ? [...selectedFurnitureIds.value] : [id]
         selectedFurnitureIds.value = ids
         selectedId.value = ids.length === 1 ? id : null
-        if (!props.readOnly) beginFurnitureDrag(e, p, ids, { id, ...(wholeGroupSelected ? { singleEditId: id } : {}) })
+        if (!props.readOnly) {
+          const locked = furnitureLockedProblem(furniture.value.filter(item => ids.includes(item.id)), '移动家具')
+          if (locked) { report(locked, 'warning'); return }
+          beginFurnitureDrag(e, p, ids, { id, ...(wholeGroupSelected ? { singleEditId: id } : {}) })
+        }
         return
       }
       if (!additive) selectedFurnitureIds.value = []
@@ -3295,6 +3339,17 @@ function onKeydown(e: KeyboardEvent) {
   if (props.readOnly) {
     if (['Delete', 'Backspace'].includes(e.key)) e.preventDefault()
     return
+  }
+  if ((e.ctrlKey || e.metaKey) && e.altKey && designZone.value) {
+    const code = e.code
+    if (['KeyL', 'KeyC', 'KeyV'].includes(code) && selectedFurnitureIds.value.length
+      && !placing.value && !channelPlacing.value && !obstaclePlacing.value && !drag.value && !activeReference.value) {
+      e.preventDefault()
+      if (code === 'KeyL') toggleSelectedFurnitureLock()
+      else if (code === 'KeyC') copySelectedFurnitureStyle()
+      else pasteSelectedFurnitureStyle()
+      return
+    }
   }
   if (sketchActive.value && e.key === 'Backspace') {
     e.preventDefault()
@@ -4082,13 +4137,14 @@ function furnitureProduct(o: FurnitureObject) {
           v-for="f in displayedFurniture"
           :key="f.id"
           :data-id="f.id"
+          :data-locked="f.locked ? 'true' : undefined"
           :data-product-match="productMatchState(f.id) || undefined"
           :data-overlap="overlappingIds.has(f.id) || undefined"
           :data-overlap-focused="focusedOverlapIds.has(f.id) || undefined"
           class="board-element pointer-events-auto absolute select-none"
-          :title="`${f.label || furnitureProduct(f)?.name || '家具'} · ${Math.round(f.w)} × ${Math.round(f.h)} mm${productMatchState(f.id) === 'unavailable' ? ' · ' + productMatchById.get(f.id)?.reason : ''}`"
+          :title="`${f.label || furnitureProduct(f)?.name || '家具'} · ${Math.round(f.w)} × ${Math.round(f.h)} mm${f.locked ? ' · 已锁定' : ''}${productMatchState(f.id) === 'unavailable' ? ' · ' + productMatchById.get(f.id)?.reason : ''}`"
           :class="[
-            productMatchActive ? 'cursor-pointer' : 'cursor-move',
+            productMatchActive ? 'cursor-pointer' : f.locked ? 'cursor-pointer' : 'cursor-move',
             (selectedFurnitureIds.includes(f.id) && !productMatchActive) || measurementHighlighted('furniture', f.id) ? 'z-10' : '',
             productMatchState(f.id) === 'match' || productMatchState(f.id) === 'selected' ? 'ring-[3px] ring-[#36836b] bg-[#eef7f2]/40 z-10' : '',
             productMatchState(f.id) === 'unavailable' ? 'ring-[3px] ring-[#9a642c] bg-[#fbf5ec]/50 z-10' : '',
@@ -4216,6 +4272,16 @@ function furnitureProduct(o: FurnitureObject) {
       </div>
     </div>
 
+    <div v-if="furnitureLockBadges.length" class="pointer-events-none absolute inset-0 z-[9]" data-testid="furniture-lock-badges">
+      <div class="absolute inset-0" :style="{ transform: `translate(${store.panX}px, ${store.panY}px)` }">
+        <span v-for="entry in furnitureLockBadges" :key="'lock-badge-' + entry.item.id"
+          class="absolute grid h-5 w-5 place-items-center rounded-full border border-[#b7791f] bg-[#fff4d6] text-[#8a5a0a] shadow-sm"
+          :style="entry.style" :data-furniture-id="entry.item.id" data-testid="furniture-lock-badge"
+          title="已锁定，点击选中查看；解锁后才能拖动或编辑">
+          <svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="2.2" /><path d="M8 10V7a4 4 0 0 1 8 0v3" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" /><circle cx="12" cy="14.5" r="1.4" fill="currentColor" /></svg>
+        </span>
+      </div>
+    </div>
     <div v-if="growthHandles.length" class="pointer-events-none absolute inset-0 z-[12]" data-testid="manual-growth-handles">
       <div class="absolute inset-0" :style="{ transform: `translate(${store.panX}px, ${store.panY}px)` }">
         <button v-for="handle in growthHandles" :key="handle.key" type="button"
@@ -4288,12 +4354,15 @@ function furnitureProduct(o: FurnitureObject) {
           <button type="button" data-testid="channel-stop-placement" class="shrink-0 rounded bg-[#e9f8df] px-2 py-1 font-semibold text-[#38682d]" @click="stopPlacing">结束放置 <kbd class="ml-0.5 font-sans text-[10px]">Esc</kbd></button>
         </div>
         <div v-if="(selectedFurnitureItems.length || selectedReference) && !placing" class="pointer-events-auto ml-auto flex max-w-full flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-line bg-white/95 px-2 py-1.5 shadow-sm" @pointerdown.stop>
-          <span class="max-w-28 truncate text-xs">{{ selectedReference?.label || (selectedFurnitureItems.length === 1 ? (selectedFurniture?.label || '已选家具模块') : `已选 ${selectedFurnitureItems.length} 件模块`) }}</span>
+          <span class="max-w-28 truncate text-xs">{{ selectedReference?.label || (selectedFurnitureItems.length === 1 ? (selectedFurniture?.label || '已选家具模块') : `已选 ${selectedFurnitureItems.length} 件模块`) }}<span v-if="selectedFurnitureLocked && !selectedReference" class="ml-1 text-[10px] text-[#8a6418]">已锁定</span></span>
           <template v-if="!props.readOnly">
             <form v-if="!selectedReference" class="flex flex-none select-text items-center gap-1 text-xs text-[#5b5751]" data-testid="rotate-angle-form" title="输入相对当前方向的旋转角度，即时预览；Enter 应用并取消选中，移开焦点自动应用，Esc 放弃" @submit.prevent="commitRotateSelection(true)" @pointerdown.stop>
               旋转<input v-model.number="rotateAngle" type="number" min="-360" max="360" step="5" aria-label="家具旋转角度（度，顺时针为正）" class="w-14 rounded border border-line px-1 py-0.5 text-xs" @input="onRotateAngleInput" @keydown.enter.prevent="commitRotateSelection(true)" @keydown.esc.prevent="discardRotatePreview" @blur="commitRotateSelection()"><span>°</span>
             </form>
             <button v-if="canSetManualMain" type="button" class="flex-none rounded-lg px-2 py-1 text-xs text-[#4a7a46] hover:bg-[#f3efe9]" data-testid="set-manual-main" @click.stop="setSelectedManualMain">设为主桌</button>
+            <button v-if="!selectedReference" type="button" class="flex-none rounded-lg px-2 py-1 text-xs text-[#5b5751] hover:bg-[#f3efe9]" :title="selectedFurnitureLocked ? '解锁所选家具（Ctrl+Alt+L）' : '锁定所选家具（Ctrl+Alt+L）'" data-testid="toggle-furniture-lock" @click.stop="toggleSelectedFurnitureLock">{{ selectedFurnitureLocked ? '解锁' : '锁定' }}</button>
+            <button v-if="!selectedReference" type="button" class="flex-none rounded-lg px-2 py-1 text-xs text-[#5b5751] hover:bg-[#f3efe9] disabled:cursor-not-allowed disabled:opacity-40" title="复制单件家具的样式（Ctrl+Alt+C）" data-testid="copy-furniture-style" :disabled="selectedFurnitureItems.length !== 1" @click.stop="copySelectedFurnitureStyle">复制样式</button>
+            <button v-if="!selectedReference" type="button" class="flex-none rounded-lg px-2 py-1 text-xs text-[#5b5751] hover:bg-[#f3efe9] disabled:cursor-not-allowed disabled:opacity-40" title="粘贴已复制的样式（Ctrl+Alt+V）" data-testid="paste-furniture-style" :disabled="!store.furnitureStyleClipboard" @click.stop="pasteSelectedFurnitureStyle">粘贴样式</button>
             <button v-if="!selectedReference" class="flex-none rounded-lg px-2 py-1 text-xs text-[#5b5751] hover:bg-[#f3efe9]" title="复制选中模块；也可 Ctrl/Cmd+C 后 Ctrl/Cmd+V" data-testid="duplicate-selection" @click.stop="duplicateSelection">复制</button>
             <button class="flex-none rounded-lg px-2 py-1 text-xs text-red-600 hover:bg-red-50" title="Delete / Backspace" @click.stop="deleteSelection">删除选中模块</button>
           </template>

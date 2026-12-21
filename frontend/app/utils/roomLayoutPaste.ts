@@ -68,6 +68,7 @@ export function createRoomLayoutPreview(clipboard: RoomLayoutClipboard, target: 
     spaceTemplateId: target.spaceTemplateId,
     templateSpaceId: target.templateSpaceId || target.id,
     layoutConfirmed: false,
+    locked: undefined,
   }))
   return rekeyManualFurnitureCopies(copies, uniqueId)
 }
