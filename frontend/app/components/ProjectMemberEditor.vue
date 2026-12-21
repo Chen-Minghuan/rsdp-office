@@ -130,7 +130,6 @@ function userLabel(user: AssignableUser) {
   <section class="grid min-w-0 gap-3" data-testid="project-member-editor">
     <div>
       <h3 class="text-sm font-semibold">项目成员</h3>
-      <p class="mt-1 text-xs leading-5 text-muted">项目负责人和项目协作者都能添加成员。仅主号和负责人可移出成员，厂家业务员只能查看项目。</p>
     </div>
     <ProjectTeamPicker v-if="canAssignTeams" :saved-teams="savedTeams ?? []" :editing="!!projectId"
       :disabled="leaderDisabled || !canAdd" @change="assignTeams" />
