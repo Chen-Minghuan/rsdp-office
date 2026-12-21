@@ -295,11 +295,16 @@ const annotationPolyCursor = computed<'move' | 'grabbing' | null>(() => {
   if (annotationPolyDragIndex.value != null) return 'grabbing'
   return annotationPolyHoverIndex.value != null ? 'move' : null
 })
+function annotationPolyRingValid(points: Array<{ x: number; y: number }>): boolean {
+  return points.length < 3 || ringProblem(points.map(point => [point.x, point.y])) === null
+}
 function addAnnotationPolyPoint(point: { x: number; y: number }) {
   const points = annotationPolyPoints.value
   if (points.length >= 3) {
     if (points.some(existing => Math.hypot(point.x - existing.x, point.y - existing.y) * camera.value.zoom <= 3)) return
-    annotationPolyPoints.value = insertPointIntoNearestPolygonEdge(points, point).points
+    const next = insertPointIntoNearestPolygonEdge(points, point).points
+    if (!annotationPolyRingValid(next)) return
+    annotationPolyPoints.value = next
   } else {
     const prev = points.at(-1)
     if (prev && Math.hypot(point.x - prev.x, point.y - prev.y) * camera.value.zoom <= 3) return
@@ -2207,12 +2212,17 @@ function pointerMove(point: { x: number; y: number }) {
   if (annotationDrag.value) { annotationDrag.value.current = point; return }
   if (sketchDrag.value) { sketchDrag.value.current = point; return }
   if (annotationPolyDragIndex.value != null) {
-    const moved = annotationPolyPoints.value[annotationPolyDragIndex.value]
+    const index = annotationPolyDragIndex.value
+    const moved = annotationPolyPoints.value[index]
     const start = annotationPolyDragStart.value
     if (moved && (!start || Math.hypot(point.x - start.x, point.y - start.y) * camera.value.zoom >= ANNOTATION_POLY_POINT_DRAG_THRESHOLD_PX)) {
       annotationPolyDragStart.value = null
-      moved.x = point.x
-      moved.y = point.y
+      const candidate = annotationPolyPoints.value.map((item, i) => i === index ? { ...item, x: point.x, y: point.y } : item)
+      // 拖动顶点不得让轮廓自交或退化；无效位置保持在上一个有效位置。
+      if (annotationPolyRingValid(candidate)) {
+        moved.x = point.x
+        moved.y = point.y
+      }
     }
     annotationPolyHoverIndex.value = annotationPolyDragIndex.value
     return
