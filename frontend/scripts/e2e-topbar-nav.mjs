@@ -24,6 +24,16 @@ const project = {
   referenceImages: [],
   floors: [{ projectId: 'PROJECT-NAV', floorId: 'FLOOR-NAV', name: '1F', sortOrder: 1 }],
 }
+const canvas = {
+  projectId: 'FLOOR-NAV', revision: 5, schemeToken: 'NAV-SCHEME', mode: 'overview', designZoneId: null, files: [], blank: false,
+  objects: [
+    { id: 'NAV-ROOM', kind: 'zone', name: '导航测试房间', zoneType: 'OPEN_OFFICE', x: 0, y: 0, w: 8000, h: 6000,
+      reviewUnit: 'mm', evidenceKind: 'MANUAL', geometrySource: 'manual_geometry', confirmed: true,
+      reviewConfirmation: { status: 'CONFIRMED', confirmSource: 'MANUAL' }, polygon: [[0, 0], [8000, 0], [8000, 6000], [0, 6000]] },
+    { id: 'NAV-DESK', kind: 'furniture', zoneId: 'NAV-ROOM', label: '办公桌', furnitureTemplateId: 'desk-straight-desk-only',
+      productId: '', x: 2500, y: 2500, w: 1200, h: 600, rotation: 0, layoutConfirmed: true },
+  ],
+}
 
 async function mockApi(context, role) {
   const dataEntry = role === 'DATA_ENTRY'
@@ -36,6 +46,7 @@ async function mockApi(context, role) {
     const ok = data => route.fulfill({ json: { code: 200, data } })
     if (path === '/api/v1/office/projects') return ok(dataEntry ? [] : [project])
     if (path === '/api/v1/office/projects/budgets') return ok({})
+    if (path === '/api/v1/office/projects/FLOOR-NAV/canvas') return ok(route.request().method() === 'GET' ? canvas : null)
     if (path === '/api/v1/products/capabilities') return ok({ managed: true })
     if (path === '/api/v1/products/page') return ok({ rows: [], total: 0, catalogTotal: 0, activeTotal: 0, page: 1, size: 20 })
     if (path === '/api/v1/products/browse') return ok({ rows: [], total: 0, catalogTotal: 0, localTotal: 0, canManageLocal: dataEntry })
@@ -55,7 +66,7 @@ try {
   }
   browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH || undefined })
 
-  // 普通工作区账号：5 项导航，图标在文字上方，顺序与改名符合要求。
+  // 普通工作区账号：6 项导航，图标在文字上方，顺序与改名符合要求。
   const workspaceContext = await browser.newContext({ viewport: { width: 1440, height: 960 } })
   await mockApi(workspaceContext, 'DEALER')
   const page = await workspaceContext.newPage()
@@ -64,10 +75,10 @@ try {
   await page.goto(baseUrl + '/products', { waitUntil: 'networkidle' })
   await page.getByRole('heading', { name: '商品库', exact: true }).waitFor()
   const nav = page.getByRole('navigation', { name: '主导航' })
-  await page.waitForFunction(() => document.querySelectorAll('nav[aria-label="主导航"] a').length === 5)
+  await page.waitForFunction(() => document.querySelectorAll('nav[aria-label="主导航"] a').length === 6)
   const links = nav.getByRole('link')
   const labels = await links.evaluateAll(elements => elements.map(element => element.textContent.trim()))
-  assert.deepEqual(labels, ['产品库', '项目工作台', '空间编辑', '提案册', '全案清单'], '顶部导航顺序与文案')
+  assert.deepEqual(labels, ['产品库', '项目工作台', '空间编辑', '产品画布', '提案册', '全案清单'], '顶部导航顺序与文案')
   assert.equal(await nav.getByRole('link', { name: '项目清单', exact: true }).count(), 0, '旧导航名项目清单不得保留')
   for (const label of labels) {
     const link = nav.getByRole('link', { name: label, exact: true })
@@ -83,12 +94,10 @@ try {
   const productsLink = nav.getByRole('link', { name: '产品库', exact: true })
   assert.equal(await productsLink.getAttribute('aria-current'), 'page', '产品库页应高亮产品库入口')
   const topbar = page.getByTestId('workspace-topbar')
-  const productCanvas = nav.getByRole('button', { name: '产品画布', exact: true })
+  const productCanvas = nav.getByRole('link', { name: '产品画布', exact: true })
   assert.equal(await productCanvas.locator('svg').count(), 1)
-  const beforePlaceholder = page.url()
-  await productCanvas.click()
-  await page.getByRole('status').filter({ hasText: '产品画布功能即将上线' }).waitFor()
-  assert.equal(page.url(), beforePlaceholder, '待开发入口保留当前页面')
+  assert.equal(new URL(await productCanvas.getAttribute('href'), baseUrl).pathname, '/product-canvas')
+  assert.equal(new URL(await productCanvas.getAttribute('href'), baseUrl).searchParams.get('floorId'), 'FLOOR-NAV')
   assert.equal(await page.getByTestId('workspace-topbar-context').count(), 0, '顶栏不显示项目/楼层上下文行')
   assert.equal(await topbar.getByRole('button', { name: /查看空间模板/ }).count(), 0, '顶栏不提供空间模板入口')
   assert.equal(await topbar.getByTestId('sidebar-expand-handle').count(), 0, '顶栏不提供项目导航展开按钮')
@@ -131,6 +140,27 @@ try {
   await page.getByRole('heading', { name: '提案册', exact: true }).waitFor()
   await page.getByText('功能敬请期待', { exact: false }).waitFor()
   assert.equal(await bookLink.getAttribute('aria-current'), 'page', '提案册页应高亮提案册入口')
+
+  await productCanvas.click()
+  await page.waitForURL(url => url.pathname === '/product-canvas')
+  await page.getByTestId('product-canvas-page').waitFor()
+  await page.getByRole('heading', { name: '产品画布', exact: true }).waitFor()
+  await page.getByText('敬请期待', { exact: false }).waitFor()
+  assert.equal(await productCanvas.getAttribute('aria-current'), 'page', '产品画布页应高亮产品画布入口')
+
+  const expectProductCanvas = async entry => {
+    await entry.click()
+    await page.waitForURL(url => url.pathname === '/product-canvas' && url.searchParams.get('floorId') === 'FLOOR-NAV')
+    await page.getByTestId('product-canvas-page').waitFor()
+  }
+  await page.goto(baseUrl + '/canvas?floorId=FLOOR-NAV', { waitUntil: 'networkidle' })
+  await expectProductCanvas(page.getByTestId('enter-product-canvas'))
+  await page.goto(baseUrl + '/canvas?floorId=FLOOR-NAV&mode=design&zoneId=NAV-ROOM&view=products', { waitUntil: 'networkidle' })
+  const selectStep = page.getByTestId('scheme-step-select')
+  await selectStep.waitFor()
+  if (await selectStep.getAttribute('aria-pressed') !== 'true') await selectStep.click()
+  await expectProductCanvas(page.getByTestId('design-enter-product-canvas').getByTestId('enter-product-canvas'))
+
   assert.deepEqual(errors, [])
   await workspaceContext.close()
 
@@ -179,7 +209,7 @@ try {
   await entryPage.waitForURL(url => url.pathname === '/products')
   assert.deepEqual(entryErrors, [])
 
-  console.log('Topbar navigation passed: 5 icon links in order, 提案册 placeholder, 全案清单 rename, data-entry single 产品库 entry with local management inside.')
+  console.log('Topbar navigation passed: 6 links, all 3 产品画布 entries with floor context, 提案册 placeholder, and the data-entry navigation.')
 } finally {
   await browser?.close()
   app?.kill('SIGTERM')
