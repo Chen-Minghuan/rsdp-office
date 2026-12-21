@@ -1,3 +1,5 @@
+2026-12-21 [PR #123 复审修复](tasks/UPLOAD-007-overwrite-zones-on-recognition.md#2026-12-21-pr-123-复审修复)。识别启动独立记录任务，总览和画布共用受版本保护的覆盖事务。重新确认按远端最新画布核验房间锁定并保留楼层备注。换图后刷新仍可撤销恢复原图和原设计，历史描摹稿可确认替换。前端构建、模拟专项及隔离 PostgreSQL 验证通过。
+
 2026-12-21 本地 `main` 合入效果图与白模、[项目空间规划](tasks/WORKSPACE-008-project-space-plan.md)及配套配置、文档和画布缩放。保留主线自定义分类与净高、独立门洞和 L 型对桌侧翼规则。前端生产构建、白模和家具 3D 纯函数、项目楼层、白模、效果图预览、方案出图入口和主工作流模拟回归通过，滚轮缩放上下限也已单独复测。隔离 PostgreSQL 上 Java 全量 1,094 项通过。前后端已重启并验证本地 HTTP。全套模拟冒烟仍停在空间选择工具的旧提示文案断言。
 
 2026-12-21 将远程 `origin/main`（`a091f60d`）合入 `zwx/feat-Create-Strategy`，解决 2 处冲突：`docs/status.md` 两侧进度条目并存保留；`e2e-workflows.mjs` 保留当前分支旧图纸页下线后的重定向与无手动绘图入口断言，并采用主线含「产品画布」的 6 项顶部导航断言。验证通过：前端 `pnpm build`、纯函数测试（`test:space-categories`、`test:space-structure`、`test:layout-planning`、`test:space-boolean`）、模拟 UI 回归（`e2e:topbar-nav`、`e2e:workflows`，本地开发服务上以 `BASE_URL=http://localhost:3000` 运行）、Java 全量测试（1,069 项，0 失败、0 错误、138 项跳过）与 `git diff --check`；真实后端/数据库联调与人工验收未执行。

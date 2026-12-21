@@ -134,6 +134,8 @@ await context.route('**/api/auth/me', async route => {
   return route.fulfill({ json: { code: 200, data: { userId: currentUserId, username: 'test', displayName: '测试用户', role: currentRole } } })
 })
 const reviewMock = createReviewConfirmMock()
+let canvasState = null
+let canvasVersion = 0
 const defaultProject = {
   projectId: 'OFFICE-PROJECT-001', name: '默认办公项目', customerRequirements: '', requirementsRevision: 1,
   budgetTotal: 124331.15, budgetStatus: 'PENDING_PRICING',
@@ -480,6 +482,20 @@ await context.route('**/api/v1/**', async route => {
       catalogEnabled = request.postDataJSON().enabled
     }
     return respond({ workspaceEnabled: catalogEnabled, dealer: catalogDealer, effectiveVisible: catalogEnabled })
+  }
+  if (url.pathname === '/api/v1/office/projects/OFFICE-PROJECT-001/canvas') {
+    if (route.request().method() === 'GET') return respond(canvasState)
+    if (route.request().method() === 'PUT') {
+      const payload = route.request().postDataJSON()
+      canvasState = { ...payload, projectId: 'OFFICE-PROJECT-001', canvasVersion: String(++canvasVersion) }
+      return respond(canvasState)
+    }
+  }
+  if (url.pathname === '/api/v1/office/projects/OFFICE-PROJECT-001/canvas/cart-transaction' && route.request().method() === 'PUT') {
+    const { canvas, cart } = route.request().postDataJSON()
+    assert.equal(canvas.expectedCanvasVersion, canvasState.canvasVersion)
+    canvasState = { ...canvas, projectId: 'OFFICE-PROJECT-001', canvasVersion: String(++canvasVersion), schemeToken: `scheme-${canvasVersion}` }
+    return respond({ canvas: canvasState, cart })
   }
   return respond(url.pathname.endsWith('/OFFICE-PROJECT-001') || url.pathname.endsWith('/canvas') ? null : [])
 })
@@ -1235,8 +1251,8 @@ try {
     return button && !button.disabled
   })
   const zoneCanvasSaved = page.waitForRequest(request => request.method() === 'PUT'
-    && request.url().endsWith('/api/v1/office/projects/OFFICE-PROJECT-001/canvas')
-    && request.postDataJSON().objects?.some(object => object.kind === 'zone'))
+    && request.url().endsWith('/api/v1/office/projects/OFFICE-PROJECT-001/canvas/cart-transaction')
+    && request.postDataJSON().canvas.objects?.some(object => object.kind === 'zone'))
   await overviewRecognize.click()
   await zoneCanvasSaved
   await page.waitForFunction(() => {

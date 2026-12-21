@@ -11,6 +11,8 @@ export interface StoredRecognitionTask {
   trackingPaused?: boolean
   autoApply?: boolean
   overwriteZones?: boolean
+  requiresConfirmation?: boolean
+  confirmationRooms?: Array<{ name: string; locked: boolean }>
   /** 用户确认覆盖时的画布内容指纹；期间远端内容变化时须重新确认。 */
   overwriteBaseline?: string
   previousAnalysisId?: string
@@ -37,4 +39,15 @@ export function readRecognitionTask(storageScope: string, floorId: string): Stor
 export function clearRecognitionTask(storageScope: string, floorId: string) {
   if (typeof sessionStorage === 'undefined' || !storageScope || !floorId) return
   sessionStorage.removeItem(recognitionTaskStorageKey(storageScope, floorId))
+}
+
+export function recognitionTaskMatchesDrawing(task: Pick<StoredRecognitionTask, 'drawingId' | 'name' | 'size'>, drawing?: ProjectFile) {
+  return !!drawing && !drawing.mock && task.name === drawing.name && task.size === drawing.size
+    && (task.drawingId ? task.drawingId === drawing.drawingId : !drawing.drawingId)
+}
+
+export function writeRecognitionTask(storageScope: string, task: StoredRecognitionTask) {
+  try {
+    sessionStorage.setItem(recognitionTaskStorageKey(storageScope, task.projectId), JSON.stringify(task))
+  } catch { /* The running view still holds the task in memory. */ }
 }

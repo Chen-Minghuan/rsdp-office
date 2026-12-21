@@ -194,6 +194,10 @@ public class OfficeService {
         // 用降级值会把"已在排版模式内的继续保存"误判为进入转换而误拦。
         OfficeCanvas latestRow = latestCanvas(projectId);
         CanvasDto latest = latestRow == null ? null : toCanvasDto(latestRow, false);
+        if (request.getExpectedCanvasVersion() != null
+            && !request.getExpectedCanvasVersion().equals(latestRow == null ? "0" : String.valueOf(latestRow.getCanvasId()))) {
+            throw new BusinessException(409, "画布已变化，请刷新后重试");
+        }
         int revision = request.getRevision() != null ? request.getRevision() : 1;
         String currentToken = latest == null ? null : latest.getSchemeToken();
         if (!Objects.equals(currentToken, request.getSchemeToken())) {
@@ -742,6 +746,7 @@ public class OfficeService {
     private CanvasDto toCanvasDto(OfficeCanvas c, boolean projectForRead) {
         CanvasDto dto = new CanvasDto();
         dto.setCanvasId(c.getCanvasId());
+        dto.setCanvasVersion(String.valueOf(c.getCanvasId()));
         dto.setProjectId(c.getProjectId());
         dto.setRevision(c.getRevision());
         dto.setSchemeToken(c.getSchemeToken());

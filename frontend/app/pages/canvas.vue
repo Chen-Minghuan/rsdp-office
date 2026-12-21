@@ -14,7 +14,7 @@ import { catalogSelectionQuery, catalogSelectionSlots, slotItemBadge } from '~/u
 import { isMeetingAutoLayoutPrimary } from '~/utils/autoLayoutPrimary'
 import { referenceFurniture } from '~/utils/mixedLayout'
 import { nextSchemeSlot, schemeStateSlots } from '~/utils/schemeSlots'
-import { clearRecognitionTask, readRecognitionTask } from '~/utils/recognitionTask'
+import { clearRecognitionTask, readRecognitionTask, recognitionTaskMatchesDrawing, writeRecognitionTask } from '~/utils/recognitionTask'
 const store = useOfficeStore()
 const workspace = useWorkspaceStore()
 const route = useRoute()
@@ -385,10 +385,7 @@ const recognitionTask = computed(() => {
   const floorId = workspace.currentFloorId || store.workspaceId
   if (!current || current.mock || !floorId || store.workspaceId !== floorId) return null
   const task = readRecognitionTask(auth.storageScope.value, floorId)
-  if (!task) return null
-  if (task.drawingId && current.drawingId && task.drawingId !== current.drawingId) return null
-  if (task.name !== current.name) return null
-  // 同一图纸重新识别时任务标识取代旧分析标识；任务在应用/取消后才清除。
+  if (!task || current.appliedAnalysisId === task.analysisId || !recognitionTaskMatchesDrawing(task, current)) return null
   return task
 })
 const effectiveDrawing = computed(() => {
@@ -439,10 +436,11 @@ const protectedUnappliedDrawing = computed(() => {
   const current = effectiveDrawing.value
   const id = current?.analysisId
   return !!current?.drawingId && !!id && current.appliedAnalysisId !== id
-    && !analysisIdFromQuery.value && !canvasMatchesDrawing.value
+    && !canvasMatchesDrawing.value
     && (store.objects.length > 0 || !!store.floorPlan || store.blank)
 })
 const targetAnalysisId = computed(() => {
+  if (recognitionTask.value) return recognitionTask.value.analysisId
   if (store.floorPlan?.inputMode === 'manual' && store.floorPlan.analysisId.startsWith('TRACE-') && canvasMatchesDrawing.value) return undefined
   if (effectiveDrawing.value?.drawingId) {
     if (store.floorPlan?.inputMode === 'manual' && canvasMatchesDrawing.value && !analysisIdFromQuery.value) return undefined
@@ -459,13 +457,6 @@ const entryFloorMismatch = computed(() => !!requestedFloorId.value && (
   || workspace.currentFloorId !== requestedFloorId.value || store.workspaceId !== requestedFloorId.value
 ))
 const entryDrawingUnrecognizedUpload = computed(() => !!drawing.value && !effectiveDrawing.value?.analysisId)
-/** 本地文件缓存缺失识别标识但 sessionStorage 任务仍在时，绑定回当前图纸，供应用/覆盖校验使用。 */
-function bindDrawingAnalysisId(id: string) {
-  const current = drawing.value
-  if (!current || current.analysisId === id) return
-  store.$patch({ files: store.files.map(item => item === current ? { ...item, analysisId: id } : item), canvasRevision: store.canvasRevision + 1 })
-  store.schedulePersist()
-}
 const entryBlocked = computed(() => entryLoading.value || !!entryError.value
   || (!entryDrawingUnrecognizedUpload.value && !canvasMatchesDrawing.value && !protectedUnappliedDrawing.value))
 watch([
@@ -480,11 +471,17 @@ watch([
   entryLoading.value = false
   if (!initialized || !id || store.floorPlan?.analysisId === id && canvasMatchesDrawing.value) return
   const protectedOnly = protectedUnappliedDrawing.value
+  const task = recognitionTask.value
+  const scope = auth.storageScope.value
+  const generation = auth.sessionGeneration.value
+  const isCurrent = () => !cancelled && targetAnalysisId.value === id
+    && auth.sessionGeneration.value === generation && !auth.sessionChangePending.value
+    && (!task || (store.workspaceId === task.projectId && recognitionTaskMatchesDrawing(task, drawing.value)))
   entryLoading.value = true
   async function load() {
     try {
       const snapshot = await useFloorPlanApi().getFloorPlan(id!)
-      if (cancelled || targetAnalysisId.value !== id) return
+      if (!isCurrent()) return
       if (snapshot.analysisId !== id) throw new Error('识别结果与当前图纸任务不一致，请重新识别')
       if (snapshot.projectId && snapshot.projectId !== store.workspaceId) throw new Error('识别结果不属于当前楼层，请返回对应楼层查看')
       if (drawing.value && !drawing.value.drawingId && !drawing.value.mock && snapshot.sourceName !== drawing.value.name) {
@@ -492,46 +489,36 @@ watch([
       }
       entryResult.value = snapshot
       if (snapshot.status === 'failed') {
-        if (protectedOnly) {
-          const floorId = workspace.currentFloorId || store.workspaceId
-          if (floorId) clearRecognitionTask(auth.storageScope.value, floorId)
-          entryLoading.value = false
-          return
-        }
+        if (!canvasReadOnly.value && task) clearRecognitionTask(scope, task.projectId)
         throw new Error(snapshot.errorMessage || '当前图纸识别失败，请返回项目总览重新识别')
       }
       if (recognitionRunning(snapshot)) { timer = setTimeout(load, 1000); return }
-      if (protectedOnly) {
-        // 识别中已确认覆盖清空时，完成后直接应用新结果；否则保留已有设计，由总览确认后再应用。
-        const floorId = workspace.currentFloorId || store.workspaceId
-        const task = recognitionTask.value
-        if (snapshot.rooms?.length && task?.overwriteZones && floorId && effectiveDrawing.value?.drawingId) {
-          try {
-            bindDrawingAnalysisId(id)
-            const result = await store.replaceFloorWithRecognition({ ...snapshot, sourceDrawingId: effectiveDrawing.value.drawingId }, floorId,
-              { previousFiles: task.previousFiles })
-            if (result.ok) {
-              // 应用成功会改变图纸 appliedAnalysisId 并触发本 watch 重跑，必须无条件清理已完成任务。
-              clearRecognitionTask(auth.storageScope.value, floorId)
-              if (cancelled) return
-              entryResult.value = null
-              entryLoading.value = false
-              return
-            }
+      if (task) {
+        if (canvasReadOnly.value || !task.autoApply || task.requiresConfirmation || task.overwriteZones === false) {
+          entryError.value = '识别已完成，请返回项目总览核对后应用。'
+        } else {
+          const result = await store.replaceFloorWithRecognition(snapshot, task, isCurrent)
+          if (result.ok) {
+            if (readRecognitionTask(scope, task.projectId)?.analysisId === task.analysisId) clearRecognitionTask(scope, task.projectId)
             if (cancelled) return
-            notifyCanvas(result.error || '清空空间并应用识别结果失败，请稍后重试', 'error')
-          } catch (error) {
-            if (cancelled) return
-            notifyCanvas(error instanceof Error ? error.message : '清空空间并应用识别结果失败，请稍后重试', 'error')
+            entryResult.value = null
+          } else if (isCurrent()) {
+            if (result.conflict) writeRecognitionTask(scope, {
+              ...task, overwriteZones: false, requiresConfirmation: true, overwriteBaseline: result.remoteBaseline,
+              confirmationRooms: result.confirmationRooms,
+            })
+            entryError.value = result.error + '。请返回项目总览处理。'
           }
         }
-        if (cancelled) return
+        if (!cancelled) entryLoading.value = false
+        return
+      }
+      if (protectedOnly) {
         entryLoading.value = false
         return
       }
       if (!snapshot.rooms?.length) throw new Error('当前图纸未识别出可用空间，请返回项目总览重新识别')
       if (canvasReadOnly.value) throw new Error('当前图纸尚未应用到空间，可返回项目总览查看识别结果')
-      bindDrawingAnalysisId(id)
       // Preserve intentionally empty legacy drafts; a newly selected drawing is an explicit new import.
       if (!store.blank || store.zones.length || effectiveDrawing.value?.analysisId === id && effectiveDrawing.value.appliedAnalysisId !== id) {
         store.importFloorPlanToZones({ ...snapshot, sourceDrawingId: effectiveDrawing.value?.analysisId === id ? effectiveDrawing.value.drawingId : undefined })
@@ -539,8 +526,6 @@ watch([
         store.setFloorPlan({ ...snapshot, sourceDrawingId: effectiveDrawing.value?.drawingId })
         store.saveLocal()
       }
-      const floorId = workspace.currentFloorId || store.workspaceId
-      if (floorId && recognitionTask.value) clearRecognitionTask(auth.storageScope.value, floorId)
       entryLoading.value = false
     } catch (error) {
       if (cancelled) return

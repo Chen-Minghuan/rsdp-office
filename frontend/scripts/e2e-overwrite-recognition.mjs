@@ -48,6 +48,8 @@ try {
       { projectId: 'OFFICE-PROJECT-001', floorId: 'OFLR-C', name: '3F', sortOrder: 3 },
       { projectId: 'OFFICE-PROJECT-001', floorId: 'OFLR-D', name: '4F', sortOrder: 4 },
       { projectId: 'OFFICE-PROJECT-001', floorId: 'OFLR-E', name: '5F', sortOrder: 5 },
+      { projectId: 'OFFICE-PROJECT-001', floorId: 'OFLR-F', name: '6F', sortOrder: 6 },
+      { projectId: 'OFFICE-PROJECT-001', floorId: 'OFLR-G', name: '7F', sortOrder: 7 },
     ],
   }
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aXioAAAAASUVORK5CYII=', 'base64')
@@ -57,6 +59,9 @@ try {
   const analyses = new Map()
   const analyzeRequests = []
   const recognitionGets = []
+  const ordinaryCanvasWrites = []
+  let canvasSequence = 0
+  let analyzeGate
   let analysisSequence = 0
   let failCartTransaction = false
   let cartTransactions = 0
@@ -79,11 +84,12 @@ try {
         const body = request.postDataJSON()
         const currentRevision = canvasRecords.get(floorId)?.revision ?? 1
         cartTransactionExpected.push(body.canvas.expectedCanvasRevision)
-        if (body.canvas.expectedCanvasRevision !== currentRevision) {
+        if (body.canvas.expectedCanvasRevision !== currentRevision
+          || body.canvas.expectedCanvasVersion && body.canvas.expectedCanvasVersion !== canvasRecords.get(floorId)?.canvasVersion) {
           return route.fulfill({ status: 409, json: { code: 409, message: '画布已变化，请刷新后重试', data: null } })
         }
         const canvas = {
-          projectId: floorId, revision: body.canvas.revision, schemeToken: `revision-${body.canvas.revision}`,
+          projectId: floorId, revision: body.canvas.revision, canvasVersion: String(++canvasSequence), schemeToken: `revision-${body.canvas.revision}`,
           files: body.canvas.files, mode: body.canvas.mode, designZoneId: body.canvas.designZoneId,
           blank: body.canvas.blank, objects: body.canvas.objects,
         }
@@ -95,9 +101,10 @@ try {
       if (path.endsWith('/canvas') && request.method() === 'PUT') {
         const payload = request.postDataJSON()
         const record = {
-          ...payload, projectId: floorId, revision: payload.revision,
+          ...payload, projectId: floorId, revision: payload.revision, canvasVersion: String(++canvasSequence),
           schemeToken: payload.schemeToken ?? canvasRecords.get(floorId)?.schemeToken ?? null,
         }
+        ordinaryCanvasWrites.push({ floorId, payload })
         canvasRecords.set(floorId, record)
         return respond(record)
       }
@@ -111,6 +118,7 @@ try {
       const floorId = body.match(/name="projectId"\r\n\r\n([^\r]+)/)?.[1] || body.match(/name="floorId"\r\n\r\n([^\r]+)/)?.[1]
       analyses.set(analysisId, { complete: false, floorId, sourceName })
       analyzeRequests.push({ analysisId, sourceName, floorId })
+      if (analyzeGate) await analyzeGate
       return respond({ analysisId })
     }
     if (path === '/api/v1/floor-plan/OLD-E') {
@@ -175,9 +183,12 @@ try {
   // 阶段 A：已有空间、家具、泡泡图、设施、购物车与楼层级备注。
   await page.goto(baseUrl + '/workspace/project-bench?view=overview&floorId=OFFICE-PROJECT-001', { waitUntil: 'networkidle' })
   await page.getByTestId('project-bench-overview').waitFor()
+  await page.getByLabel('上传一张办公图纸', { exact: true }).setInputFiles({ name: 'old.png', mimeType: 'image/png', buffer: png })
+  await page.getByTestId('floor-drawing-upload-entry').getByText('old.png', { exact: true }).waitFor()
   await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     store.importFloorPlanToZones({
+      sourceDrawingId: store.files[0].drawingId,
       analysisId: 'OLD-ANALYSIS', projectId: 'OFFICE-PROJECT-001', sourceName: 'old.png', status: 'awaiting_confirm',
       inputMode: 'image', unitResolution: { canonicalUnit: 'mm', confirmed: true },
       rooms: [{
@@ -230,7 +241,7 @@ try {
   assert.deepEqual(failedState.furniture, ['OLD-FURNITURE'], '保存失败保留旧家具')
   assert.deepEqual(failedState.cart, ['CART-OLD'], '保存失败保留旧购物车')
   assert.deepEqual(failedState.notes, ['FLOOR-NOTE'])
-  assert.equal(failedState.files[0].analysisId, firstAnalysisId)
+  assert.equal(failedState.files[0].analysisId, undefined, '任务编号单独保存，失败时不改写当前图纸')
   assert.equal(failedState.task?.analysisId, firstAnalysisId, '保存失败后保留识别任务')
   assert.equal(failedState.task?.overwriteZones, true, '任务保留覆盖意图')
   assert.equal(cartTransactions, 1)
@@ -327,8 +338,8 @@ try {
   await overwriteDialog.getByText('当前画布上已有空间，是否全部删除并使用最新识别结果？').waitFor()
   const afterDialogState = await storeState()
   assert.equal(afterDialogState.task?.analysisId, secondAnalysisId)
-  assert.equal(afterDialogState.task?.previousAnalysisId, 'OLD-B', '任务持久化原识别绑定')
-  assert.equal(afterDialogState.task?.previousAnalysisPageNumber, 3)
+  assert.equal(afterDialogState.files[0]?.analysisId, 'OLD-B', '识别中保留原图纸绑定')
+  assert.equal(afterDialogState.files[0]?.analysisPageNumber, 3)
   assert.deepEqual(afterDialogState.zones.map(zone => zone.name), ['临时空间'], '确认前不改动空间')
 
   // 刷新后仍恢复“完成后确认”弹窗，取消恢复原识别绑定与页码。
@@ -552,6 +563,9 @@ try {
   await page.getByTestId('floor-drawing-upload-entry').getByText('new-e.png', { exact: true }).waitFor()
   await page.waitForTimeout(1000)
   assert.ok(!(await indexedFloorFileNames()).includes('old-e.png'), '替换上传后旧图纸从当前楼层文件表移除')
+  assert.equal(canvasRecords.get('OFLR-E').files[0].previousDesignDrawing.drawingId, oldEDrawingId)
+  await page.reload({ waitUntil: 'networkidle' })
+  await page.getByTestId('project-bench-overview').waitFor()
   await page.getByTestId('overview-recognize-drawing').click()
   await overwriteDialog.waitFor()
   const eAnalyze = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/floor-plan/analyze')
@@ -600,6 +614,88 @@ try {
   assert.equal(reenteredE.floorPlanAnalysisId, 'OLD-E')
   assert.equal(reenteredE.files[0]?.analysisId, 'OLD-E')
   assert.equal(recognitionGets.length, recognitionGetsBeforeE, '撤销后重新进入画布不得重新请求新识别结果')
+  // 已保存描摹稿按明确替换处理。新结果撤销后恢复 trace 字段和旧空间。
+  await page.goto(baseUrl + '/workspace/project-bench?view=overview&floorId=OFLR-F', { waitUntil: 'networkidle' })
+  await page.getByTestId('project-bench-overview').waitFor()
+  await page.getByLabel('上传一张办公图纸', { exact: true }).setInputFiles({ name: 'trace.png', mimeType: 'image/png', buffer: png })
+  await page.getByTestId('floor-drawing-upload-entry').getByText('trace.png', { exact: true }).waitFor()
+  await page.evaluate(previewUrl => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    store.files[0].trace = { id: 'TRACE-F', version: 1, previewUrl,
+      previewBounds: { minX: 0, minY: 0, maxX: 1000, maxY: 600 }, sourceYAxis: 'down', mmPerSourceUnit: 1 }
+    store.addDrawnZone([[0, 0], [500, 0], [500, 500], [0, 500]], true)
+  }, 'data:image/png;base64,' + png.toString('base64'))
+  await waitUntil(() => canvasRecords.get('OFLR-F')?.files[0]?.trace?.id === 'TRACE-F', '描摹稿尚未保存')
+  await page.reload({ waitUntil: 'networkidle' })
+  await page.getByTestId('project-bench-overview').waitFor()
+  await page.getByTestId('overview-recognize-drawing').click()
+  await overwriteDialog.getByRole('heading', { name: '替换描摹稿' }).waitFor()
+  const traceAnalyze = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/floor-plan/analyze')
+  await overwriteDialog.getByTestId('overwrite-zones-confirm').click()
+  await traceAnalyze
+  const traceAnalysisId = analyzeRequests.at(-1).analysisId
+  analyses.get(traceAnalysisId).complete = true
+  await waitUntil(async () => (await storeState()).floorPlanAnalysisId === traceAnalysisId,
+    '已确认替换的描摹稿未应用识别结果')
+  assert.equal(canvasRecords.get('OFLR-F').files[0].trace, undefined)
+  await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').undo())
+  assert.equal(canvasRecords.get('OFLR-F').files[0].trace.id, 'TRACE-F')
+  assert.equal((await storeState()).zones.length, 1)
+
+  // 同事在识别 POST 返回前保存房间和楼层备注，启动和进入画布均不能写回旧数据。
+  await page.goto(baseUrl + '/workspace/project-bench?view=overview&floorId=OFLR-G', { waitUntil: 'networkidle' })
+  await page.getByTestId('project-bench-overview').waitFor()
+  await page.getByLabel('上传一张办公图纸', { exact: true }).setInputFiles({ name: 'g.png', mimeType: 'image/png', buffer: png })
+  await page.getByTestId('floor-drawing-upload-entry').getByText('g.png', { exact: true }).waitFor()
+  await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    store.addDrawnZone([[0, 0], [500, 0], [500, 500], [0, 500]], true)
+  })
+  let releaseAnalyze
+  analyzeGate = new Promise(resolve => { releaseAnalyze = resolve })
+  const startedAnalyze = page.waitForRequest(request => new URL(request.url()).pathname === '/api/v1/floor-plan/analyze')
+  const returnedAnalyze = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/floor-plan/analyze')
+  await page.getByTestId('overview-recognize-drawing').click()
+  await overwriteDialog.getByTestId('overwrite-zones-confirm').click()
+  await startedAnalyze
+  await waitUntil(() => analyzeRequests.at(-1)?.floorId === 'OFLR-G', '识别请求未到达模拟服务端')
+  const cleanG = canvasRecords.get('OFLR-G')
+  const lastOrdinaryWrite = ordinaryCanvasWrites.length
+  const collaboratorRoom = { ...cleanG.objects.find(object => object.kind === 'zone'),
+    id: 'COLLEAGUE-G', x: 800, name: '同事锁定房间', locked: true,
+    polygon: [[800, 0], [1300, 0], [1300, 500], [800, 500]] }
+  const collaboratorNote = { id: 'COLLEAGUE-NOTE', kind: 'note', x: 100, y: 100, text: '同事新增楼层备注' }
+  canvasRecords.set('OFLR-G', { ...cleanG, revision: cleanG.revision + 1, canvasVersion: String(++canvasSequence),
+    objects: [...cleanG.objects, collaboratorRoom, collaboratorNote] })
+  releaseAnalyze()
+  await returnedAnalyze
+  analyzeGate = null
+  const analysisG = analyzeRequests.at(-1).analysisId
+  await waitUntil(async () => (await storeState()).task?.analysisId === analysisG, '任务未登记')
+  await sleep(1000)
+  assert.equal(ordinaryCanvasWrites.length, lastOrdinaryWrite, '识别开始返回后不得普通保存整份画布')
+  const transactionsBeforeG = cartTransactions
+  await page.goto(baseUrl + '/canvas?floorId=OFLR-G', { waitUntil: 'domcontentloaded' })
+  await page.getByTestId('recognition-progress').waitFor()
+  analyses.get(analysisG).complete = true
+  await page.getByTestId('drawing-entry').getByRole('alert').filter({ hasText: '画布已被其他成员修改' }).waitFor()
+  assert.equal(cartTransactions, transactionsBeforeG, '画布入口须校验覆盖时的内容基线')
+  assert.ok((await storeState()).zones.some(zone => zone.id === collaboratorRoom.id))
+  await page.getByTestId('drawing-entry').getByRole('link', { name: '返回项目总览' }).click()
+  await overwriteDialog.getByText('同事锁定房间（已锁定）').waitFor()
+  await overwriteDialog.getByTestId('overwrite-zones-confirm').click()
+  await overwriteDialog.getByRole('alert').filter({ hasText: '存在已锁定空间' }).waitFor()
+  assert.equal(cartTransactions, transactionsBeforeG, '重新确认仍不能删除远端锁定的房间')
+  const lockedG = canvasRecords.get('OFLR-G')
+  canvasRecords.set('OFLR-G', { ...lockedG, canvasVersion: String(++canvasSequence),
+    objects: lockedG.objects.map(object => object.id === collaboratorRoom.id ? { ...object, locked: false } : object) })
+  await overwriteDialog.getByTestId('overwrite-zones-confirm').click()
+  await overwriteDialog.getByText('同事锁定房间', { exact: true }).waitFor()
+  await overwriteDialog.getByTestId('overwrite-zones-confirm').click()
+  await overwriteDialog.waitFor({ state: 'hidden' })
+  assert.ok(canvasRecords.get('OFLR-G').objects.some(object => object.id === collaboratorNote.id), '覆盖保留远端新增楼层备注')
+  await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').undo())
+  assert.ok(canvasRecords.get('OFLR-G').objects.some(object => object.id === collaboratorRoom.id), '撤销恢复最终确认过的远端房间')
   assert.deepEqual(errors, [])
   console.log('覆盖识别边界回归通过：锁定拒绝；保存失败保留旧设计与任务；刷新自动重试并保留楼层级对象与撤销快照（含图纸识别绑定）；完成后确认刷新恢复、取消还原绑定；旧分析绑定下画布页仅显示识别状态并在完成后应用；同事保存新房间后刷新不自动覆盖并须重新确认；阶段后确认期间远端变化首次点击只提示冲突；替换旧图纸后覆盖撤销恢复旧原图、识别绑定与旧设计，重新进入画布不再重复导入新结果。API 全部模拟。')
 } finally {

@@ -79,3 +79,11 @@
 
 - 变更：`frontend/app/composables/useFloorDrawingUpload.ts`、`frontend/app/components/ProjectBenchOverview.vue`、`frontend/app/components/FloorDrawingUploadPanel.vue`、`frontend/app/pages/canvas.vue`、`frontend/app/utils/recognitionTask.ts`、`frontend/app/utils/overwriteGuard.ts`、`frontend/app/utils/floorFileStorage.ts`、`frontend/app/stores/office.ts`、`frontend/app/components/OfficeCanvas/SpaceReview.vue`、新增 `frontend/scripts/e2e-overwrite-recognition.mjs`、`frontend/package.json` 及相关文档。
 - 剩余限制：所有验证均为模拟 API，未执行真实后端/数据库联调、真实识别样本与人工业务验收；未执行独立 lint/typecheck 或统一 CI；普通自动保存允许相等修订覆盖属于既有并发限制，本次未改。
+
+## 2026-12-21 PR #123 复审修复
+
+- 识别启动、刷新续查和取消只读写浏览器任务状态。总览和画布统一走画布与选品事务。内容变化后显示最新房间和锁定状态，等待确认。提交基于确认过的远端画布和购物车，保留楼层级备注及对应的撤销记录。
+- 服务端在楼层写锁下检查画布快照版本。隔离 PostgreSQL 用例先保存同修订、同方案令牌的新版画布，再验证覆盖事务返回 409，保留同事新增的锁定房间及备注。
+- 更换图纸时同步保存原设计的图纸绑定和本机原图备份，刷新后仍可恢复。历史描摹稿通过明确替换确认进入同一流程，撤销恢复旧图及描摹数据。
+- 前端构建、主工作流、总览上传、图片/PDF、画布入口及覆盖识别模拟回归通过，覆盖识别响应前的并发保存、画布入口的重新确认、锁定房间与楼层备注、换图后先刷新再撤销，以及描摹稿替换和撤销。家具识别粘贴脚本停在基线已移除的 `advance-layout` 选择器。未调用真实识别服务，未做人工业务验收。
+- 隔离 PostgreSQL 的 Java 全量测试 1,095 项，0 失败、0 错误、0 跳过。已有需求总结并发测试首次断言失败，Surefire 重试通过。

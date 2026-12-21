@@ -88,6 +88,10 @@ export async function loadFloorFile(name: string, scope: string, floorId: string
     return await withFloorFileDb(async db => {
       const id = floorFileStorageId(scope, floorId, name, drawingId)
       let record = await readFloorFileRecord(db, DB_STORE, id)
+      if (!record && drawingId) {
+        const backup = await readFloorFileRecord(db, BACKUP_STORE, id)
+        if (backup?.blob) return new File([backup.blob], backup.name, { type: backup.type })
+      }
       if (!record) {
         record = await readFloorFileRecord(db, DB_STORE, legacyFloorFileStorageId(floorId, name, drawingId))
           || await readFloorFileRecord(db, LEGACY_DB_STORE, name)
@@ -120,14 +124,10 @@ export async function deleteFloorFile(name: string, scope: string, floorId: stri
  * 覆盖成功后再转回当前文件表供撤销恢复；未覆盖成功时仅在删除楼层时随楼层一起清理。
  */
 export async function backupFloorFile(file: File, scope: string, floorId: string, drawingId?: string): Promise<void> {
-  try {
-    await withFloorFileDb(db => runTx(db, store => store.put({
-      id: floorFileStorageId(scope, floorId, file.name, drawingId), floorId, storageScope: scope,
-      name: file.name, type: file.type, size: file.size, blob: file,
-    }), BACKUP_STORE))
-  } catch (e) {
-    console.warn('备份旧图纸失败', e)
-  }
+  await withFloorFileDb(db => runTx(db, store => store.put({
+    id: floorFileStorageId(scope, floorId, file.name, drawingId), floorId, storageScope: scope,
+    name: file.name, type: file.type, size: file.size, blob: file,
+  }), BACKUP_STORE))
 }
 
 export async function restoreBackedUpFloorFile(name: string, scope: string, floorId: string, drawingId?: string): Promise<void> {

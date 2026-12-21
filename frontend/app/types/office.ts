@@ -240,6 +240,8 @@ export interface ProjectFile {
   analysisPageNumber?: number
   trace?: DrawingTrace
   reviewCalibration?: DrawingCalibration
+  /** 换图后尚未替换的设计所绑定的上一张图纸。 */
+  previousDesignDrawing?: Omit<ProjectFile, 'previousDesignDrawing'>
   name: string
   size: number
   type: string
