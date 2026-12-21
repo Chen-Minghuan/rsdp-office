@@ -11,6 +11,10 @@ export function drawingMatchesPlan(file: ProjectFile | undefined, plan: FloorPla
   return plan.inputMode === 'manual' || file.name === plan.sourceName
 }
 
+export function drawingNotYetRecognized(file: ProjectFile | undefined): boolean {
+  return !!file && !file.analysisId
+}
+
 export function recognitionRunning(plan: FloorPlanAnalysisResponse | null | undefined): boolean {
   return !!plan && plan.status !== 'failed' && (
     ['pending', 'analyzing'].includes(plan.status)
