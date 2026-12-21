@@ -21,7 +21,7 @@ import type { AxisGuides, ContourOperation, ContourPoint } from '~/utils/spatial
 import { polygonBounds, polygonCentroid, rotateRing, sketchShapePolygon } from '~/utils/spatial/geometry'
 import { measureText, snapAxisPoint } from '~/utils/spatial/reviewMeasure'
 import { doorClearanceObstacle, lineOnZoneWall, obstacleLabel, rectangleObstacle, windowOnWall } from '~/utils/spatial/obstacles'
-import { constrainSquareEnd, ellipseRingFromBounds, layoutRegionsForZone, nextLayoutRegionName } from '~/utils/spatial/layoutRegions'
+import { constrainSquareEnd, ellipseRingFromBounds, insertPointIntoNearestPolygonEdge, layoutRegionsForZone, nextLayoutRegionName } from '~/utils/spatial/layoutRegions'
 import { FIRE_FACILITY_DEFAULT_CLEARANCE_MM, facilityLabel, fixedFacilityRingMm, isFixedIconFacility, snapPointToNearestZoneWall } from '~/utils/spatial/facilities'
 import { uid } from '~/utils/helpers'
 import { standardZoneType, ZONE_TYPES } from '~/utils/zoneTypes'
@@ -266,6 +266,36 @@ const toolbarRoot = ref<HTMLElement | null>(null)
 const openAnnotationPopover = ref<AnnotationPopoverKind | null>(null)
 const annotationDrag = ref<{ zoneId: string; start: { x: number; y: number }; current: { x: number; y: number } } | null>(null)
 const annotationPolyPoints = ref<Array<{ x: number; y: number }>>([])
+// 记录每次点击实际放入环中的点引用，闭合后点中间边插入再“退回一点”时只移除最近一次点击的点。
+const annotationPolyAdded = ref<Array<{ x: number; y: number }>>([])
+function resetAnnotationPolyPoints() {
+  annotationPolyPoints.value = []
+  annotationPolyAdded.value = []
+}
+function addAnnotationPolyPoint(point: { x: number; y: number }) {
+  const points = annotationPolyPoints.value
+  if (points.length >= 3) {
+    if (points.some(existing => Math.hypot(point.x - existing.x, point.y - existing.y) * camera.value.zoom <= 3)) return
+    annotationPolyPoints.value = insertPointIntoNearestPolygonEdge(points, point).points
+  } else {
+    const prev = points.at(-1)
+    if (prev && Math.hypot(point.x - prev.x, point.y - prev.y) * camera.value.zoom <= 3) return
+    annotationPolyPoints.value = [...points, point]
+  }
+  annotationPolyAdded.value = [...annotationPolyAdded.value, point]
+}
+function undoAnnotationPolyPoint() {
+  const last = annotationPolyAdded.value.at(-1)
+  if (last) {
+    annotationPolyAdded.value = annotationPolyAdded.value.slice(0, -1)
+    const index = annotationPolyPoints.value.indexOf(last)
+    if (index >= 0) {
+      annotationPolyPoints.value = annotationPolyPoints.value.filter((_, i) => i !== index)
+      return
+    }
+  }
+  annotationPolyPoints.value = annotationPolyPoints.value.slice(0, -1)
+}
 const isAnnotationTool = computed(() => tool.value.startsWith('constraints-') || tool.value.startsWith('region-') || tool.value.startsWith('facility-'))
 const activeConstraintKind = computed<SpatialObstacleKind>(() => tool.value.startsWith('constraints-') ? tool.value.slice('constraints-'.length) as SpatialObstacleKind : 'NO_PLACEMENT')
 const activeFacilityKind = computed<SpatialFacilityKind>(() => {
@@ -331,7 +361,7 @@ watch(selectedId, () => {
   openSketchPopover.value = false
   openAnnotationPopover.value = null
   annotationDrag.value = null
-  annotationPolyPoints.value = []
+  resetAnnotationPolyPoints()
   if (isAnnotationTool.value) tool.value = 'select'
 })
 function toggleSketchPopover() {
@@ -347,7 +377,7 @@ function startSketchWithShape(shape: 'rect' | 'poly') {
 }
 function cancelAnnotationTool() {
   annotationDrag.value = null
-  annotationPolyPoints.value = []
+  resetAnnotationPolyPoints()
   openAnnotationPopover.value = null
   if (isAnnotationTool.value) tool.value = 'select'
 }
@@ -362,7 +392,7 @@ function toggleAnnotationPopover(kind: AnnotationPopoverKind) {
 function startAnnotationConstraint(kind: 'COLUMN' | 'DOOR_OPENING' | 'DOOR_CLEARANCE' | 'WINDOW' | 'NO_PLACEMENT') {
   if (readOnly.value || !selected.value || !calibrated.value) return
   cancelCalibration(); cancelTrace(); if (sketching.value) cancelSketch()
-  drag.value = null; annotationDrag.value = null; annotationPolyPoints.value = []
+  drag.value = null; annotationDrag.value = null; resetAnnotationPolyPoints()
   openSketchPopover.value = false
   openAnnotationPopover.value = null
   tool.value = 'constraints-' + kind
@@ -370,7 +400,7 @@ function startAnnotationConstraint(kind: 'COLUMN' | 'DOOR_OPENING' | 'DOOR_CLEAR
 function startAnnotationRegion(shape: 'rect' | 'ellipse' | 'poly') {
   if (readOnly.value || !selected.value || !calibrated.value) return
   cancelCalibration(); cancelTrace(); if (sketching.value) cancelSketch()
-  drag.value = null; annotationDrag.value = null; annotationPolyPoints.value = []
+  drag.value = null; annotationDrag.value = null; resetAnnotationPolyPoints()
   openSketchPopover.value = false
   openAnnotationPopover.value = null
   tool.value = 'region-' + shape
@@ -384,7 +414,7 @@ function openCeilingHeight() {
 function startAnnotationFacility(kind: SpatialFacilityKind, subKind?: 'floor' | 'wall') {
   if (readOnly.value || !selected.value || !calibrated.value) return
   cancelCalibration(); cancelTrace(); if (sketching.value) cancelSketch()
-  drag.value = null; annotationDrag.value = null; annotationPolyPoints.value = []
+  drag.value = null; annotationDrag.value = null; resetAnnotationPolyPoints()
   openSketchPopover.value = false
   openAnnotationPopover.value = null
   tool.value = subKind ? `facility-${kind}:${subKind}` : `facility-${kind}`
@@ -1613,8 +1643,7 @@ function pointerDown(point: { x: number; y: number }) {
   }
   if (isAnnotationTool.value && selected.value) {
     if (tool.value === 'region-poly') {
-      const prev = annotationPolyPoints.value.at(-1)
-      if (!prev || Math.hypot(point.x - prev.x, point.y - prev.y) * camera.value.zoom > 3) annotationPolyPoints.value.push(point)
+      addAnnotationPolyPoint(point)
     } else if (tool.value.startsWith('facility-') && isFixedIconFacility(activeFacilityKind.value)) {
       const zone = selected.value
       const kind = activeFacilityKind.value
@@ -2591,7 +2620,7 @@ onBeforeUnmount(() => {
         <div v-if="isAnnotationTool && tool !== 'region-rect' && tool !== 'region-ellipse'" class="contour-edit-bar" data-testid="annotation-bar">
           <span>{{ annotationBarHint }}</span>
           <template v-if="tool === 'region-poly'">
-            <button type="button" :disabled="!annotationPolyPoints.length" @click="annotationPolyPoints.pop()">退回一点</button>
+            <button type="button" :disabled="!annotationPolyPoints.length" @click="undoAnnotationPolyPoint">退回一点</button>
             <button type="button" :disabled="annotationPolyPoints.length < 3" data-testid="annotation-poly-save" @click="commitAnnotationPolyRegion">完成</button>
           </template>
           <div class="review-tool-exit">

@@ -599,6 +599,29 @@ export function pointInRing(ring: Ring, x: number, y: number): boolean {
   return inside
 }
 
+/** 闭合多边形（≥3 点）点击加点：按垂直距离找最近边，在该边两端之间插入点击点；<3 点按开放折线追加。 */
+export function insertPointIntoNearestPolygonEdge<T extends { x: number; y: number }>(
+  points: readonly T[],
+  point: T,
+): { points: T[]; index: number } {
+  const index = points.length < 3 ? points.length : nearestPolygonEdgeIndex(points, point) + 1
+  return { points: [...points.slice(0, index), point, ...points.slice(index)], index }
+}
+
+function nearestPolygonEdgeIndex(points: readonly { x: number; y: number }[], point: { x: number; y: number }): number {
+  let bestIndex = 0
+  let bestDistance = Infinity
+  for (let i = 0; i < points.length; i++) {
+    const a = points[i]!, b = points[(i + 1) % points.length]!
+    const dx = b.x - a.x, dy = b.y - a.y
+    const lengthSq = dx * dx + dy * dy
+    const t = lengthSq ? Math.max(0, Math.min(1, ((point.x - a.x) * dx + (point.y - a.y) * dy) / lengthSq)) : 0
+    const distance = Math.hypot(point.x - (a.x + t * dx), point.y - (a.y + t * dy))
+    if (distance < bestDistance) { bestDistance = distance; bestIndex = i }
+  }
+  return bestIndex
+}
+
 /** 拖绘矩形/椭圆时，按住 Shift 锁定正方形包围盒（正圆）。 */
 export function constrainSquareEnd(
   start: { x: number; y: number },

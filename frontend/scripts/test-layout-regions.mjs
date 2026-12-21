@@ -26,6 +26,7 @@ const {
   sanitizeLayoutRegions, setPrimaryLayoutRegion, removeLayoutRegion,
   moveLayoutRegion, moveLayoutRegionVertex, resizeLayoutRegionRect, resizeLayoutRegionEllipse, toggleLayoutRegionShape,
   transformLayoutRegionGeometry, layoutRegionControlRing, layoutRegionColor, LAYOUT_REGION_ELLIPSE_SEGMENTS, nextLayoutRegionName, pointInRing,
+  insertPointIntoNearestPolygonEdge,
 } = regions
 const { officePlacementHardProblem } = await import(await load(new URL('../app/utils/officeManualPlacement.ts', import.meta.url)))
 
@@ -339,4 +340,43 @@ const room = rect(0, 0, 9000, 6000)
   assert.equal(toggleLayoutRegionShape(openBeyondTolerance), null, '闭合误差超过毫米阈值时拒绝')
 }
 
-console.log('layout-regions: 24 groups of assertions passed')
+// 25. 描点画图泡泡闭合后点击：按垂直距离找最近边并在该边中间插入点击点。
+{
+  const square = [{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 100 }, { x: 0, y: 100 }]
+  const snapshot = structuredClone(square)
+
+  // 靠近右边 BC（非收尾边）：插入 B 与 C 之间，点坐标就是点击位置。
+  const onRight = { x: 120, y: 50 }
+  const rightInserted = insertPointIntoNearestPolygonEdge(square, onRight)
+  assert.equal(rightInserted.index, 2)
+  assert.deepEqual(rightInserted.points, [square[0], square[1], onRight, square[2], square[3]])
+  assert.equal(rightInserted.points[2], onRight, '新点保留点击坐标引用')
+
+  // 靠近左边 DA（收尾边 D→A）：追加到末尾，保持旧行为。
+  const onLeft = { x: -10, y: 50 }
+  const leftInserted = insertPointIntoNearestPolygonEdge(square, onLeft)
+  assert.equal(leftInserted.index, 4)
+  assert.deepEqual(leftInserted.points, [...square, onLeft])
+
+  // 靠近底边 AB（最先创建的边）：仍插入到最近边，不追加到收尾边。
+  const onBottom = { x: 50, y: -15 }
+  const bottomInserted = insertPointIntoNearestPolygonEdge(square, onBottom)
+  assert.equal(bottomInserted.index, 1)
+  assert.deepEqual(bottomInserted.points, [square[0], onBottom, square[1], square[2], square[3]])
+
+  // 三角形同理按闭合环三条边比较垂直距离。
+  const triangle = [{ x: 0, y: 0 }, { x: 200, y: 0 }, { x: 100, y: 150 }]
+  const onDiagonal = { x: 160, y: 70 }
+  const triangleInserted = insertPointIntoNearestPolygonEdge(triangle, onDiagonal)
+  assert.equal(triangleInserted.index, 2, '靠近第二、三点之间的边，插入中间')
+  assert.deepEqual(triangleInserted.points, [triangle[0], triangle[1], onDiagonal, triangle[2]])
+
+  // 不足三点仍为开放折线，直接追加。
+  const openAppended = insertPointIntoNearestPolygonEdge(triangle.slice(0, 2), onDiagonal)
+  assert.equal(openAppended.index, 2)
+  assert.deepEqual(openAppended.points, [triangle[0], triangle[1], onDiagonal])
+
+  assert.deepEqual(square, snapshot, '插入不修改输入数组')
+}
+
+console.log('layout-regions: 25 groups of assertions passed')
