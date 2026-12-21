@@ -1,4 +1,5 @@
-import type { ZoneObject } from '~/types/office'
+import type { DrawingCalibration, ProjectFile, ZoneObject } from '~/types/office'
+import { drawingMatchesPlan } from '~/utils/drawingContext'
 import type { FloorPlanAnalysisResponse, FloorPlanDrawingBounds } from '~/types/floorPlan'
 import type { SpatialGeometry, SpatialSceneSnapshot } from '~/types/spatial'
 import { inferRectangleFrame, polygonArea, polygonBounds, ringArea } from '~/utils/spatial/geometry'
@@ -241,15 +242,52 @@ export function planScaleMm(plan: FloorPlanAnalysisResponse | null | undefined) 
   return Number.isFinite(scale) && scale > 0 ? scale : null
 }
 
-export function reviewScene(zones: ZoneObject[], plan: FloorPlanAnalysisResponse | null, pixelBounds?: FloorPlanDrawingBounds | null): SpatialSceneSnapshot {
+export function drawingCalibrationFor(file: ProjectFile | null | undefined): DrawingCalibration | null {
+  const record = file?.reviewCalibration
+  if (!record || record.version !== 1 || !file?.drawingId || record.drawingId !== file.drawingId
+    || !Number.isFinite(record.mmPerSourceUnit) || record.mmPerSourceUnit <= 0) return null
+  return record
+}
+
+export interface ReviewDrawingBasis {
+  /** 是否有真实比例；为 false 时坐标只能按底图像素保存。 */
+  calibrated: boolean
+  /** 从源坐标到毫米的比例；未校准时为 1，仅用于保持坐标数值不变。 */
+  mmPerSourceUnit: number
+  /** 来源只用于说明比例来自哪里，调用方不应再用来源分支决定保存单位。 */
+  source: 'blank' | 'calibration' | 'plan' | 'pixel'
+}
+
+/**
+ * 楼层的唯一坐标基准。空白画布直接是毫米；有底图时只有明确保存的校准或以当前图纸为来源的已确认识别比例才算毫米，
+ * 不能从“有没有识别结果”或“已有房间是不是毫米”反推。
+ */
+export function resolveReviewDrawingBasis(drawing?: ProjectFile | null, plan?: FloorPlanAnalysisResponse | null,
+                                           hasDrawing = drawing === undefined ? !!plan : !!drawing): ReviewDrawingBasis {
+  if (!hasDrawing) return { calibrated: true, mmPerSourceUnit: 1, source: 'blank' }
+  const calibration = drawingCalibrationFor(drawing)
+  if (calibration) return { calibrated: true, mmPerSourceUnit: calibration.mmPerSourceUnit, source: 'calibration' }
+  if (plan && (drawing === undefined || drawingMatchesPlan(drawing, plan))) {
+    const scale = planScaleMm(plan)
+    if (scale) return { calibrated: true, mmPerSourceUnit: scale, source: 'plan' }
+  }
+  return { calibrated: false, mmPerSourceUnit: 1, source: 'pixel' }
+}
+
+export function reviewScene(zones: ZoneObject[], plan: FloorPlanAnalysisResponse | null, pixelBounds?: FloorPlanDrawingBounds | null, drawing?: ProjectFile | null): SpatialSceneSnapshot {
   const traceBasis = plan?.traceSourceYAxis
-  const planScale = planScaleMm(plan)
-  const calibrated = traceBasis ? planScale !== null : zones.length > 0 && zones.every(zone => zone.reviewUnit === 'mm')
+  const legacyBlankBasis = drawing === undefined && !plan && zones.length > 0 && zones.every(zone => zone.reviewUnit === 'mm')
+  const basis = legacyBlankBasis
+    ? { calibrated: true, mmPerSourceUnit: zones[0]?.mmPerSourceUnit || 1, source: 'blank' as const }
+    : resolveReviewDrawingBasis(drawing, plan, drawing === undefined ? !!plan || zones.length > 0 : undefined)
+  const calibrated = basis.calibrated
   const rawBounds = validBounds(plan?.previewBounds) ? plan.previewBounds : validBounds(plan?.drawingBounds) ? plan.drawingBounds : pixelBounds
   const sourceYAxis = traceBasis ?? zones[0]?.sourceYAxis
   const bounds = rawBounds && sourceYAxis === 'up' ? { ...rawBounds, minY: -rawBounds.maxY, maxY: -rawBounds.minY } : rawBounds
-  const scale = calibrated ? (planScale ?? zones[0]?.mmPerSourceUnit ?? 1) : 1
+  const scale = basis.mmPerSourceUnit
   const evidenceKind = zones[0]?.evidenceKind ?? 'ESTIMATED'
+  // 未校准楼层上的全部轮廓都以底图像素为准，即使旧稿曾把它误标成毫米；校准事务会统一改正标记和坐标。
+  const sceneZones = calibrated ? zones : zones.map(zone => ({ ...zone, reviewUnit: 'source' as const, mmPerSourceUnit: undefined }))
   return {
     schemaVersion: '1.2', sceneId: plan?.analysisId ?? 'LOCAL-DRAFT', projectId: workspaceFloorId(),
     revision: 1, scopeRevision: 1, geometryPolicyVersion: 'GEOM-P1-1', sourcePageId: plan?.imageId ?? 'PAGE',
@@ -262,7 +300,7 @@ export function reviewScene(zones: ZoneObject[], plan: FloorPlanAnalysisResponse
       imagePixelToWorld: calibrated ? [scale, 0, 0, -scale, bounds.minX * scale, -bounds.minY * scale] : [1, 0, 0, 1, bounds.minX, bounds.minY],
       transformRevision: 1,
     }] : [],
-    spaces: zones.map(zone => {
+    spaces: sceneZones.map(zone => {
       const geometry = geometryForZone(zone)
       const metrics = zoneMeasurements(zone)
       return {

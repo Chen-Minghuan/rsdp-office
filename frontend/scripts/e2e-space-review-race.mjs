@@ -47,6 +47,13 @@ try {
       }
       return respond(null)
     }
+    if (request.method() === 'PUT' && path.endsWith('/canvas/cart-transaction')) {
+      const body = request.postDataJSON()
+      return respond({
+        canvas: { ...body.canvas, projectId, schemeToken: body.canvas.schemeToken ?? 'tok' },
+        cart: body.cart ?? [],
+      })
+    }
     if (path.endsWith('/spaces/review-confirm-all')) {
       const snapshot = submitted
       if (reviewGate) await reviewGate
@@ -86,7 +93,7 @@ try {
   const saveStarted = page.waitForRequest(request => request.method() === 'PUT' && request.url().endsWith('/canvas'))
   await page.getByTestId('confirm-all-review').click()
   await saveStarted
-  await page.getByRole('button', { name: '画新空间', exact: true }).click()
+  await page.getByRole('button', { name: '新建房间', exact: true }).click()
   await page.getByTestId('sketch-shape-rect').click()
   await draw(0.4, 0.35, 0.7, 0.7)
   assert.equal(await spaceRows.count(), 2)
@@ -110,7 +117,7 @@ try {
   const nextReview = page.waitForRequest(request => request.url().endsWith('/spaces/review-confirm-all'))
   await page.getByTestId('confirm-all-review').click()
   await nextReview
-  await page.getByRole('button', { name: '画新空间', exact: true }).click()
+  await page.getByRole('button', { name: '新建房间', exact: true }).click()
   await page.getByTestId('sketch-shape-rect').click()
   await draw(0.45, 0.4, 0.75, 0.75)
   releaseReview()
@@ -120,7 +127,11 @@ try {
   assert.doesNotMatch(message, /3 个无法确认|手动空间 3/)
   // 原始复现：仅一个合法空间，复核请求已到达后再新增重叠空间。
   const extraNames = await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').zones.slice(1).map(zone => zone.name))
-  for (const name of extraNames) await page.locator('.review-rooms').getByRole('button', { name: `删除空间 ${name}`, exact: true }).click()
+  await page.locator('.review-rooms').getByTestId('batch-space-toggle').click()
+  for (const name of extraNames) await page.locator('.review-rooms').getByLabel(`批量选择 ${name}`, { exact: true }).check()
+  await page.locator('.review-rooms').getByTestId('batch-delete-spaces').click()
+  await page.waitForFunction(count => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').zones.length === count, 1)
+  await page.locator('.review-rooms').getByTestId('batch-space-toggle').click()
   submitted = await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     return JSON.parse(JSON.stringify({ objects: store.objects, revision: store.canvasRevision }))
@@ -129,7 +140,7 @@ try {
   const finalReview = page.waitForRequest(request => request.url().endsWith('/spaces/review-confirm-all'))
   await page.getByTestId('confirm-all-review').click()
   await finalReview
-  await page.getByRole('button', { name: '画新空间', exact: true }).click()
+  await page.getByRole('button', { name: '新建房间', exact: true }).click()
   await page.getByTestId('sketch-shape-rect').click()
   await draw(0.4, 0.35, 0.7, 0.7)
   releaseReview()
@@ -203,6 +214,19 @@ try {
         spaceId: zone.id, status: 'CONFIRMED', confirmSource, confirmedCanvasRevision: revision,
       })) })
     }
+    if (pathname.endsWith('/space-structure')) {
+      return respond({
+        projectId: firstFloor,
+        floors: [firstFloor, secondFloor].map((floorId, index) => ({
+          floorId,
+          floorName: floorProject.floors[index].name,
+          zones: [],
+          ungroupedSpaces: floorCanvases.get(floorId).objects.map(zone => ({
+            spaceId: null, name: zone.name, canvasZoneId: zone.id,
+          })),
+        })),
+      })
+    }
     if (pathname.endsWith('/budgets')) return respond({})
     return respond([])
   })
@@ -218,26 +242,32 @@ try {
   await floorRename.press('Enter')
   await backgroundSave
   await switchingPage.getByTestId('confirm-all-review').click()
-  const secondFloorReady = switchingPage.locator('.review-rooms').getByRole('button', { name: '选择空间 二层会议室', exact: true })
+  const secondFloorLoaded = (timeout = 30_000) => switchingPage.waitForFunction(({ secondFloor }) => {
+    const stores = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s
+    const office = stores.get('office')
+    return stores.get('workspace').currentFloorId === secondFloor && office.workspaceId === secondFloor
+      && office.initialized && office.zones.some(zone => zone.id === 'ROOM-B')
+  }, { secondFloor }, { timeout })
   await switchingPage.getByRole('button', { name: '2F', exact: true }).click()
-  // 有些实现会等一层保存完成才展示二层。两种切换顺序都检验最终写入的归属。
-  try { await secondFloorReady.waitFor({ timeout: 1500 }) } catch (error) {
+  await switchingPage.locator('.spatial-section').getByRole('button', { name: '选择空间 二层会议室', exact: true }).click()
+  // 有些实现会等一层保存完成才切到二层。两种切换顺序都检验最终写入的归属。
+  try { await secondFloorLoaded(1500) } catch (error) {
     if (error.name !== 'TimeoutError') throw error
   } finally {
     releaseBackgroundSave()
   }
-  await secondFloorReady.waitFor()
+  await secondFloorLoaded()
   await switchingPage.evaluate(floorId => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').waitForFloorSync(floorId), firstFloor)
   assert.ok(writes.some(write => write.targetFloor === firstFloor && write.objects.some(item => item.name === '一层会议室改名')), '保留切换前的一层编辑')
   assert.ok(writes.filter(write => write.targetFloor === firstFloor).every(write => write.objects.some(item => item.id === 'ROOM-A') && write.objects.every(item => item.id !== 'ROOM-B')), '一层保存请求只能提交一层画布')
   assert.equal(reviewedFloors.includes(firstFloor), false, '离开楼层后取消还未送审的复核请求')
-  // 单个复核已经送审，从真实楼层树切回一层，待二层回执返回后才允许画布切换完成。
+  // 单个复核已经送审，从真实空间结构树切回一层，待二层回执返回后才允许画布切换完成。
   let releaseSingleReview
   singleReviewGate = new Promise(resolve => { releaseSingleReview = resolve })
   const singleReviewStarted = switchingPage.waitForRequest(request => request.url().endsWith(`/floors/${secondFloor}/spaces/ROOM-B/review-confirm`))
   await switchingPage.getByTestId('confirm-review-ROOM-B').click()
   await singleReviewStarted
-  await switchingPage.getByRole('button', { name: '1F', exact: true }).click()
+  await switchingPage.locator('.spatial-section').getByRole('button', { name: '选择空间 一层会议室改名', exact: true }).click()
   try {
     await switchingPage.waitForFunction(({ firstFloor, secondFloor }) => {
       const stores = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s

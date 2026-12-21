@@ -5,7 +5,7 @@ import type { RoomSchemeState } from '~/types/productScheme'
 import projectReferenceCover from '~/assets/project-reference-cover.png'
 import floorPlanPlaceholder from '~/assets/floor-plan-placeholder.svg'
 import { drawingMatchesPlan } from '~/utils/drawingContext'
-import { projectDrawingRoute, projectOverviewRoute } from '~/utils/projectBenchRoutes'
+import { projectOverviewRoute } from '~/utils/projectBenchRoutes'
 import { authEnabled } from '~/composables/useAuth'
 import { projectPermissionsFor } from '~/utils/projectPermissions'
 import { ringProblem, zoneMeasurements } from '~/utils/spatial/review'
@@ -109,9 +109,15 @@ const documentManualFloor = computed(() => workspace.currentFloor?.spaceMode ===
 const upload = useFloorDrawingUpload({
   canEdit: canEditProject,
   auditView: computed(() => props.project.auditView === true),
-  autoRecognize: true,
+  autoRecognize: false,
   autoApplyRecognition: true,
   uploadBlocked: documentManualFloor,
+})
+
+/** 上传完成后不自动识别，由上传按钮下方的「识别图纸」按钮复用同一识别流程。 */
+const recognizeDrawingLabel = computed(() => {
+  if (upload.isParsing) return upload.activeFile === upload.currentFile?.name ? '识别中…' : '处理中…'
+  return '识别图纸'
 })
 
 /** 总览内容区均可接收图纸文件；进入子元素时累计层级，避免提示层在元素间移动时闪烁。 */
@@ -310,16 +316,23 @@ function onProposalDateSave(date: string) {
 const todayStamp = ref(new Date().toDateString())
 function refreshToday() { todayStamp.value = new Date().toDateString() }
 function refreshBudget() { pricingRevision.value++ }
+function onZoneOverwriteKeydown(event: KeyboardEvent) {
+  if (event.key !== 'Escape' || !upload.zoneOverwritePending || upload.isApplying) return
+  event.preventDefault()
+  upload.cancelZoneOverwrite()
+}
 let todayTimer: ReturnType<typeof setInterval> | undefined
 onMounted(() => {
   todayTimer = setInterval(refreshToday, 60_000)
   document.addEventListener('visibilitychange', refreshToday)
   window.addEventListener('office:pricing-changed', refreshBudget)
+  window.addEventListener('keydown', onZoneOverwriteKeydown)
 })
 onBeforeUnmount(() => {
   clearInterval(todayTimer)
   document.removeEventListener('visibilitychange', refreshToday)
   window.removeEventListener('office:pricing-changed', refreshBudget)
+  window.removeEventListener('keydown', onZoneOverwriteKeydown)
 })
 
 const proposalDays = computed(() => {
@@ -663,7 +676,8 @@ const DECISION_PREFETCH_WAIT_MS = 10_000
 const decisionProceeding = ref(false)
 const decisionWaiting = ref(false)
 const decisionModalOpen = ref(false)
-const overviewModalOpen = computed(() => showProposalDate.value || drawingPreviewOpen.value || decisionModalOpen.value)
+const overviewModalOpen = computed(() => showProposalDate.value || drawingPreviewOpen.value || decisionModalOpen.value
+  || upload.zoneOverwritePending)
 const decisionModalRevision = ref<number | null>(null)
 const decisionModalSteps = ref<DecisionCategory[]>([])
 const decisionContextAnswers = ref<DecisionProfile>({})
@@ -1053,8 +1067,9 @@ async function confirmRoomReview(zone: ZoneObject) {
                 </li>
               </ul>
             </div>
-            <div class="min-w-0 border-neutral-400 text-sm md:border-l-2 md:pl-5">
+            <div class="floor-reference-panel min-w-0 border-neutral-400 text-sm md:border-l-2 md:pl-5">
               <ProjectReferenceImagesEditor :images="floorReferences" heading="楼层参考图" list-mode="cards"
+                class="floor-reference-editor" :class="{ 'floor-reference-editor-empty': !floorReferences.length }"
                 :disabled="!canEditProject || referenceSaving" data-testid="floor-reference-editor"
                 @add-images="addFloorReferences" @remove-image="removeFloorReference"
                 @keep-only-image="keepOnlyFloorReference" @replace-images="replaceFloorReferences" />
@@ -1231,12 +1246,17 @@ async function confirmRoomReview(zone: ZoneObject) {
                     </span>
                   </button>
                 </template>
+                <template #result-actions>
+                  <button type="button" data-testid="overview-recognize-drawing"
+                    :disabled="upload.recognizeDisabled"
+                    :title="upload.currentFile?.mock ? '演示文件无法识别，请重新上传真实文件' : ''"
+                    class="recognize-drawing-button flex w-full cursor-pointer items-center justify-center gap-2 bg-accent px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-accent-ink disabled:cursor-not-allowed disabled:opacity-50"
+                    @click="upload.currentFile && upload.requestRecognition(upload.currentFile)">
+                    <AppIcon name="fitScreen" size="4" />
+                    <span>{{ recognizeDrawingLabel }}</span>
+                  </button>
+                </template>
               </FloorDrawingUploadPanel>
-              <NuxtLink v-else :to="projectDrawingRoute(floorId)"
-                class="flex min-h-[11rem] w-full flex-col items-center justify-center gap-2 rounded-xl border border-neutral-300 bg-white px-4 text-sm font-semibold text-neutral-900 hover:border-accent">
-                <AppIcon name="eye" size="6" />
-                查看图纸
-              </NuxtLink>
               <OfficeCanvasReviewRoomList
                 class="mt-3 border-t border-line pt-1"
                 :zones="store.zones"
@@ -1316,6 +1336,36 @@ async function confirmRoomReview(zone: ZoneObject) {
       @complete="completeDecisionCard"
       @close="decisionModalOpen = false"
     />
+    <Teleport to="body">
+      <div v-if="upload.zoneOverwritePending" data-testid="overwrite-zones-dialog"
+        class="fixed inset-0 z-[95] grid place-items-center bg-black/35 p-4"
+        role="dialog" aria-modal="true" aria-labelledby="overwrite-zones-title" @click.self="upload.cancelZoneOverwrite">
+        <div class="w-full max-w-md rounded-2xl bg-white p-6 text-neutral-900 shadow-2xl">
+          <div class="flex items-start justify-between gap-3">
+            <div>
+              <h2 id="overwrite-zones-title" class="text-lg font-bold">当前画布已有空间</h2>
+              <p class="mt-2 text-sm leading-6 text-neutral-600">当前画布上已有空间，是否全部删除并使用最新识别结果？</p>
+            </div>
+            <button type="button" aria-label="关闭" :disabled="upload.isApplying"
+              class="rounded-lg p-2 text-neutral-500 hover:bg-neutral-100 disabled:cursor-not-allowed disabled:opacity-50"
+              @click="upload.cancelZoneOverwrite"><AppIcon name="close" /></button>
+          </div>
+          <p class="mt-3 rounded-xl bg-red-50 px-4 py-3 text-xs leading-5 text-red-700">
+            清空后将删除当前楼层的全部空间及其中内容，包括家具、泡泡图、设施和购物车，并应用最新识别结果。
+          </p>
+          <p v-if="upload.zoneOverwriteError" role="alert" data-testid="overwrite-zones-error"
+            class="mt-2 text-xs text-red-700">{{ upload.zoneOverwriteError }}</p>
+          <div class="mt-5 flex justify-end gap-3">
+            <button type="button" data-testid="overwrite-zones-cancel" :disabled="upload.isApplying"
+              class="rounded-xl border border-line px-4 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50"
+              @click="upload.cancelZoneOverwrite">取消</button>
+            <button type="button" data-testid="overwrite-zones-confirm" :disabled="upload.isApplying"
+              class="rounded-xl bg-red-600 px-4 py-2 text-sm font-semibold text-white hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-50"
+              @click="upload.confirmZoneOverwrite">{{ upload.isApplying ? '清空中…' : '清空' }}</button>
+          </div>
+        </div>
+      </div>
+    </Teleport>
   </div>
 </template>
 
@@ -1329,6 +1379,8 @@ async function confirmRoomReview(zone: ZoneObject) {
 .drawing-upload-icon { border-radius: 9999px !important; }
 .canvas-edit-button,
 .canvas-edit-button > span:last-child { border-radius: 9999px !important; }
+/* 识别图纸按钮保持直角，显式覆盖全局圆角重置。 */
+.recognize-drawing-button { border-radius: 0 !important; }
 .floor-link[aria-current='page'] { background: var(--color-accent); color: white; }
 .preview-message { background: #f5f5f5; color: #525252; padding: 1.1rem; font-size: 0.875rem; }
 th, td { padding: 0.65rem 0.5rem; }
@@ -1342,6 +1394,10 @@ th, td { padding: 0.65rem 0.5rem; }
 .room-name-filter-input { font-size: inherit; line-height: 1.25; box-sizing: border-box; }
 .media-strip { scrollbar-width: none; -ms-overflow-style: none; }
 .media-strip::-webkit-scrollbar { display: none; width: 0; height: 0; }
+/* 参考图列表为空时，让上传按钮所在的列表区域撑满右侧栏剩余高度并纵向居中。 */
+.floor-reference-panel { display: flex; flex-direction: column; }
+.floor-reference-panel :deep(.floor-reference-editor) { flex: 1 1 auto; }
+.floor-reference-panel :deep(.floor-reference-editor-empty) { grid-template-rows: auto minmax(0, 1fr); }
 
 @media (max-width: 520px) {
   table { font-size: 0.75rem; }

@@ -7,6 +7,7 @@ export interface ModuleProductSelectionStore {
   schemeToken?: string | null
   objects: OfficeObject[]
   canvasRevision: number
+  savedCanvasRevision?: number
   products: Product[]
   cart: CartItem[]
   saveLocal: () => void
@@ -35,6 +36,7 @@ export function applyModuleProductSelection(
     || store.schemeToken !== expected.schemeToken)) return false
   store.objects = response.canvas.objects
   store.canvasRevision = response.canvas.revision
+  if (store.savedCanvasRevision !== undefined) store.savedCanvasRevision = response.canvas.revision
   const product = response.match.product
   store.products = [...store.products.filter(item => item.id !== product.id), product]
   for (const line of response.cartItems) {

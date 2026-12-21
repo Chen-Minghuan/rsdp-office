@@ -71,11 +71,15 @@ async function shot(name) {
   console.log(`  screenshot: ${file}`)
 }
 
-// 1. 上传页
-console.log('Step 1: upload page')
+// 1. 项目列表（旧上传页已下线，根路径进入项目工作台）
+console.log('Step 1: project list')
 await page.goto(`${baseUrl}/`, { waitUntil: 'networkidle' })
-await page.getByRole('heading', { name: /图纸与绘图$/ }).waitFor({ timeout: 10000 })
-await shot('01-upload')
+await page.getByTestId('project-bench-page').waitFor({ timeout: 10000 })
+if (mockApi) {
+  await page.getByRole('region', { name: '项目列表', exact: true })
+    .getByRole('button', { name: '进入项目 默认办公项目', exact: true }).waitFor({ timeout: 10000 })
+}
+await shot('01-project-list')
 
 // 2. 空间总览
 console.log('Step 2: overview')
