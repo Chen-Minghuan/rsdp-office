@@ -81,6 +81,12 @@ export const MANUAL_FURNITURE_TEMPLATES = builtInFurniture.flatMap(template =>
 export const furnitureById = new Map<string, FurnitureTemplate>(MANUAL_FURNITURE_TEMPLATES.map(template => [template.id, template]))
 export const furnitureCatalogTemplates = MANUAL_FURNITURE_TEMPLATES.filter(template => !template.catalogHidden)
 
+export function groupFurnitureCatalogTemplates(templates: readonly FurnitureTemplate[] = furnitureCatalogTemplates) {
+  return furnitureCategories
+    .map(category => ({ category, templates: templates.filter(template => template.category === category) }))
+    .filter(group => group.templates.length > 0)
+}
+
 export function manualFurnitureDisplayName(name: string | undefined, category?: string | null) {
   const value = name?.trim() || ''
   if (category !== '职员桌') return value

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { CustomOfficeModule } from '~/types/officeModule'
-import { furnitureById, furnitureCatalogTemplates, furnitureCategories } from '~/utils/manualFurniture'
+import { furnitureById, groupFurnitureCatalogTemplates } from '~/utils/manualFurniture'
 
 const props = defineProps<{ module?: CustomOfficeModule | null; sourceId: string; widthMm: number; depthMm: number }>()
 const emit = defineEmits<{ close: []; saved: [module: CustomOfficeModule] }>()
@@ -12,9 +12,7 @@ const depth = ref(props.module?.depthMm || props.depthMm)
 const height = ref<number | ''>(props.module?.heightMm ?? furnitureById.get(props.sourceId)?.heightMm ?? '')
 const error = ref('')
 const source = computed(() => furnitureById.get(glyphId.value))
-const glyphGroups = furnitureCategories
-  .map(category => ({ category, templates: furnitureCatalogTemplates.filter(template => template.category === category) }))
-  .filter(group => group.templates.length)
+const glyphGroups = groupFurnitureCatalogTemplates()
 const glyphOpen = ref(false)
 function chooseGlyph(id: string) {
   glyphId.value = id
@@ -53,10 +51,10 @@ function save() {
             <template v-if="glyphOpen">
               <div class="fixed inset-0 z-10" @click="glyphOpen = false"></div>
               <div role="group" aria-label="家具图例分类" class="absolute left-0 right-0 top-full z-20 mt-1 max-h-60 overflow-y-auto rounded-lg border border-line bg-white shadow-lg">
-                <details v-for="(group, index) in glyphGroups" :key="group.category" :open="index === 0" class="border-b border-line last:border-b-0">
+                <details v-for="(group, index) in glyphGroups" :key="group.category" :data-glyph-category="group.category" :open="index === 0" class="border-b border-line last:border-b-0">
                   <summary class="cursor-pointer px-2 py-1.5 text-[11px] font-semibold text-[#5b5751] hover:bg-[#faf9f7]">{{ group.category }} <span class="text-[10px] font-normal text-muted">{{ group.templates.length }} 款</span></summary>
                   <div class="pb-1">
-                    <button v-for="template in group.templates" :key="template.id" type="button" :aria-pressed="glyphId === template.id" :class="['block w-full px-3 py-1.5 text-left text-[11px]', glyphId === template.id ? 'bg-[#f7f0e8] font-semibold text-bronze' : 'hover:bg-[#faf9f7]']" @click="chooseGlyph(template.id)">{{ template.name }}</button>
+                    <button v-for="template in group.templates" :key="template.id" :data-glyph-id="template.id" type="button" :aria-pressed="glyphId === template.id" :class="['block w-full px-3 py-1.5 text-left text-[11px]', glyphId === template.id ? 'bg-[#f7f0e8] font-semibold text-bronze' : 'hover:bg-[#faf9f7]']" @click="chooseGlyph(template.id)">{{ template.name }}</button>
                   </div>
                 </details>
               </div>

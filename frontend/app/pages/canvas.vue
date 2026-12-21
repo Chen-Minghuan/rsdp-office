@@ -14,7 +14,8 @@ import { catalogSelectionQuery, catalogSelectionSlots, slotItemBadge } from '~/u
 import { isMeetingAutoLayoutPrimary } from '~/utils/autoLayoutPrimary'
 import { referenceFurniture } from '~/utils/mixedLayout'
 import { nextSchemeSlot, schemeStateSlots } from '~/utils/schemeSlots'
-import { clearRecognitionTask, readRecognitionTask } from '~/utils/recognitionTask'
+import { clearRecognitionTask, readRecognitionTask, recognitionTaskStorageKey } from '~/utils/recognitionTask'
+import { OVERWRITE_CONFLICT_MESSAGE, verifyFloorOverwriteBaseline } from '~/composables/useFloorDrawingUpload'
 const store = useOfficeStore()
 const workspace = useWorkspaceStore()
 const route = useRoute()
@@ -495,8 +496,8 @@ watch([
       entryResult.value = snapshot
       if (snapshot.status === 'failed') {
         if (protectedOnly) {
-          const floorId = workspace.currentFloorId || store.workspaceId
-          if (floorId) clearRecognitionTask(auth.storageScope.value, floorId)
+          // 保留失败任务与覆盖意图，刷新或返回总览后仍可恢复。
+          entryError.value = snapshot.errorMessage || '当前图纸识别失败，请返回项目总览重新识别'
           entryLoading.value = false
           return
         }
@@ -510,8 +511,23 @@ watch([
         if (snapshot.rooms?.length && task?.overwriteZones && floorId && effectiveDrawing.value?.drawingId) {
           try {
             bindDrawingAnalysisId(id)
+            const guard = await verifyFloorOverwriteBaseline(store, useOfficeApi(), floorId, task.overwriteBaseline)
+            if (cancelled || targetAnalysisId.value !== id) return
+            if (!guard.ok) {
+              if (!guard.conflict) throw new Error(guard.error)
+              sessionStorage.setItem(recognitionTaskStorageKey(auth.storageScope.value, floorId), JSON.stringify({
+                ...task, overwriteZones: false,
+                ...(guard.remoteBaseline ? { overwriteBaseline: guard.remoteBaseline } : {}),
+              }))
+              if (guard.remoteCanvas && guard.remoteCart) {
+                store.adoptRemoteCanvasForOverwrite(floorId, guard.remoteCanvas, guard.remoteCart, guard.localRevision)
+              }
+              notifyCanvas(OVERWRITE_CONFLICT_MESSAGE, 'error')
+              await router.push(projectOverviewRoute(floorId))
+              return
+            }
             const result = await store.replaceFloorWithRecognition({ ...snapshot, sourceDrawingId: effectiveDrawing.value.drawingId }, floorId,
-              { previousFiles: task.previousFiles })
+              { previousFiles: task.previousFiles, expectedCanvasRevision: guard.expectedCanvasRevision })
             if (result.ok) {
               // 应用成功会改变图纸 appliedAnalysisId 并触发本 watch 重跑，必须无条件清理已完成任务。
               clearRecognitionTask(auth.storageScope.value, floorId)
@@ -521,6 +537,12 @@ watch([
               return
             }
             if (cancelled) return
+            if (result.conflict) {
+              sessionStorage.setItem(recognitionTaskStorageKey(auth.storageScope.value, floorId), JSON.stringify({ ...task, overwriteZones: false }))
+              notifyCanvas(OVERWRITE_CONFLICT_MESSAGE, 'error')
+              await router.push(projectOverviewRoute(floorId))
+              return
+            }
             notifyCanvas(result.error || '清空空间并应用识别结果失败，请稍后重试', 'error')
           } catch (error) {
             if (cancelled) return

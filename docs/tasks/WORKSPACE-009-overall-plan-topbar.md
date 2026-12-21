@@ -39,3 +39,9 @@
 - 影响：`/proposal` 桌面端进入与刷新仍默认收起侧栏，且不再提供展开入口；空间模板仍可从空间核对右栏「生成空间模板 / 查看空间模板」打开，画布与侧栏内容不受影响。
 - 测试：`e2e-topbar-nav` 与 `e2e-workflows` 改为断言顶栏不存在 `workspace-topbar-context`、模板入口与 `sidebar-expand-handle`；`e2e-proposal-quote` 等待切层改用方案页楼层选择器的 `data-floor-id`；`e2e-sidebar-collapse` 移除展开把手交互断言，改为核对全案清单侧栏保持收起且不渲染展开/收起控件。
 - 验证（2026-12-17，工作区 `zwx/feat-appearance`，前端生产预览 + 模拟 API）：`pnpm build`、`pnpm e2e:topbar-nav`、`pnpm e2e:sidebar-collapse`、`pnpm e2e:proposal-quote`、`pnpm e2e:workflows`、`pnpm e2e:project-floors` 与 `git diff --check` 通过。真实后端联调、真实账号与人工业务验收未执行；未提交。
+
+## 2026-12-21 顶栏账号入口紧凑布局
+
+- `AppTopbar.vue` 收窄顶栏 `AppUserSession` 宽度为 `w-36 sm:w-40 md:w-44`；`AppUserSession.vue` 触发器改为两端对齐并将头像移到用户名右侧，`topbar` 变体浮层宽度改为与触发器宽度一致（仍受视口宽度限制并保留右侧对齐与 8px 间距）。
+- 测试：`e2e-account-center.mjs` 浮层宽度断言改为与账号入口宽度一致，并新增头像位于用户名右侧且在入口范围内的布局断言；`e2e-topbar-nav.mjs` 继续覆盖桌面菜单位置、Esc 焦点归还与 390px 窄屏无横向溢出。
+- 验证：`pnpm build`、`pnpm e2e:account-center`（生产预览 + 模拟 API）、`pnpm e2e:topbar-nav`、`pnpm e2e:workflows` 通过；真实账号与人工视觉验收未执行。

@@ -811,7 +811,7 @@ export const useOfficeStore = defineStore('office', {
           this.blank = canvas.blank
           this.syncState = 'saved'
         }
-        if (cart && (canvas || cart.length || this.files[0]?.trace)) {
+        if (cart && (!canvas || adoptRemoteCanvas) && (canvas || cart.length || this.files[0]?.trace)) {
           this.cart = cart
         }
         this.combos = SAMPLE_COMBOS
@@ -1127,6 +1127,37 @@ export const useOfficeStore = defineStore('office', {
         return await this.flushPersistToApi(context)
       }
       await this.waitForFloorSync(context.workspaceId)
+      return true
+    },
+
+    /** 覆盖冲突核对期间载入已读取的远端内容；若本地又有新编辑则保留本地，等待下一次显式核验。 */
+    adoptRemoteCanvasForOverwrite(floorId: string, canvas: {
+      revision: number
+      schemeToken?: string | null
+      objects: OfficeObject[]
+      files: ProjectFile[]
+      blank: boolean
+      mode: CanvasMode
+      designZoneId: string | null
+    }, cart: CartItem[], expectedLocalRevision?: number): boolean {
+      if (this.workspaceId !== floorId || this.canvasCartBusy
+        || expectedLocalRevision !== undefined && this.canvasRevision !== expectedLocalRevision) return false
+      this.objects = canvas.objects
+      this.files = singleDrawing(canvas.files, this.floorPlan?.sourceName)
+      this.cart = cart
+      this.canvasRevision = canvas.revision
+      this.savedCanvasRevision = canvas.revision
+      this.schemeToken = canvas.schemeToken ?? null
+      this.blank = canvas.blank
+      this.canvasMode = canvas.mode
+      this.designZoneId = canvas.designZoneId
+      this.activeZoneId = null
+      this.pendingAutoConfirmAll = false
+      this.pendingAutoConfirmZoneIds = []
+      if (this.floorPlan && !drawingMatchesPlan(this.files[0], this.floorPlan)) this.floorPlan = null
+      this.syncState = 'saved'
+      this.syncError = null
+      this.saveLocal()
       return true
     },
 
