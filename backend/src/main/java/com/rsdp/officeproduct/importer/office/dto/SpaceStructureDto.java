@@ -24,6 +24,9 @@ public record SpaceStructureDto(String projectId, Integer revision, List<Floor> 
                        List<Space> spaces) {
     }
 
-    public record Space(String spaceId, String name, Integer sortOrder, String canvasZoneId) {
+    public record Space(String spaceId, String name, Integer sortOrder, String canvasZoneId, String functionalZone) {
+        public Space(String spaceId, String name, Integer sortOrder, String canvasZoneId) {
+            this(spaceId, name, sortOrder, canvasZoneId, null);
+        }
     }
 }

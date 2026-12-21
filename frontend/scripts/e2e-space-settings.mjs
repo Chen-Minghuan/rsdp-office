@@ -129,15 +129,15 @@ try {
   assert.equal((await storedZone('SET-RECT')).actualWidthMm ?? 6000, 6000, '取消后开间不变')
   assert.equal((await storedZone('SET-RECT')).clearHeightMm, undefined, '取消后净高度不写入')
 
-  // 分类同步标准用途 + 尺寸保存联动面积
+  // 功能分区不写回标准用途；尺寸保存联动面积
   await openPanel()
-  await pickCategory('MEETING_ROOM')
-  assert.equal(await form.locator('.label-select-text').innerText(), '会议', '分类下拉显示展示分类文案')
+  await pickCategory('FUNC:MEETING')
+  assert.equal(await form.locator('.label-select-text').innerText(), '会议区', '功能分区下拉显示功能分区文案')
   await form.getByTestId('label-width-input').fill('5000')
   await save()
   await form.waitFor({ state: 'detached' })
-  assert.equal((await storedZone('SET-RECT')).zoneType, 'MEETING_ROOM', '展示分类同步标准用途')
-  assert.equal((await storedZone('SET-RECT')).displayCategory, 'MEETING_ROOM')
+  assert.equal((await storedZone('SET-RECT')).zoneType, 'OPEN_OFFICE', '功能分区不改变标准用途')
+  assert.equal((await storedZone('SET-RECT')).displayCategory, 'FUNC:MEETING')
   assert.equal((await storedZone('SET-RECT')).actualWidthMm, 5000, '开间保存写回几何')
   assert.equal(await selectedArea(), '20.0 m²', '面积随几何联动')
 
@@ -151,8 +151,8 @@ try {
   await save()
   await form.waitFor({ state: 'detached' })
   const customized = await storedZone('SET-RECT')
-  assert.equal(customized.displayCategory, 'CUSTOM:贵宾接待', '自定义展示分类已保存')
-  assert.equal(customized.zoneType, 'MEETING_ROOM', '自定义分类保留原标准用途')
+  assert.equal(customized.displayCategory, 'CUSTOM:贵宾接待', '自定义功能分区已保存')
+  assert.equal(customized.zoneType, 'OPEN_OFFICE', '自定义功能分区保留原标准用途')
   assert.equal(customized.clearHeightMm, 3200, '净高度按空间保存')
   assert.ok(customized.displayCategoryColor, '自定义分类保存创建时分配的基色')
   assert.equal(customized.actualWidthMm, 5000, '净高度与分类不改变平面尺寸')
@@ -170,7 +170,7 @@ try {
 
   // 同一分类整层同色块
   await openPanel('主管办公室')
-  await pickCategory('MEETING_ROOM')
+  await pickCategory('FUNC:MEETING')
   await save()
   const canvasFill = spaceId => page.locator(`[data-layer="design"] > [data-space-id="${spaceId}"] > path`).first().getAttribute('fill')
   const customFill = await canvasFill('SET-RECT')
@@ -182,7 +182,7 @@ try {
   assert.equal(await canvasFill('SET-SECOND'), customFill, '整层同一展示分类使用一致色块')
   assert.equal((await storedZone('SET-SECOND')).displayCategoryColor, customized.displayCategoryColor, '同分类房间复用同一持久化基色')
 
-  // 改展示分类时保留标准用途、已确认排版与复核凭据。
+  // 改功能分区时保留标准用途、已确认排版与复核凭据。
   await page.evaluate(() => {
     const office = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     const zone = office.zones.find(item => item.id === 'SET-RECT')
@@ -203,31 +203,32 @@ try {
   await form.waitFor({ state: 'detached' })
   const displayEdited = await storedZone('SET-RECT')
   assert.equal(displayEdited.displayCategory, 'CUSTOM:安静工作区')
-  assert.equal(displayEdited.zoneType, 'MEETING_ROOM')
+  assert.equal(displayEdited.zoneType, 'OPEN_OFFICE')
   assert.deepEqual(displayEdited.polygon, beforeDisplayEdit.polygon)
   assert.deepEqual(displayEdited.reviewConfirmation, beforeDisplayEdit.reviewConfirmation, '只改展示分类保留复核凭据')
   assert.equal((await storedZone('CONFIRMED-SET-DESK')).layoutConfirmed, true, '只改展示分类保留已确认排版')
 
-  const category = page.getByLabel('自定义分类', { exact: true })
+  const category = page.getByLabel('功能分区', { exact: true })
   assert.equal(await category.locator('optgroup[label="项目自定义"] option', { hasText: '展陈区' }).count(), 1, '可使用项目其他楼层的分类')
   await page.getByRole('button', { name: '管理分类', exact: true }).click()
-  const manager = page.getByRole('dialog', { name: '管理自定义分类' })
-  await manager.getByLabel('要删除的分类').selectOption('安静工作区')
-  await manager.getByRole('button', { name: '删除分类', exact: true }).click()
+  const manager = page.getByRole('dialog', { name: '管理自定义功能分区' })
+  await manager.getByLabel('要删除的功能分区').selectOption('安静工作区')
+  await manager.getByRole('button', { name: '删除功能分区', exact: true }).click()
   await manager.waitFor({ state: 'hidden' })
   const archived = await storedZone('SET-RECT')
-  assert.equal(await category.inputValue(), 'original')
-  assert.equal(archived.zoneType, 'MEETING_ROOM')
+  assert.equal(await category.inputValue(), 'FUNC:OTHER')
+  assert.equal(archived.zoneType, 'OPEN_OFFICE')
   assert.equal(archived.displayCategory, undefined)
   assert.deepEqual(archived.polygon, displayEdited.polygon)
   assert.deepEqual(archived.reviewConfirmation, displayEdited.reviewConfirmation)
   assert.equal((await storedZone('CONFIRMED-SET-DESK')).layoutConfirmed, true)
   assert.equal(await category.locator('option', { hasText: '安静工作区' }).count(), 0)
   await category.selectOption('new')
-  await form.getByTestId('label-custom-category-input').fill('安静工作区')
-  await form.getByTestId('label-custom-category-confirm').click()
-  await save()
-  await form.waitFor({ state: 'detached' })
+  const addDialog = page.getByTestId('add-category-dialog')
+  await addDialog.getByLabel('功能分区名称').fill('安静工作区')
+  await addDialog.getByTestId('topbar-add-category-confirm').click()
+  await addDialog.waitFor({ state: 'hidden' })
+  assert.equal((await storedZone('SET-RECT')).displayCategory, 'CUSTOM:安静工作区', '顶部新增分类直接赋给当前空间')
   assert.equal((await storedZone('SET-RECT')).displayCategoryGeneration, 'category-1', '同名重建采用新代次')
 
   // 三档窗口：面板不被画布边缘裁切（真实鼠标打开，非设值）
@@ -251,13 +252,13 @@ try {
   await cancel()
 
   await openPanel('L 形会议区')
-  await pickCategory('BATHROOM')
+  await pickCategory('FUNC:LOGISTICS')
   await save()
   await form.waitFor({ state: 'detached' })
-  const standardUse = page.getByTestId('canvas-space-category')
-  assert.equal(await standardUse.inputValue(), 'BATHROOM')
-  assert.equal(await standardUse.locator('option:checked').innerText(), '卫生洁具')
-  assert.equal((await storedZone('SET-L')).zoneType, 'BATHROOM')
+  const displayCategory = page.getByTestId('review-display-category')
+  assert.equal(await displayCategory.inputValue(), 'FUNC:LOGISTICS')
+  assert.equal(await displayCategory.locator('option:checked').innerText(), '后勤区')
+  assert.equal((await storedZone('SET-L')).zoneType, 'MEETING_ROOM', '功能分区不写回标准用途')
 
   // 未校准：尺寸禁用且不把源单位当毫米
   await page.goto(baseUrl + '/canvas?analysisId=SETTINGS-UNC', { waitUntil: 'networkidle' })
@@ -271,7 +272,7 @@ try {
   assert.equal((await storedZone('UNC-1')).clearHeightMm, 3000, '未校准空间也可保存净高度')
 
   assert.deepEqual(errors, [], '页面无运行错误')
-  console.log('房间设置与项目分类管理 UI 回归通过，覆盖保存回读、跨楼层候选、删除回退、同名重建、配色、几何与确认状态。使用模拟 API。')
+  console.log('房间设置与功能分区管理 UI 回归通过，覆盖保存回读、跨楼层候选、删除回到其他区、同名重建、配色、几何与确认状态。使用模拟 API。')
 } finally {
   try { await browser?.close() } finally {
     if (app.exitCode === null) { const exited = once(app, 'exit'); app.kill('SIGTERM'); await exited }

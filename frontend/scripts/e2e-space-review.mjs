@@ -621,10 +621,11 @@ try {
     assert.equal(calibratedRoom.reviewConfirmation?.confirmSource, 'SYSTEM_AUTO', '尺寸校准自动复核标记为 SYSTEM_AUTO')
     assert.equal(calibratedRoom.reviewConfirmation?.confirmedByUserId ?? null, null, '系统自动复核不记录人工确认账号')
   }
-  // 画布左上角用途下拉：直接保存到当前选中空间
-  await page.getByTestId('canvas-space-category').selectOption('OPEN_OFFICE')
-  assert.equal((await stored()).objects.find(o => o.id === 'TEST-ROOM').zoneType, 'OPEN_OFFICE', '画布左上角用途下拉直接保存')
-  await page.getByTestId('canvas-space-category').selectOption('MEETING_ROOM')
+  // 画布左上角功能分区下拉：直接保存到当前选中空间，不改标准用途
+  await page.getByTestId('review-display-category').selectOption('FUNC:OFFICE')
+  assert.equal((await stored()).objects.find(o => o.id === 'TEST-ROOM').displayCategory, 'FUNC:OFFICE', '画布左上角功能分区下拉直接保存')
+  assert.equal((await stored()).objects.find(o => o.id === 'TEST-ROOM').zoneType, 'MEETING_ROOM', '功能分区不写回标准用途')
+  await page.getByTestId('review-display-category').selectOption('FUNC:MEETING')
   const originalPolygon = (await stored()).objects.find(object => object.id === 'TEST-ROOM').sourcePolygon
   const beforeResize = (await stored()).objects
   await labelResize(5000)
@@ -1538,13 +1539,13 @@ try {
   const inline = await openLabelEditor()
   await inline.getByLabel('画布空间名称').fill('画布改名区')
   await inline.getByTestId('label-category-trigger').click()
-  await inline.getByTestId('label-category-option-MEETING_ROOM').click()
+  await inline.getByTestId('label-category-option-FUNC:MEETING').click()
   await inline.getByTestId('label-width-input').fill('5200')
   await inline.getByRole('button', { name: '保存', exact: true }).click()
   const edited = (await stored()).objects.find(object => object.kind === 'zone' && object.name === '画布改名区')
   assert.ok(edited, '画布标签改名已保存')
-  assert.equal(edited.zoneType, 'MEETING_ROOM', '画布标签改用途已保存')
-  assert.equal(edited.displayCategory, 'MEETING_ROOM', '展示分类与标准用途同步保存')
+  assert.equal(edited.zoneType, 'OPEN_OFFICE', '功能分区不写回标准用途')
+  assert.equal(edited.displayCategory, 'FUNC:MEETING', '功能分区已保存')
   assert.equal(edited.actualWidthMm, 5200, '画布标签改宽度已保存并联动轮廓')
 
   // SPACE-SETTINGS 房间设置：10mm 步进、取消不落库、净高度与自定义分类。
@@ -1578,16 +1579,17 @@ try {
   await settings.getByRole('button', { name: '保存', exact: true }).click()
   const customized = (await stored()).objects.find(object => object.id === edited.id)
   assert.equal(customized.clearHeightMm, 3200, '净高度按空间保存')
-  assert.equal(customized.displayCategory, 'CUSTOM:贵宾接待', '自定义展示分类已保存')
-  assert.equal(customized.zoneType, 'OTHER', '自定义分类的标准用途落 OTHER，不改变排版语义')
+  assert.equal(customized.displayCategory, 'CUSTOM:贵宾接待', '自定义功能分区已保存')
+  assert.equal(customized.zoneType, 'OPEN_OFFICE', '自定义功能分区保留原标准用途')
   assert.equal(customized.actualWidthMm, 5200, '仅改分类与净高度不改变平面几何')
 
   await page.locator('.space-label-editable').click()
   await settings.getByTestId('label-category-trigger').click()
   await settings.getByTestId('label-category-option-CUSTOM:贵宾接待').waitFor()
-  await settings.getByTestId('label-category-option-MEETING_ROOM').click()
+  await settings.getByTestId('label-category-option-FUNC:MEETING').click()
   await settings.getByRole('button', { name: '保存', exact: true }).click()
-  assert.equal((await stored()).objects.find(object => object.id === edited.id).zoneType, 'MEETING_ROOM', '自定义分类可切回内置分类')
+  assert.equal((await stored()).objects.find(object => object.id === edited.id).displayCategory, 'FUNC:MEETING', '自定义功能分区可切回内置功能分区')
+  assert.equal((await stored()).objects.find(object => object.id === edited.id).zoneType, 'OPEN_OFFICE', '切换功能分区不改变标准用途')
   // 暂停中的结果提示跟随宿主卸载；用真实删除按钮触发 CanvasBoard 消息。
   await page.evaluate(zoneId => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')

@@ -1,7 +1,7 @@
 import type { SpaceStructure, SpaceStructureDraft, SpaceStructureFloor, SpaceStructureSpace, WorkspaceFloor } from '~/types/workspace'
 import type { ZoneObject } from '~/types/office'
-import { nextUniqueSpaceColor, SPACE_COLOR_PALETTE, type SpaceColorPair } from './spatial/spaceColors.ts'
-import { zoneSpaceColor } from './spatial/spaceCategories.ts'
+import { nextUniqueSpaceColor, SPACE_COLOR_PALETTE, spaceCategoryColor, type SpaceColorPair } from './spatial/spaceColors.ts'
+import { DEFAULT_FUNCTIONAL_ZONE, MAX_DISPLAY_CATEGORY_NAME_LENGTH, SPACE_DISPLAY_CATEGORIES, customDisplayCategory, displayCategoryLabel, functionalZoneOrder, isBuiltinFunctionalZone, isCustomDisplayCategory, zoneSpaceColor } from './spatial/spaceCategories.ts'
 
 export const SPACE_STRUCTURE_PALETTE = SPACE_COLOR_PALETTE
 export const NEUTRAL_SPACE_COLOR = '#C4C4C4'
@@ -11,26 +11,45 @@ export interface DraftSpace {
   spaceId: string | null
   name: string
   canvasZoneId?: string | null
-}
-
-export interface DraftZone {
-  key: string
-  zoneId: string | null
-  name: string
-  color: string
-  spaces: DraftSpace[]
+  functionalZone: string
 }
 
 export interface DraftFloor {
   key: string
   floorId: string | null
   floorName: string
-  zones: DraftZone[]
-  ungroupedSpaces: DraftSpace[]
+  spaces: DraftSpace[]
 }
 
 export interface DraftStructure {
   floors: DraftFloor[]
+}
+
+export interface DraftFunctionalZoneGroup {
+  functionalZone: string
+  spaces: DraftSpace[]
+}
+
+/** 图三树形分组：按空间功能分区归组；extraFunctionalZones 用于展示尚无空间的新增自定义功能分区，顺序与全案清单一致。 */
+export function groupSpacesByFunctionalZone(
+  spaces: DraftSpace[],
+  extraFunctionalZones: readonly string[] = [],
+): DraftFunctionalZoneGroup[] {
+  const groups = new Map<string, DraftSpace[]>()
+  for (const extra of extraFunctionalZones) {
+    const functionalZone = normalizeFunctionalZone(extra)
+    if (!groups.has(functionalZone)) groups.set(functionalZone, [])
+  }
+  for (const space of spaces) {
+    const functionalZone = normalizeFunctionalZone(space.functionalZone)
+    const existing = groups.get(functionalZone)
+    if (existing) existing.push(space)
+    else groups.set(functionalZone, [space])
+  }
+  return [...groups.entries()]
+    .map(([functionalZone, grouped]) => ({ functionalZone, spaces: grouped }))
+    .sort((left, right) => functionalZoneOrder(left.functionalZone) - functionalZoneOrder(right.functionalZone)
+      || displayCategoryLabel(left.functionalZone).localeCompare(displayCategoryLabel(right.functionalZone), 'zh-CN'))
 }
 
 let keySequence = 0
@@ -42,6 +61,15 @@ export function nextDraftKey(prefix: string) {
 
 function normalizeName(value: string | null | undefined) {
   return (value || '').trim().toLowerCase()
+}
+
+export function normalizeFunctionalZone(value: string | null | undefined): string {
+  const raw = (value || '').trim()
+  if (!raw) return DEFAULT_FUNCTIONAL_ZONE
+  const byLabel = SPACE_DISPLAY_CATEGORIES.find(option => option.label === raw)
+  if (byLabel) return byLabel.value
+  if (isBuiltinFunctionalZone(raw) || isCustomDisplayCategory(raw)) return raw
+  return raw
 }
 
 const FLOOR_CHINESE_DIGITS: Record<string, number> = {
@@ -87,8 +115,21 @@ function floorAlias(value: string | null | undefined): string | null {
 }
 
 export function nextZoneColor(floorZones: Array<{ color: string }>) {
-  // 算法与自定义展示分类共用，见 spaceColors.nextUniqueSpaceColor。
   return nextUniqueSpaceColor(floorZones.map(zone => zone.color), floorZones.length)
+}
+
+function flattenFloorSpaces(floor: SpaceStructureFloor): SpaceStructureSpace[] {
+  return [...(floor.zones ?? []).flatMap(zone => zone.spaces ?? []), ...(floor.ungroupedSpaces ?? [])]
+}
+
+function draftSpace(space: SpaceStructureSpace): DraftSpace {
+  return {
+    key: nextDraftKey('space'),
+    spaceId: space.spaceId ?? null,
+    name: space.name || '',
+    canvasZoneId: space.canvasZoneId ?? null,
+    functionalZone: normalizeFunctionalZone(space.functionalZone),
+  }
 }
 
 export function toDraftStructure(structure: SpaceStructure | null | undefined, fallbackFloors: WorkspaceFloor[] = []): DraftStructure {
@@ -98,24 +139,7 @@ export function toDraftStructure(structure: SpaceStructure | null | undefined, f
         key: nextDraftKey('floor'),
         floorId: floor.floorId ?? null,
         floorName: floor.floorName || '',
-        zones: (floor.zones ?? []).map(zone => ({
-          key: nextDraftKey('zone'),
-          zoneId: zone.zoneId ?? null,
-          name: zone.name || '',
-          color: zone.color || SPACE_STRUCTURE_PALETTE[0]!,
-          spaces: (zone.spaces ?? []).map(space => ({
-            key: nextDraftKey('space'),
-            spaceId: space.spaceId ?? null,
-            name: space.name || '',
-            canvasZoneId: space.canvasZoneId ?? null,
-          })),
-        })),
-        ungroupedSpaces: (floor.ungroupedSpaces ?? []).map(space => ({
-          key: nextDraftKey('space'),
-          spaceId: space.spaceId ?? null,
-          name: space.name || '',
-          canvasZoneId: space.canvasZoneId ?? null,
-        })),
+        spaces: flattenFloorSpaces(floor).map(draftSpace),
       })),
     }
   }
@@ -124,17 +148,42 @@ export function toDraftStructure(structure: SpaceStructure | null | undefined, f
       key: nextDraftKey('floor'),
       floorId: floor.floorId,
       floorName: floor.floorName,
-      zones: [],
-      ungroupedSpaces: [],
+      spaces: [],
     })),
   }
+}
+
+function cleanParsedZoneName(zoneName: string) {
+  const name = zoneName.replace(/[\u0000-\u001f\u007f-\u009f]/g, '').trim()
+  if (!name) return ''
+  return Array.from(name).slice(0, MAX_DISPLAY_CATEGORY_NAME_LENGTH).join('').trim()
+}
+
+/** 文档 AI 解析出的功能分区：名称正好是内置五类时沿用内置编码，其余按原名称自动建成自定义功能分区。 */
+export function parsedFunctionalZone(zoneName: string): string {
+  const name = cleanParsedZoneName(zoneName)
+  if (!name) return DEFAULT_FUNCTIONAL_ZONE
+  const builtin = SPACE_DISPLAY_CATEGORIES.find(option => option.label === name || option.value === name)
+  if (builtin) return builtin.value
+  return customDisplayCategory(name)
+}
+
+/** 文档解析结果中需要新建的项目级自定义功能分区名称（去重）。 */
+export function customFunctionalZoneNamesFromParsed(parsed: SpaceStructureDraft | null | undefined): string[] {
+  const names = new Set<string>()
+  for (const floor of parsed?.floors ?? []) {
+    for (const zone of floor.zones ?? []) {
+      const code = parsedFunctionalZone(zone.name || '')
+      if (isCustomDisplayCategory(code)) names.add(displayCategoryLabel(code))
+    }
+  }
+  return [...names]
 }
 
 export function mergeParsedDraft(current: DraftStructure, parsed: SpaceStructureDraft | null | undefined): DraftStructure {
   const floors: DraftFloor[] = current.floors.map(floor => ({
     ...floor,
-    zones: floor.zones.map(zone => ({ ...zone, spaces: zone.spaces.map(space => ({ ...space })) })),
-    ungroupedSpaces: floor.ungroupedSpaces.map(space => ({ ...space })),
+    spaces: floor.spaces.map(space => ({ ...space })),
   }))
   for (const parsedFloor of parsed?.floors ?? []) {
     const floorName = (parsedFloor.floorName || '').trim()
@@ -151,57 +200,31 @@ export function mergeParsedDraft(current: DraftStructure, parsed: SpaceStructure
       }
     }
     if (!floor) {
-      floor = { key: nextDraftKey('floor'), floorId: null, floorName, zones: [], ungroupedSpaces: [] }
+      floor = { key: nextDraftKey('floor'), floorId: null, floorName, spaces: [] }
       floors.push(floor)
     }
-    const existingNames = new Set<string>()
-    for (const zone of floor.zones) {
-      for (const space of zone.spaces) existingNames.add(normalizeName(space.name))
-    }
-    for (const space of floor.ungroupedSpaces) existingNames.add(normalizeName(space.name))
-
-    for (const parsedZone of parsedFloor.zones ?? []) {
-      const zoneName = (parsedZone.name || '').trim()
-      const parsedNames = (parsedZone.spaces ?? []).map(name => (name || '').trim()).filter(Boolean)
-      if (!zoneName && !parsedNames.length) continue
-      const newNames: string[] = []
-      for (const name of parsedNames) {
-        const key = normalizeName(name)
-        if (existingNames.has(key)) continue
-        existingNames.add(key)
-        newNames.push(name)
-      }
-      if (!newNames.length) continue
-      let zone = floor.zones.find(item => normalizeName(item.name) === normalizeName(zoneName))
-      if (!zone) {
-        zone = {
-          key: nextDraftKey('zone'),
-          zoneId: null,
-          name: zoneName || '未命名功能分区',
-          color: parsedZone.color || nextZoneColor(floor.zones),
-          spaces: [],
-        }
-        floor.zones.push(zone)
-      }
-      for (const name of newNames) {
-        zone.spaces.push({ key: nextDraftKey('space'), spaceId: null, name, canvasZoneId: null })
-      }
-    }
-
-    const ungroupedNames: string[] = []
-    for (const raw of parsedFloor.ungroupedSpaces ?? []) {
-      const name = (raw || '').trim()
-      if (!name) continue
-      const key = normalizeName(name)
-      if (existingNames.has(key)) continue
+    const existingNames = new Set(floor.spaces.map(space => normalizeName(space.name)))
+    const append = (name: string, functionalZone: string) => {
+      const trimmed = (name || '').trim()
+      if (!trimmed) return
+      const key = normalizeName(trimmed)
+      if (existingNames.has(key)) return
       existingNames.add(key)
-      ungroupedNames.push(name)
+      floor!.spaces.push({ key: nextDraftKey('space'), spaceId: null, name: trimmed, canvasZoneId: null, functionalZone })
     }
-    for (const name of ungroupedNames) {
-      floor.ungroupedSpaces.push({ key: nextDraftKey('space'), spaceId: null, name, canvasZoneId: null })
+    for (const parsedZone of parsedFloor.zones ?? []) {
+      const zone = parsedFunctionalZone(parsedZone.name || '')
+      for (const name of parsedZone.spaces ?? []) append(name, zone)
     }
+    for (const raw of parsedFloor.ungroupedSpaces ?? []) append(raw, DEFAULT_FUNCTIONAL_ZONE)
   }
   return { floors }
+}
+
+function checkFunctionalZone(value: string) {
+  const normalized = normalizeFunctionalZone(value)
+  if (isBuiltinFunctionalZone(normalized) || isCustomDisplayCategory(normalized)) return null
+  return '功能分区无效，请重新选择'
 }
 
 export function validateDraftStructure(structure: DraftStructure): string | null {
@@ -215,23 +238,12 @@ export function validateDraftStructure(structure: DraftStructure): string | null
     if (floorNames.has(floorKey)) return '楼层名称不能重复'
     floorNames.add(floorKey)
 
-    const zoneNames = new Set<string>()
     const spaceNames = new Set<string>()
-    for (const zone of floor.zones) {
-      const zoneName = zone.name.trim()
-      if (!zoneName) return '功能分区名称不能为空'
-      if (zoneName.length > 200) return '功能分区名称不能超过 200 个字符'
-      const zoneKey = normalizeName(zoneName)
-      if (zoneNames.has(zoneKey)) return '功能分区名称不能重复'
-      zoneNames.add(zoneKey)
-      for (const space of zone.spaces) {
-        const error = checkSpaceName(space.name, spaceNames)
-        if (error) return error
-      }
-    }
-    for (const space of floor.ungroupedSpaces) {
+    for (const space of floor.spaces) {
       const error = checkSpaceName(space.name, spaceNames)
       if (error) return error
+      const categoryError = checkFunctionalZone(space.functionalZone)
+      if (categoryError) return categoryError
     }
   }
   return null
@@ -252,27 +264,14 @@ export interface SpaceStructureSaveOptions {
   original?: SpaceStructure | null
 }
 
-interface StructureIdCarrier {
-  floors: Array<{
-    floorId: string | null
-    zones: Array<{ zoneId: string | null, spaces: Array<{ spaceId: string | null }> }>
-    ungroupedSpaces: Array<{ spaceId: string | null }>
-  }>
-}
-
-function collectStructureIds(structure: StructureIdCarrier) {
+function collectStructureIds(structure: { floors?: Array<{ floorId?: string | null, spaces?: Array<{ spaceId?: string | null }> }> } | SpaceStructure | null | undefined) {
   const floorIds = new Set<string>()
-  const zoneIds = new Set<string>()
   const spaceIds = new Set<string>()
-  for (const floor of structure.floors ?? []) {
+  for (const floor of structure?.floors ?? []) {
     if (floor.floorId) floorIds.add(floor.floorId)
-    for (const zone of floor.zones ?? []) {
-      if (zone.zoneId) zoneIds.add(zone.zoneId)
-      for (const space of zone.spaces ?? []) if (space.spaceId) spaceIds.add(space.spaceId)
-    }
-    for (const space of floor.ungroupedSpaces ?? []) if (space.spaceId) spaceIds.add(space.spaceId)
+    for (const space of floor.spaces ?? []) if (space.spaceId) spaceIds.add(space.spaceId)
   }
-  return { floorIds, zoneIds, spaceIds }
+  return { floorIds, spaceIds }
 }
 
 function removedIds(before: Set<string>, after: Set<string>) {
@@ -286,30 +285,25 @@ export function toSpaceStructurePayload(structure: DraftStructure, projectId?: s
       floorId: floor.floorId,
       floorName: floor.floorName.trim(),
       sortOrder: floorIndex,
-      zones: floor.zones.map((zone, zoneIndex) => ({
-        zoneId: zone.zoneId,
-        name: zone.name.trim(),
-        color: zone.color,
-        sortOrder: zoneIndex,
-        spaces: zone.spaces.map((space, spaceIndex) => ({
-          spaceId: space.spaceId,
-          name: space.name.trim(),
-          sortOrder: spaceIndex,
-        })),
-      })),
-      ungroupedSpaces: floor.ungroupedSpaces.map((space, spaceIndex) => ({
+      zones: [],
+      ungroupedSpaces: floor.spaces.map((space, spaceIndex) => ({
         spaceId: space.spaceId,
         name: space.name.trim(),
         sortOrder: spaceIndex,
+        functionalZone: normalizeFunctionalZone(space.functionalZone),
       })),
     })),
   }
   if (options.revision !== undefined) payload.revision = options.revision
   if (options.original) {
-    const before = collectStructureIds(options.original)
-    const after = collectStructureIds(structure)
+    const originalFloors = options.original.floors?.map(floor => ({
+      floorId: floor.floorId,
+      spaces: flattenFloorSpaces(floor).map(space => ({ spaceId: space.spaceId })),
+    }))
+    const before = collectStructureIds({ floors: originalFloors })
+    const after = collectStructureIds({ floors: structure.floors.map(floor => ({ floorId: floor.floorId, spaces: floor.spaces })) })
     payload.deletedFloorIds = removedIds(before.floorIds, after.floorIds)
-    payload.deletedZoneIds = removedIds(before.zoneIds, after.zoneIds)
+    payload.deletedZoneIds = []
     payload.deletedSpaceIds = removedIds(before.spaceIds, after.spaceIds)
   }
   return payload
@@ -339,27 +333,22 @@ export function spaceStructureColors(
   const bySpaceId = new Map<string, SpaceColorPair>()
   const byCanvasZoneId = new Map<string, SpaceColorPair>()
   if (!floor) return { bySpaceId, byCanvasZoneId }
-  const manualFloor = floor.spaceMode === 'DOCUMENT_MANUAL'
   const canvasZoneById = new Map(canvasZones.map(zone => [zone.id, zone]))
   const canvasZoneBySpaceId = new Map<string, CanvasZoneColorRef>()
   for (const canvasZone of canvasZones) {
     if (canvasZone.structureSpaceId) canvasZoneBySpaceId.set(canvasZone.structureSpaceId, canvasZone)
   }
-  const neutral: SpaceColorPair = { fill: NEUTRAL_SPACE_COLOR, stroke: NEUTRAL_SPACE_COLOR }
   const bind = (space: SpaceStructureSpace, colors: SpaceColorPair) => {
-    bySpaceId.set(space.spaceId, colors)
-    const canvasZoneId = space.canvasZoneId || canvasZoneBySpaceId.get(space.spaceId)?.id
+    if (space.spaceId) bySpaceId.set(space.spaceId, colors)
+    const canvasZoneId = space.canvasZoneId || (space.spaceId ? canvasZoneBySpaceId.get(space.spaceId)?.id : undefined)
     if (canvasZoneId && canvasZoneById.has(canvasZoneId)) byCanvasZoneId.set(canvasZoneId, colors)
   }
-  for (const zone of floor.zones ?? []) {
-    const color = zone.color || NEUTRAL_SPACE_COLOR
-    const colors: SpaceColorPair = { fill: color, stroke: color }
-    for (const space of zone.spaces ?? []) bind(space, colors)
-  }
-  for (const space of floor.ungroupedSpaces ?? []) {
-    const canvasZone = canvasZoneBySpaceId.get(space.spaceId)
-      || (space.canvasZoneId ? canvasZoneById.get(space.canvasZoneId) : undefined)
-    const colors = !manualFloor && canvasZone ? zoneSpaceColor(canvasZone) : neutral
+  const spaceObjects = [...(floor.zones ?? []).flatMap(zone => zone.spaces ?? []), ...(floor.ungroupedSpaces ?? [])]
+  for (const space of spaceObjects) {
+    const canvasZone = (space.canvasZoneId ? canvasZoneById.get(space.canvasZoneId) : undefined)
+      || (space.spaceId ? canvasZoneBySpaceId.get(space.spaceId) : undefined)
+    const category = normalizeFunctionalZone(space.functionalZone || canvasZone?.displayCategory)
+    const colors = canvasZone ? zoneSpaceColor(canvasZone) : spaceCategoryColor(category)
     bind(space, colors)
   }
   return { bySpaceId, byCanvasZoneId }
@@ -372,16 +361,10 @@ export function sidebarSpacesForFloor(
   if (!floor) return []
   const manualFloor = floor.spaceMode === 'DOCUMENT_MANUAL'
   const colors = spaceStructureColors(floor, canvasZones).bySpaceId
-  const fallback: SpaceColorPair = { fill: NEUTRAL_SPACE_COLOR, stroke: NEUTRAL_SPACE_COLOR }
+  const fallback: SpaceColorPair = spaceCategoryColor(DEFAULT_FUNCTIONAL_ZONE)
   const items: SidebarSpaceItem[] = []
-  for (const zone of floor.zones ?? []) {
-    for (const space of zone.spaces ?? []) {
-      const pair = colors.get(space.spaceId) || fallback
-      items.push(sidebarItem(space, pair.fill, pair.stroke, manualFloor))
-    }
-  }
-  for (const space of floor.ungroupedSpaces ?? []) {
-    const pair = colors.get(space.spaceId) || fallback
+  for (const space of flattenFloorSpaces(floor)) {
+    const pair = (space.spaceId ? colors.get(space.spaceId) : undefined) || fallback
     items.push(sidebarItem(space, pair.fill, pair.stroke, manualFloor))
   }
   return items
@@ -402,9 +385,6 @@ function sidebarItem(space: SpaceStructureSpace, color: string, strokeColor: str
 
 export function countStructureSpaces(structure: SpaceStructure | null | undefined) {
   let total = 0
-  for (const floor of structure?.floors ?? []) {
-    for (const zone of floor.zones ?? []) total += (zone.spaces ?? []).length
-    total += (floor.ungroupedSpaces ?? []).length
-  }
+  for (const floor of structure?.floors ?? []) total += flattenFloorSpaces(floor).length
   return total
 }

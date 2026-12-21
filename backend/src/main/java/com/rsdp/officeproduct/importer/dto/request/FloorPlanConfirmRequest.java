@@ -39,6 +39,9 @@ public class FloorPlanConfirmRequest {
         @Size(max = 128, message = "空间名称长度不能超过 128")
         private String label;
 
+        @Size(max = 64, message = "功能分区长度不能超过 64")
+        private String functionalZone;
+
         @Min(value = 1, message = "开间必须为正数（mm）")
         private Integer widthMm;
 

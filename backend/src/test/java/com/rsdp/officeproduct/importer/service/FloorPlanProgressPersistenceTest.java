@@ -28,7 +28,7 @@ class FloorPlanProgressPersistenceTest {
     private final FloorPlanService service = new FloorPlanService(analyses,
         floors, projectAccess, rooms, revisions, assets,
         mock(CadParseClient.class), mock(VisionRecognitionClient.class), mock(FloorPlanDimensionService.class),
-        mock(FloorPlanDesignCorrectionService.class), json, new SpatialGeometryService());
+        mock(FloorPlanDesignCorrectionService.class), json, new SpatialGeometryService(), mock(SpaceFunctionalZoneClassifier.class));
     private FloorPlanAnalysis analysis;
     private FloorPlanSceneRevision revision;
 

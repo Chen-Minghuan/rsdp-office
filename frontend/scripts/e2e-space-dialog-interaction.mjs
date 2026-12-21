@@ -27,7 +27,7 @@ const initialStructure = () => ({
       name: '会议区',
       color: '#FACC15',
       sortOrder: 0,
-      spaces: [{ spaceId: 'OSP-1', name: '洽谈室', sortOrder: 0, canvasZoneId: null }],
+      spaces: [{ spaceId: 'OSP-1', name: '洽谈室', sortOrder: 0, canvasZoneId: null, functionalZone: 'FUNC:MEETING' }],
     }],
     ungroupedSpaces: [],
   }],
@@ -90,64 +90,54 @@ try {
   const dialog = page.getByTestId('space-structure-dialog')
   await dialog.waitFor()
   await dialog.getByLabel('编辑空间名称 会议区 1').waitFor()
-  await dialog.getByLabel('编辑功能分区名称 1F 1').waitFor()
+  assert.equal(await dialog.locator('[aria-label^="编辑功能分区名称"]').count(), 0, '功能分区名称只读不可改')
+  assert.equal(await dialog.getByTestId('add-functional-zone').count(), 1, '保留新增功能分区按钮')
 
   const zoneChildren = dialog.locator('.zone-children').first()
   const zoneSpaceCount = () => zoneChildren.locator('[data-testid="draft-space"]').count()
   assert.equal(await zoneSpaceCount(), 1)
-  const zoneAddSpace = zoneChildren.getByRole('button', { name: /新增空间/ })
-  const [childrenBox, addSpaceBox] = await Promise.all([zoneChildren.boundingBox(), zoneAddSpace.boundingBox()])
-  assert.ok(childrenBox && addSpaceBox, '新增空间按钮可见')
-  assert.ok(addSpaceBox.width < childrenBox.width - 20, '新增空间按钮只占文字自身宽度')
-  await page.mouse.click(childrenBox.x + childrenBox.width - 12, addSpaceBox.y + addSpaceBox.height / 2)
-  assert.equal(await zoneSpaceCount(), 1, '点击新增空间按钮旁空白不新增空间')
+  const floorActions = dialog.locator('.floor-actions').first()
+  const floorAddSpace = floorActions.getByRole('button', { name: /新增空间/ })
+  const [actionsBox, addSpaceBox] = await Promise.all([floorActions.boundingBox(), floorAddSpace.boundingBox()])
+  assert.ok(actionsBox && addSpaceBox, '新增空间按钮可见')
+  assert.ok(addSpaceBox.width < actionsBox.width - 20, '新增空间按钮只占文字自身宽度')
+  await page.mouse.click(actionsBox.x + actionsBox.width - 12, addSpaceBox.y + addSpaceBox.height / 2)
+  assert.equal(await dialog.locator('[data-testid="draft-space"]').count(), 1, '点击新增空间按钮旁空白不新增空间')
 
-  await zoneAddSpace.click()
-  const newSpaceInput = dialog.getByLabel('编辑空间名称 会议区 2')
+  await floorAddSpace.click()
+  const newSpaceInput = dialog.getByLabel('编辑空间名称 其他区 1')
   await newSpaceInput.waitFor()
-  await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === '编辑空间名称 会议区 2')
+  await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === '编辑空间名称 其他区 1')
   const spaceSelection = await newSpaceInput.evaluate(element => ({ value: element.value, start: element.selectionStart, end: element.selectionEnd }))
   assert.deepEqual(spaceSelection, { value: '新空间', start: 0, end: 3 }, '新增空间后自动聚焦并全选默认名称')
   await page.keyboard.type('洽谈室2')
   assert.equal(await newSpaceInput.inputValue(), '洽谈室2', '直接输入替换默认名称')
   const putsBeforeFirstEnter = putBodies.length
-  await page.keyboard.press('Enter')
+  await page.keyboard.down('Enter')
   assert.equal(await dialog.count(), 1, '第一次 Enter 只确认当前空间行，不保存整个弹窗')
   assert.equal(putBodies.length, putsBeforeFirstEnter, '第一次 Enter 不触发保存请求')
   assert.equal(await newSpaceInput.evaluate(element => element === document.activeElement), false, '第一次 Enter 后退出名称输入框')
-
-  const addZoneButton = dialog.getByRole('button', { name: /新增功能分区/ })
-  await addZoneButton.click()
-  const newZoneInput = dialog.getByLabel('编辑功能分区名称 1F 2')
-  await newZoneInput.waitFor()
-  await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === '编辑功能分区名称 1F 2')
-  const zoneSelection = await newZoneInput.evaluate(element => ({ value: element.value, start: element.selectionStart, end: element.selectionEnd }))
-  assert.deepEqual(zoneSelection, { value: '新功能分区', start: 0, end: 5 }, '新增功能分区后自动聚焦并全选默认名称')
-  await mkdir('screenshots/space-structure', { recursive: true })
-  await dialog.screenshot({ path: 'screenshots/space-structure/dialog-new-zone-focused.png' })
-  await page.keyboard.type('办公区')
-  assert.equal(await newZoneInput.inputValue(), '办公区', '直接输入替换默认分区名称')
-  await page.keyboard.down('Enter')
-  assert.equal(await dialog.count(), 1, '第一次 Enter 只确认当前功能分区行，不保存整个弹窗')
-  assert.equal(putBodies.length, putsBeforeFirstEnter, '确认功能分区不触发保存请求')
-  assert.equal(await newZoneInput.evaluate(element => element === document.activeElement), false, '第一次 Enter 后退出功能分区名称输入框')
-
   await page.keyboard.down('Enter')
   assert.equal(await dialog.getByRole('button', { name: '保存', exact: true }).isEnabled(), true, '按住 Enter 的重复事件不能提交草稿')
   assert.equal(putBodies.length, putsBeforeFirstEnter)
   await page.keyboard.up('Enter')
+  await page.keyboard.up('Enter')
+  await mkdir('screenshots/space-structure', { recursive: true })
+  await dialog.screenshot({ path: 'screenshots/space-structure/dialog-new-space.png' })
   await page.keyboard.press('Enter')
   await dialog.waitFor({ state: 'detached' })
   assert.equal(putBodies.length, putsBeforeFirstEnter + 1, '第二次 Enter 保存整个弹窗')
   const savedFirst = putBodies.at(-1).floors.find(floor => floor.floorId === 'OFLR-1')
-  assert.ok(savedFirst.zones.some(zone => zone.name === '办公区'), '新功能分区被保存')
-  assert.ok(savedFirst.zones.find(zone => zone.name === '会议区').spaces.some(space => space.name === '洽谈室2'), '新空间被保存')
+  assert.deepEqual(savedFirst.zones, [], '图三保存不写楼层分区')
+  const savedFirstSpaces = savedFirst.ungroupedSpaces
+  assert.ok(savedFirstSpaces.some(space => space.name === '洽谈室2' && space.functionalZone === 'FUNC:OTHER'), '新空间保存到其他区')
+  assert.ok(savedFirstSpaces.some(space => space.name === '洽谈室' && space.functionalZone === 'FUNC:MEETING'), '原空间保留功能分区')
 
   // 再次进入：新增楼层同样自动聚焦并全选，第一次 Enter 确认当前行，第二次 Enter 保存整个弹窗。
   await sidebar.getByRole('button', { name: '编辑项目设置', exact: true }).click()
   await dialog.waitFor()
   await dialog.getByLabel('编辑空间名称 会议区 1').waitFor()
-  await dialog.getByLabel('编辑功能分区名称 1F 2').waitFor()
+  await dialog.getByLabel('所属功能分区 洽谈室2').waitFor()
   const putsBeforeFloor = putBodies.length
   await dialog.getByRole('button', { name: /新增楼层/ }).click()
   const newFloorInput = dialog.getByLabel('编辑楼层名称 2')

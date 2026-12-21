@@ -24,6 +24,7 @@ import com.rsdp.officeproduct.importer.mapper.ImageAssetsMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeDesignFloorMapper;
 import com.rsdp.officeproduct.importer.office.service.OfficeProjectAccessService;
 import com.rsdp.officeproduct.importer.office.service.OfficeProjectPermission;
+import com.rsdp.officeproduct.importer.service.spatial.SpaceFunctionalZones;
 import com.rsdp.officeproduct.importer.util.CurrentUserContext;
 import com.rsdp.officeproduct.importer.util.IdGenerator;
 import lombok.RequiredArgsConstructor;
@@ -71,6 +72,7 @@ public class FloorPlanService {
     private final FloorPlanDesignCorrectionService designCorrectionService;
     private final ObjectMapper objectMapper;
     private final com.rsdp.officeproduct.importer.service.spatial.SpatialGeometryService spatialGeometryService;
+    private final SpaceFunctionalZoneClassifier functionalZoneClassifier;
 
     // ==================== 分析任务 ====================
 
@@ -117,6 +119,7 @@ public class FloorPlanService {
     }
 
     private void finishRecognition(FloorPlanAnalysis analysis, FloorPlanSceneRevision revision, JsonNode rawResult, boolean hasCad, String baseUrl) {
+        applyFunctionalZones(rawResult);
         String analysisId = analysis.getAnalysisId();
         // 解析结果并落库
         String geometrySource = hasCad ? FloorPlanAnalysis.GEOMETRY_SOURCE_CAD_GEOMETRY
@@ -398,6 +401,8 @@ public class FloorPlanService {
             room.setAnalysisId(analysisId);
             room.setAnalysisRevision(targetRevision);
             room.setRoomType(item.getRoomType());
+            String functionalZone = SpaceFunctionalZones.normalize(item.getFunctionalZone());
+            room.setFunctionalZone(functionalZone == null ? SpaceFunctionalZones.OTHER : functionalZone);
             room.setLabel(item.getLabel());
             room.setWidthMm(item.getWidthMm());
             room.setDepthMm(item.getDepthMm());
@@ -430,6 +435,41 @@ public class FloorPlanService {
     }
 
     // ==================== 私有工具 ====================
+
+    private void applyFunctionalZones(JsonNode rawResult) {
+        if (!(rawResult instanceof ObjectNode root)) return;
+        ArrayNode rooms = root.path("rooms").isArray() ? (ArrayNode) root.path("rooms") : null;
+        if (rooms != null && !rooms.isEmpty()) {
+            List<SpaceFunctionalZoneClassifier.RoomBrief> briefs = new ArrayList<>();
+            for (int i = 0; i < rooms.size(); i++) {
+                JsonNode room = rooms.get(i);
+                briefs.add(new SpaceFunctionalZoneClassifier.RoomBrief(
+                    room.path("label").isTextual() ? room.path("label").asText() : "",
+                    room.path("roomType").asText("OTHER")));
+            }
+            List<String> zones;
+            try {
+                zones = functionalZoneClassifier.classify(briefs);
+            } catch (RuntimeException failure) {
+                zones = List.of();
+            }
+            for (int i = 0; i < rooms.size(); i++) {
+                JsonNode room = rooms.get(i);
+                if (!(room instanceof ObjectNode target)) continue;
+                String code = zones != null && i < zones.size() ? SpaceFunctionalZones.normalize(zones.get(i)) : null;
+                if (code == null || !SpaceFunctionalZones.isBuiltinCode(code)) code = SpaceFunctionalZones.OTHER;
+                target.put("functionalZone", code);
+            }
+        }
+        JsonNode unnamed = root.path("unnamedRegions");
+        if (unnamed instanceof ArrayNode array) {
+            for (JsonNode room : array) {
+                if (room instanceof ObjectNode target && SpaceFunctionalZones.normalize(target.path("functionalZone").asText(null)) == null) {
+                    target.put("functionalZone", SpaceFunctionalZones.OTHER);
+                }
+            }
+        }
+    }
 
     private FloorPlanAnalysis requireAccessibleAnalysis(String analysisId) {
         FloorPlanAnalysis analysis = analysisMapper.selectById(analysisId);
@@ -617,6 +657,8 @@ public class FloorPlanService {
         room.setAnalysisId(analysisId);
         room.setAnalysisRevision(analysisRevision);
         room.setRoomType(node.path("roomType").asText("OTHER"));
+        String functionalZone = SpaceFunctionalZones.normalize(node.path("functionalZone").asText(null));
+        room.setFunctionalZone(functionalZone == null ? SpaceFunctionalZones.OTHER : functionalZone);
         room.setLabel(StringUtils.hasText(node.path("label").asText(null))
             ? node.path("label").asText()
             : (unnamed ? "未命名空间" : null));
@@ -671,6 +713,7 @@ public class FloorPlanService {
         FloorPlanRoomResponse response = new FloorPlanRoomResponse();
         response.setRoomId(room.getRoomId());
         response.setRoomType(room.getRoomType());
+        response.setFunctionalZone(room.getFunctionalZone());
         response.setLabel(room.getLabel());
         response.setPolygon(parsePolygon(room.getPolygon()));
         response.setLabelPoint(parsePoint(room.getLabelPoint()));

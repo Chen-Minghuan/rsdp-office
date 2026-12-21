@@ -72,6 +72,7 @@ export function useWorkspaceApi() {
   return {
     listSpaceCategories: (projectId: string) => request<ProjectSpaceCategory[]>('GET', spaceCategoriesPath(projectId)),
     activateSpaceCategory: (projectId: string, name: string) => request<ProjectSpaceCategory>('POST', spaceCategoriesPath(projectId), { name }),
+    renameSpaceCategory: (projectId: string, name: string, newName: string) => request<ProjectSpaceCategory>('POST', spaceCategoriesPath(projectId) + '/rename', { name, newName }),
     archiveSpaceCategory: (projectId: string, name: string) => request<ProjectSpaceCategory>('POST', spaceCategoriesPath(projectId) + '/remove', { name }),
     listProjects: async () => (await request<ProjectDto[]>('GET', '/api/v1/office/projects?includeBudget=false')).map(projectFromDto),
     listProjectBudgets: () => request<Record<string, ProjectBudget>>('GET', '/api/v1/office/projects/budgets'),
