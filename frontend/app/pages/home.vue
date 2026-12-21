@@ -2,7 +2,7 @@
 import { authEnabled } from '~/composables/useAuth'
 import type { HomepageCaseId, HomepageImageId, HomepageSnapshot } from '~/utils/officeHomepage'
 import { emptyHomepageSnapshot, homepageCases, homepageDefaults } from '~/utils/officeHomepage'
-import { projectBenchPath, projectDrawingRoute } from '~/utils/projectBenchRoutes'
+import { projectBenchPath, projectOverviewRoute } from '~/utils/projectBenchRoutes'
 
 useHead({ title: 'RSDP | 办公空间设计' })
 
@@ -14,7 +14,7 @@ const copy = computed(() => ({ ...homepageDefaults.copy, ...snapshot.value.copy?
 const cases = computed(() => homepageCases(snapshot.value))
 const canManage = computed(() => auth.user.value?.role === 'ADMIN')
 const canCreate = auth.canCreateProject
-const workbenchRoute = computed(() => workspace.currentFloor ? projectDrawingRoute(workspace.currentFloor.floorId) : projectBenchPath)
+const workbenchRoute = computed(() => workspace.currentFloor ? projectOverviewRoute(workspace.currentFloor.floorId) : projectBenchPath)
 const activeStyleId = ref<HomepageCaseId>('lobby')
 const selectedCaseId = ref<HomepageCaseId | null>(null)
 const activeStyle = computed(() => cases.value.find(item => item.id === activeStyleId.value) ?? cases.value[0])

@@ -109,8 +109,8 @@ const visibleProjects = computed(() => {
 </script>
 
 <template>
-  <section class="overflow-hidden border border-[#ececf0] bg-[#eeeeee]" aria-label="项目列表">
-    <div class="flex flex-wrap items-center justify-between gap-4 px-5 py-5 sm:px-6">
+  <section class="flex min-h-0 flex-col overflow-hidden border border-[#ececf0] bg-[#eeeeee]" aria-label="项目列表">
+    <div class="flex flex-none flex-wrap items-center justify-between gap-4 px-5 py-5 sm:px-6">
       <div class="flex items-baseline gap-3">
         <h2 class="text-base font-semibold tracking-[-0.01em] text-[#25212a]">项目列表</h2>
         <span class="text-xs text-[#8a8490]">共 {{ workspace.projects.length }} 个项目</span>
@@ -142,9 +142,9 @@ const visibleProjects = computed(() => {
     <p v-else-if="!workspace.initialized" class="border-t border-[#e9e6ec] bg-white px-6 py-10 text-center text-sm text-muted">正在加载项目…</p>
     <p v-else-if="!workspace.projects.length" class="border-t border-[#e9e6ec] bg-white px-6 py-10 text-center text-sm text-muted">当前账号暂无可访问项目</p>
     <p v-else-if="!visibleProjects.length" class="border-t border-[#e9e6ec] bg-white px-6 py-10 text-center text-sm text-muted">{{ search.trim() ? '没有匹配的项目，换个关键词试试。' : auditView && activeWorkspace !== 'ALL' ? '当前工作区暂无项目。' : '当前分类暂无项目。' }}</p>
-    <div v-else class="relative overflow-x-auto border-t border-[#e9e6ec]">
+    <div v-else class="relative min-h-0 flex-1 overflow-auto border-t border-[#e9e6ec]">
       <table class="w-full min-w-[900px] border-collapse text-left">
-        <thead class="bg-white">
+        <thead class="sticky top-0 z-10 bg-white">
           <tr class="text-xs text-[#8a8490]">
             <th scope="col" class="w-[25%] px-6 py-3 text-left font-normal">项目名</th>
             <th v-if="auditView" scope="col" class="px-4 py-3 font-normal">所属工作区</th>
