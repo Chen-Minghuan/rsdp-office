@@ -84,6 +84,7 @@
     "test:bubble-contour": "node scripts/test-bubble-contour.mjs",
     "test:object-measurements": "node scripts/test-object-measurements.mjs",
     "test:layout-facilities": "node scripts/test-layout-facilities.mjs",
+    "test:fire-clearance": "node scripts/test-fire-clearance.mjs",
     "test:obstacle-window": "node scripts/test-obstacle-window.mjs",
     "test:mixed-layout": "node scripts/test-mixed-layout.mjs",
     "e2e:layout-planning": "node scripts/e2e-layout-planning.mjs",

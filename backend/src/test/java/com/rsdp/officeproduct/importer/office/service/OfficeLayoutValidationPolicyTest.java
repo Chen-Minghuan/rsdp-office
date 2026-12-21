@@ -599,4 +599,67 @@ class OfficeLayoutValidationPolicyTest {
         addChannel(inverted, "vertical", 3000, 900).put("startMm", 5000).put("endMm", 1000); // 起点大于终点：无有效带，与前端一致跳过
         assertDoesNotThrow(() -> OfficeLayoutValidationPolicy.requireConfirmedValid(inverted));
     }
+
+    private ObjectNode addFireFacility(ArrayNode objects, Double clearanceMm, boolean confirmed) {
+        ObjectNode zone = (ObjectNode) objects.get(0);
+        ArrayNode facilities = zone.withArray("facilities");
+        ObjectNode facility = facilities.addObject()
+            .put("facilityId", "FIRE-1").put("kind", "FIRE_FACILITY").put("spaceId", "R")
+            .put("shape", "polygon").put("visible", true).put("source", "MANUAL");
+        // 世界毫米 Y 向上：画布 x=2000..2800、y=2000..2600 的消防设备占地。
+        var points = facility.putArray("pointsMm");
+        points.addArray().add(2000).add(-2000);
+        points.addArray().add(2800).add(-2000);
+        points.addArray().add(2800).add(-2600);
+        points.addArray().add(2000).add(-2600);
+        if (clearanceMm != null) facility.put("clearanceMm", clearanceMm);
+        if (confirmed) facility.put("clearanceConfirmed", true);
+        return facility;
+    }
+
+    @Test void confirmedFireClearanceBlocksRestrictedFurnitureButAllowsChair() throws Exception {
+        ArrayNode objects = scene();
+        addFireFacility(objects, 900.0, true);
+        BusinessException error = assertThrows(BusinessException.class,
+            () -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects));
+        assertTrue(error.getMessage().contains("消防净空"), error.getMessage());
+
+        ((ObjectNode) objects.get(1)).put("x", 5000).put("y", 4500);
+        assertDoesNotThrow(() -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects));
+
+        ArrayNode chairScene = scene();
+        chairScene.remove(1);
+        addFireFacility(chairScene, 900.0, true);
+        chairScene.addObject().put("id", "C").put("kind", "furniture").put("zoneId", "R").put("layoutConfirmed", true)
+            .put("x", 2000).put("y", 2000).put("w", 550).put("h", 580).put("rotation", 0)
+            .put("furnitureTemplateId", "chair-meeting").put("layoutRole", "seat");
+        assertDoesNotThrow(() -> OfficeLayoutValidationPolicy.requireConfirmedValid(chairScene));
+
+        ArrayNode templateChairScene = scene();
+        templateChairScene.remove(1);
+        addFireFacility(templateChairScene, 900.0, true);
+        templateChairScene.addObject().put("id", "C2").put("kind", "furniture").put("zoneId", "R").put("layoutConfirmed", true)
+            .put("x", 2000).put("y", 2000).put("w", 650).put("h", 650).put("rotation", 0)
+            .put("furnitureTemplateId", "chair-office");
+        assertDoesNotThrow(() -> OfficeLayoutValidationPolicy.requireConfirmedValid(templateChairScene),
+            "无 layoutRole 的座椅模板同样允许进入消防净空");
+    }
+
+    @Test void hintOrMissingFireClearanceDoesNotBlockConfirmation() throws Exception {
+        ArrayNode legacy = scene();
+        addFireFacility(legacy, 900.0, false);
+        assertDoesNotThrow(() -> OfficeLayoutValidationPolicy.requireConfirmedValid(legacy), "历史提示型净空仅提示不阻断");
+
+        ArrayNode unflagged = scene();
+        addFireFacility(unflagged, 900.0, false).put("clearanceConfirmed", false);
+        assertDoesNotThrow(() -> OfficeLayoutValidationPolicy.requireConfirmedValid(unflagged));
+
+        ArrayNode missing = scene();
+        addFireFacility(missing, null, true);
+        assertDoesNotThrow(() -> OfficeLayoutValidationPolicy.requireConfirmedValid(missing), "无可信尺寸按仅提示处理");
+
+        ArrayNode invalid = scene();
+        addFireFacility(invalid, 0.0, true);
+        assertDoesNotThrow(() -> OfficeLayoutValidationPolicy.requireConfirmedValid(invalid), "非正数净空不是可信尺寸");
+    }
 }

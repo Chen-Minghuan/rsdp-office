@@ -350,6 +350,8 @@ RSDP 商品详情的 `GET /api/v1/products/{rspuId}` 返回主档 `materialTags`
 
 2026-12-01 单空间设计画布支持沿墙拖绘踢脚线，电源和弱电使用 50–600 mm 的等比缩放矩形标记。读取本地草稿、服务器画布或 Plan A/B 时兼容旧单点。点位格式转换保留画布修订与排版确认，转换结果随正常保存写回。建筑约束在单空间设计画布显示，仍参与原有的面积和排版计算。详见 [GEOM-018](tasks/GEOM-018-spatial-facilities.md#2026-12-01-pr-41-合并修复)。
 
+2026-12-21 消防净空禁放规则（SE-R08）：`SpatialFacility` 增加可选 `clearanceConfirmed`；仅人工确认且正数 `clearanceMm` 的 `FIRE_FACILITY` 净空（占地包围盒外扩，口径同 `facilityClearanceRing`）对非座椅类受限家具构成禁放硬规则，可移动座椅（`layoutRole=seat` / `chair-*` 模板 / 座椅类目）允许进入。历史提示型（存量净空未确认）与无可信尺寸（缺净空或非正数，默认参考范围 300mm 仅视觉提示）只提示不阻断；新建设施不再自动写入 300mm 净空。手动放置（`officePlacementHardProblem`）、自动排版（通用/自适应/规则/组合与混合排版）与后端确认（`OfficeLayoutValidationPolicy.requireConfirmedValid`）共用同一规则；确认净空的值/位置或确认状态变化经绑定签名使本空间已确认排版失效并提示待复核。无数据库迁移（jsonb 透传）。详见 [SE-R08](tasks/SE-R08-fire-clearance.md)。
+
 ### 5.2 项目报价存储（QUOTE-001）
 
 经销商对公共商品试算时按所选 RSDP 规格销售价乘报价系数，默认 1。规格缺独立价时使用主档销售价。确认和导出重读当前销售价并核验试算金额，已确认记录按快照回读。

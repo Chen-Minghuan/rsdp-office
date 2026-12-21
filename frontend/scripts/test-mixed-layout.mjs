@@ -12,7 +12,6 @@ const boundsUrl = await moduleUrl('../app/utils/floorPlan.ts', { './zoneTypes': 
 const geometryUrl = await moduleUrl('../app/utils/spatial/geometry.ts')
 const canvasViewUrl = await moduleUrl('../app/utils/officeCanvasView.ts', { '~/utils/floorPlan': boundsUrl })
 const channelsUrl = await moduleUrl('../app/utils/layoutChannels.ts', { '~/utils/officeCanvasView': canvasViewUrl, '~/utils/spatial/geometry': geometryUrl })
-const autoUrl = await moduleUrl('../app/utils/officeAutoLayout.ts', { '~/utils/floorPlan': boundsUrl, '~/utils/layoutChannels': channelsUrl })
 const manualGeometryUrl = await moduleUrl('../app/utils/manualLayoutGeometry.ts')
 const meetingCatalogUrl = await moduleUrl('../app/utils/meetingFurnitureCatalog.ts')
 const ringUrl = await moduleUrl('../app/utils/meetingRingTable.ts')
@@ -22,7 +21,10 @@ const uuidUrl = await moduleUrl('../app/utils/uuid.ts')
 const obstaclesUrl = await moduleUrl('../app/utils/spatial/obstacles.ts', { './geometry': geometryUrl, '~/utils/uuid': uuidUrl })
 const spaceColorsUrl = await moduleUrl('../app/utils/spatial/spaceColors.ts')
 const spaceCategoriesUrl = await moduleUrl('../app/utils/spatial/spaceCategories.ts', { './spaceColors.ts': spaceColorsUrl, '../zoneTypes.ts': zoneTypes })
-const reviewUrl = await moduleUrl('../app/utils/spatial/review.ts', { '~/utils/spatial/geometry': geometryUrl, './obstacles': obstaclesUrl, './spaceCategories': spaceCategoriesUrl })
+const drawingContextUrl = await moduleUrl('../app/utils/drawingContext.ts')
+const reviewUrl = await moduleUrl('../app/utils/spatial/review.ts', { '~/utils/spatial/geometry': geometryUrl, './obstacles': obstaclesUrl, './spaceCategories': spaceCategoriesUrl, '~/utils/drawingContext': drawingContextUrl })
+const fireClearanceUrl = await moduleUrl('../app/utils/spatial/fireClearance.ts')
+const facilitiesUrl = await moduleUrl('../app/utils/spatial/facilities.ts', { './review': reviewUrl, './fireClearance': fireClearanceUrl })
 const constraintsUrl = await moduleUrl('../app/utils/layoutConstraints.ts', { './spatial/review': reviewUrl })
 const lPairGeometryUrl = await moduleUrl('../app/utils/lPairDeskGeometry.ts')
 const workstationSeatingUrl = await moduleUrl('../app/utils/furniture3d/workstationSeating.ts', {
@@ -37,17 +39,18 @@ const footprintUrl = await moduleUrl('../app/utils/furnitureFootprint.ts', {
   './yDeskGeometry': await moduleUrl('../app/utils/yDeskGeometry.ts'),
 })
 const regionsUrl = await moduleUrl('../app/utils/spatial/layoutRegions.ts', { 'polygon-clipping': new URL('../node_modules/polygon-clipping/dist/polygon-clipping.esm.js', import.meta.url).href, './review': reviewUrl })
+const autoUrl = await moduleUrl('../app/utils/officeAutoLayout.ts', { '~/utils/floorPlan': boundsUrl, '~/utils/layoutChannels': channelsUrl, '~/utils/spatial/fireClearance': fireClearanceUrl })
 const helpersUrl = await moduleUrl('../app/utils/helpers.ts')
 const collisionUrl = await moduleUrl('../app/utils/meetingFurnitureCollision.ts', {
   './layoutConstraints': constraintsUrl, './meetingRingTable': ringUrl, './furnitureFootprint': footprintUrl,
 })
-const { officeFurnitureFootprintWithinRoom, officePlacementHardProblem } = await import(await moduleUrl('../app/utils/officeManualPlacement.ts', {
+const manualPlacementUrl = await moduleUrl('../app/utils/officeManualPlacement.ts', {
   '~/utils/officeAutoLayout': autoUrl, '~/utils/manualFurniture': manualUrl, '~/utils/helpers': helpersUrl,
   './spatial/obstacles': obstaclesUrl, './spatial/layoutRegions': regionsUrl, './layoutConstraints': constraintsUrl,
-  './layoutChannels': channelsUrl,
+  './layoutChannels': channelsUrl, './spatial/fireClearance': fireClearanceUrl,
   './meetingFurnitureCollision': collisionUrl, './meetingRingTable': ringUrl, './furnitureFootprint': footprintUrl,
-}))
-const facilitiesUrl = await moduleUrl('../app/utils/spatial/facilities.ts', { './review': reviewUrl })
+})
+const { officeFurnitureFootprintWithinRoom, officePlacementHardProblem } = await import(manualPlacementUrl)
 const scoringUrl = await moduleUrl('../app/utils/layoutScoring.ts', { './spatial/layoutRegions': regionsUrl, './spatial/obstacles': obstaclesUrl })
 const { planMixedLayout, referenceLayoutSnapshot, referenceFurniture, mixedOfficeSeats, mixedOfficeUnits, mixedPlacementProblem, rotateReferenceSelection, deleteReferenceSelection, resizeReferenceSelection, replaceReferenceSelection, mirrorReferenceSelection, duplicateReferenceSelection } = await import(await moduleUrl('../app/utils/mixedLayout.ts', {
   './manualFurniture': manualUrl,
@@ -61,6 +64,8 @@ const { planMixedLayout, referenceLayoutSnapshot, referenceFurniture, mixedOffic
   './spatial/geometry': geometryUrl,
   './spatial/layoutRegions': regionsUrl,
   './spatial/facilities': facilitiesUrl,
+  './spatial/fireClearance': fireClearanceUrl,
+  './officeManualPlacement': manualPlacementUrl,
   './layoutScoring': scoringUrl,
 }))
 const spacing = { wallMm: 0, aisleMm: 900, gapMm: 300 }

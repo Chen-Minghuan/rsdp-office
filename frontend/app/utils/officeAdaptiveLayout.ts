@@ -6,6 +6,7 @@ import type { OfficeArrangementPresetId, OfficeProductStyleId } from '~/types/of
 import { officeArrangementPreset, OFFICE_ARRANGEMENT_RULE_VERSION } from './officeArrangementPresets'
 import { canvasZoneBounds } from './officeCanvasView'
 import { rectOverlapsBlocker } from './layoutConstraints'
+import { fireClearanceBlockers } from '~/utils/spatial/fireClearance'
 
 type Rect = { x: number; y: number; w: number; h: number }
 const EPS = 0.001
@@ -32,9 +33,11 @@ export function edgeFillSlots(zone: ZoneObject, w: number, d: number, spacing: O
   const placed: LayoutRect[] = []
   const frontClearance = Math.max(seatOverhang, faceGapMm)
   const wallClearance = seatWallClearance(spacing, seatOverhang)
+  const fireBlockers = fireClearanceBlockers(zone)
   const fits = (slot: LayoutRect) =>
     layoutRectInsideRing(seatSideRect(slot, wallClearance, seatCorner), zone.polygon!)
     && !blockers.some(block => rectOverlapsBlocker(slot, block, spacing.aisleMm))
+    && !fireBlockers.some(block => rectOverlapsBlocker(slot, block, spacing.aisleMm))
     && !taken.some(other => overlaps(slot, other, spacing.gapMm))
     && !taken.some(other => overlaps(seatSideRect(slot, frontClearance, seatCorner), other)
       || overlaps(slot, seatSideRect(other, seatOverhang, seatCorner))
@@ -77,6 +80,7 @@ export function planAdaptiveArrangement(zone: ZoneObject, w: number, d: number, 
   if (zone.reviewUnit !== 'mm' || !zone.polygon?.length || ![w, d, spacing.wallMm, spacing.aisleMm, gap, target].every(v => Number.isFinite(v) && v >= 0) || w < 10 || d < 10 || !Number.isInteger(target)) return empty('请检查空间、毫米尺寸和间距')
   const allowEdgeFill = options?.allowEdgeFill !== false
   const bounds = canvasZoneBounds(zone)
+  const allBlockers = [...blockers, ...fireClearanceBlockers(zone)]
   // Only the seat side owes the wall any clearance; panel sides may touch it.
   const spanX = bounds.maxX - bounds.minX, spanY = bounds.maxY - bounds.minY
   const motif: LayoutRect[] = []
@@ -141,7 +145,7 @@ export function planAdaptiveArrangement(zone: ZoneObject, w: number, d: number, 
             // The seat illustration must stay inside the room as well: desks whose
             // chair would cross a wall are dropped together with their cell.
             const valid = cell.every(slot => layoutRectInsideRing(seatSideRect(slot, seatWall, seatCorner), zone.polygon!)
-              && !blockers.some(block => rectOverlapsBlocker(slot, block, spacing.aisleMm)))
+              && !allBlockers.some(block => rectOverlapsBlocker(slot, block, spacing.aisleMm)))
             // A facing pair/T pair/C/cross cell is either kept whole or skipped whole.
             if (valid) slots.push(...cell)
           }
@@ -149,7 +153,7 @@ export function planAdaptiveArrangement(zone: ZoneObject, w: number, d: number, 
             if (allowEdgeFill) {
               // Second pass: fill the leftover wall strips with single modules.
               const fillBudget = Math.max(0, Math.min(target ? target - slots.length : MAX_MODULES, MAX_MODULES - slots.length))
-              slots.push(...edgeFillSlots(zone, w, d, spacing, blockers, slots, fillBudget, seatOverhang, gap, seatCorner))
+              slots.push(...edgeFillSlots(zone, w, d, spacing, allBlockers, slots, fillBudget, seatOverhang, gap, seatCorner))
             }
             const mains = slots.filter(slot => !slot.fill)
             candidates.push({ slots, rows: new Set(mains.map(s => Math.round(s.y * 1000))).size, columns: new Set(mains.map(s => Math.round(s.x * 1000))).size, rotated: turned, problem: null, presetId, productStyleId: style })
@@ -161,7 +165,7 @@ export function planAdaptiveArrangement(zone: ZoneObject, w: number, d: number, 
   if (!candidates.length && !oversized && allowEdgeFill) {
     // The intact motif fits nowhere; fall back to wall-side singles instead of
     // reporting a dead end, so tight rooms still get an editable starter layout.
-    const fills = edgeFillSlots(zone, w, d, spacing, blockers, [], target || MAX_MODULES, seatOverhang, gap, seatCorner)
+    const fills = edgeFillSlots(zone, w, d, spacing, allBlockers, [], target || MAX_MODULES, seatOverhang, gap, seatCorner)
     if (fills.length) return { slots: fills, rows: new Set(fills.map(s => Math.round(s.y * 1000))).size, columns: new Set(fills.map(s => Math.round(s.x * 1000))).size, rotated: false, problem: null, presetId, productStyleId: style }
   }
   // On equal totals prefer the candidate whose main grid is more complete;

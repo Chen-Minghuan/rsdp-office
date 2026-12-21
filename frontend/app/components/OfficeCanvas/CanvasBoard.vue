@@ -19,7 +19,8 @@ import { snapAxisPoint } from '~/utils/spatial/reviewMeasure'
 import type { SpatialObstacle, SpatialObstacleKind, LayoutRegion, SpatialFacility, SpatialFacilityKind } from '~/types/spatial'
 import type { SchemeProductTarget } from '~/types/productScheme'
 import { constrainSquareEnd, ellipseRingFromBounds, layoutRegionRing, layoutRegionControlRing, layoutRegionWorldRing, layoutRegionsForZone, layoutRegionProblem, layoutRegionEdgeMeasurements, moveLayoutRegion, moveLayoutRegionVertex, resizeLayoutRegionRect, resizeLayoutRegionShape, resizeLayoutRegionShapeEdge, resizeLayoutRegionEllipse, toggleLayoutRegionShape, changeLayoutRegionShape, replaceLayoutRegionPolygon, layoutRegionColor, layoutRegionFillOpacity, layoutRegionBorderColor, layoutRegionBorderOpacity, layoutRegionBorderStyle, layoutRegionBorderWidth, nextLayoutRegionName, setPrimaryLayoutRegion, removeLayoutRegion } from '~/utils/spatial/layoutRegions'
-import { FIRE_FACILITY_DEFAULT_CLEARANCE_MM, facilityCanvasPoints, facilityFootprintRing, facilityClearanceRing, facilityLabel, facilityShape, facilitiesForZone, isOutletKind, scaleOutletRectMm, resizeFacilityRectMm, isFixedIconFacility, fixedFacilityRingMm, facilityWallGuideInfo, pointWallGuides, snapPointToNearestZoneWall, facilityLayoutHints } from '~/utils/spatial/facilities'
+import { FIRE_FACILITY_DEFAULT_CLEARANCE_MM, facilityCanvasPoints, facilityFootprintRing, facilityClearanceRing, facilityLabel, facilityShape, facilitiesForZone, isOutletKind, scaleOutletRectMm, resizeFacilityRectMm, isFixedIconFacility, fixedFacilityRingMm, facilityWallGuideInfo, pointWallGuides, snapPointToNearestZoneWall, facilityLayoutHints, fireClearanceState, fireClearanceStatusText, isConfirmedFireClearance } from '~/utils/spatial/facilities'
+import { fireClearanceBindingSignature } from '~/utils/spatial/fireClearance'
 import type { LayoutChannel, LayoutExclusion, LayoutPreview, LayoutReferenceEditing, LayoutReferenceMark } from '~/types/layoutPlanning'
 import type { LayoutBlocker } from '~/utils/layoutConstraints'
 import { channelRects, channelOffsetRange, channelTravelSpan, channelTravelDeltaRange, shiftChannelTravel, clampChannelTravelEndpoint, channelPlacementAt, duplicateChannelPlacement, CHANNEL_WIDTH_HINT_MM } from '~/utils/layoutChannels'
@@ -2144,10 +2145,10 @@ const selectedFacilitySize = computed(() => {
   return { width: Math.round(Math.max(...xs) - Math.min(...xs)), depth: Math.round(Math.max(...ys) - Math.min(...ys)) }
 })
 
-function facilityClearanceValue(facility: SpatialFacility): number {
+function facilityClearanceValue(facility: SpatialFacility): number | '' {
   return Number.isFinite(facility.clearanceMm) && facility.clearanceMm! > 0
     ? Math.round(facility.clearanceMm!)
-    : FIRE_FACILITY_DEFAULT_CLEARANCE_MM
+    : ''
 }
 
 function facilityClearanceLabel(facility: SpatialFacility): string {
@@ -2157,7 +2158,10 @@ function facilityClearanceLabel(facility: SpatialFacility): string {
   const xs = ring.map(pt => pt[0]), ys = ring.map(pt => pt[1])
   const w = Math.round(Math.max(...xs) - Math.min(...xs))
   const d = Math.round(Math.max(...ys) - Math.min(...ys))
-  return `净空 ${facilityClearanceValue(facility)} mm（${w}×${d}）`
+  const state = fireClearanceState(facility)
+  if (state === 'confirmed') return `已确认禁放净空 ${Math.round(facility.clearanceMm!)} mm（${w}×${d}）`
+  if (state === 'legacy-hint') return `历史提示净空 ${Math.round(facility.clearanceMm!)} mm（仅提示，${w}×${d}）`
+  return `参考范围 ${FIRE_FACILITY_DEFAULT_CLEARANCE_MM} mm（未确认，${w}×${d}）`
 }
 
 function resizeFireClearance(event: Event) {
@@ -2168,8 +2172,25 @@ function resizeFireClearance(event: Event) {
   const raw = Number((event.target as HTMLInputElement).value)
   if (!Number.isFinite(raw) || raw < 50) return
   const clearanceMm = Math.max(50, Math.round(raw))
-  const problem = store.saveZoneFacility(zone.id, { ...facility, clearanceMm })
-  report(problem || `消防净空范围已调整为 ${clearanceMm} mm，可撤销`, problem ? 'error' : 'success')
+  const next = { ...facility, clearanceMm, clearanceConfirmed: true }
+  const bindingChanged = fireClearanceBindingSignature(zone, facility) !== fireClearanceBindingSignature(zone, next)
+  const problem = store.saveZoneFacility(zone.id, next)
+  report(problem || (bindingChanged ? `消防净空已确认/调整为 ${clearanceMm} mm，受影响排版已标记为待复核` : `消防净空范围已调整为 ${clearanceMm} mm，可撤销`), problem ? 'error' : 'success')
+}
+
+function confirmFireClearance() {
+  if (props.readOnly) return
+  if (annotationInteractionBlocked()) return
+  const zone = designZone.value
+  const facility = designFacilities.value.find(item => item.facilityId === selectedFacilityId.value)
+  if (!zone || !facility || facility.kind !== 'FIRE_FACILITY') return
+  if (!Number.isFinite(facility.clearanceMm) || (facility.clearanceMm as number) <= 0) {
+    report('请先填写有效的净空尺寸', 'error')
+    return
+  }
+  const next = { ...facility, clearanceConfirmed: true }
+  const problem = store.saveZoneFacility(zone.id, next)
+  report(problem || `消防净空 ${Math.round(facility.clearanceMm!)} mm 已确认，范围内禁止摆放大型不便移动家具；受影响排版已标记为待复核`, problem ? 'error' : 'success')
 }
 
 function resizeSelectedFacility(axis: 'width' | 'depth', event: Event) {
@@ -2475,7 +2496,6 @@ function onPointerDown(e: PointerEvent) {
       spaceId: zone.id,
       shape: 'polygon',
       pointsMm: fixedFacilityRingMm(centerMm, kind),
-      clearanceMm: kind === 'FIRE_FACILITY' ? FIRE_FACILITY_DEFAULT_CLEARANCE_MM : undefined,
       visible: true,
       source: 'MANUAL',
     }
@@ -2872,7 +2892,7 @@ function onPointerMove(e: PointerEvent) {
     const dxOut = Math.max(minX - p.x, p.x - maxX, 0)
     const dyOut = Math.max(minY - p.y, p.y - maxY, 0)
     const clearanceMm = Math.max(50, Math.round(Math.max(dxOut, dyOut) / 10) * 10)
-    facilityEditPreview.value = { ...original, clearanceMm }
+    facilityEditPreview.value = { ...original, clearanceMm, clearanceConfirmed: true }
   } else if (d.mode === 'marquee') {
     const p = point(e)
     d.lastX = p.x
@@ -3033,14 +3053,18 @@ function onPointerUp(e: PointerEvent) {
     const next = facilityEditPreview.value
     facilityEditPreview.value = null
     if (!next) return
-    const snappedNext = next.kind === 'SKIRTING' && next.pointsMm.length === 2
+    const snappedRaw = next.kind === 'SKIRTING' && next.pointsMm.length === 2
       ? { ...next, pointsMm: snapLineToZoneWall(designZone.value, next.pointsMm[0]!, next.pointsMm[1]!, Infinity) || next.pointsMm }
       : next
+    const snappedNext = d.mode === 'facility-clearance' ? { ...snappedRaw, clearanceConfirmed: true } : snappedRaw
     const original = designFacilities.value.find(facility => facility.facilityId === d.id)
     if (d.mode === 'facility-clearance' && original?.clearanceMm === snappedNext.clearanceMm) return
     if (d.mode !== 'facility-clearance' && JSON.stringify(original?.pointsMm) === JSON.stringify(snappedNext.pointsMm)) return
+    const bindingChanged = fireClearanceBindingSignature(designZone.value, original) !== fireClearanceBindingSignature(designZone.value, snappedNext)
     const problem = store.saveZoneFacility(designZone.value.id, snappedNext)
-    report(problem || facilityLabel(snappedNext.kind, snappedNext.subKind) + '已更新，可撤销', problem ? 'error' : 'success')
+    report(problem || (bindingChanged
+      ? `消防净空已调整，受影响排版已标记为待复核${d.mode === 'facility-clearance' ? `（${Math.round(snappedNext.clearanceMm || 0)} mm）` : ''}`
+      : facilityLabel(snappedNext.kind, snappedNext.subKind) + '已更新，可撤销'), problem ? 'error' : 'success')
     if (problem) selectedFacilityIds.value = [d.id]
   } else if (d.mode === 'marquee') {
     drawPreview.value.style.display = 'none'
@@ -3566,8 +3590,9 @@ function furnitureProduct(o: FurnitureObject) {
       <label class="block text-[10px] text-muted">名称<input :value="selectedFacility.name || ''" data-testid="facility-name" aria-label="设施名称" class="mt-1 w-full border border-line bg-white px-1.5 py-1" @change="patchFacility({ name: ($event.target as HTMLInputElement).value || undefined })"></label>
       <label class="mt-1.5 block text-[10px] text-muted">备注<input :value="selectedFacility.note || ''" data-testid="facility-note" aria-label="设施备注" class="mt-1 w-full border border-line bg-white px-1.5 py-1" @change="patchFacility({ note: ($event.target as HTMLInputElement).value || undefined })"></label>
       <div v-if="selectedFacility.kind === 'FIRE_FACILITY'" class="mt-1.5">
-        <label class="text-[10px] text-muted">净空范围 mm<input :value="facilityClearanceValue(selectedFacility)" data-testid="facility-clearance" aria-label="消防净空范围（毫米）" type="number" min="50" step="50" class="mt-1 w-full border border-line bg-white px-1.5 py-1" @change="resizeFireClearance($event)"></label>
-        <p class="mt-1 text-[9px] text-amber-700">范围内不得摆放大型不便移动家具（可拖外框角点调整）</p>
+        <label class="text-[10px] text-muted">消防净空 mm（填写即确认）<input :value="facilityClearanceValue(selectedFacility)" data-testid="facility-clearance" aria-label="消防净空范围（毫米）" type="number" min="50" step="50" class="mt-1 w-full border border-line bg-white px-1.5 py-1" @change="resizeFireClearance($event)"></label>
+        <p class="mt-1 text-[9px] leading-relaxed" :class="fireClearanceState(selectedFacility) === 'confirmed' ? 'text-red-700' : 'text-amber-700'" data-testid="fire-clearance-status">{{ fireClearanceStatusText(selectedFacility) }}</p>
+        <button v-if="!props.readOnly && !isConfirmedFireClearance(selectedFacility) && Number(selectedFacility.clearanceMm) > 0" type="button" class="mt-1 rounded border border-line px-2 py-0.5 text-[10px] text-[#5b5751] hover:bg-accent-tint hover:text-accent-ink" data-testid="fire-clearance-confirm" @click="confirmFireClearance">确认该净空</button>
       </div>
       <div v-if="selectedFacilitySize" class="mt-1.5 grid grid-cols-2 gap-2">
         <label class="text-[10px] text-muted">宽度 mm<input :value="selectedFacilitySize.width" aria-label="设施宽度（毫米）" type="number" min="50" step="20" class="mt-1 w-full border border-line bg-white px-1.5 py-1" @change="resizeSelectedFacility('width', $event)"></label>
@@ -3575,7 +3600,7 @@ function furnitureProduct(o: FurnitureObject) {
       </div>
       <p v-if="selectedFacility.kind === 'POWER_OUTLET' && selectedFacility.subKind !== 'wall' && selectedOutletWallGuideNote" data-testid="outlet-wall-guide-note" class="mt-1.5 text-[10px] text-amber-700">{{ selectedOutletWallGuideNote }}</p>
       <label class="mt-1.5 flex items-center gap-1 text-[10px]"><input :checked="selectedFacility.visible" type="checkbox" data-testid="facility-toggle-visible" aria-label="显示设施标注" @change="patchFacility({ visible: ($event.target as HTMLInputElement).checked })"> 显示</label>
-      <p class="mt-1.5 text-[9px] leading-relaxed text-muted">设施只提示不阻断排版、不扣净面积；拖动移动，拖角点缩放，Ctrl+C/V 复制粘贴，Delete 删除。</p>
+      <p class="mt-1.5 text-[9px] leading-relaxed text-muted">设施不扣净面积；消防净空确认后对大型不便移动家具生效（手动放置、自动排版、确认校验一致），历史标注和无可信尺寸仅提示；拖动移动，拖角点缩放，Ctrl+C/V 复制粘贴，Delete 删除。</p>
     </div>
     <div v-if="mode === 'design' && (measureLinkActive || designZone?.ceilingHeightMm)" class="absolute right-3 bottom-12 z-10 rounded-lg border border-[#e8dfd5] bg-white/90 px-2 py-1 text-[10px] text-[#786b5d] pointer-events-none">
       <div v-if="designZone?.ceilingHeightMm" data-testid="ceiling-height-badge" class="font-medium text-[#5b5751]">层高 {{ designZone.ceilingHeightMm }} mm</div>
@@ -3902,7 +3927,7 @@ function furnitureProduct(o: FurnitureObject) {
         <svg v-if="mode === 'design' && designZone && displayedFacilities.some(facility => facility.visible)" :width="worldBounds.width" :height="worldBounds.height" class="absolute inset-0 pointer-events-none overflow-visible" data-testid="spatial-facilities">
           <g v-for="facility in displayedFacilities.filter(facility => facility.visible)" :key="facility.facilityId">
             <template v-if="facility.shape === 'polygon' && facilityRing(facility)">
-              <polygon v-if="facilityClearance(facility) && isFireFacilityRangeVisible(facility)" :points="facilityClearance(facility)!.map(pt => pt.join(',')).join(' ')" fill="#e5534b" fill-opacity="0.08" :stroke="FACILITY_COLORS[facility.kind]" :stroke-width="1.5 / store.zoom" :stroke-dasharray="`${4 / store.zoom} ${4 / store.zoom}`" class="pointer-events-none" />
+              <polygon v-if="facilityClearance(facility) && isFireFacilityRangeVisible(facility)" :points="facilityClearance(facility)!.map(pt => pt.join(',')).join(' ')" :data-fire-clearance-state="facility.kind === 'FIRE_FACILITY' ? fireClearanceState(facility) : undefined" fill="#e5534b" :fill-opacity="facility.kind === 'FIRE_FACILITY' && fireClearanceState(facility) === 'confirmed' ? 0.14 : 0.08" :stroke="FACILITY_COLORS[facility.kind]" :stroke-width="1.5 / store.zoom" :stroke-dasharray="`${4 / store.zoom} ${4 / store.zoom}`" class="pointer-events-none" />
               <polygon
                 :points="facilityRing(facility)!.map(pt => pt.join(',')).join(' ')"
                 :data-facility-id="facility.facilityId"
