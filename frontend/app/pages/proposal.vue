@@ -467,7 +467,7 @@ async function loadRoomRecords<T>(reads: ReturnType<typeof createRoomReads<T>>, 
 function loadRenderPreviews(zoneId?: string) {
   return loadRoomRecords(renderReads, roomIds.value, async (floorId, id) => {
     const jobs = await useRenderPreviewApi(floorId).list(id)
-    const rank = (job: RenderPreview) => job.purpose === 'CONFIRMED_SCHEME' && !job.stale ? 0 : job.stale ? 2 : 1
+    const rank = (job: RenderPreview) => job.purpose === 'CONFIRMED_SCHEME' && !job.decoration && !job.stale ? 0 : job.stale ? 2 : 1
     return (jobs || []).slice().sort((left, right) => rank(left) - rank(right))
   }, '效果图记录读取失败', zoneId)
 }
@@ -1460,8 +1460,8 @@ function detailTitle(detail: Detail | null) {
                         <div class="preset-panel-title"><span>效果图</span><AppIcon name="arrowRight" size="3" /></div>
                         <div class="render-stack">
                           <button v-for="(job, index) in renderJobsFor(space)" :key="job.previewId" type="button" class="render-slot" @click="openDetail({ kind: 'render', space: space })">
-                            <img v-if="job.status === 'SUCCEEDED' && job.imageUrl" :src="assetUrl(job.imageUrl)" :alt="space.name + '效果图' + (index + 1)">
-                            <span v-else>效果图{{ index + 1 }}<small>{{ renderStatus(job) }}</small></span>
+                            <img v-if="job.status === 'SUCCEEDED' && job.imageUrl" :src="assetUrl(job.imageUrl)" :alt="space.name + (job.decoration ? '软装概念图' : '效果图') + (index + 1)" :title="job.decoration ? '软装概念图' : undefined">
+                            <span v-else>{{ job.decoration ? '软装概念图' : '效果图' }}{{ index + 1 }}<small>{{ renderStatus(job) }}</small></span>
                           </button>
                         </div>
                         <div class="preset-panel-foot"><span>{{ renderJobsFor(space).length }} 条效果图记录</span><small>查看生成状态</small></div>
@@ -1545,7 +1545,7 @@ function detailTitle(detail: Detail | null) {
           <div class="layout-plan-detail"><OfficeCanvasLayoutPlanPreview :zone="selectedDetail.space.zone" :furniture="selectedDetail.space.layoutObjects" :products="products" /></div>
         </template>
         <template v-else>
-          <div v-if="latestRender(selectedDetail.space)?.status === 'SUCCEEDED' && latestRender(selectedDetail.space)?.imageUrl" class="drawer-render drawer-render-image"><img :src="assetUrl(latestRender(selectedDetail.space)?.imageUrl)" :alt="`${selectedDetail.space.name}效果图`"><span>真实生成结果 · {{ latestRender(selectedDetail.space)?.sourceType === 'whiteModelView' ? '白模视角引导' : latestRender(selectedDetail.space)?.view === 'INTERIOR' ? '室内透视' : '鸟瞰' }}</span></div>
+          <div v-if="latestRender(selectedDetail.space)?.status === 'SUCCEEDED' && latestRender(selectedDetail.space)?.imageUrl" class="drawer-render drawer-render-image"><img :src="assetUrl(latestRender(selectedDetail.space)?.imageUrl)" :alt="`${selectedDetail.space.name}效果图`"><span>{{ latestRender(selectedDetail.space)?.decoration ? '软装概念图' : '真实生成结果' }} · {{ latestRender(selectedDetail.space)?.sourceType === 'whiteModelView' ? '白模视角引导' : latestRender(selectedDetail.space)?.view === 'INTERIOR' ? '室内透视' : '鸟瞰' }}</span></div>
           <div v-else class="drawer-render"><span>CONCEPT PREVIEW</span><strong>{{ renderStatus(latestRender(selectedDetail.space)) }}</strong><p>{{ latestRender(selectedDetail.space)?.errorMessage || '该空间尚未生成效果图；生成后会在这里显示真实结果，并绑定当前家具快照。' }}</p></div>
         </template>
         <button type="button" class="proposal-primary full" @click="closeDetail">返回方案确认</button>

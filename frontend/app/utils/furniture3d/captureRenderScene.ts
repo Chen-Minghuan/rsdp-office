@@ -1,0 +1,127 @@
+import * as THREE from 'three'
+import type { FurnitureObject, ZoneObject } from '~/types/office'
+import type { RenderDecoration, RenderSceneReference } from '~/types/renderPreview'
+import { channelRects } from '~/utils/layoutChannels'
+import { obstacleRing } from '~/utils/spatial/obstacles'
+import { buildWhiteModelScene } from '~/utils/whiteModel'
+import { buildWhiteModelFloor, buildWhiteModelFurniture, buildWhiteModelVolume, buildWhiteModelWall } from './sceneGeometry'
+import { buildWindowModel } from './windowModel'
+import { buildDoorModel } from './doorModel'
+import { disposeObjectTree } from './modelLoader'
+import { planRoomDecor, roomDecorThemes } from './roomDecorPlan'
+import { buildRoomDecorMeshes } from './roomDecorMeshes'
+
+const WIDTH = 1536
+const HEIGHT = 1024
+const MARGIN = 80
+const PNG_PREFIX = 'data:image/png;base64,'
+const MAX_DATA_URL_LENGTH = PNG_PREFIX.length + Math.ceil(2 * 1024 * 1024 / 3) * 4
+const DESK_REFERENCE_COLORS = [[0xe0c194,0xc7a779,0xefd4ac],[0x536478,0x687d94,0x405266],[0x775644,0x88614d,0x624434]]
+
+export function captureRenderScene(zone: ZoneObject, furniture: FurnitureObject[], decoration?: RenderDecoration, outlineDesks = false): RenderSceneReference | null {
+  const data = buildWhiteModelScene(zone, [...furniture].sort((a,b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+  const scene = new THREE.Scene()
+  const root = new THREE.Group()
+  scene.add(root)
+  let renderer: THREE.WebGLRenderer | undefined
+  let finishes: ReturnType<typeof buildRoomDecorMeshes> | undefined
+  try {
+    renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true })
+    renderer.setSize(WIDTH, HEIGHT, false)
+    scene.background = new THREE.Color(0xffffff)
+    scene.add(new THREE.HemisphereLight(0xffffff, 0xd7d4cb, 2))
+    const light = new THREE.DirectionalLight(decoration ? roomDecorThemes[decoration.theme].light : 0xffffff, 1.5)
+    light.position.set(-1, 2, 1)
+    scene.add(light)
+
+    const material = (color: number) => new THREE.MeshStandardMaterial({ color, roughness: .9 })
+    const winding = THREE.ShapeUtils.area(data.floor.map(([x,y]) => new THREE.Vector2(x,y)))
+    const foregroundWalls = data.walls.map(({ a, b }) => winding * ((b[1] - a[1]) - (b[0] - a[0])) > 0)
+    if (decoration) {
+      const doorClearances = (zone.obstacles ?? []).filter(item => item.kind === 'DOOR_CLEARANCE').map(item => obstacleRing(zone, item))
+      const aisles = channelRects(zone, zone.layoutPreferences?.channels ?? []).map<Array<[number, number]>>(
+        ({ polygon, x, y, w, h }) => polygon ?? [[x, y], [x + w, y], [x + w, y + h], [x, y + h]])
+      const plan = planRoomDecor(data, furniture, decoration.theme, [...doorClearances, ...aisles], index => !foregroundWalls[index])
+      finishes = buildRoomDecorMeshes({ ...plan, panel: decoration.wallAccent ? plan.panel : null,
+        plant: decoration.plant ? plan.plant : null, lights: decoration.linearLights ? plan.lights : [] })
+    }
+    root.add(buildWhiteModelFloor(data, finishes ? [finishes.floor, finishes.floorEdge] : [material(0xebe7de), material(0xc8c3b7)]))
+    for (const [index, wall] of data.walls.entries()) {
+      const dx = wall.b[0] - wall.a[0], dy = wall.b[1] - wall.a[1]
+      if (Math.hypot(dx,dy) < 1) continue
+      const near = foregroundWalls[index]
+      const surface = near ? material(0xa9bdc1) : finishes?.wall ?? material(0xd6d8d3)
+      if (near) { surface.transparent = true; surface.opacity = .20; surface.depthWrite = false }
+      const mesh = buildWhiteModelWall(wall, surface)
+      mesh.add(new THREE.LineSegments(new THREE.EdgesGeometry(mesh.geometry), new THREE.LineBasicMaterial({ color: 0x849497 })))
+      root.add(mesh)
+    }
+    for (const window of data.windows) root.add(buildWindowModel(window))
+    for (const door of data.doors) root.add(buildDoorModel(door))
+    const items = new Map(furniture.map(item => [item.id, item]))
+    const productGroups = new Map<string, number>()
+    const colorCounts = new Map<string, number>()
+    let volumeMaterial: THREE.Material | undefined
+    for (const volume of data.volumes) {
+      if (volume.tone === 'doorClearance' || volume.tone === 'noPlacement') continue
+      const item = items.get(volume.id)
+      let desktopColor: number | undefined
+      if (outlineDesks && item) {
+        const group = item.productId || ''
+        if (!productGroups.has(group)) productGroups.set(group, productGroups.size)
+        const palette = DESK_REFERENCE_COLORS[productGroups.get(group)! % DESK_REFERENCE_COLORS.length]!
+        const position = colorCounts.get(group) ?? 0
+        desktopColor = palette[position % palette.length]
+        colorCounts.set(group, position + 1)
+      }
+      const model = volume.source === 'furniture' ? buildWhiteModelFurniture(item, volume, data, false, outlineDesks, desktopColor) : null
+      root.add(model ?? buildWhiteModelVolume(volume, volumeMaterial ??= material(0xd1d4cf)))
+    }
+    // Companion seating in the editor is decorative. Use only saved furniture instances for AI.
+    const center = new THREE.Box3().setFromObject(root).getCenter(new THREE.Vector3())
+    root.position.copy(center).negate()
+    root.updateMatrixWorld(true)
+    const camera = frameCamera(root)
+    // Props share the room coordinates and must not move the comparison camera.
+    if (finishes) {
+      root.add(finishes.decor)
+      root.updateMatrixWorld(true)
+    }
+    renderer.render(scene, camera)
+    const png = renderer.domElement.toDataURL('image/png')
+    if (png.length > MAX_DATA_URL_LENGTH || !png.startsWith(PNG_PREFIX)) return null
+
+    const origin = center.clone().negate().project(camera)
+    const elevated = new THREE.Vector3(-center.x, 1000 - center.y, -center.z).project(camera)
+    return { png, frame: { originX: (origin.x + 1) * WIDTH / 2, originY: (1 - origin.y) * HEIGHT / 2,
+      scale: (elevated.y - origin.y) * HEIGHT / 2000 } }
+  } finally {
+    disposeObjectTree(root, finishes ? new Set([finishes.wall]) : undefined)
+    finishes?.wall.dispose()
+    finishes?.texture?.dispose()
+    renderer?.dispose()
+    renderer?.forceContextLoss()
+  }
+}
+
+function frameCamera(root: THREE.Group) {
+  const { min, max } = new THREE.Box3().setFromObject(root)
+  const distance = max.distanceTo(min) * 2
+  const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 1, distance * 3)
+  camera.position.set(1, 1, -1).setLength(distance)
+  camera.lookAt(0, 0, 0)
+  camera.updateMatrixWorld(true)
+  const frame = new THREE.Box2()
+  for (const x of [min.x,max.x]) for (const y of [min.y,max.y]) for (const z of [min.z,max.z]) {
+    const view = new THREE.Vector3(x,y,z).applyMatrix4(camera.matrixWorldInverse)
+    frame.expandByPoint(new THREE.Vector2(view.x, view.y))
+  }
+  const center = frame.getCenter(new THREE.Vector2()), size = frame.getSize(new THREE.Vector2())
+  const unitsPerPixel = Math.max(size.x / (WIDTH - 2 * MARGIN), size.y / (HEIGHT - 2 * MARGIN))
+  camera.left = center.x - WIDTH * unitsPerPixel / 2
+  camera.right = center.x + WIDTH * unitsPerPixel / 2
+  camera.bottom = center.y - HEIGHT * unitsPerPixel / 2
+  camera.top = center.y + HEIGHT * unitsPerPixel / 2
+  camera.updateProjectionMatrix()
+  return camera
+}

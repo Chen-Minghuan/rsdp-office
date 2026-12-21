@@ -30,6 +30,14 @@
 | [登录后办公空间展厅](tasks/HOME-001-office-homepage.md) | 全屏封面、滚动案例、工作台入口和系统管理员内容管理 |
 | [Qwen 图片/PDF 配置](vision-configuration.md) | 后端密钥、模型、地域地址、PDF 页码及识别边界 |
 | [提示词 A/B/C/D 实验](tasks/RENDER-012-prompt-ab-experiment.md) | 完整/精简提示词、平面图贡献与 Prompt Extend 的对照实验 |
+| [MiniMax H3 空间效果图](tasks/RENDER-015-minimax-h3-image.md) | 多图生图、后台任务、历史记录兼容和本机验证 |
+| [TTAPI Nano Banana 3 效果图](tasks/RENDER-019-ttapi-nano-banana-3.md) | 生图模型选择、参考图、异步任务与联调记录 |
+| [单图软装预览](tasks/RENDER-021-decor-render.md) | 固定机位装修底图、软装选项与实景排版对照 |
+| [按已选规格准备效果图](tasks/RENDER-020-selected-product-input-cache.md) | 商品快照、参考图缓存、权限校验与目录超时回归 |
+| [Qwen 保留排版与逐件审核](tasks/RENDER-022-qwen-preserve-layout.md) | 固定机位、桌面分缝和成图结构审核 |
+| [效果图完整房间结构参考](tasks/RENDER-016-complete-room-guide.md) | 完整墙面、门窗贴墙和参考图核对 |
+| [实例级效果图场景](tasks/RENDER-017-instance-scene.md) | 实例选品、立体与平面参考、固定机位和回归核对 |
+| [共用白模与生图参考](tasks/RENDER-018-shared-three-reference.md) | Three.js 几何复用、固定机位导出和任务校验 |
 | [三图空间控制与几何审核](tasks/RENDER-011-spatial-layout-control.md) | F/P三图、地面坐标、两排直线描述与位置审核的实验边界 |
 | [底图先行与后台并行识别](tasks/RECOG-007-progressive-recognition.md) | 预览先到、模型并行、真实进度和标准图缓存 |
 | [原图墙线约束](tasks/RECOG-004-local-wall-contours.md) | 原图墙线与封闭区域校正、来源坐标映射和异常保留 |
@@ -49,6 +57,7 @@
 | [图纸工作台与垫图描摹](tasks/UPLOAD-003-drawing-workbench-redesign.md) | 上传与手绘入口、描摹坐标与保存、识别进度续查 |
 | [移除项目信息](tasks/WORKSPACE-001-remove-project-info.md) | 历史上传页精简、资料接口/表移除、设计数据保留与启动迁移 |
 | [项目创建与多楼层](tasks/WORKSPACE-003-project-floors.md) | 项目/需求/楼层规划、分层上传与工作区隔离、楼层树和需求备注 |
+| [项目空间规划树](tasks/WORKSPACE-008-project-space-plan.md) | 图纸上传前建立分区和房间、可选用途、保存和画布关联 |
 | [五入口导航与项目总览](tasks/WORKSPACE-005-project-overview-navigation.md) | 工作台总览、固定封面、房间进度、图纸和兼容旧上传地址 |
 | [项目总览空间选择与批删](tasks/PROJECT-008-overview-space-batch-actions.md) | 整行/复选框选择、取消、原子批删与固定空间编辑入口 |
 | [项目总览固定参考图](tasks/PROJECT-006-fixed-project-reference-cover.md) | 项目级图片上传退役、前端固定封面、楼层参考图兼容与验证 |

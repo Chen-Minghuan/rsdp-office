@@ -1,4 +1,5 @@
 import type { AssignableUser, CreateProjectRequest, ProjectBudget, ProjectReferenceImage, SpaceDocumentInspect, SpaceStructure, SpaceStructureDraft, UpdateProjectMembersRequest, WorkspaceFloor, WorkspaceProject, WorkspaceRequirementAttachmentChange, WorkspaceRequirementsSnapshot, WorkspaceRequirementsSummary } from '~/types/workspace'
+import type { FloorSpacePlan, FloorSpacePlanChange } from '~/types/spacePlan'
 import { requestOfficeApi } from '~/composables/useOfficeApi'
 import { apiBase } from '~/utils/apiBase'
 import type { DecisionExtractResponse, DecisionProfile, DecisionSaveResponse } from '~/utils/decisionCard'
@@ -69,10 +70,14 @@ export function useWorkspaceApi() {
   const requirementsPath = (projectId: string) => `/api/v1/office/projects/${encodeURIComponent(projectId)}/requirements`
   const spaceStructurePath = (projectId: string) => `/api/v1/office/projects/${encodeURIComponent(projectId)}/space-structure`
   const spaceCategoriesPath = (projectId: string) => `/api/v1/office/projects/${encodeURIComponent(projectId)}/space-categories`
+  const spacePlanPath = (projectId: string) => `/api/v1/office/projects/${encodeURIComponent(projectId)}/space-plan`
   return {
     listSpaceCategories: (projectId: string) => request<ProjectSpaceCategory[]>('GET', spaceCategoriesPath(projectId)),
     activateSpaceCategory: (projectId: string, name: string) => request<ProjectSpaceCategory>('POST', spaceCategoriesPath(projectId), { name }),
     archiveSpaceCategory: (projectId: string, name: string) => request<ProjectSpaceCategory>('POST', spaceCategoriesPath(projectId) + '/remove', { name }),
+    readSpacePlan: (projectId: string) => requestOfficeApi<FloorSpacePlan[]>('GET', spacePlanPath(projectId)),
+    saveSpacePlan: (projectId: string, floors: FloorSpacePlanChange[]) =>
+      requestOfficeApi<FloorSpacePlan[]>('PUT', spacePlanPath(projectId), { body: { floors } }),
     listProjects: async () => (await request<ProjectDto[]>('GET', '/api/v1/office/projects?includeBudget=false')).map(projectFromDto),
     listProjectBudgets: () => request<Record<string, ProjectBudget>>('GET', '/api/v1/office/projects/budgets'),
     updateProjectStatus: (projectId: string, status: import('~/types/workspace').ProjectStatus) => recordActivity(request<{ status: import('~/types/workspace').ProjectStatus }>('PATCH', `/api/v1/office/projects/${encodeURIComponent(projectId)}/status`, { status })),

@@ -27,6 +27,9 @@ const loadError = ref('')
 const initialStructureSignature = ref('')
 const saving = ref(false)
 const uploadBusy = ref(false)
+const spacePlan = ref<{ saveChanges: () => Promise<void> } | null>(null)
+const plannedFloors = computed(() => draft.value.floors.flatMap(({ floorId, floorName }) =>
+  floorId ? [{ floorId, floorName }] : []))
 const error = ref('')
 const busy = computed(() => saving.value || uploadBusy.value)
 
@@ -138,6 +141,7 @@ async function save() {
   saving.value = true
   try {
     const projectId = current.projectId
+    await spacePlan.value?.saveChanges()
     if (trimmedName !== current.projectName) await workspace.updateProjectName(projectId, trimmedName)
     if (!loadError.value) {
       const payload = toSpaceStructurePayload(draft.value, projectId, structureSaveOptions())
@@ -207,6 +211,8 @@ async function save() {
             <button type="button" class="retry-btn" @click="reloadStructure">重试</button>
           </p>
           <SpaceStructureTreeEditor v-else v-model:draft="draft" :can-edit="canEdit" :saving="saving" />
+          <ProjectFloorPlanEditor v-if="project && canEdit" ref="spacePlan" :project-id="project.projectId"
+            :floors="plannedFloors" :editable="canEdit" :saving="saving" />
         </div>
 
         <footer class="dialog-foot">

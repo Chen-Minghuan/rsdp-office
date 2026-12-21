@@ -110,8 +110,8 @@ export function fitCameraToBoundsBySystem(
   const contentW = Math.max(1, bounds.maxX - bounds.minX)
   const contentH = Math.max(1, bounds.maxY - bounds.minY)
   const scale = Math.min(
-    (viewportW - padding * 2) / contentW,
-    (viewportH - padding * 2) / contentH,
+    Math.max(1, viewportW - padding * 2) / contentW,
+    Math.max(1, viewportH - padding * 2) / contentH,
     2,
   )
   const cx = (bounds.minX + bounds.maxX) / 2

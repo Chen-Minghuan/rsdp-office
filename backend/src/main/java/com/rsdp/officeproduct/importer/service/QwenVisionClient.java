@@ -64,7 +64,7 @@ public class QwenVisionClient {
     /** Generic low-temperature visual comparison for an already generated render; no geometry is inferred into design data. */
     public JsonNode auditRender(String prompt,List<byte[]> pngImages) {
         validateConfiguration();
-        if(pngImages==null || pngImages.size()<2 || pngImages.size()>4) throw new BusinessException("效果图检查需要生成图、结构图和可选商品参考图");
+        if(pngImages==null || pngImages.isEmpty() || pngImages.size()>4) throw new BusinessException("效果图检查需要 1 至 4 张图片");
         ObjectNode payload=objectMapper.createObjectNode();payload.put("model",properties.getModel());payload.put("stream",false);
         payload.put("enable_thinking",false);payload.put("temperature",0);payload.put("max_tokens",4096);
         payload.putObject("response_format").put("type","json_object");

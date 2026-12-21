@@ -69,6 +69,7 @@ const emit = defineEmits<{
   (e: 'pointerDown', p: { x: number; y: number }): void
   (e: 'pointerMove', p: { x: number; y: number }): void
   (e: 'pointerUp', p: { x: number; y: number }): void
+  (e: 'zoomAt', factor: number, anchor: { x: number; y: number }): void
   (e: 'updateCamera', camera: CameraTransform): void
   (e: 'panChange', active: boolean): void
   (e: 'viewport', size: { width: number; height: number }): void
@@ -500,10 +501,7 @@ function onWindowBlur() {
 }
 function onWheel(event: WheelEvent) {
   if (props.interactionActive || drag.value) return
-  const anchor = screenPoint(event)
-  const zoom = Math.max(0.00001, Math.min(20, props.camera.zoom * Math.exp(-event.deltaY * 0.0015)))
-  const ratio = zoom / props.camera.zoom
-  emit('updateCamera', { zoom, panX: anchor.x - (anchor.x - props.camera.panX) * ratio, panY: anchor.y - (anchor.y - props.camera.panY) * ratio })
+  emit('zoomAt', Math.exp(-event.deltaY * 0.0015), screenPoint(event))
 }
 function labelPosition(space: SpatialSpace) {
   const center = polygonCentroid(space.designGeometry)

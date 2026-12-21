@@ -27,8 +27,10 @@ export interface ProceduralFurnitureParams {
   d: number
   /** 总高（渲染估计值或实例显式高度）。 */
   heightMm: number
-  /** 屏风卡位：桌面后侧加隔断与显示器。 */
+  /** 屏风卡位：保留模块自带的桌面隔断。 */
   screen?: boolean
+  /** 交互预览中的示意显示器。生图参考只包含已保存布局实体。 */
+  showMonitor?: boolean
   /** 水平镜像（L/U 形翼侧）。 */
   mirrorX?: boolean
   /** 垂直镜像（前后朝向）；仅翻转家具本体，调用方后加的座椅不随动。 */
@@ -39,6 +41,8 @@ export interface ProceduralFurnitureParams {
   referenceL?: { wing: number; desktopDepth: number }
   /** L 型对桌实例保存的侧翼宽度。 */
   wingWidthMm?: number
+  outlineDesk?: boolean
+  desktopColor?: number
 }
 
 /** 由稳定实例 ID 生成配色种子。 */
@@ -197,8 +201,16 @@ function monitor(group: THREE.Group, top: number, z: number, x = 0) {
 }
 
 /** 桌面圆角板 + 腿 + 穿线孔。 */
-function deskSlab(group: THREE.Group, w: number, d: number, top: number, wood: number, cx = 0, cz = 0) {
-  group.add(box(w, 44, d, wood, cx, top - 22, cz, { map: grainTexture(), roughness: 0.55, radius: 12 }))
+function deskSlab(group: THREE.Group, w: number, d: number, top: number, wood: number, cx = 0, cz = 0, outline = false) {
+  const surface = box(w, 44, d, wood, cx, top - 22, cz, { map: grainTexture(), roughness: 0.55, radius: 12 })
+  if (outline) {
+    const border = new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(-w / 2 + 10, 22.5, -d / 2 + 10), new THREE.Vector3(w / 2 - 10, 22.5, -d / 2 + 10),
+      new THREE.Vector3(w / 2 - 10, 22.5, d / 2 - 10), new THREE.Vector3(-w / 2 + 10, 22.5, d / 2 - 10),
+    ])
+    surface.add(new THREE.LineLoop(border, new THREE.LineBasicMaterial({ color: 0x424045 })))
+  }
+  group.add(surface)
   const leg = new THREE.Group()
   legs(leg, w, d, top - 44)
   leg.position.set(cx, 0, cz)
@@ -210,17 +222,17 @@ function deskSlab(group: THREE.Group, w: number, d: number, top: number, wood: n
 function buildDesk(p: ProceduralFurnitureParams): THREE.Group {
   const g = new THREE.Group()
   const top = Math.min(p.heightMm, 760)
-  const wood = tint(COLORS.wood, p.seed)
-  deskSlab(g, p.w, p.d, top, wood)
+  const wood = p.desktopColor ?? tint(COLORS.wood, p.seed)
+  deskSlab(g, p.w, p.d, top, wood, 0, 0, p.outlineDesk)
   if (p.screen) {
     // 屏风：靠 +z 沿口立板（织物面 + 金属顶帽）
     g.add(box(p.w - 60, 380, 26, tint(COLORS.screen, p.seed), 0, top + 190, p.d / 2 - 26, { map: weaveTexture(), roughness: 0.95 }))
     g.add(box(p.w - 60, 26, 34, COLORS.metal, 0, top + 386, p.d / 2 - 26, METAL))
-    monitor(g, top, p.d / 2 - 190)
+    if (p.showMonitor !== false) monitor(g, top, p.d / 2 - 190)
   } else {
     // 挡板（用户侧 -z）：宽桌带吊挂挡板
     if (p.w >= 1400) g.add(box(p.w - 260, Math.max(260, top - 200), 16, tint(COLORS.woodDark, p.seed), 0, top - 60 - Math.max(260, top - 200) / 2, -p.d / 2 + 80, { map: grainTexture(), roughness: 0.6 }))
-    if (p.w >= 1000) monitor(g, top, p.d / 2 - 160)
+    if (p.showMonitor !== false && p.w >= 1000) monitor(g, top, p.d / 2 - 160)
   }
   return g
 }
@@ -230,9 +242,9 @@ function buildLDesk(p: ProceduralFurnitureParams): THREE.Group {
   const top = Math.min(p.heightMm, 760)
   const wing = p.referenceL?.wing ?? Math.min(600, p.d * 0.45, p.w * 0.45)
   const desktopDepth = p.referenceL?.desktopDepth ?? wing
-  const wood = tint(COLORS.wood, p.seed)
+  const wood = p.desktopColor ?? tint(COLORS.wood, p.seed)
   // 与 2D 线稿同形：画布顶边整条 + 翼板（侧向由镜像决定）；three 中画布 y 小侧 = +z
-  deskSlab(g, p.w, desktopDepth, top, wood, 0, p.d / 2 - desktopDepth / 2)
+  deskSlab(g, p.w, desktopDepth, top, wood, 0, p.d / 2 - desktopDepth / 2, p.outlineDesk)
   const rightWing = !!p.referenceL !== !!p.mirrorX
   const wingX = rightWing ? p.w / 2 - wing / 2 : -p.w / 2 + wing / 2
   deskSlab(g, wing, p.d - desktopDepth, top, wood, wingX, -(desktopDepth / 2))
@@ -244,7 +256,7 @@ function buildLDesk(p: ProceduralFurnitureParams): THREE.Group {
     const sideX = (rightWing ? 1 : -1) * (p.w / 2 - 26)
     g.add(box(26, 380, p.d - 60, tint(COLORS.screen, p.seed), sideX, top + 190, 0, { map: weaveTexture(), roughness: 0.95 }))
     g.add(box(34, 26, p.d - 60, COLORS.metal, sideX, top + 386, 0, METAL))
-  } else if (p.w >= 1000) monitor(g, top, p.d / 2 - 150, rightWing ? -p.w * 0.2 : p.w * 0.2)
+  } else if (p.showMonitor !== false && p.w >= 1000) monitor(g, top, p.d / 2 - 150, rightWing ? -p.w * 0.2 : p.w * 0.2)
   return g
 }
 
@@ -252,11 +264,11 @@ function buildUDesk(p: ProceduralFurnitureParams): THREE.Group {
   const g = new THREE.Group()
   const top = Math.min(p.heightMm, 760)
   const wing = Math.min(600, p.d * 0.4, p.w * 0.3)
-  const wood = tint(COLORS.wood, p.seed)
-  deskSlab(g, p.w, wing, top, wood, 0, p.d / 2 - wing / 2)
+  const wood = p.desktopColor ?? tint(COLORS.wood, p.seed)
+  deskSlab(g, p.w, wing, top, wood, 0, p.d / 2 - wing / 2, p.outlineDesk)
   deskSlab(g, wing, p.d - wing, top, wood, -p.w / 2 + wing / 2, -(wing / 2))
   deskSlab(g, wing, p.d - wing, top, wood, p.w / 2 - wing / 2, -(wing / 2))
-  if (p.w >= 1000) monitor(g, top, p.d / 2 - 150)
+  if (p.showMonitor !== false && p.w >= 1000) monitor(g, top, p.d / 2 - 150)
   return g
 }
 

@@ -5,21 +5,41 @@ export interface RenderPreviewSnapshot {
   furniture: Array<Partial<FurnitureObject>>
 }
 
+export interface RenderSceneReference {
+  png: string
+  frame: { originX: number; originY: number; scale: number }
+}
+
+export interface RenderDecoration {
+  theme: 'slate' | 'oak'
+  plant: boolean
+  wallAccent: boolean
+  linearLights: boolean
+}
+
 export interface RenderPreviewRequest {
   clientChangeId: string
   zoneId: string
   canvasRevision: number
   confirmationId?: string
+  model?: string
   expectedSnapshot: RenderPreviewSnapshot
-  style: string
-  view: 'ISOMETRIC' | 'INTERIOR'
+  style?: string
+  view: 'AUTO' | 'ISOMETRIC' | 'INTERIOR'
   instructions: string
-  viewImage?: string
+  sceneReference?: RenderSceneReference
+  preserveLayout?: boolean
+  decoration?: RenderDecoration
   promptMode?: 'TECHNICAL_V10' | 'CONCISE_V11'
   referenceMode?: 'GUIDE_PLAN_PRODUCT' | 'GUIDE_PRODUCT'
   promptExtend?: boolean
   seed?: number
   sampleIndex?: number
+}
+
+export interface RenderModelOptions {
+  defaultModel: string | null
+  models: string[]
 }
 
 export interface RenderQualityAudit {
@@ -114,21 +134,34 @@ export interface RenderPreview {
   confirmationId?: string
   model: string
   style: string
-  view: 'ISOMETRIC' | 'INTERIOR'
+  view: 'AUTO' | 'ISOMETRIC' | 'INTERIOR'
   instructions: string
   status: 'SUBMITTING' | 'PENDING' | 'RUNNING' | 'POLLING' | 'SUCCEEDED' | 'FAILED'
+  decoration?: RenderDecoration
   snapshot: RenderPreviewSnapshot
   stale: boolean
   imageUrl?: string
+  preserveLayout?: boolean
+  instanceAudit?: {
+    status: 'PASS' | 'FAIL' | 'UNCERTAIN' | 'UNAVAILABLE'
+    expectedDesks?: number
+    completeDesks?: number
+    reason?: string
+    items?: Array<{ referenceId: string; status: 'PASS' | 'FAIL' | 'UNCERTAIN'; reason: string }>
+    observations?: Array<{ detectionId: number; kind: string; state: string; reason: string }>
+  }
+  layoutSafeImageUrl?: string
+  layoutSafeTone?: boolean
   agentStatus?: string
   productUnderstanding?: RenderProductUnderstanding
   layoutContext?: { version: string; widthMm: number; depthMm: number; netAreaM2: number; furnitureCount: number; primaryCount: number; rowCount: number; columnCount: number; wallClearancesMm: Partial<Record<'left'|'right'|'top'|'bottom', number>>; groupGaps: Array<{axis:'x'|'y';distanceMm:number;count:number}>; reservedAreas: unknown[]; sourceDrawing: {status:string;sourceName?:string;roomLabel?:string;analysisId?:string;referenceImageUrl?:string}; openingsKnown: boolean; openings?: Array<{obstacleId:string;kind:string;wallIndex:number;widthMm:number;heightSource:string}>; unresolvedOpeningIds?: string[] }
   layoutGuideUrl?: string
-  sourceType?: 'whiteModelView' | 'spaceGuide'
+  sourceType?: 'whiteModelView' | 'spaceGuide' | 'sharedThreeScene' | 'decoratedThreeScene'
   viewImageUrl?: string
   productImagesUsed?: boolean
   generationTiming?: { requestStartedAt: number; submitStartedAt?: number; submittedAt?: number; firstRunningAt?: number; lastPolledAt?: number; providerCompletedAt?: number; readyAt?: number; failedAt?: number; totalMs: number; preparationMs?: number; submitMs?: number; providerMs?: number; downloadMs?: number }
-  generationExperiment?: { promptMode: string; promptVersion: string; referenceMode: string; promptExtend: boolean; promptExtendMode?: string; seed?: number; sampleGroup: string; sampleIndex?: number }
+  generationExperiment?: { promptMode: string; promptVersion: string; referenceMode: string; promptExtend: boolean; promptExtendMode?: string; seed?: number; sampleGroup: string; sampleIndex?: number; planHasInstanceLabels?: boolean }
+  auditPending?: boolean
   productReferences?: {
     version: string
     furnitureBindings?: Array<{ referenceId: string; furnitureId: string; type: string; location: string; centerX: number; centerY: number; rotation: number; productId: string; productReferenceId: string }>

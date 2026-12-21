@@ -35,6 +35,8 @@ try {
   let createRequestCount = 0
   let createGate = null
   let failNextCreate = false
+  const floorPlans = new Map()
+  const planWrites = []
   let projectDetailsCount = 0
   let projectDetailsGate = null
   const deletedFloorIds = []
@@ -73,6 +75,24 @@ try {
     const request = route.request()
     const path = new URL(request.url()).pathname
     const respond = data => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 200, data }) })
+    const planProjectId = path.match(/^\/api\/v1\/office\/projects\/([^/]+)\/space-plan$/)?.[1]
+    if (planProjectId) {
+      assert.equal(request.headers()['x-office-expected-user'], 'MOCK-USER')
+      const project = projects.find(item => item.projectId === planProjectId)
+      if (request.method() === 'PUT') {
+        const { floors } = request.postDataJSON()
+        planWrites.push(floors)
+        for (const change of floors) {
+          assert.ok(project.floors.some(floor => floor.floorId === change.floorId))
+          assert.equal(change.revision, floorPlans.get(change.floorId)?.revision ?? 0)
+          floorPlans.set(change.floorId, { ...change, revision: change.revision + 1 })
+        }
+      }
+      return respond(project.floors.map(floor => ({
+        floorId: floor.floorId, revision: 0, nodes: [], ...floorPlans.get(floor.floorId),
+        canvasSpaces: floor.floorId === 'OFLR-2' ? [{ id: 'ROOM-B', name: '办公室1' }] : [],
+      })))
+    }
     if (request.method() === 'GET' && path.endsWith('/room-scheme')) {
       if (new URL(request.url()).searchParams.get('zoneId') === 'PROJECT-A-ROOM') {
         return respond({ activeSlot: 'C', alternativeSaved: true, confirmedSlot: 'C', slots: ['A', 'B', 'C'] })
@@ -108,7 +128,7 @@ try {
       const floorIdPrefix = isSecondProject ? 'OFLR-SECOND-' : 'OFLR-'
       const project = {
         projectId, name: body.name, customerRequirements: body.customerRequirements, requirementsRevision: 1,
-        leader: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'LEADER' }, collaborators: [],
+        leader: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'LEADER', permissions: ['READ'] }, collaborators: [],
         floors: body.floors.map((floor, index) => ({ projectId, floorId: `${floorIdPrefix}${index + 1}`, name: floor.name, sortOrder: index + 1 })),
       }
       projects.push(project)
@@ -372,7 +392,7 @@ try {
   await checklistItems.first().waitFor()
   assert.equal(summaryRequests.length, 0, '进入页面不自动请求需求总结')
   assert.equal(await checklistItems.count(), 1, '已保存备注按行展示为需求要点')
-  assert.match(await checklistItems.first().innerText(), /^1、保留开放办公区，控制预算$/, '清单带编号')
+  assert.match(await checklistItems.first().innerText(), /^1\. 保留开放办公区，控制预算$/, '清单带编号')
   assert.equal(await requirementsSection.getByRole('checkbox').count(), 0, '清单不再提供勾选按钮')
   assert.equal(await checklistItems.first().locator('.box').count(), 0)
   // 需求搜索高亮与循环定位
@@ -382,7 +402,7 @@ try {
   assert.equal(await checklistItems.count(), 1, '搜索时保留全部需求条目')
   assert.equal(await requirementsSection.locator('mark.req-highlight').count(), 1, '命中关键词高亮显示')
   assert.equal(await checklistItems.nth(0).evaluate(el => el.classList.contains('current-match')), true, '自动定位到命中的需求')
-  assert.match(await checklistItems.nth(0).innerText(), /^1、保留开放办公区，控制预算$/, '高亮不改变原编号文本')
+  assert.match(await checklistItems.nth(0).innerText(), /^1\. 保留开放办公区，控制预算$/, '高亮不改变原编号文本')
   await reqSearch.fill('不存在的需求')
   assert.equal(await checklistItems.count(), 1, '无匹配时仍保留全部条目')
   await requirementsSection.getByTestId('requirement-search-empty').waitFor()
@@ -405,7 +425,7 @@ try {
   await editDialog.waitFor({ state: 'hidden' })
   await checklistItems.first().waitFor()
   assert.equal(await checklistItems.count(), 1)
-  assert.match(await checklistItems.first().innerText(), /^1、新增20个工位，保留会议室$/, '保存备注后直接显示新内容')
+  assert.match(await checklistItems.first().innerText(), /^1\. 新增20个工位，保留会议室$/, '保存备注后直接显示新内容')
   assert.equal(summaryRequests.length, 0, '修改备注不调用百炼生成要点')
 
   // 项目需求录入弹窗：多个文件保存时一并落库
@@ -422,8 +442,45 @@ try {
   assert.equal(requirementAttachments.length, 2, '保存弹窗时上传全部暂存文件')
   await checklistItems.first().waitFor()
   assert.equal(await checklistItems.count(), 1)
-  assert.match(await checklistItems.first().innerText(), /^1、新增20个工位，保留会议室$/)
+  assert.match(await checklistItems.first().innerText(), /^1\. 新增20个工位，保留会议室$/)
   assert.equal(summaryRequests.length, 0, '保存附件不改需求文本且不触发模型总结')
+
+  // 空间规划可以先于上传保存，分区和房间不会写入画布。
+  const openProjectEditor = () => appSidebar.getByRole('button', { name: '编辑项目设置', exact: true }).click()
+  await openProjectEditor()
+  const projectDialog = page.getByTestId('space-structure-dialog')
+  const plan = projectDialog.getByRole('region', { name: '项目空间规划', exact: true })
+  const savePlan = () => projectDialog.getByRole('button', { name: '保存', exact: true }).click()
+  await plan.getByRole('button', { name: /^1F/ }).click()
+  await plan.getByLabel('常用功能分区').selectOption('接待区')
+  await plan.getByLabel('功能分区', { exact: true }).fill('贵宾接待区')
+  await plan.getByRole('button', { name: '在分区新增房间' }).click()
+  await plan.getByLabel('房间', { exact: true }).fill('VIP 接待室')
+  assert.equal(await plan.getByLabel('标准用途').locator('option:checked').textContent(), '未指定')
+  await savePlan()
+  await plan.waitFor({ state: 'hidden' })
+  const firstPlan = planWrites[0][0]
+  assert.equal(firstPlan.floorId, 'OFLR-1')
+  assert.equal(firstPlan.nodes[1].parentId, firstPlan.nodes[0].id)
+  assert.equal(firstPlan.nodes[1].standardUse, null)
+
+  await openProjectEditor()
+  await plan.getByRole('button', { name: /^1F/ }).click()
+  assert.equal(await plan.getByLabel('房间', { exact: true }).inputValue(), 'VIP 接待室')
+  await plan.getByLabel('归属').selectOption({ label: '当前楼层' })
+  await plan.getByLabel('标准用途').selectOption('RECEPTION')
+  await plan.getByRole('button', { name: /^2F/ }).click()
+  assert.equal(await plan.getByLabel('房间', { exact: true }).count(), 0, '规划房间按楼层隔离')
+  await plan.getByRole('button', { name: '在楼层新增房间' }).click()
+  await plan.getByLabel('房间', { exact: true }).fill('办公室1')
+  await plan.getByRole('button', { name: '关联同名空间' }).click()
+  await savePlan()
+  await plan.waitFor({ state: 'hidden' })
+  const [updatedFirstPlan, secondPlan] = planWrites[1]
+  assert.equal(updatedFirstPlan.nodes[1].id, firstPlan.nodes[1].id)
+  assert.equal(updatedFirstPlan.nodes[1].parentId, null)
+  assert.equal(updatedFirstPlan.nodes[1].standardUse, 'RECEPTION')
+  assert.equal(secondPlan.nodes[0].canvasSpaceId, 'ROOM-B')
 
   // 铅笔编辑项目设置：改名（项目与楼层）
   await appSidebar.getByRole('button', { name: '编辑项目设置', exact: true }).click()

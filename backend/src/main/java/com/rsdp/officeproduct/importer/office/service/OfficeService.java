@@ -701,6 +701,20 @@ public class OfficeService {
         return rsdpCatalogGateway.currentVariant(sharedCatalogService.resolveViewMode(), rspuId, variantId);
     }
 
+    OfficeProductDto renderProductVariant(String rspuId, String variantId) {
+        if (LocalProductReference.isLocal(variantId)) {
+            var local = currentLocalProductVariant(variantId);
+            return local != null && (rspuId == null || rspuId.equals(local.getRspuId())) ? local : null;
+        }
+        if (LocalProductReference.isLocal(rspuId)) return null;
+        String viewMode = sharedCatalogService.resolveViewMode();
+        if ("none".equals(viewMode)) throw new AccessDeniedException("当前工作区无权使用公共商品");
+        String parent = StringUtils.hasText(rspuId) ? rspuId : rsdpCatalogGateway.renderVariantParent(variantId);
+        if (parent == null) return null;
+        links.requirePublicProduct(parent);
+        return rsdpCatalogGateway.renderVariant(viewMode, parent, variantId);
+    }
+
     OfficeProductDto currentLocalProductVariant(String variantId) {
         if (!LocalProductReference.isLocal(variantId)) return null;
         return localCatalog.byVariantReferences(Set.of(variantId)).get(variantId);

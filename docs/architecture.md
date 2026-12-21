@@ -55,6 +55,8 @@ Viewport（平移、缩放）独立于上述物理几何
 
 2026-10-17 曾移除项目资料及 office_project 表，历史迁移见 [WORKSPACE-001](tasks/WORKSPACE-001-remove-project-info.md)。2026-10-26 按最新需求新增 `office_design_project` / `office_design_floor` 和项目树、创建项目/楼层、添加楼层、修改客户需求接口。项目保存名称、需求备注及需求修订；楼层保存项目归属、名称和排序。
 
+楼层空间规划使用 `office_floor_space_plan`，按现有楼层 ID 单独保存有序节点和修订号。房间可直接挂楼层或引用同楼层的分区 ID，标准用途可空。画布关联使用该楼层已保存的空间 ID，新增关联时复核归属及唯一性。规划节点独立于识别和设计几何。详见 [WORKSPACE-008](tasks/WORKSPACE-008-project-space-plan.md)。
+
 楼层的 `floorId` 直接作为既有业务表 `project_id` 与路径 `projectId` 的隔离键，复用上传、画布、模板、选品和预览能力。旧 `OFFICE-PROJECT-001` 项目与楼层映射保留历史数据。启动时只初始化表结构，项目和楼层由用户创建；上传与画布保存核验所选楼层存在。前端按楼层隔离 Office localStorage、识别 sessionStorage 和 IndexedDB 原图，切层时保存旧层并完整加载目标层，过期响应不得污染当前层。客户需求只作提醒，不自动使几何变化或替代下游复核。实现见 [WORKSPACE-003](tasks/WORKSPACE-003-project-floors.md)。
 
 2026-11-20 项目需求增加只读展示用 AI 总结：`POST /api/v1/office/projects/{projectId}/requirements/summary` 按 `requirementsRevision` 获取或生成结构化 `keyPoints`，后端核验项目权限并读取当前原文。原文仍由 `customerRequirements` 保存，AI 总结单独写入 JSONB 及原文修订、模型、提示词版本和生成时间；总结不参与下游排版、推荐或报价输入。需求修订由专用 Mapper 原子递增，总结写入使用显式 JSONB 转换和原文修订条件；旧响应与过期结果不得成为当前展示。缓存请求合并当前仅覆盖单 JVM。实现和验证边界见 [WORKSPACE-004](tasks/WORKSPACE-004-project-requirements-ai-summary.md)。
@@ -214,6 +216,22 @@ Y 轴方向、平移、缩放、旋转使用明确可逆变换处理，不能各
 后端以保存画布中的空间和家具投影生成不可变 `CONCEPT_PREVIEW` 快照与 PNG 参考图，调用 Qwen-Image-3.0 原生异步接口；独立 `office_render_preview` 表和本地图片目录保存结果。
 前后端比较当前空间的轮廓、家具位置/尺寸/旋转、商品与目录快照，旧图标记历史，不写回当前画布；仅视图和其他空间变化不影响此预览。
 接口、配置、幂等、失败恢复与窗口轮询的时限见 [生图配置](render-configuration.md)。楼层确认后的效果图继续使用此任务管线，详见 [FLOW-007](tasks/FLOW-007-product-scheme.md)。
+
+2026-12-04 [MiniMax H3 接入](tasks/RENDER-015-minimax-h3-image.md) 复用不可变的排版和选品快照。MiniMax 图片编辑请求由独立后台线程执行，PNG 保存后将同一预览记录更新为成功，视觉核对再补写结果。任务按实际模型记录。百炼历史任务继续通过原任务 ID 查询。
+
+效果图弹窗使用 `view=AUTO`，模型依据空间用途和可选补充偏好决定材质、配色与光照。Nano Banana 3 与 MiniMax H3 的常规任务以立体场景图约束机位，Qwen 的自动构图由模型选择机位。自动模式沿用画面核对。历史固定投影任务继续使用中心偏移和 IoU 指标。Nano Banana 3 任务通过 TTAPI 异步提交和轮询，复用预览记录中的模型、供应商任务编号与快照。
+
+Nano Banana 3 和 MiniMax H3 可用同一固定机位导出的装修底图生成效果图。Three.js 从保存场景放置可用软装，后端验证画布及方案快照、PNG 和机位，复用任务表、轮询与图片文件。单图模式只向模型发送底图与短提示词。「装修底图＋已选商品」依次发送装修底图、同机位家具编号图和商品板。按编号绑定款式，平面图用于结果核对，质量检查按固定机位检查实例位置及款式。任务记录包含装修设置、实际发送输入图的摘要、机位及用于软装避让的布置区。正式方案入口也保留方案快照校验。详见 [RENDER-021](tasks/RENDER-021-decor-render.md)。
+
+生图准备按房间快照的 `rspuId` 和规格 ID 核验已选商品。同一规格合并一次读取。公共规格的有效核验缓存为 30 秒，工作区的公共库权限及同款覆盖按请求核对，本地规格实时查询。商品名称等显示内容沿用快照，公共主图在绑定提交后后台预取，缓存中的参考图经已选规格校验后用于生成。详见 [RENDER-020](tasks/RENDER-020-selected-product-input-cache.md)。
+
+效果图的立体结构参考按保存的空间多边形围合完整墙面。近侧墙以全高半透明绘制，门窗洞口使用同一墙段的标注位置和宽度。超过贴墙容差的标注记为未解析。墙高、窗台高和门窗高均为渲染示意值。
+
+Qwen「保留排版」保存固定机位、桌面分缝和实例定位图。逐件结构审核先从成图独立提取证据，再和保存的家具实例核对，固定机位可一对一匹配。未通过时展示原 3D 家具几何经整体配色的预览，保留 Qwen 原图及审核结果。详见 [RENDER-022](tasks/RENDER-022-qwen-preserve-layout.md)。
+
+MiniMax 常规请求由浏览器用 Three.js 共用几何在独立场景中导出 1536 × 1024 PNG，绘制时使用固定机位与已保存的布局。后端校验 PNG、固定投影范围、布局修订、正式方案和商品绑定，保存图片与哈希，按相同投影生成审核编号。图像属于视觉参考，业务事实从服务端保存的快照计算。没有浏览器参考图时使用后端简化导视图。
+
+新的实例级场景保存在 `snapshot_json.renderProductReferences.spatialControl`。它记录布局修订、稳定实例 ID、F/P 显示编号、世界毫米位置与占地、精确转角、选品状态、建筑几何和相机投影。商品板与提示词以实例绑定为准，排列分组只描述几何。该场景是内部输入协议，MiniMax 常规任务收到生成的参考图和简短提示词。
 
 家具布局单元先保存 `placementId`、`spaceId`、类型、需求宽深/高度、位置、旋转和占地轮廓。
 

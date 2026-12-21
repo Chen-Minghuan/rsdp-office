@@ -26,7 +26,8 @@ const rectangle = (x: number, y: number, w: number, d: number): Point[] =>
   [[x, y], [x + w, y], [x + w, y + d], [x, y + d]]
 
 /** Produces JSON-compatible decoration and camera data without modifying the input layout. */
-export function planRoomDecor(scene: WhiteModelScene, furniture: FurnitureObject[], theme: RoomDecorTheme, doorClearances: Point[][]): RoomDecorPlan {
+export function planRoomDecor(scene: WhiteModelScene, furniture: FurnitureObject[], theme: RoomDecorTheme,
+  reservedFloorAreas: Point[][], wallVisibleForAccent: (index: number) => boolean = () => true): RoomDecorPlan {
   const { floor, walls, bounds } = scene
   const occupied = [
     ...furniture.flatMap(item => furnitureFootprintRects(item).map(rect => rectangle(rect.x, rect.y, rect.w, rect.h))),
@@ -49,7 +50,8 @@ export function planRoomDecor(scene: WhiteModelScene, furniture: FurnitureObject
       [ax + dx / length * along + nx * depth * sign, ay + dy / length * along + ny * depth * sign] }
   }).sort((a, b) => b.length - a.length)
 
-  const accent = edges.find(edge => edge.length >= 1500 && edge.wall.heightMm >= 2000 && !edge.wall.openings?.length)
+  const accent = edges.find(edge => wallVisibleForAccent(edge.index) && edge.length >= 1500
+    && edge.wall.heightMm >= 2000 && !edge.wall.openings?.length)
   const panel = accent ? {
     wallIndex: accent.index, center: accent.at(accent.length / 2, accent.wall.thicknessMm / 2 + 26),
     width: Math.min(accent.length * 0.72, 5400), height: 1000, midHeight: 1580, rotationRad: accent.angle,
@@ -57,7 +59,7 @@ export function planRoomDecor(scene: WhiteModelScene, furniture: FurnitureObject
   const corners = edges.flatMap(edge => edge.length >= 1800
     ? [edge.at(400, 350), edge.at(edge.length - 400, 350)] : [])
   // Leave at least 750 mm between the plant's 350 mm envelope and any planned furniture or obstacle.
-  const plant = corners.find(center => fits(center, 180, []) && ![...occupied, ...doorClearances, ...scene.regions].some(blocker =>
+  const plant = corners.find(center => fits(center, 180, []) && ![...occupied, ...reservedFloorAreas, ...scene.regions].some(blocker =>
     ringsOverlap(rectangle(center[0] - 930, center[1] - 930, 1860, 1860), blocker))) ?? null
 
   const center: Point = [(bounds.minX + bounds.maxX) / 2, (bounds.minY + bounds.maxY) / 2]

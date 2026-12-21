@@ -44,15 +44,13 @@ class RenderProductReferencesTest {
     private OfficeProductDto product(String id) {
         OfficeProductDto p=new OfficeProductDto(); p.setId(id); p.setName("所选商品"+id); p.setVariant("1400×700"); p.setImageUrl("http://localhost/uploads/images/"+id+".png"); return p;
     }
+    private void stubProduct(OfficeProductDto product) {
+        when(office.renderProductVariant(nullable(String.class),eq(product.getId()))).thenReturn(product);
+    }
     private ProductDetailDto.Image image(String url, String variantId) {
         ProductDetailDto.Image image=new ProductDetailDto.Image();
         image.setStorageUrl(url); image.setVariantId(variantId);
         return image;
-    }
-    private ProductDetailDto detailWithImages(List<ProductDetailDto.Image> images) {
-        ProductDetailDto detail=new ProductDetailDto();
-        detail.setImages(images);
-        return detail;
     }
     private byte[] photo() throws Exception { return photo(Color.RED.getRGB()); }
     private byte[] photo(int rgb) throws Exception {
@@ -61,7 +59,7 @@ class RenderProductReferencesTest {
     }
     private String contentId(byte[] bytes) { return "IMG-"+com.rsdp.officeproduct.importer.service.VisionImagePreparer.sha256(bytes).substring(0,16); }
     @Test void deduplicatesPhotosAndMapsThemToEveryFurnitureNumber() throws Exception {
-        var p=product("SKU1"); when(office.listOfficeProducts()).thenReturn(List.of(p));
+        var p=product("SKU1"); stubProduct(p);
         doReturn(photo()).when(references).readImage(p.getImageUrl(),p.getName());
         var prepared=references.prepare(scene("SKU1","SKU1",""));
         assertEquals(1,prepared.images().size()); assertEquals(1,prepared.manifest().size());
@@ -76,7 +74,7 @@ class RenderProductReferencesTest {
     @Test void usesScopedLocalImagesForLocalSelectionWithoutCallingSharedCatalog() throws Exception {
         var product = product("LOCAL-V");
         product.setRspuId("OFFICE-LOCAL-P");
-        when(office.listOfficeProducts()).thenReturn(List.of(product));
+        stubProduct(product);
         when(localProducts.detail("P")).thenReturn(new LocalProductModels.Detail(
             new LocalProductModels.Summary("P", 1, product.getName(), "OF", "", "MODEL-P"), List.of(),
             List.of(new LocalProductModels.ImageRef("LOCAL-IMAGE", "image/png")), false));
@@ -90,11 +88,11 @@ class RenderProductReferencesTest {
 
     @Test void usesMainAndAuxiliaryViewsButNotOtherVariantsOrDuplicatePhotos() throws Exception {
         var p=product("SKU1");p.setRspuId("SPU1");p.setVariantId("V1");
-        when(office.listOfficeProducts()).thenReturn(List.of(p));
+        stubProduct(p);
         var extra=image("/uploads/images/side.png","V1");
         var duplicate=image("/uploads/images/duplicate.png",null);
         var foreign=image("/uploads/images/other-color.png","V2");
-        when(gateway.getProductDetail("SPU1")).thenReturn(detailWithImages(List.of(extra,duplicate,foreign)));
+        when(gateway.renderProductImages("SPU1")).thenReturn(List.of(extra,duplicate,foreign));
         doReturn(photo()).when(references).readImage(p.getImageUrl(),p.getName());
         var side=new BufferedImage(400,300,BufferedImage.TYPE_INT_RGB);var g=side.createGraphics();g.setColor(Color.BLUE);g.fillRect(0,0,400,300);g.dispose();
         var bytes=new ByteArrayOutputStream();ImageIO.write(side,"png",bytes);
@@ -117,8 +115,8 @@ class RenderProductReferencesTest {
         assertTrue(prepared.prompt().contains("不得出现部件重复、交叉、悬空、断裂、翻面或正反结构叠加"));
     }
     @Test void agentSelectedPrimaryLeadsReferenceBoardWithoutChangingBindings() throws Exception {
-        var p=product("SKU1");p.setRspuId("SPU1");p.setVariantId("V1");when(office.listOfficeProducts()).thenReturn(List.of(p));
-        var extra=image("/uploads/images/side.png","V1");when(gateway.getProductDetail("SPU1")).thenReturn(detailWithImages(List.of(extra)));
+        var p=product("SKU1");p.setRspuId("SPU1");p.setVariantId("V1");stubProduct(p);
+        var extra=image("/uploads/images/side.png","V1");when(gateway.renderProductImages("SPU1")).thenReturn(List.of(extra));
         doReturn(photo()).when(references).readImage(p.getImageUrl(),p.getName());
         var side=new BufferedImage(400,300,BufferedImage.TYPE_INT_RGB);var g=side.createGraphics();g.setColor(Color.BLUE);g.fillRect(0,0,400,300);g.dispose();
         var bytes=new ByteArrayOutputStream();ImageIO.write(side,"png",bytes);doReturn(bytes.toByteArray()).when(references).readImage(extra.getStorageUrl(),p.getName());
@@ -145,8 +143,8 @@ class RenderProductReferencesTest {
         var board=ImageIO.read(new ByteArrayInputStream(prepared.images().get(0)));assertEquals(Color.BLUE.getRGB(),board.getRGB(board.getWidth()/2,board.getHeight()/2));
     }
     @Test void isolatesReliableTargetAndRecordsOriginalAndGenerationHashes() throws Exception {
-        var p=product("SKU1");p.setRspuId("SPU1");p.setVariantId("V1");when(office.listOfficeProducts()).thenReturn(List.of(p));
-        when(gateway.getProductDetail("SPU1")).thenReturn(detailWithImages(List.of(image("/uploads/images/side.png","V1"))));
+        var p=product("SKU1");p.setRspuId("SPU1");p.setVariantId("V1");stubProduct(p);
+        when(gateway.renderProductImages("SPU1")).thenReturn(List.of(image("/uploads/images/side.png","V1")));
         doReturn(photo(),photo(Color.BLUE.getRGB())).when(references).readImage(anyString(),eq(p.getName()));
         ObjectNode profile=(ObjectNode)json.readTree("""
             {"views":[
@@ -169,9 +167,9 @@ class RenderProductReferencesTest {
     }
 
     @Test void fallsBackToAvailableAuxiliaryViewIfMainImageIsMissing() throws Exception {
-        var p=product("SKU1");p.setRspuId("SPU1");when(office.listOfficeProducts()).thenReturn(List.of(p));
+        var p=product("SKU1");p.setRspuId("SPU1");stubProduct(p);
         var extra=image("/uploads/images/side.png",null);
-        when(gateway.getProductDetail("SPU1")).thenReturn(detailWithImages(List.of(extra)));
+        when(gateway.renderProductImages("SPU1")).thenReturn(List.of(extra));
         doThrow(new BusinessException("缺失")).when(references).readImage(p.getImageUrl(),p.getName());
         doReturn(photo()).when(references).readImage(extra.getStorageUrl(),p.getName());
         var prepared=references.prepare(scene("SKU1"));
@@ -179,7 +177,7 @@ class RenderProductReferencesTest {
         assertFalse(prepared.manifest().get(0).path("warnings").isEmpty());
     }
     @Test void invalidAgentAuditCannotSilentlyFallBackToOriginalSetImage() throws Exception {
-        var p=product("SKU1");when(office.listOfficeProducts()).thenReturn(List.of(p));
+        var p=product("SKU1");stubProduct(p);
         doReturn(photo()).when(references).readImage(p.getImageUrl(),p.getName());
         var invalid=new ProductVisualUnderstandingService.ItemResult("INVALID_RESPONSE",null,List.of("目标校验失败"));
         when(understanding.understandAll(anyList())).thenReturn(new ProductVisualUnderstandingService.Batch("UNAVAILABLE","qwen3-vl-max",0,1,Map.of("SKU1",invalid)));
@@ -188,16 +186,47 @@ class RenderProductReferencesTest {
     }
     @Test void noSelectionKeepsLayoutOnlyAndUnavailableOrForgedSelectionFails() {
         assertTrue(references.prepare(scene("")).images().isEmpty()); verifyNoInteractions(office);
-        when(office.listOfficeProducts()).thenReturn(List.of());
         assertThrows(BusinessException.class,()->references.prepare(scene("GONE")));
         var forged=scene("A"); ((ObjectNode)forged.path("furniture").get(0)).putObject("productSelection").putObject("product").put("id","B");
         assertThrows(BusinessException.class,()->references.prepare(forged));
+    }
+
+    @Test void rendersSavedPublicSelectionWithoutTheFullCatalogAndReusesReferencePhoto() throws Exception {
+        var product=product("SKU1");product.setRspuId("SPU1");product.setVariantId("SKU1");
+        stubProduct(product);
+        when(office.listOfficeProducts()).thenThrow(new BusinessException("公共商品目录读取超时"));
+        when(gateway.renderProductImages("SPU1")).thenReturn(List.of());
+        doReturn(photo()).when(references).readImage(product.getImageUrl(),"确认时的主管台");
+        var scene=scene("SKU1","SKU1","SKU1");
+        for(var item:scene.path("furniture")) {
+            ((ObjectNode)item).putObject("productSelection").putObject("product")
+                .put("id","SKU1").put("rspuId","SPU1").put("name","确认时的主管台");
+        }
+
+        var first=references.prepare(scene).manifest().get(0);
+        var second=references.prepare(scene).manifest().get(0);
+        assertEquals("确认时的主管台",first.path("name").asText());
+        assertEquals(3,first.path("quantity").asInt());
+        assertEquals(first.path("imageSha256"),second.path("imageSha256"));
+        verify(office,times(2)).renderProductVariant("SPU1","SKU1");
+        verify(office,never()).listOfficeProducts();
+        verify(gateway).renderProductImages("SPU1");
+        verify(references).readImage(product.getImageUrl(),"确认时的主管台");
+
+        when(office.renderProductVariant("SPU1","SKU1")).thenThrow(new BusinessException("公共目录连接超时"));
+        assertEquals(503,assertThrows(BusinessException.class,()->references.prepare(scene)).getCode());
+        doReturn(null).when(office).renderProductVariant("SPU1","SKU1");
+        assertEquals(409,assertThrows(BusinessException.class,()->references.prepare(scene)).getCode());
+        doThrow(new BusinessException(404,"该款式由 Office 本地商品提供，请在商品库查看本地版本"))
+            .when(office).renderProductVariant("SPU1","SKU1");
+        assertTrue(assertThrows(BusinessException.class,()->references.prepare(scene)).getMessage().contains("本地同款覆盖"));
+        verify(gateway).renderProductImages("SPU1");
     }
     @Test void refusesForeignUrlsTraversalMissingFilesAndInvalidImages() throws Exception {
         assertThrows(BusinessException.class,()->references.readImage("file:///etc/passwd","A"));
         assertThrows(BusinessException.class,()->references.readImage("https://example.test/private.png","A"));
         assertThrows(BusinessException.class,()->references.readImage("/uploads/images/../../private.png","A"));
-        var p=product("SKU1"); when(office.listOfficeProducts()).thenReturn(List.of(p));
+        var p=product("SKU1"); stubProduct(p);
         doReturn(new byte[]{1,2}).when(references).readImage(p.getImageUrl(),p.getName());
         assertThrows(BusinessException.class,()->references.prepare(scene("SKU1")));
     }
@@ -212,7 +241,6 @@ class RenderProductReferencesTest {
     @Test void rejectsMoreThanTwelveProductTypesBeforeBilling() throws Exception {
         var catalog=new java.util.ArrayList<OfficeProductDto>(); var ids=new String[13];
         for(int i=0;i<13;i++) { ids[i]="SKU"+i;var p=product(ids[i]);catalog.add(p);doReturn(photo()).when(references).readImage(p.getImageUrl(),p.getName()); }
-        when(office.listOfficeProducts()).thenReturn(catalog);
         var error=assertThrows(BusinessException.class,()->references.prepare(scene(ids)));
         assertTrue(error.getMessage().contains("12 种商品"));
         verify(references,never()).readImage(anyString(),anyString());

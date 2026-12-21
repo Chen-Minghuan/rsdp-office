@@ -216,8 +216,6 @@ const {
 } = useProductScheme(isProductScheme, schemeTarget)
 const canApplySingle = computed(() => canEditScheme.value && !designZoneLocked.value && !roomLayoutPasteActive.value && schemeLayoutReady.value && (!!schemeTarget.value || canApply.value))
 watch(showRenderPreview, open => { if (!open && isProductScheme.value) void refreshRenders() })
-const renderStyles = ['现代简约', '暖木自然', '深色商务']
-const renderStyle = ref(renderStyles[0])
 const renderFiles = useRenderPreviewApi()
 /** 画布单选家具所在槽位：提供「单独选品（仅此把）」入口，不影响同组其他家具。 */
 const inspectedSlot = computed(() => {
@@ -645,16 +643,13 @@ watch(() => store.designZoneId && store.canEnterZoneLayout(store.designZoneId), 
         </template>
       </OfficeCanvasDesignWorkflowSidebar>
       <footer v-if="isProductScheme" class="scheme-output" :inert="schemeBusy || undefined">
-        <div class="scheme-styles" aria-label="效果图风格">
-          <button v-for="style in renderStyles" :key="style" type="button" :aria-pressed="style === renderStyle" @click="renderStyle = style">{{ style }}</button>
-        </div>
         <button type="button" :disabled="!schemeRoom" @click="showWhiteModel = true">3D 白模</button>
         <button v-if="canEditScheme" type="button" @click="openRenderPreview()">AI 效果图</button>
         <button v-if="canEditScheme && currentConfirmation" class="scheme-generate" type="button" @click="openRenderPreview(undefined, true)">生成方案效果图</button>
         <NuxtLink v-else-if="canEditScheme" class="scheme-generate" :to="proposalRoute">去全案清单确认</NuxtLink>
         <button type="button" @click="openRenderPreview(undefined, true)">生成记录</button>
-        <button v-for="image in renders" :key="image.previewId" class="scheme-thumbnail" type="button" :aria-label="image.style + '效果图'" @click="openRenderPreview(image.previewId, true)">
-          <img :src="renderFiles.imageUrl(image.imageUrl)" :alt="image.style" :class="{ 'opacity-50': image.stale }">
+        <button v-for="image in renders" :key="image.previewId" class="scheme-thumbnail" type="button" :aria-label="image.decoration ? '软装概念图' : image.style + '效果图'" :title="image.decoration ? '软装概念图' : undefined" @click="openRenderPreview(image.previewId, true)">
+          <img :src="renderFiles.imageUrl(image.imageUrl)" :alt="image.decoration ? '软装概念图' : image.style" :class="{ 'opacity-50': image.stale }">
         </button>
       </footer>
     </div>
@@ -662,7 +657,7 @@ watch(() => store.designZoneId && store.canEnterZoneLayout(store.designZoneId), 
     <OfficeCanvasSchemeProductApplyDialog :dialog="applicationDialog" :busy="schemeBusy || applicationBusy" :error="schemeError"
       @close="closeApplicationDialog" @apply-preview="applyPreviewedProducts" />
     <OfficeCanvasRenderPreviewDialog v-model:show="showRenderPreview" :formal="renderFormal" :can-generate="canEditScheme"
-      :confirmation-id="renderFormal && canEditScheme ? currentConfirmation : undefined" :initial-style="isProductScheme ? renderStyle : undefined" :initial-preview-id="selectedRenderId" />
+      :confirmation-id="renderFormal && canEditScheme ? currentConfirmation : undefined" :initial-preview-id="selectedRenderId" />
     <OfficeCanvasWhiteModelPreview v-model:show="showWhiteModel" :readonly="canvasReadOnly || (isProductScheme && !canEditScheme)" @ai-render="openRenderPreview()" @locate="onLocateFrom3d" />
     <OfficeCanvasFurnitureSizeDialog v-if="store.designZoneId" v-model:show="showSizeDialog" :item="sizeDialogItem" :item-ids="sizeDialogItemIds" :anchor="sizeDialogAnchor"
       :can-edit-group="!!sizeDialogGroupTemplate" :reference-editing="sizeDialogReferenceIndex !== null ? referenceEditing : null" :reference-index="sizeDialogReferenceIndex"
@@ -748,8 +743,7 @@ watch(() => store.designZoneId && store.canEnterZoneLayout(store.designZoneId), 
 }
 
 .scheme-sources,
-.scheme-bundle,
-.scheme-styles {
+.scheme-bundle {
   display: flex;
   gap: .3rem;
   flex-wrap: wrap;

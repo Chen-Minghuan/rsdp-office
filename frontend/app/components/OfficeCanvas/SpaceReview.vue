@@ -1056,15 +1056,14 @@ function onViewport(size: { width: number; height: number }) {
   else if (!cameraTouched.value && !drag.value && size.width * size.height > previous.width * previous.height * 1.4) fit()
   else camera.value = { ...camera.value, panX: camera.value.panX + (size.width - previous.width) / 2, panY: camera.value.panY + (size.height - previous.height) / 2 }
 }
-function zoom(factor: number) {
+function zoom(factor: number, anchor = { x: viewport.value.width / 2, y: viewport.value.height / 2 }) {
   if (drag.value) return
   closeLabelEdit()
   cameraTouched.value = true
-  const center = { x: viewport.value.width / 2, y: viewport.value.height / 2 }
   // 缩放范围与共享滑块统一：适屏倍率的 10%–500%（PR #41 评审）
   const next = Math.max(Math.max(0.00001, fittedZoom.value * CANVAS_ZOOM_MIN_PERCENT / 100), Math.min(fittedZoom.value * CANVAS_ZOOM_MAX_PERCENT / 100, camera.value.zoom * factor))
   const ratio = next / camera.value.zoom
-  camera.value = { zoom: next, panX: center.x - (center.x - camera.value.panX) * ratio, panY: center.y - (center.y - camera.value.panY) * ratio }
+  camera.value = { zoom: next, panX: anchor.x - (anchor.x - camera.value.panX) * ratio, panY: anchor.y - (anchor.y - camera.value.panY) * ratio }
 }
 function setZoomPercent(percent: number) {
   if (!fittedZoom.value) return
@@ -2650,7 +2649,7 @@ onBeforeUnmount(() => {
             :annotation-zones="focusedZoneId ? zones.filter(z => z.id === focusedZoneId) : zones" :annotation-draft="annotationDraftPreview" :obstacle-draft="obstacleDraftPreview" :obstacle-draft-kind="activeConstraintKind"
             :fallback-image-url="imageUrl" :show-underlay="showUnderlay" :show-outline="showOutline"
             :show-dimensions="showDimensions" :underlay-opacity="underlayOpacity" :original-geometries="originalGeometries"
-            @viewport="onViewport" @update-camera="onCameraUpdate" @pan-change="temporaryPanning = $event" @select-space="selectSpace" @marquee-select="onMarqueeSelect" @space-context-menu="onSpaceContextMenu" @space-label="onSpaceLabel" @select-vertex="selectVertex" @insert-vertex="insertVertex" @transform-start="startTransform" @pointer-cancel="cancelInteraction"
+            @viewport="onViewport" @update-camera="onCameraUpdate" @zoom-at="zoom" @pan-change="temporaryPanning = $event" @select-space="selectSpace" @marquee-select="onMarqueeSelect" @space-context-menu="onSpaceContextMenu" @space-label="onSpaceLabel" @select-vertex="selectVertex" @insert-vertex="insertVertex" @transform-start="startTransform" @pointer-cancel="cancelInteraction"
             @pointer-down="pointerDown" @pointer-move="pointerMove" @pointer-up="pointerUp" @pointer-leave="pointHover = null; measureHover = null" @blank-pointer-down="blankPointerDown" />
           <div v-if="scaleDragHint" class="pointer-events-none absolute z-30 border border-line bg-white/95 px-2 py-1.5 text-[11px] text-[#4f493f] shadow-panel" :style="scaleDragHint.style" data-testid="contour-scale-hint">
             <div>{{ scaleDragHint.text }}</div>
