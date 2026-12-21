@@ -142,7 +142,13 @@ function showMeasureHint() {
 }
 function toggleMeasureLink() {
   measureLinkActive.value = !measureLinkActive.value
-  if (measureLinkActive.value) { store.cancelObstaclePlacement(); showUnderlay.value = true; tool.value = 'select' }
+  if (measureLinkActive.value) {
+    store.cancelObstaclePlacement()
+    store.cancelFurniturePlacement()
+    store.cancelChannelPlacement()
+    showUnderlay.value = true
+    tool.value = 'select'
+  }
   showMeasureHint()
 }
 onBeforeUnmount(() => {
@@ -225,8 +231,9 @@ const designToolStates = computed<Record<string, SpaceToolbarToolState>>(() => {
   return states
 })
 const designPointerTools = computed<SpaceToolbarPointerTool[]>(() => [
-  { key: 'select', icon: 'cursor', label: '选择', active: toolActive('select'), hint: '单击选择家具，按住 Shift、Ctrl 或 ⌘ 可多选。在空白处拖出选框，拖动任一已选家具可一起移动。', activate: () => { tool.value = 'select' } },
-  { key: 'pan', icon: 'hand', label: '拖动', active: toolActive('pan'), hint: '先点击画布，再按住空格用左键拖动，也可用中键拖动', activate: () => { tool.value = 'pan' } },
+  { key: 'select', icon: 'cursor', label: '选择', active: !measureLinkActive.value && toolActive('select'), hint: '单击选择家具，按住 Shift、Ctrl 或 ⌘ 可多选。在空白处拖出选框，拖动任一已选家具可一起移动。', activate: () => { measureLinkActive.value = false; tool.value = 'select' } },
+  { key: 'pan', icon: 'hand', label: '拖动', active: toolActive('pan'), hint: '先点击画布，再按住空格用左键拖动，也可用中键拖动', activate: () => { measureLinkActive.value = false; tool.value = 'pan' } },
+  { key: 'measure', icon: 'measure', label: '测距', active: measureLinkActive.value && !props.temporaryPanning, testId: 'tool-measure', pressed: measureLinkActive.value, hint: '依次点击对象、墙边或底图两点测量距离（接近水平/垂直自动吸轴），按 Esc 退出。', activate: toggleMeasureLink },
 ])
 </script>
 
