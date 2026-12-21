@@ -8,12 +8,20 @@ const builtInFurniture: FurnitureTemplate[] = [
     sizeOptions: [[1200, 600], [1400, 600], [1400, 700], [1600, 700]] },
   { id: 'desk-screen-straight', name: '一字屏风卡位', category: '职员桌', kind: 'desk', widthMm: 1200, depthMm: 600,
     sizeOptions: [[1200, 600], [1400, 600], [1400, 700], [1600, 700]], catalogHidden: true },
+  // L 桌不再按弧形/不弧形拆分：手动目录只保留 desk-l（职员L桌），弧形旧模板仅供自动布局与旧实例兼容。
   { id: 'desk-screen-l', name: '弧形职员L桌', category: '职员桌', kind: 'rounded-l-desk', widthMm: 1400, depthMm: 1400,
-    sizeOptions: [[1400, 1400], [1500, 1500], [1600, 1600]] },
-  { id: 'desk-l', name: '职员 L 桌', category: '职员桌', kind: 'l-desk', widthMm: 1400, depthMm: 1400,
+    sizeOptions: [[1400, 1400], [1500, 1500], [1600, 1600]], manualCatalogHidden: true },
+  { id: 'desk-l', name: '职员L桌', category: '职员桌', kind: 'l-desk', widthMm: 1400, depthMm: 1400,
     sizeOptions: [[1200, 1200], [1400, 1400], [1600, 1400]] },
   { id: 'desk-y', name: '职员 Y 桌', category: '职员桌', kind: 'y-desk', widthMm: 2312, depthMm: 2010, heightMm: 750, seatCount: 3 },
-  // 旧圆角 L 桌实例保留图例，目录使用 desk-screen-l 的“弧形职员L桌”。
+  // 直线对桌可独立作主桌，也可作为四人桌的续桌由左右加号添加；目录排在职员直线桌下一行。
+  { id: 'desk-pair', name: '职员直线对桌', category: '职员桌', kind: 'pair-desk', widthMm: 1200, depthMm: 1200, heightMm: 750, seatCount: 2 },
+  // 两张职员L桌镜像拼合的对桌模块（上下或左右镜像轮廓），扩展规则沿用职员L桌的四向与镜像/同向组合；目录排在职员L桌下一行。
+  { id: 'desk-l-pair', name: '职员L型对桌', category: '职员桌', kind: 'pair-desk', widthMm: 1400, depthMm: 2800, heightMm: 750, seatCount: 2 },
+  // 四人桌不再按柜子是否隐藏区分，手动目录只保留一个「职员四人桌」；旧不隐藏柜模板供旧实例兼容。
+  { id: 'desk-four-hidden', name: '职员四人桌', category: '职员桌', kind: 'four-desk', widthMm: 2400, depthMm: 1200, heightMm: 750, seatCount: 4 },
+  { id: 'desk-four-open', name: '职员四人桌', category: '职员桌', kind: 'four-desk', widthMm: 2800, depthMm: 1200, heightMm: 750, seatCount: 4, manualCatalogHidden: true },
+  // 旧圆角 L 桌实例保留图例，手动目录不再区分弧形/圆角 L 桌。
   { id: 'desk-l-rounded', name: '职员圆角 L 桌', category: '职员桌', kind: 'rounded-l-desk', widthMm: 1400, depthMm: 1400,
     sizeOptions: [[1400, 1400], [1500, 1500], [1600, 1600]], catalogHidden: true },
   { id: 'desk-u', name: 'U 形办公桌', category: '职员桌', kind: 'u-desk', widthMm: 2000, depthMm: 1600, catalogHidden: true },
@@ -75,7 +83,21 @@ export const furnitureCatalogTemplates = MANUAL_FURNITURE_TEMPLATES.filter(templ
 
 export function manualFurnitureDisplayName(name: string | undefined, category?: string | null) {
   const value = name?.trim() || ''
-  return category === '职员桌' ? value.replace(/[（(]\s*单桌\s*[）)]/g, '').trim() : value
+  if (category !== '职员桌') return value
+  const normalized = value.replace(/[（(]\s*单桌\s*[）)]/g, '').trim()
+  const aliases: Record<string, string> = {
+    '弧形职员L桌': '职员L桌',
+    '职员圆角 L 桌': '职员L桌',
+    '职员 L 桌': '职员L桌',
+    '四人桌（隐藏柜）': '职员四人桌',
+    '四人桌（不隐藏柜）': '职员四人桌',
+    '四人桌(隐藏柜)': '职员四人桌',
+    '四人桌(不隐藏柜)': '职员四人桌',
+    '对桌': '职员直线对桌',
+    '对桌（隐藏柜）': '职员直线对桌',
+    '对桌(隐藏柜)': '职员直线对桌',
+  }
+  return aliases[normalized] || normalized
 }
 
 export function manualFurnitureSeatCount(item: Pick<FurnitureObject, 'furnitureTemplateId' | 'moduleSnapshot'>) {

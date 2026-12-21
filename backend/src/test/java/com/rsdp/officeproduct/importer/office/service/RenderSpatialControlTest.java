@@ -80,6 +80,29 @@ class RenderSpatialControlTest {
         item.put("rotation",90);assertEquals(1000,RenderPreviewScene.furnitureShape(item).getBounds2D().getWidth(),.001);assertEquals(2000,RenderPreviewScene.furnitureShape(item).getBounds2D().getHeight(),.001);
     }
 
+    @Test void lPairDeskShapeKeepsMirroredConcaveCutouts() {
+        ObjectNode item=json.createObjectNode().put("x",0).put("y",0).put("w",1400).put("h",2800).put("rotation",0)
+            .put("wingWidthMm",550).put("furnitureTemplateId","desk-l-pair-desk-only");
+        var plain=RenderPreviewScene.furnitureShape(item);
+        assertTrue(plain.contains(100,1400));assertTrue(plain.contains(1000,1400));
+        assertFalse(plain.contains(1000,300),"右上缺口为空");
+        item.put("mirrorX",true);var mirrored=RenderPreviewScene.furnitureShape(item);
+        assertTrue(mirrored.contains(1300,300),"镜像后通长台面在右侧");
+        assertFalse(mirrored.contains(400,300),"镜像后左上缺口为空");
+        item.put("mirrorX",false);item.put("rotation",90);
+        assertEquals(2800,RenderPreviewScene.furnitureShape(item).getBounds2D().getWidth(),.001);
+        assertEquals(1400,RenderPreviewScene.furnitureShape(item).getBounds2D().getHeight(),.001);
+        ObjectNode row=json.createObjectNode().put("x",0).put("y",0).put("w",2800).put("h",1400).put("rotation",0)
+            .put("wingWidthMm",550).put("furnitureTemplateId","desk-l-pair-desk-only");
+        var rowShape=RenderPreviewScene.furnitureShape(row);
+        assertTrue(rowShape.contains(100,100));assertTrue(rowShape.contains(1400,1000));
+        assertFalse(rowShape.contains(100,1000),"横向对桌左下缺口为空");
+        row.put("mirrorY",true);var rowMirrored=RenderPreviewScene.furnitureShape(row);
+        assertTrue(rowMirrored.contains(100,1300),"垂直镜像后通长台面在底部");
+        assertTrue(rowMirrored.contains(1400,300),"垂直镜像后中央翼板朝上");
+        assertFalse(rowMirrored.contains(100,300),"垂直镜像后左上缺口为空");
+    }
+
     @Test void guideKeepsTheVisibleDeskFacesWithEitherSingleAxisMirror() throws Exception {
         ObjectNode scene = meetingScene(json);
         ObjectNode desk = scene.withArray("furniture").removeAll().addObject().put("id", "DESK")

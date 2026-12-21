@@ -16,8 +16,8 @@ export interface ZoneStructuralContent {
 }
 
 export type GeometryGuardDecision = 'undo' | 'clear'
-/** per-row：逐空间独立「撤销/清空」；merge：合并前按空间展示内容，右下角统一「撤销/清空」。 */
-export type GeometryGuardVariant = 'per-row' | 'merge'
+/** per-row：逐空间独立「撤销/清空」；merge：合并前按空间展示内容，右下角统一「撤销/清空」；confirm：拆分类操作按空间展示内容，右下角统一「取消/清空」。 */
+export type GeometryGuardVariant = 'per-row' | 'merge' | 'confirm'
 export interface GeometryGuardRow {
   zoneId: string
   zoneName: string

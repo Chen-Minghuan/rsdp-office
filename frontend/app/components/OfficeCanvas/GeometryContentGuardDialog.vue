@@ -19,6 +19,7 @@ const emit = defineEmits<{
 }>()
 
 const decisions = ref<Record<string, GeometryGuardDecision>>({})
+const dialog = ref<HTMLDialogElement | null>(null)
 
 const OBSTACLE_LABELS: Array<[SpatialObstacleKind, string]> = [
   ['DOOR_OPENING', '门洞'],
@@ -54,7 +55,6 @@ function decide(zoneId: string, decision: GeometryGuardDecision) {
 }
 
 function decideAll(decision: GeometryGuardDecision) {
-  if (!props.rows.length) return
   const next: Record<string, GeometryGuardDecision> = {}
   for (const row of props.rows) next[row.zoneId] = decision
   emit('resolve', next)
@@ -64,32 +64,38 @@ function cancel() {
   emit('cancel')
 }
 
-function onWindowKeydown(event: KeyboardEvent) {
-  if (event.key !== 'Escape' || event.defaultPrevented) return
+function cycleFocus(event: KeyboardEvent) {
+  if (event.key !== 'Tab') return
+  const buttons = dialog.value?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')
+  if (!buttons?.length) return
+  const first = buttons[0]!, last = buttons[buttons.length - 1]!
+  if (document.activeElement !== (event.shiftKey ? first : last)) return
   event.preventDefault()
-  cancel()
+  const next = event.shiftKey ? last : first
+  next.focus()
 }
 
-onMounted(() => window.addEventListener('keydown', onWindowKeydown))
-onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKeydown))
+onMounted(() => dialog.value?.showModal())
+onBeforeUnmount(() => dialog.value?.close())
 </script>
 
 <template>
-  <div class="geometry-guard-backdrop" role="presentation" @click.self="cancel">
-    <div class="geometry-guard-dialog" role="dialog" aria-modal="true" aria-labelledby="geometry-guard-title" data-testid="geometry-guard-dialog">
+  <dialog ref="dialog" class="geometry-guard-backdrop" aria-labelledby="geometry-guard-title"
+    @click.self="cancel" @cancel.prevent="cancel" @keydown.stop="cycleFocus">
+    <div class="geometry-guard-dialog" data-testid="geometry-guard-dialog">
       <div class="geometry-guard-head">
         <div>
           <h3 id="geometry-guard-title">{{ title }}</h3>
           <p v-if="description" class="geometry-guard-desc">{{ description }}</p>
         </div>
-        <button type="button" class="geometry-guard-close" aria-label="取消本次操作" title="取消本次操作" data-testid="geometry-guard-close" @click="cancel">×</button>
+        <button type="button" class="geometry-guard-close" aria-label="取消本次操作" title="取消本次操作" data-testid="geometry-guard-close" autofocus @click="cancel">×</button>
       </div>
       <div class="geometry-guard-list">
         <div v-for="row in rows" :key="row.zoneId" class="geometry-guard-row" data-testid="geometry-guard-row" :data-zone-id="row.zoneId">
           <div class="geometry-guard-row-main">
             <div class="geometry-guard-row-title">
               <strong>{{ row.zoneName }}</strong>
-              <span v-if="variant !== 'merge' && decisions[row.zoneId]" class="geometry-guard-status" :data-decision="decisions[row.zoneId]">
+              <span v-if="variant === 'per-row' && decisions[row.zoneId]" class="geometry-guard-status" :data-decision="decisions[row.zoneId]">
                 {{ decisions[row.zoneId] === 'undo' ? '已撤销' : '已清空' }}
               </span>
             </div>
@@ -98,7 +104,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKeydown))
               <span v-for="part in contentParts(row.content)" :key="part">{{ part }}</span>
             </div>
           </div>
-          <div v-if="variant !== 'merge'" class="geometry-guard-row-actions">
+          <div v-if="variant === 'per-row'" class="geometry-guard-row-actions">
             <button
               type="button"
               class="geometry-guard-undo"
@@ -123,8 +129,12 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKeydown))
           <button type="button" class="geometry-guard-undo" data-testid="geometry-guard-merge-undo" @click="decideAll('undo')">撤销</button>
           <button type="button" class="geometry-guard-clear" data-testid="geometry-guard-merge-clear" @click="decideAll('clear')">{{ confirmLabel }}</button>
         </div>
+        <div v-else-if="variant === 'confirm'" class="geometry-guard-merge-actions">
+          <button type="button" class="geometry-guard-undo" data-testid="geometry-guard-confirm-cancel" @click="cancel">取消</button>
+          <button type="button" class="geometry-guard-clear" data-testid="geometry-guard-confirm-clear" @click="decideAll('clear')">{{ confirmLabel }}</button>
+        </div>
         <button v-else type="button" class="geometry-guard-cancel" data-testid="geometry-guard-cancel" @click="cancel">取消本次操作</button>
       </div>
     </div>
-  </div>
+  </dialog>
 </template>

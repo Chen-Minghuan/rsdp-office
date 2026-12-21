@@ -1,6 +1,7 @@
 import * as THREE from 'three'
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
 import { yDeskGeometry } from '../yDeskGeometry'
+import { lPairDeskGeometry } from '../lPairDeskGeometry'
 
 /**
  * 类别默认示意模型（RENDER-004 P2）：按家具类别用参数化几何体拼装的轻量模型，
@@ -36,6 +37,8 @@ export interface ProceduralFurnitureParams {
   seed?: number
   /** 目录 L 型桌的真实线稿轮廓参数；缺省保留通用左翼模型。 */
   referenceL?: { wing: number; desktopDepth: number }
+  /** L 型对桌实例保存的侧翼宽度。 */
+  wingWidthMm?: number
 }
 
 /** 由稳定实例 ID 生成配色种子。 */
@@ -425,6 +428,37 @@ function buildYDesk(p: ProceduralFurnitureParams): THREE.Group {
   return group
 }
 
+/** L 型对桌：竖向为左侧通长台面 + 中部右侧横向台面，横向镜像为顶部通长台面 + 中部向下翼板。 */
+function buildLPairDesk(p: ProceduralFurnitureParams): THREE.Group {
+  const g = new THREE.Group()
+  const top = Math.min(p.heightMm, 760)
+  const wood = tint(COLORS.wood, p.seed)
+  for (const block of lPairDeskGeometry(p.w, p.d, p.wingWidthMm ?? p.referenceL?.wing).blocks) {
+    const centerX = block.x + block.w / 2 - p.w / 2
+    deskSlab(g, block.w, block.h, top, wood, p.mirrorX ? -centerX : centerX, p.d / 2 - block.y - block.h / 2)
+  }
+  return g
+}
+
+/** 四人桌：隐藏柜为整块台面（柜在桌下），不隐藏柜为左右两块 1200 台面夹中间 400 柜体。 */
+function buildFourDesk(p: ProceduralFurnitureParams): THREE.Group {
+  const g = new THREE.Group()
+  const top = Math.min(p.heightMm, 760)
+  const wood = tint(COLORS.wood, p.seed)
+  const visibleCabinet = p.kind === 'four-desk' && (p.w >= 2800 || (p.templateId || '').startsWith('desk-four-open'))
+  if (visibleCabinet) {
+    const blockWidth = Math.max(400, (p.w - 400) / 2)
+    const offset = p.w / 2 - blockWidth / 2
+    deskSlab(g, blockWidth, p.d, top, wood, -offset, 0)
+    deskSlab(g, blockWidth, p.d, top, wood, offset, 0)
+    g.add(box(400, top - 44, p.d, tint(COLORS.cabinet, p.seed), 0, (top - 44) / 2, 0, { roughness: 0.7, radius: 8 }))
+  } else {
+    deskSlab(g, p.w, p.d, top, wood)
+    g.add(box(400, top - 44, p.d * 0.8, tint(COLORS.cabinet, p.seed), 0, (top - 44) / 2, 0, { roughness: 0.7, radius: 8 }))
+  }
+  return g
+}
+
 function buildWallPanel(p: ProceduralFurnitureParams): THREE.Group {
   const g = new THREE.Group()
   const h = Math.max(p.heightMm, 1200)
@@ -444,6 +478,9 @@ export function buildProceduralFurniture(p: ProceduralFurnitureParams): THREE.Gr
     case 'l-desk': case 'rounded-l-desk': model = buildLDesk(p); break
     case 'u-desk': model = buildUDesk(p); break
     case 'y-desk': model = buildYDesk(p); break
+    case 'four-desk': model = buildFourDesk(p); break
+    case 'pair-desk': model = (p.templateId || '').replace(/-desk-only$/, '') === 'desk-l-pair'
+      ? buildLPairDesk(p) : buildFourDesk(p); break
     case 'chair': model = buildChair(p); break
     case 'table': case 'round-table': case 'oval-table': model = buildTable(p); break
     case 'sofa': model = buildSofa(p); break

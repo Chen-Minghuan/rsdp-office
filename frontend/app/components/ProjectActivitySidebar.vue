@@ -1,5 +1,7 @@
 <script setup lang="ts">
-const { items, loading, error, reload } = useProjectActivity(() => ({ limit: 5, allDates: true }))
+const activityLimit = 5
+const { items, loading, error, reload } = useProjectActivity(() => ({ limit: activityLimit, allDates: true }))
+const recentItems = computed(() => items.value.slice(0, activityLimit))
 </script>
 
 <template>
@@ -9,7 +11,7 @@ const { items, loading, error, reload } = useProjectActivity(() => ({ limit: 5, 
       <NuxtLink to="/workspace/project-activity" class="text-xs text-accent-ink hover:underline">查看全部</NuxtLink>
     </div>
     <p v-if="error" class="text-xs text-muted">{{ error }} <button class="text-accent-ink underline" @click="reload">重试</button></p>
-    <p v-else-if="!items.length" role="status" class="text-xs text-muted">{{ loading ? '正在读取动态…' : '暂无项目动态' }}</p>
-    <ProjectActivityList v-else :items="items" compact show-project />
+    <p v-else-if="!recentItems.length" role="status" class="text-xs text-muted">{{ loading ? '正在读取动态…' : '暂无项目动态' }}</p>
+    <ProjectActivityList v-else :items="recentItems" compact show-project />
   </section>
 </template>

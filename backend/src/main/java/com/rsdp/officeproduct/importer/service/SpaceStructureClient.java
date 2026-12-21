@@ -49,16 +49,64 @@ public class SpaceStructureClient {
         this.objectMapper = new ObjectMapper();
     }
 
+    public record ExistingFloor(String floorName, List<String> zoneNames) {
+    }
+
+    public record ExistingStructure(List<ExistingFloor> floors) {
+        public ExistingStructure {
+            floors = floors == null ? List.of() : List.copyOf(floors);
+        }
+    }
+
     public SpaceStructureDraftDto parseStructure(String sourceText) {
+        return parseStructure(sourceText, null);
+    }
+
+    public SpaceStructureDraftDto parseStructure(String sourceText, ExistingStructure existingStructure) {
         validateConfiguration();
         if (!StringUtils.hasText(sourceText)) throw new BusinessException("文档内容为空，无法解析空间结构");
         if (sourceText.length() > properties.getMaxExtractedTextChars()) {
             throw new BusinessException("文档内容过长，请缩小页码范围后重试");
         }
-        ObjectNode payload = textPayload(STRUCTURE_PROMPT);
+        ObjectNode payload = textPayload(structurePrompt(existingStructure));
         ((ArrayNode) payload.path("messages")).addObject().put("role", "user").put("content", sourceText);
         JsonNode result = requestJson(payload, "空间结构解析");
         return readDraft(result);
+    }
+
+    private String structurePrompt(ExistingStructure existingStructure) {
+        if (existingStructure == null || existingStructure.floors().isEmpty()) return STRUCTURE_PROMPT;
+        StringBuilder reference = new StringBuilder();
+        for (ExistingFloor floor : existingStructure.floors()) {
+            if (floor == null) continue;
+            String floorName = cleanReferenceName(floor.floorName());
+            if (floorName == null) continue;
+            List<String> zoneNames = new ArrayList<>();
+            if (floor.zoneNames() != null) {
+                for (String rawZone : floor.zoneNames()) {
+                    String zoneName = cleanReferenceName(rawZone);
+                    if (zoneName != null && !zoneNames.contains(zoneName)) zoneNames.add(zoneName);
+                }
+            }
+            reference.append("- ").append(floorName);
+            if (!zoneNames.isEmpty()) reference.append("：").append(String.join("、", zoneNames));
+            reference.append('\n');
+        }
+        if (reference.isEmpty()) return STRUCTURE_PROMPT;
+        return STRUCTURE_PROMPT
+            + "\n\n项目已有楼层与功能分区（仅作为命名对齐参考，不是待解析文档，不要据此编造文档中没有的空间）：\n"
+            + reference
+            + "命名对齐规则：\n"
+            + "1. 文档中的楼层与上述已有楼层表示同一楼层时（如 1F 与 一楼），floorName 优先沿用已有楼层名称。\n"
+            + "2. 文档中的功能分区与上述已有功能分区表示同一分区时，name 优先沿用已有名称。\n"
+            + "3. 只有存在明确对应关系时才沿用已有名称；确实属于新的楼层或功能分区时按文档原样输出，不要强行合并。\n";
+    }
+
+    private String cleanReferenceName(String raw) {
+        if (!StringUtils.hasText(raw)) return null;
+        String value = raw.replaceAll("[\\r\\n\\t]+", " ").replaceAll("\\s+", " ").trim();
+        if (value.isEmpty()) return null;
+        return value.length() > MAX_NAME_LENGTH ? value.substring(0, MAX_NAME_LENGTH) : value;
     }
 
     public String transcribePage(byte[] png) {

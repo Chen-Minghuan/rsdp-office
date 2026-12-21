@@ -113,7 +113,11 @@ public final class RenderPreviewScene {
         String kind=item.path("moduleSnapshot").path("kind").asText("");
         boolean lDesk=List.of("desk-l","desk-l-rounded","desk-screen-l","desk-manager-l","desk-executive-l").contains(template)||List.of("l-desk","rounded-l-desk").contains(kind);
         Path2D.Double local=new Path2D.Double();
-        if(lDesk) {
+        if (LPairDeskGeometry.matches(item)) {
+            Area tabletop = new Area();
+            for (Rectangle2D.Double block : LPairDeskGeometry.blocks(item, w, h)) tabletop.add(new Area(block));
+            local.append(tabletop, false);
+        } else if(lDesk) {
             double wing=Math.min(item.path("wingWidthMm").asDouble(550),Math.min(w/2,h/2)),depth=Math.min(h*.48,template.startsWith("desk-executive")?800:650);
             local.moveTo(0,0);local.lineTo(w,0);local.lineTo(w,h);local.lineTo(w-wing,h);local.lineTo(w-wing,depth);local.lineTo(0,depth);
         } else {

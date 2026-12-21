@@ -100,23 +100,31 @@ function resolveCartLines(
   return { bindings, nextCart }
 }
 
+function rebindFurnitureCartLine(object: OfficeObject, bindings: ReadonlyMap<string, string>): OfficeObject {
+  if (object.kind !== 'furniture' || !object.productSelection) return object
+  const lineId = bindings.get(object.id)
+  return lineId && lineId !== object.productSelection.cartLineId
+    ? { ...object, productSelection: { ...object.productSelection, cartLineId: lineId } }
+    : object
+}
+
+function restoreZoneCart(objects: OfficeObject[], cart: CartItem[], context: ZoneLineContext, newLineId: () => string) {
+  const { bindings, nextCart } = resolveCartLines(cart, context, new Set(), newLineId)
+  return { objects: objects.map(object => rebindFurnitureCartLine(object, bindings)), cart: nextCart }
+}
+
+/** 恢复被清空的空间内容时，按原有家具归属重建受影响的共享行。 */
+export function planZoneCartRestore(objects: OfficeObject[], cart: CartItem[], zoneIds: ReadonlySet<string>, newLineId: () => string) {
+  return restoreZoneCart(objects, cart, zoneLineContext(objects, cart, zoneIds), newLineId)
+}
+
 /** 删除空间及其选品时，按保留家具的实际房间拆分所有受影响的共享行。 */
 export function planZoneDeletion(objects: OfficeObject[], cart: CartItem[], deletedIds: ReadonlySet<string>, newLineId: () => string) {
   const context = zoneLineContext(objects, cart, deletedIds)
-  function resolve(excluded: ReadonlySet<string>) {
-    const { bindings, nextCart } = resolveCartLines(cart, context, excluded, newLineId)
-    const nextObjects = objects.filter(object => !excluded.has(object.kind === 'zone' ? object.id : object.zoneId || ''))
-      .map(object => {
-        if (object.kind !== 'furniture' || !object.productSelection) return object
-        const lineId = bindings.get(object.id)
-        return lineId && lineId !== object.productSelection.cartLineId
-          ? { ...object, productSelection: { ...object.productSelection, cartLineId: lineId } }
-          : object
-      })
-    return { objects: nextObjects, cart: nextCart }
-  }
-
-  return { next: resolve(deletedIds), undo: resolve(new Set()) }
+  const { bindings, nextCart } = resolveCartLines(cart, context, deletedIds, newLineId)
+  const nextObjects = objects.filter(object => !deletedIds.has(object.kind === 'zone' ? object.id : object.zoneId || ''))
+    .map(object => rebindFurnitureCartLine(object, bindings))
+  return { next: { objects: nextObjects, cart: nextCart }, undo: restoreZoneCart(objects, cart, context, newLineId) }
 }
 
 /**
@@ -139,13 +147,8 @@ export function planZoneContentClear(
       nextObjects.push(excluded.has(object.id) ? { ...object, ...clearZoneStructuralPatch(object) } : object)
     } else if (object.kind === 'furniture' && excluded.has(object.zoneId)) {
       removedFurniture.push(object)
-    } else if (object.kind === 'furniture' && object.productSelection) {
-      const lineId = bindings.get(object.id)
-      nextObjects.push(lineId && lineId !== object.productSelection.cartLineId
-        ? { ...object, productSelection: { ...object.productSelection, cartLineId: lineId } }
-        : object)
     } else {
-      nextObjects.push(object)
+      nextObjects.push(rebindFurnitureCartLine(object, bindings))
     }
   }
   return { objects: nextObjects, cart: nextCart, removedFurniture }

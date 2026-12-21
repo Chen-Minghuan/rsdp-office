@@ -35,8 +35,8 @@ import { OFFICE_LAYOUT_SPACING } from '~/utils/officeAutoLayout'
 import { normalizePolygon, polygonBoundsMm, mapRoomType } from '~/utils/floorPlan'
 import { geometryForZone, resolveReviewDrawingBasis, ringProblem, ringsOverlap, zoneRing, zoneLayoutProblem } from '~/utils/spatial/review'
 import { inferRectangleFrame, polygonCentroid, resizeRectangle, rotateRing } from '~/utils/spatial/geometry'
-import { differenceRings, intersectRings, planColumnCutouts, subtractRings, unionRings } from '~/utils/spatial/boolean'
-import { planSplitReassignment, type SplitPiece } from '~/utils/spatial/splitReassign'
+import { intersectRings, planColumnCutouts, subtractRings, unionRings } from '~/utils/spatial/boolean'
+import { planSplitGeometry, planSplitReassignment, type SplitPiece } from '~/utils/spatial/splitReassign'
 import type { SpaceTemplate } from '~/types/spaceTemplate'
 import { captureSpaceTemplate, templateMatches, templateLayoutProblem, zonesFromTemplate, templatePlan } from '~/utils/spatial/spaceTemplate'
 import { applyDesignCorrections } from '~/utils/spatial/designCorrections'
@@ -58,10 +58,11 @@ import { MAX_SPACE_NAME_LENGTH, planZoneRenames } from '~/utils/spatial/spaceBat
 import { clearDisplayCategory, isCustomDisplayCategory } from '~/utils/spatial/spaceCategories'
 import { proposalFurnitureCartMismatches, type ProposalFurnitureCartMismatch } from '~/utils/proposalFurnitureGate'
 import { normalizeCustomerComment } from '~/utils/proposalCustomerComment'
-import { planCartLineReduction, planZoneContentClear, planZoneDeletion } from '~/utils/cartLineReduction'
+import { planCartLineReduction, planZoneCartRestore, planZoneContentClear, planZoneDeletion } from '~/utils/cartLineReduction'
+import { clearZoneStructuralPatch } from '~/utils/spatial/zoneContent'
 import { authEnabled, useAuth } from '~/composables/useAuth'
 import { projectPermissionsFor } from '~/utils/projectPermissions'
-import { attachManualFurniturePlacement, canSetManualFurnitureMain, manualFurnitureGroupIds, manualFurnitureWholeGroupSelected, mirrorManualFurnitureItems, normalizeManualFurnitureGroups, prepareManualFurnitureCopies, reconcileManualFurnitureMove, rekeyManualFurnitureCopies, rotateManualFurnitureItems, withManualFurnitureMain } from '~/utils/manualFurnitureGroup'
+import { canSetManualFurnitureMain, manualFurnitureGroupIds, manualFurnitureWholeGroupSelected, mirrorManualFurnitureItems, normalizeManualFurnitureGroups, planManualFurniturePlacement, prepareManualFurnitureCopies, reconcileManualFurnitureMove, rekeyManualFurnitureCopies, rotateManualFurnitureItems, withManualFurnitureMain } from '~/utils/manualFurnitureGroup'
 import { planManualFurnitureGrowth, type ManualGrowthCombination, type ManualGrowthHandle, type ManualGrowthType } from '~/utils/manualFurnitureGrowth'
 import { hasSelectedProduct } from '~/utils/catalogSelection'
 import { createRoomLayoutClipboard, createRoomLayoutPreview, planRoomLayoutPaste, type RoomLayoutClipboard } from '~/utils/roomLayoutPaste'
@@ -1725,25 +1726,26 @@ export const useOfficeStore = defineStore('office', {
       return null
     },
 
-    /** 拆分空间：去掉两空间相交部分（A - B 与 B - A），按实际位置重分配家具/选品/标注并原子保存。 */
-    async splitZones(firstId: string, secondId: string): Promise<string | null> {
+    /** 拆分空间：去掉两空间相交部分（A - B 与 B - A）；clearIds 内的来源空间先清空结构内容，再拆分并原子保存/撤销。 */
+    async splitZones(firstId: string, secondId: string, clearIds: string[] = []): Promise<string | null> {
       if (!canEditFloor(this.workspaceId)) return '当前为只读查看模式'
       if (this.canvasCartBusy) return '正在保存画布与选品，请稍候'
       const first = this.zones.find(zone => zone.id === firstId)
       const second = this.zones.find(zone => zone.id === secondId)
       if (!first || !second || firstId === secondId) return '请选择两个不同的空间'
       if (first.locked || second.locked) return '已锁定，请先解锁后再拆分空间'
-      if (first.reviewUnit !== second.reviewUnit) return '两个空间的单位基准不一致，请先完成两点校准'
-      if (!ringsOverlap(zoneRing(first), zoneRing(second))) return '两个空间没有重叠区域，无需拆分'
-      const resA = differenceRings(zoneRing(first), zoneRing(second))
-      if ('problem' in resA) return resA.problem
-      const resB = differenceRings(zoneRing(second), zoneRing(first))
-      if ('problem' in resB) return resB.problem
-      if (!resA.rings.length && !resB.rings.length) return '两个空间完全重合，拆分后不剩任何区域'
+      const geometry = planSplitGeometry(first, second)
+      if ('problem' in geometry) return geometry.problem
+      const clearSourceIds = clearIds.filter(id => id === firstId || id === secondId)
       const overlapIds = [...this.overlappingZoneIdsFor(first), ...this.overlappingZoneIdsFor(second)]
       const usedNames = new Set(this.zones.map(zone => zone.name))
       const baseZoneCount = this.zones.length
 
+      const clearSet = new Set(clearSourceIds)
+      const revision = this.canvasRevision
+      const objects = this.objects
+      const cart = this.cart
+      const splitTemplate = (zone: ZoneObject) => clearSet.has(zone.id) ? { ...zone, ...clearZoneStructuralPatch(zone) } : zone
       const buildPieces = (zone: ZoneObject, rings: Array<Array<[number, number]>>): SplitPiece[] => {
         const validRings = rings.filter(ring => !!polygonBoundsMm(ring))
         if (!validRings.length) return []
@@ -1774,10 +1776,22 @@ export const useOfficeStore = defineStore('office', {
       }
 
       const sourceSplits = new Map<string, SplitPiece[]>([
-        [first.id, buildPieces(first, resA.rings)],
-        [second.id, buildPieces(second, resB.rings)],
+        [first.id, buildPieces(splitTemplate(first), geometry.firstRings)],
+        [second.id, buildPieces(splitTemplate(second), geometry.secondRings)],
       ])
-      const previewPlan = planSplitReassignment(this.objects, this.cart, sourceSplits, createUuid)
+      // 预览与提交共用同一清空/重分配流程；提交阶段在 commitCanvasCart 内重新计算以匹配服务端快照。
+      const planSplit = (objects: OfficeObject[], cart: CartItem[]) => {
+        const base = clearSourceIds.length
+          ? planZoneContentClear(objects, cart, clearSourceIds, createUuid)
+          : { objects, cart }
+        return planSplitReassignment(base.objects, base.cart, sourceSplits, createUuid)
+      }
+      let previewPlan: ReturnType<typeof planSplit>
+      try {
+        previewPlan = planSplit(this.objects, this.cart)
+      } catch (error) {
+        return error instanceof Error ? error.message : '清空空间内容失败，请重试'
+      }
       if ('problem' in previewPlan) return previewPlan.problem
 
       const deletedIds = new Set(previewPlan.deletedZoneIds)
@@ -1787,9 +1801,13 @@ export const useOfficeStore = defineStore('office', {
         .filter(id => !deletedIds.has(id))
 
       const committed = await this.commitCanvasCart(() => {
+        if (this.canvasRevision !== revision || this.objects !== objects || this.cart !== cart) {
+          throw new Error('画布内容已更新，请重新确认拆分')
+        }
         const snapshot = canvasHistorySnapshot(this)
-        const plan = planSplitReassignment(snapshot.objects, snapshot.cart, sourceSplits, createUuid)
+        const plan = planSplit(snapshot.objects, snapshot.cart)
         if ('problem' in plan) throw new Error(plan.problem)
+        const undo = clearSet.size ? planZoneCartRestore(snapshot.objects, snapshot.cart, clearSet, createUuid) : {}
         const target = {
           ...snapshot,
           objects: plan.objects,
@@ -1801,7 +1819,7 @@ export const useOfficeStore = defineStore('office', {
         return {
           target,
           recordHistory: () => {
-            pushHistorySnapshot(this.undoStack, { ...snapshot, atomicCart: true })
+            pushHistorySnapshot(this.undoStack, { ...snapshot, ...undo, atomicCart: true })
             this.redoStack = []
           },
         }
@@ -1898,10 +1916,12 @@ export const useOfficeStore = defineStore('office', {
       const candidates = items.map(item => ({ ...item, x: item.x + dx, y: item.y + dy }))
       const problem = officeFurnitureMoveProblem(zone, candidates, current)
       if (problem) return problem
-      const updates = reconcileManualFurnitureMove(current, candidates, uid)
+      const { updates, removedIds } = reconcileManualFurnitureMove(current, candidates, uid)
       this.lastManualFurnitureEdit = { zoneId, at: Date.now() }
       this.objectUpdate(() => {
+        if (removedIds.length) this.objects = this.objects.filter(object => !removedIds.includes(object.id))
         current.forEach(item => {
+          if (removedIds.includes(item.id)) return
           const next = updates.get(item.id)
           if (next) Object.assign(item, next)
           item.layoutConfirmed = false
@@ -1912,6 +1932,7 @@ export const useOfficeStore = defineStore('office', {
     },
 
     rotateFurnitureGroup(ids: string[], zoneId: string, angleDeg = 90): string | null {
+      if (!canEditFloor(this.workspaceId)) return '当前为只读查看模式'
       const zone = this.zones.find(item => item.id === zoneId)
       if (this.zoneLockedProblem(zoneId, '旋转家具')) return '已锁定，请先解锁后再旋转家具'
       const selected = new Set(ids)
@@ -1926,8 +1947,11 @@ export const useOfficeStore = defineStore('office', {
       }))
       const remaining = current.filter(item => !selected.has(item.id))
       const rotatedLayout = [...remaining, ...candidates]
-      const problem = candidates.map(candidate => officeFurnitureMoveProblem(zone, [candidate], rotatedLayout)).find(Boolean)
-      if (problem) return problem
+      const channelBlockers = savedFurnitureChannelBlockers(zone, current)
+      for (const candidate of candidates) {
+        const problem = officeFurnitureMoveProblem(zone, [candidate], rotatedLayout) || furnitureChannelProblem(candidate, channelBlockers)
+        if (problem) return problem
+      }
       this.lastManualFurnitureEdit = { zoneId, at: Date.now() }
       this.objectUpdate(() => {
         items.forEach((item, index) => {
@@ -2095,8 +2119,12 @@ export const useOfficeStore = defineStore('office', {
       }
       const plan = planManualFurnitureGrowth(scope, requested, count, idFactory, combination, growthType)
       if (typeof plan === 'string') return plan
-      if (!plan.additions.length) return '扩展位置已变化，请重新选择'
       const updates = new Map(plan.updates.map(item => [item.id, item]))
+      const changed = plan.updates.some(update => {
+        const before = current.find(item => item.id === update.id)
+        return !!before && JSON.stringify(before) !== JSON.stringify(update)
+      })
+      if (!plan.additions.length && !changed) return '扩展位置已变化，请重新选择'
       const final = current.map(item => updates.get(item.id) || item).concat(plan.additions)
       const spacing: OfficeLayoutSpacing = { wallMm: 0, gapMm: 0, aisleMm: 0 }
       const channelBlockers = savedFurnitureChannelBlockers(zone, current)
@@ -2114,10 +2142,12 @@ export const useOfficeStore = defineStore('office', {
         })
         this.objects.push(...plan.additions)
       })
-      const warning = officeFurnitureMoveWarning(zone, plan.additions)
+      const mergedPair = !plan.additions.length
+      const warning = officeFurnitureMoveWarning(zone, mergedPair ? plan.updates : plan.additions)
       const unitText = growthType === 'y' ? `${plan.additions.length} 张`
-        : requested.unitKind === 'pair' && requested.kind !== 'y-arm' ? `${count} 组` : `${plan.additions.length} 张`
-      return warning ? `已新增 ${unitText}；提示：${warning}，请现场复核` : null
+        : ['y-arm', 'y-chain'].includes(requested.kind) ? `${plan.additions.length} 张对桌`
+          : requested.unitKind === 'pair' && requested.kind !== 'y-arm' ? `${count} 组` : `${plan.additions.length} 张`
+      return warning ? `${mergedPair ? '已合并为对桌' : `已新增 ${unitText}`}；提示：${warning}，请现场复核` : null
     },
 
     duplicateFurniture(id: string): string | null {
@@ -3359,17 +3389,18 @@ export const useOfficeStore = defineStore('office', {
         item.spaceTemplateId = this.spaceTemplate.templateId
         item.templateSpaceId = zone.id
       }
-      const attached = attachManualFurniturePlacement(this.furnitureForZone(zone.id), item, uid)
-      const placed = attached.find(entry => entry.id === item.id)!
-      const attachedById = new Map(attached.map(entry => [entry.id, entry]))
+      const plan = planManualFurniturePlacement(this.furnitureForZone(zone.id), item, uid)
+      const updatesById = new Map(plan.updates.map(entry => [entry.id, entry]))
+      const placed = plan.additions.find(entry => entry.id === item.id)
+        || plan.updates.find(entry => entry.furnitureTemplateId.startsWith('desk-pair') || entry.furnitureTemplateId.startsWith('desk-l-pair')) || item
       this.objectUpdate(() => {
         this.furnitureForZone(zone.id).forEach(furniture => {
-          const next = attachedById.get(furniture.id)
+          const next = updatesById.get(furniture.id)
           if (next) Object.assign(furniture, next)
           furniture.layoutConfirmed = false
         })
         this.lastManualFurnitureEdit = { zoneId: zone.id, at: Date.now() }
-        this.objects.push(placed)
+        this.objects.push(...plan.additions)
       })
       const placeWarning = officePlacementSoftWarning(zone, placed, draft.spacing)
       return placeWarning ? `已放置；提示：${placeWarning}，确认排版时会被拦截` : null

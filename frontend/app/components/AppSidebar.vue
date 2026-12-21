@@ -25,7 +25,10 @@ const maxSidebarWidthValue = 400
 const sidebarWidthStorageKey = 'rsdp-office:sidebar-width'
 const sidebarCollapsedStorageKey = 'rsdp-office:sidebar-collapsed'
 const sidebarTreeShareStorageKey = 'rsdp-office:sidebar-tree-share'
+const sidebarPanelsStorageKey = 'rsdp-office:sidebar-collapsed-panels'
 const sidebarWidth = ref(defaultSidebarWidth)
+const sidebarPanelsHydrated = ref(false)
+const { collapsedPanels, isCollapsed } = useSidebarPanels()
 const isSidebarResizing = ref(false)
 let sidebarResizeStartX = 0
 let sidebarResizeStartWidth = defaultSidebarWidth
@@ -128,11 +131,26 @@ onMounted(() => {
   if (Number.isFinite(storedWidth) && storedWidth > 0) sidebarWidth.value = clampSidebarWidth(storedWidth)
   const storedShare = Number(localStorage.getItem(sidebarTreeShareStorageKey))
   if (Number.isFinite(storedShare) && storedShare >= 0.25 && storedShare <= 0.75) treeShare.value = storedShare
+  try {
+    const storedPanels = JSON.parse(localStorage.getItem(sidebarPanelsStorageKey) || 'null')
+    if (storedPanels && typeof storedPanels === 'object') {
+      collapsedPanels.value = {
+        structure: storedPanels.structure === true,
+        references: storedPanels.references === true,
+        requirements: storedPanels.requirements === true,
+      }
+    }
+  } catch {}
+  sidebarPanelsHydrated.value = true
   localStorage.removeItem(sidebarCollapsedStorageKey)
   collapsed.value = props.collapsible === true
   hydrated.value = true
   window.addEventListener('resize', constrainSidebarWidthToViewport)
 })
+watch(collapsedPanels, value => {
+  if (!sidebarPanelsHydrated.value) return
+  localStorage.setItem(sidebarPanelsStorageKey, JSON.stringify(value))
+}, { deep: true })
 watch(sidebarWidth, () => {
   if (!hydrated.value) return
   localStorage.setItem(sidebarWidthStorageKey, String(sidebarWidth.value))
@@ -180,15 +198,17 @@ onBeforeUnmount(() => {
         <div
           ref="splitRoot"
           class="sidebar-split flex min-h-0 flex-1 flex-col"
+          :class="{ 'has-collapsed-panel': isCollapsed('structure') || isCollapsed('requirements') }"
           :style="{ '--tree-share': treeShare, '--req-share': 1 - treeShare }"
         >
-          <SpatialStructureSection class="split-pane split-pane-tree" :class="{ 'split-pane-third': isCanvasPage }" />
+          <SpatialStructureSection class="split-pane split-pane-tree" :class="{ 'split-pane-third': isCanvasPage, 'is-collapsed': isCollapsed('structure') }" />
           <template v-if="isCanvasPage">
-            <FloorReferencesSection class="split-pane split-pane-third split-pane-ref" />
-            <ProjectRequirementsSection class="split-pane split-pane-third" />
+            <FloorReferencesSection class="split-pane split-pane-third split-pane-ref" :class="{ 'is-collapsed': isCollapsed('references') }" />
+            <ProjectRequirementsSection class="split-pane split-pane-third" :class="{ 'is-collapsed': isCollapsed('requirements') }" />
           </template>
           <template v-else>
             <div
+              v-if="!isCollapsed('structure') && !isCollapsed('requirements')"
               role="separator"
               aria-orientation="horizontal"
               aria-label="调整空间结构树与项目需求高度"
@@ -199,7 +219,7 @@ onBeforeUnmount(() => {
               @pointerdown="startSplitResize"
               @lostpointercapture="endSplitResize"
             ></div>
-            <ProjectRequirementsSection class="split-pane split-pane-req" />
+            <ProjectRequirementsSection class="split-pane split-pane-req" :class="{ 'is-collapsed': isCollapsed('requirements') }" />
           </template>
         </div>
         <ProjectActivitySidebar v-if="showProjectActivity" class="sidebar-activity flex-none" />
@@ -226,11 +246,14 @@ onBeforeUnmount(() => {
 .sidebar-back-btn { position: relative; top: -5px; right: -6px; padding: 3px 7px; border: 1px solid #d9d5d5; border-radius: 4px !important; background: transparent; font-size: 11px; line-height: 1.2; color: #6f6c6c; }
 .sidebar-back-btn:hover { border-color: #b9b4b4; color: #4d4852; }
 
-.split-pane { min-height: 0; overflow: hidden; flex-basis: 0; }
+.split-pane { min-height: 0; overflow: hidden; flex-basis: 0; transition: flex-basis 180ms ease, flex-grow 180ms ease; }
 .split-pane-tree { flex-grow: var(--tree-share, 0.5); border-bottom: 1px solid #e8e5e5; }
 .split-pane-req { flex-grow: var(--req-share, 0.5); }
 .split-pane-third { flex: 1 1 0; }
 .split-pane-ref { border-bottom: 1px solid #e8e5e5; }
+.split-pane.is-collapsed { flex: 0 0 36px !important; }
+.split-pane-req.is-collapsed { flex: 0 0 34px !important; }
+.sidebar-split.has-collapsed-panel .split-pane:not(.is-collapsed) { flex-grow: 1; }
 
 .split-handle { position: relative; height: 7px; cursor: row-resize; touch-action: none; }
 .split-handle::before { position: absolute; top: 50%; right: 0; left: 0; height: 1px; content: ''; background: #e8e5e5; transform: translateY(-50%); transition: background-color 150ms ease; }
@@ -240,7 +263,7 @@ onBeforeUnmount(() => {
 .sidebar-admin-nav { gap: 4px 12px; padding: 6px 14px; border-bottom: 1px solid #e8e5e5; }
 .sidebar-admin-nav a { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 600; color: #5b2a80; }
 .sidebar-admin-nav a:hover { text-decoration: underline; }
-.sidebar-activity { border-bottom: 1px solid #e8e5e5; overflow-y: auto; max-height: 260px; }
+.sidebar-activity { border-bottom: 1px solid #e8e5e5; }
 
 .sidebar-resize-handle {
   position: absolute;

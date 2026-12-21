@@ -1,6 +1,8 @@
 import type { FurnitureObject } from '~/types/office'
 import { furnitureFootprintRects, furnitureFootprintRings } from '~/utils/furnitureFootprint'
 import { furnitureById } from '~/utils/manualFurniture'
+import { ringArea } from './spatial/geometry'
+import { ringIntersectionArea } from './spatial/review'
 
 export type ManualFurnitureIdFactory = (prefix: string) => string
 
@@ -160,7 +162,134 @@ export function withManualFurnitureMain(items: FurnitureObject[], id: string) {
 function placementDeskSupported(item: FurnitureObject) {
   const id = item.moduleSnapshot?.glyphTemplateId || item.furnitureTemplateId || ''
   const template = furnitureById.get(id)
+  return ['desk-straight', 'desk-l', 'desk-screen-l', 'desk-four-hidden', 'desk-four-open', 'desk-pair', 'desk-l-pair'].includes(template?.seatlessOf || id)
+}
+
+/** 四人桌与对桌只通过左右侧边建立连接，不参与上下对桌单元。 */
+function pairContactSupported(item: FurnitureObject) {
+  const id = item.moduleSnapshot?.glyphTemplateId || item.furnitureTemplateId || ''
+  const template = furnitureById.get(id)
   return ['desk-straight', 'desk-l', 'desk-screen-l'].includes(template?.seatlessOf || id)
+}
+
+function deskFamilyId(item: FurnitureObject) {
+  const id = item.moduleSnapshot?.glyphTemplateId || item.furnitureTemplateId || ''
+  return furnitureById.get(id)?.seatlessOf || id
+}
+
+function hasBoundProduct(item: FurnitureObject) {
+  return !!item.productSelection?.product || !!item.productId
+}
+
+/** 对桌模块统一按来源是否为手动单桌变体选择模板。 */
+export function continuationPairTemplate(source: FurnitureObject) {
+  const seatless = !!source.moduleSnapshot?.seatlessOf || !!source.furnitureTemplateId?.endsWith('-desk-only')
+  return furnitureById.get(seatless ? 'desk-pair-desk-only' : 'desk-pair') || furnitureById.get('desk-pair')!
+}
+
+function canRepresentDeskAsPair(item: FurnitureObject, pairHeight?: number) {
+  return !item.moduleSnapshot && !hasBoundProduct(item) && (item.heightMm == null || item.heightMm === pairHeight)
+}
+
+/** 直线桌上下对桌直接合并为一张 2 人位对桌模块（宽不变、进深加倍）。 */
+export function straightPairMerge(source: FurnitureObject, direction: -1 | 1): FurnitureObject | null {
+  const template = continuationPairTemplate(source)
+  if (!canRepresentDeskAsPair(source, template.heightMm)) return null
+  const w = source.w, h = source.h * 2
+  const cx = source.x + source.w / 2, cy = source.y + source.h / 2
+  const radians = source.rotation * Math.PI / 180, cos = Math.cos(radians), sin = Math.sin(radians)
+  const localDy = (direction * source.h / 2) * (source.mirrorY ? -1 : 1)
+  const shiftX = -localDy * sin, shiftY = localDy * cos
+  return {
+    ...source,
+    id: source.id,
+    x: cx + shiftX - w / 2, y: cy + shiftY - h / 2, w, h,
+    rotation: ((source.rotation % 360) + 360) % 360,
+    mirrorX: source.mirrorX, mirrorY: source.mirrorY,
+    furnitureTemplateId: template.id, label: template.name, wingWidthMm: undefined,
+    ...(template.heightMm ? { heightMm: template.heightMm } : {}),
+    productId: '', productSelection: undefined, layoutConfirmed: false,
+    layoutGroupId: undefined, layoutClusterId: undefined, layoutRole: undefined,
+    layoutSettings: undefined, mixedBundleId: undefined, layoutReference: undefined,
+    moduleSnapshot: undefined,
+  } as FurnitureObject
+}
+
+function lPairTemplate(source: FurnitureObject) {
+  const seatless = !!source.moduleSnapshot?.seatlessOf || !!source.furnitureTemplateId?.endsWith('-desk-only')
+  return furnitureById.get(seatless ? 'desk-l-pair-desk-only' : 'desk-l-pair') || furnitureById.get('desk-l-pair')!
+}
+
+function ringSetArea(rings: Array<Array<[number, number]>>) {
+  return rings.reduce((sum, ring) => sum + Math.abs(ringArea(ring)), 0)
+}
+
+function ringSetIntersectionArea(first: Array<Array<[number, number]>>, second: Array<Array<[number, number]>>) {
+  return first.reduce((sum, a) => sum + second.reduce((inner, b) => inner + ringIntersectionArea(a, b), 0), 0)
+}
+
+/** L 桌镜像拼成完整对桌轮廓（竖向或横向）时，合并为一张职员L型对桌模块。 */
+export function lPairMergeFromDesks(source: FurnitureObject, other: FurnitureObject): FurnitureObject | null {
+  const family = deskFamilyId(source)
+  if (family !== 'desk-l') return null
+  if (deskFamilyId(other) !== family) return null
+  const template = lPairTemplate(source)
+  if (!canRepresentDeskAsPair(source, template.heightMm) || !canRepresentDeskAsPair(other, template.heightMm)) return null
+  if (source.manualUnitKind === 'pair' || other.manualUnitKind === 'pair') return null
+  if (Math.abs(source.w - other.w) > 0.01 || Math.abs(source.h - other.h) > 0.01) return null
+  if (Math.abs((source.wingWidthMm ?? 550) - (other.wingWidthMm ?? 550)) > 0.01) return null
+  if (![source.w, source.h].every(value => Number.isFinite(value) && value > 0)) return null
+  const sourceRings = furnitureFootprintRings(source), otherRings = furnitureFootprintRings(other)
+  const sourceArea = ringSetArea(sourceRings), otherArea = ringSetArea(otherRings)
+  if (sourceArea <= 0 || otherArea <= 0) return null
+  const centerX = (source.x + source.w / 2 + other.x + other.w / 2) / 2
+  const centerY = (source.y + source.h / 2 + other.y + other.h / 2) / 2
+  const rotations = [...new Set([normalizedAngle(source.rotation), normalizedAngle(source.rotation + 180)])]
+  const mirrors: Array<true | undefined> = source.mirrorX ? [true, undefined] : [undefined, true]
+  const candidates = [
+    ...rotations.flatMap(rotation => mirrors.map(mirrorX => ({
+      w: source.w, h: source.h * 2, rotation, mirrorX, mirrorY: undefined as true | undefined,
+    }))),
+    { w: source.w * 2, h: source.h, rotation: normalizedAngle(source.rotation),
+      mirrorX: undefined as true | undefined, mirrorY: source.mirrorY ? true as const : undefined },
+  ]
+  for (const shape of candidates) {
+    const candidate = {
+      ...source,
+      id: source.id, x: centerX - shape.w / 2, y: centerY - shape.h / 2, ...shape,
+      furnitureTemplateId: template.id, label: template.name,
+      ...(template.heightMm ? { heightMm: template.heightMm } : {}),
+      productId: '', productSelection: undefined, layoutConfirmed: false,
+      layoutGroupId: undefined, layoutClusterId: undefined, layoutRole: undefined,
+      layoutSettings: undefined, mixedBundleId: undefined, layoutReference: undefined,
+      moduleSnapshot: undefined,
+    } as FurnitureObject
+    const pairRings = furnitureFootprintRings(candidate)
+    const pairArea = ringSetArea(pairRings)
+    const tolerance = Math.max(1, pairArea * 1e-5)
+    if (Math.abs(sourceArea + otherArea - pairArea) > tolerance) continue
+    if (Math.abs(ringSetIntersectionArea(sourceRings, pairRings) - sourceArea) > tolerance) continue
+    if (Math.abs(ringSetIntersectionArea(otherRings, pairRings) - otherArea) > tolerance) continue
+    if (ringSetIntersectionArea(sourceRings, otherRings) > tolerance) continue
+    return candidate
+  }
+  return null
+}
+
+function straightPairDirection(source: FurnitureObject, candidate: FurnitureObject): -1 | 1 | null {
+  if (deskFamilyId(source) !== 'desk-straight' || deskFamilyId(candidate) !== 'desk-straight') return null
+  if (!canRepresentDeskAsPair(candidate, continuationPairTemplate(source).heightMm)) return null
+  if (Math.abs(source.w - candidate.w) > 0.01 || Math.abs(source.h - candidate.h) > 0.01) return null
+  if (Math.abs(((((source.rotation - candidate.rotation) % 180) + 180) % 180)) > 0.01) return null
+  if (source.mirrorX || source.mirrorY || candidate.mirrorX || candidate.mirrorY) return null
+  const dx = (candidate.x + candidate.w / 2) - (source.x + source.w / 2)
+  const dy = (candidate.y + candidate.h / 2) - (source.y + source.h / 2)
+  const radians = source.rotation * Math.PI / 180, cos = Math.cos(radians), sin = Math.sin(radians)
+  const localX = dx * cos + dy * sin, localY = -dx * sin + dy * cos
+  if (Math.abs(localX) > 0.01) return null
+  if (Math.abs(localY + source.h) < 0.01) return -1
+  if (Math.abs(localY - source.h) < 0.01) return 1
+  return null
 }
 
 type ContactPoint = [number, number]
@@ -223,10 +352,11 @@ function localSideAt(item: FurnitureObject, x: number): [ContactPoint, ContactPo
 }
 
 function sharedPairEdge(items: FurnitureObject[], candidate: FurnitureObject) {
+  if (!pairContactSupported(candidate)) return null
   let best: { source: FurnitureObject, length: number, anchorId: 'pair-back' | 'pair-front' } | null = null
   const candidateEdges = footprintEdges(candidate)
   for (const source of items) {
-    if (!placementDeskSupported(source) || source.manualUnitKind === 'pair') continue
+    if (!pairContactSupported(source) || source.manualUnitKind === 'pair') continue
     const back = localPairSideAt(source, 0), front = localPairSideAt(source, source.h)
     for (const { point, length } of sharedFootprintContacts(footprintEdges(source), candidateEdges)) {
       const backDistance = pointSegmentDistance(point, ...back), frontDistance = pointSegmentDistance(point, ...front)
@@ -257,16 +387,55 @@ export function attachManualFurnitureSideContact(items: FurnitureObject[], candi
   } : candidate
 }
 
-/** Group catalog placement by real side contact; left/right forms rows and top/bottom forms a pair. */
-export function attachManualFurniturePlacement(
+export interface ManualFurniturePlacementPlan {
+  /** 放置后的完整家具列表：直线桌上下贴边合并时原桌被对桌模块替换，候选件不再单独存在。 */
+  items: FurnitureObject[]
+  additions: FurnitureObject[]
+  updates: FurnitureObject[]
+}
+
+function placementPlanFromResult(original: FurnitureObject[], result: FurnitureObject[]): ManualFurniturePlacementPlan {
+  const originalById = new Map(original.map(item => [item.id, item]))
+  return {
+    items: result,
+    additions: result.filter(item => !originalById.has(item.id)).map(item => ({ ...item })),
+    updates: result.filter(item => {
+      const before = originalById.get(item.id)
+      return !!before && JSON.stringify(before) !== JSON.stringify(item)
+    }).map(item => ({ ...item })),
+  }
+}
+
+/** 规划目录放置/拖动贴边结果：左右形成同排；直线桌上下贴边合并为一张对桌模块；其余上下对桌保留单元或旧格式。 */
+export function planManualFurniturePlacement(
   items: FurnitureObject[], candidate: FurnitureObject, idFactory: ManualFurnitureIdFactory,
-) {
+): ManualFurniturePlacementPlan {
   const result = [...items.map(item => ({ ...item })), { ...candidate }]
-  if (!placementDeskSupported(candidate)) return result
+  if (!placementDeskSupported(candidate)) return placementPlanFromResult(items, result)
   const contact = sharedEdge(items, candidate)
   const pairContact = contact ? null : sharedPairEdge(items, candidate)
   const attachment = contact || pairContact
-  if (!attachment) return result
+  if (attachment) {
+    const source = result.find(item => item.id === attachment.source.id)!
+    const placed = result.find(item => item.id === candidate.id)!
+    const direction = straightPairDirection(source, placed)
+    const merged = direction != null ? straightPairMerge(source, direction) : lPairMergeFromDesks(source, placed)
+    if (merged) {
+      const sourceIndex = result.findIndex(item => item.id === source.id)
+      result[sourceIndex] = merged
+      result.splice(result.findIndex(item => item.id === placed.id), 1)
+      if (merged.manualGroupId) {
+        const group = result.filter(item => item.manualGroupId === merged.manualGroupId)
+        const normalized = new Map(normalizeManualFurnitureGroups(group).map(item => [item.id, item]))
+        for (let index = 0; index < result.length; index++) {
+          const next = normalized.get(result[index]!.id)
+          if (next) result[index] = next
+        }
+      }
+      return placementPlanFromResult(items, result)
+    }
+  }
+  if (!attachment) return placementPlanFromResult(items, result)
   const groupId = attachment.source.manualGroupId || idFactory('mg')
   const scoped = attachment.source.manualGroupId ? result.filter(item => item.manualGroupId === groupId || item.id === candidate.id)
     : result.filter(item => item.id === attachment.source.id || item.id === candidate.id)
@@ -284,7 +453,14 @@ export function attachManualFurniturePlacement(
     manualParentId: source.id, manualParentAnchorId: attachment.anchorId,
   })
   const normalized = new Map(normalizeManualFurnitureGroups(scoped).map(item => [item.id, item]))
-  return result.map(item => normalized.get(item.id) || item)
+  return placementPlanFromResult(items, result.map(item => normalized.get(item.id) || item))
+}
+
+/** Group catalog placement by real side contact; left/right forms rows and top/bottom forms a pair. */
+export function attachManualFurniturePlacement(
+  items: FurnitureObject[], candidate: FurnitureObject, idFactory: ManualFurnitureIdFactory,
+) {
+  return planManualFurniturePlacement(items, candidate, idFactory).items
 }
 
 /** A slide along the original seam is valid while the same footprint edges still overlap. */
@@ -386,7 +562,31 @@ export function reconcileManualFurnitureMove(
       for (const item of normalizeManualFurnitureGroups(component)) updates.set(item.id, item)
     }
   }
-  return updates
+  // A standalone desk moved back against another desk is re-attached with the same contact rules as placement.
+  const merged = items.map(item => ({ ...(updates.get(item.id) || item) }))
+  const removedIds = new Set<string>()
+  let reconciled = false
+  for (const candidate of candidates) {
+    const current = merged.find(item => item.id === candidate.id)
+    if (!current || current.manualGroupId) continue
+    const others = merged.filter(item => item.id !== current.id)
+    const plan = planManualFurniturePlacement(others, current, idFactory)
+    const planById = new Map(plan.items.map(item => [item.id, item]))
+    const keptCandidate = planById.get(current.id)
+    if (keptCandidate && !keptCandidate.manualGroupId) continue
+    reconciled = true
+    if (keptCandidate) {
+      for (let index = 0; index < merged.length; index++) merged[index] = planById.get(merged[index]!.id) || merged[index]!
+    } else {
+      for (let index = 0; index < merged.length; index++) merged[index] = planById.get(merged[index]!.id) || merged[index]!
+      const index = merged.findIndex(item => item.id === current.id)
+      if (index >= 0) merged.splice(index, 1)
+      removedIds.add(current.id)
+    }
+  }
+  if (reconciled) for (const item of merged) updates.set(item.id, item)
+  for (const id of removedIds) updates.delete(id)
+  return { updates, removedIds: [...removedIds] }
 }
 
 function manualFurniturePivot(items: FurnitureObject[]) {

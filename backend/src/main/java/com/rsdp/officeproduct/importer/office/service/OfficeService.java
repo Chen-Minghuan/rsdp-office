@@ -326,19 +326,18 @@ public class OfficeService {
         var persisted = readCart(floorId);
         var change = OfficeCanvasCartPolicy.plan(floorId, persisted, transaction.previousCart(),
             transaction.cart(), previousObjects, objects);
-        var previousBindings = new HashSet<FurnitureBinding>();
+        var previousBindings = new HashSet<HistoricalSelection>();
         for (JsonNode item : previousObjects) {
-            if (hasCartBinding(item)) previousBindings.add(FurnitureBinding.from(item));
+            if (hasCartBinding(item)) previousBindings.add(furnitureBinding(item));
         }
         var candidates = new ArrayList<ObjectNode>();
         var bindings = objectMapper.createArrayNode();
         for (JsonNode item : objects) {
             if (!(item instanceof ObjectNode furniture) || !hasCartBinding(furniture)
-                || previousBindings.contains(FurnitureBinding.from(furniture))) continue;
+                || previousBindings.contains(furnitureBinding(furniture))) continue;
             candidates.add(furniture);
             bindings.addObject().put("kind", "furniture").put("id", furniture.path("id").asText())
-                .put("zoneId", furniture.path("zoneId").asText()).put("productId", furniture.path("productId").asText())
-                .putObject("productSelection").put("cartLineId", furniture.path("productSelection").path("cartLineId").asText());
+                .put("zoneId", furniture.path("zoneId").asText()).put("productId", furniture.path("productId").asText());
         }
         if (candidates.isEmpty()) return change;
 
@@ -349,8 +348,7 @@ public class OfficeService {
             JsonNode selection = furniture.path("productSelection");
             String variantId = furniture.path("productId").asText();
             String lineId = selection.path("cartLineId").asText();
-            if (historical.contains(new HistoricalSelection(furniture.path("id").asText(),
-                furniture.path("zoneId").asText(), variantId, lineId))) continue;
+            if (historical.contains(furnitureBinding(furniture))) continue;
             String rspuId = selection.path("product").path("rspuId").asText("");
             if (variantId.equals(selection.path("product").path("id").asText(variantId))
                 && availability.computeIfAbsent(List.of(rspuId, variantId), key -> currentSelectionAvailable(key.get(0), key.get(1)))) continue;
@@ -381,11 +379,9 @@ public class OfficeService {
             && StringUtils.hasText(item.path("productSelection").path("cartLineId").asText());
     }
 
-    private record FurnitureBinding(String id, String zoneId, String variantId) {
-        static FurnitureBinding from(JsonNode furniture) {
-            return new FurnitureBinding(furniture.path("id").asText(), furniture.path("zoneId").asText(),
-                furniture.path("productId").asText());
-        }
+    private static HistoricalSelection furnitureBinding(JsonNode furniture) {
+        return new HistoricalSelection(furniture.path("id").asText(), furniture.path("zoneId").asText(),
+            furniture.path("productId").asText());
     }
 
     private boolean currentSelectionAvailable(String rspuId, String variantId) {

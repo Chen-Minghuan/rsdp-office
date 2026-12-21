@@ -22,6 +22,8 @@ public final class OfficeLayoutValidationPolicy {
     private static final Set<String> L_DESK_KINDS = Set.of(
         "l-desk", "rounded-l-desk", "desk-l", "desk-l-rounded", "desk-screen-l", "desk-manager-l", "desk-executive-l",
         "counter-l");
+    private static final Set<String> FOUR_DESK_TEMPLATES = Set.of("desk-four-hidden", "desk-four-open");
+    private static final Set<String> PAIR_DESK_TEMPLATES = Set.of("desk-pair", "desk-l-pair");
     /** 前端「单桌」变体的模板 ID 后缀。 */
     private static final String DESK_ONLY_SUFFIX = "-desk-only";
 
@@ -145,7 +147,7 @@ public final class OfficeLayoutValidationPolicy {
     }
 
     private static int officeSeats(JsonNode item) {
-        return isYDesk(item) ? 3 : 1;
+        return isYDesk(item) ? 3 : isFourDesk(item) ? 4 : isPairDesk(item) ? 2 : 1;
     }
 
     private static boolean blocksWithinGap(List<Rectangle2D> first, List<Rectangle2D> second, double gap) {
@@ -293,6 +295,15 @@ public final class OfficeLayoutValidationPolicy {
         Rectangle2D.Double rect = rectangle(item);
         double angle = number(item, "rotation");
         if (isYDesk(item)) return yDeskFootprints(item, rect, angle);
+        if (LPairDeskGeometry.matches(item)) {
+            boolean mirrorX = item.path("mirrorX").asBoolean(false);
+            boolean mirrorY = item.path("mirrorY").asBoolean(false);
+            return LPairDeskGeometry.blocks(item, rect.width, rect.height).stream().map(block -> {
+                double x = mirrorX ? rect.width - block.x - block.width : block.x;
+                double y = mirrorY ? rect.height - block.y - block.height : block.y;
+                return rotatedBlock(rect, angle, x, y, block.width, block.height, margin);
+            }).toList();
+        }
         boolean lDesk = L_DESK_KINDS.contains(furnitureKind(item));
         double wing = Math.min(item.path("wingWidthMm").isNumber() ? item.path("wingWidthMm").asDouble() : 550,
             Math.min(rect.width / 2, rect.height / 2));
@@ -319,11 +330,20 @@ public final class OfficeLayoutValidationPolicy {
         String templateId = item.path("furnitureTemplateId").asText("");
         String baseId = templateId.endsWith(DESK_ONLY_SUFFIX)
             ? templateId.substring(0, templateId.length() - DESK_ONLY_SUFFIX.length()) : templateId;
-        return L_DESK_KINDS.contains(baseId) ? "l-desk" : "desk-y".equals(baseId) ? "y-desk" : "";
+        return L_DESK_KINDS.contains(baseId) ? "l-desk" : "desk-y".equals(baseId) ? "y-desk"
+            : FOUR_DESK_TEMPLATES.contains(baseId) ? "four-desk" : PAIR_DESK_TEMPLATES.contains(baseId) ? "pair-desk" : "";
     }
 
     private static boolean isYDesk(JsonNode item) {
         return "y-desk".equals(furnitureKind(item));
+    }
+
+    private static boolean isFourDesk(JsonNode item) {
+        return "four-desk".equals(furnitureKind(item));
+    }
+
+    private static boolean isPairDesk(JsonNode item) {
+        return "pair-desk".equals(furnitureKind(item));
     }
 
     private static List<List<Point>> yDeskFootprints(JsonNode item, Rectangle2D.Double rect, double angle) {

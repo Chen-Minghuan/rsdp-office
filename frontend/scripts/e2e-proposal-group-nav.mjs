@@ -65,6 +65,34 @@ const canvases = new Map(floorIds.map((floorId, index) => [floorId, {
   projectId: floorId, revision: index + 1, mode: 'design', designZoneId: null,
   objects: [...zones.map(zone => ({ ...zone, note: zone.id === 'WASH' ? `${index + 1}F洗手间需求` : zone.note })), ...furniture], files: [], blank: false, schemeToken: 'TOKEN-' + (index + 1),
 }]))
+const structureZoneDefs = [
+  { code: 'MANAGE', name: '管理区', color: '#FACC15', zoneIds: ['BOSS'] },
+  { code: 'OFFICE', name: '办公区', color: '#22C55E', zoneIds: ['OPEN-EMPTY', 'OPEN', ...Array.from({ length: 10 }, (_, index) => `OPEN-EXTRA-${index + 1}`)] },
+  { code: 'PUBLIC', name: '公共区', color: '#3B82F6', zoneIds: ['LOBBY', 'WASH', 'TEA'] },
+  { code: 'MEETING', name: '会议区', color: '#F97316', zoneIds: ['MEET'] },
+]
+const proposalStructure = {
+  projectId,
+  revision: 1,
+  floors: floorIds.map((floorId, floorIndex) => ({
+    floorId,
+    floorName: `${floorIndex + 1}F`,
+    sortOrder: floorIndex + 1,
+    zones: structureZoneDefs.map((def, zoneIndex) => ({
+      zoneId: `${floorId}-ZONE-${def.code}`,
+      name: def.name,
+      color: def.color,
+      sortOrder: zoneIndex,
+      spaces: def.zoneIds.map((canvasZoneId, spaceIndex) => ({
+        spaceId: `${floorId}-SPACE-${canvasZoneId}`,
+        name: zones.find(zone => zone.id === canvasZoneId)?.name || canvasZoneId,
+        sortOrder: spaceIndex,
+        canvasZoneId,
+      })),
+    })),
+    ungroupedSpaces: [],
+  })),
+}
 const canvasReads = new Map(floorIds.map(floorId => [floorId, 0]))
 let failSchemeRequests = false
 let failRenderRequests = false
@@ -101,6 +129,7 @@ try {
       ],
     }])
     if (path === '/api/v1/office/projects/budgets') return ok({ [projectId]: { budgetTotal: 0, budgetStatus: 'PENDING_PRICING' } })
+    if (path === `/api/v1/office/projects/${projectId}/space-structure`) return ok(proposalStructure)
     if (path === '/api/v1/office/products') return ok(products)
     const canvasFloor = path.match(/^\/api\/v1\/office\/projects\/([^/]+)\/canvas$/)?.[1]
     if (canvasFloor) {
@@ -146,8 +175,12 @@ try {
   const groupList = nav.getByTestId('proposal-group-list')
   await groupList.waitFor()
   const orderedGroupIds = await nav.getByTestId('proposal-group').evaluateAll(nodes => nodes.map(node => node.getAttribute('data-group-id')))
-  assert.deepEqual(orderedGroupIds, ['1F-管理空间', '1F-办公空间', '1F-公共空间', '1F-会议空间'],
-    '有内容分组应排在前面，组内有内容空间应排在前面')
+  assert.deepEqual(orderedGroupIds, [
+    `zone:${floor1}-ZONE-MANAGE`,
+    `zone:${floor1}-ZONE-OFFICE`,
+    `zone:${floor1}-ZONE-PUBLIC`,
+    `zone:${floor1}-ZONE-MEETING`,
+  ], '按空间结构树功能分区分组，有内容分组排前，组内有内容空间排前')
   const navBox = await nav.boundingBox()
   assert.ok(navBox && navBox.height >= 440, '左侧分组卡片高度应撑满可用区域')
   const firstGroupLineBox = await nav.getByTestId('proposal-group-item').first().boundingBox()
@@ -176,15 +209,15 @@ try {
   if (process.env.PROPOSAL_PAGE_SCREENSHOT) {
     await page.screenshot({ path: process.env.PROPOSAL_PAGE_SCREENSHOT, fullPage: true })
   }
-  const managerGroup = nav.getByTestId('proposal-group').filter({ hasText: '管理空间' })
+  const managerGroup = nav.getByTestId('proposal-group').filter({ hasText: '管理区' })
   const managerButton = managerGroup.getByTestId('proposal-group-item')
   assert.equal(await managerButton.getAttribute('aria-expanded'), 'true', '默认分组应展开')
   assert.equal(await managerGroup.getByTestId('proposal-group-spaces').count(), 1, '空间列表应位于所属分组内部')
   assert.equal(await managerGroup.getByTestId('proposal-space-item').count(), 1, '默认只展开当前分组的空间')
-  const meetingGroup = nav.getByTestId('proposal-group').filter({ hasText: '会议空间' })
+  const meetingGroup = nav.getByTestId('proposal-group').filter({ hasText: '会议区' })
   assert.equal(await meetingGroup.getByTestId('proposal-space-item').count(), 0, '其他分组不得在底部额外渲染空间')
 
-  const officeGroup = nav.getByTestId('proposal-group').filter({ hasText: '办公空间' })
+  const officeGroup = nav.getByTestId('proposal-group').filter({ hasText: '办公区' })
   const officeButton = officeGroup.getByTestId('proposal-group-item')
   await officeButton.click()
   await officeGroup.getByTestId('proposal-group-spaces').waitFor()
