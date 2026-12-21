@@ -1186,7 +1186,7 @@ try {
   assert.equal(await page.getByTestId('mode-tab-manual').count(), 0, '旧图纸与绘图页入口已下线')
   assert.equal(await page.getByTestId('start-hand-drawing').count(), 0, '不再提供手动绘图入口')
   assert.equal(await page.getByRole('button', { name: '恢复演示示例', exact: true }).count(), 0, '不再提供恢复演示入口')
-  assert.deepEqual(await mainNav.getByRole('link').allTextContents(), ['产品库', '项目工作台', '空间编辑', '提案册', '全案清单'])
+  assert.deepEqual(await mainNav.getByRole('link').allTextContents(), ['产品库', '项目工作台', '空间编辑', '产品画布', '提案册', '全案清单'])
   const spaceLink = mainNav.getByRole('link', { name: '空间编辑', exact: true })
   await spaceLink.click()
   await page.getByRole('img', { name: '空间核对画布', exact: true }).waitFor()
@@ -1201,7 +1201,7 @@ try {
       const { left, right } = element.getBoundingClientRect()
       return { left, right }
     }))
-    assert.equal(links.length, 5)
+    assert.equal(links.length, 6)
     assert.ok(links.every(link => link.left >= bar.x && link.right <= bar.x + bar.width), `navigation fits in topbar at ${width}px`)
     if (width >= 1280) {
       const canvas = await page.locator('.review-canvas-panel').boundingBox()

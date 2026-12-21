@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { SpatialSceneSnapshot, SpatialSpace } from '~/types/spatial'
 import { polygonBounds } from '~/utils/spatial/geometry'
+import { storedDisplayCategory } from '~/utils/spatial/spaceCategories'
 import { spaceCategoryFill } from '~/utils/spatial/spaceColors'
 const props = defineProps<{ scene: SpatialSceneSnapshot; selectedId?: string | null }>()
 const emit = defineEmits<{ (event: 'select', id: string): void }>()
@@ -22,7 +23,10 @@ const bounds = computed(() => {
 })
 const padding = computed(() => Math.max(bounds.value.width, bounds.value.height) * 0.065)
 const viewBox = computed(() => [bounds.value.minX - padding.value, bounds.value.minY - padding.value, bounds.value.width + padding.value * 2, bounds.value.height + padding.value * 2].join(' '))
-const color = (space: SpatialSpace) => spaceCategoryFill(space.displayCategory || space.category, space.displayCategoryColor)
+function color(space: SpatialSpace) {
+  const { displayCategory, displayCategoryColor } = storedDisplayCategory(space)
+  return spaceCategoryFill(displayCategory || space.category, displayCategoryColor)
+}
 function path(space: SpatialSpace) {
   return [space.designGeometry.outer, ...(space.designGeometry.holes || [])].map(ring => ring.map(([x, y], index) => (index ? 'L' : 'M') + x + ',' + -y).join(' ') + 'Z').join(' ')
 }

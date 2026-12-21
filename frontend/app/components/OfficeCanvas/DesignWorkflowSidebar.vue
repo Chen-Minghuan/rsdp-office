@@ -5,6 +5,13 @@ import { furnitureById } from '~/utils/manualFurniture'
 
 const store = useOfficeStore()
 const guard = useRecognitionGuard()
+const router = useRouter()
+const workspace = useWorkspaceStore()
+
+function enterProductCanvas() {
+  const floorId = workspace.currentFloorId
+  router.push({ path: '/product-canvas', query: floorId ? { floorId } : {} })
+}
 
 /** 侧边栏可横向拖动调宽：上限为当前页面横向宽度的一半。 */
 const ASIDE_MIN_WIDTH = 240
@@ -359,6 +366,14 @@ async function clearAutomaticLayout() {
       <slot v-else-if="showSchemeSources" name="scheme-content" />
       <OfficeCanvasProductLayoutEditor v-else-if="activePage === 'products'" v-model:selected-id="selectedId" v-model:selected-catalog-id="selectedCatalogId" :read-only="isReadOnly" @confirmed="onEditorConfirmed" />
       <OfficeCanvasDesignSidebar v-else v-model:selected-id="selectedId" :allowed-rspu-ids="allowedRspuIds" :show-design-summary="!openSelection" />
+    </div>
+    <div v-if="activePage === 'products' && openSelection && schemeStep === 'select'" v-show="!collapsed" class="flex-none border-t border-line bg-white px-3 py-2.5" data-testid="design-enter-product-canvas">
+      <button type="button" class="enter-product-canvas-button" data-testid="enter-product-canvas" @click="enterProductCanvas">
+        <span class="enter-product-canvas-label">进入产品画布</span>
+        <span class="enter-product-canvas-arrow" aria-hidden="true">
+          <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10h12M11 5l5 5-5 5" /></svg>
+        </span>
+      </button>
     </div>
     <div v-if="activePage === 'auto' && hasLayout && !referenceEditing" v-show="!collapsed" class="flex-none space-y-1.5 border-t border-line bg-bg px-3 py-2.5" data-testid="auto-layout-next-actions">
       <button v-if="!isReadOnly && !hasPendingPreview" data-testid="auto-confirm-recommend" class="w-full rounded-none bg-accent px-3 py-2 text-[11px] font-semibold text-white" @click="confirmAndRecommend">{{ layoutConfirmed ? '进入款式推荐' : '确认排版并进入款式推荐' }}</button>

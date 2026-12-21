@@ -6,6 +6,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.rsdp.officeproduct.importer.service.spatial.SpaceCategoryCompatibility;
 import com.rsdp.officeproduct.importer.common.AccessDeniedException;
 import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.entity.FloorPlanAnalysis;
@@ -726,8 +727,10 @@ public class OfficeProjectService {
         if (!objects.isArray()) return;
         var categorized = new ArrayList<ObjectNode>();
         for (JsonNode object : objects) {
-            if (object instanceof ObjectNode zone && "zone".equals(zone.path("kind").asText())
-                && zone.path("displayCategory").asText().startsWith(CUSTOM_DISPLAY_CATEGORY)) categorized.add(zone);
+            if (object instanceof ObjectNode zone && "zone".equals(zone.path("kind").asText())) {
+                SpaceCategoryCompatibility.normalize(zone);
+                if (zone.path("displayCategory").asText().startsWith(CUSTOM_DISPLAY_CATEGORY)) categorized.add(zone);
+            }
         }
         if (categorized.isEmpty()) return;
         var rules = floorMapper.spaceCategoryRulesForFloor(floorId).stream()

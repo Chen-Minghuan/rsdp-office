@@ -26,6 +26,11 @@ export interface SpaceDisplayCategoryOption {
   color?: string
 }
 
+type StoredSpaceCategory = Pick<ZoneObject, 'displayCategory' | 'displayCategoryColor' | 'displayCategoryGeneration'> & {
+  spaceCategory?: string | null
+  spaceCategoryGeneration?: string | null
+}
+
 /**
  * 内置展示分类（SPACE-SETTINGS）。编码复用标准用途，保存时同步写回 zoneType；
  * 排版与推荐仍只读 zoneType，展示分类只决定显示名与色块。
@@ -48,6 +53,26 @@ export function isCustomDisplayCategory(value?: string | null): boolean {
 
 export function customDisplayCategory(name: string): string {
   return CUSTOM_DISPLAY_CATEGORY_PREFIX + name.trim()
+}
+
+export function storedDisplayCategory(space: StoredSpaceCategory) {
+  const { displayCategory, displayCategoryColor, displayCategoryGeneration } = space
+  const legacyName = typeof space.spaceCategory === 'string' ? space.spaceCategory.trim() : ''
+  if (!displayCategory?.trim() && legacyName && Array.from(legacyName).length <= MAX_DISPLAY_CATEGORY_NAME_LENGTH
+    && !/[\u0000-\u001f\u007f-\u009f]/u.test(legacyName)) {
+    return {
+      displayCategory: customDisplayCategory(legacyName), displayCategoryColor,
+      displayCategoryGeneration: space.spaceCategoryGeneration || undefined,
+    }
+  }
+  return { displayCategory, displayCategoryColor, displayCategoryGeneration }
+}
+
+export function normalizeLegacyDisplayCategory(space: StoredSpaceCategory) {
+  if (!('spaceCategory' in space) && !('spaceCategoryGeneration' in space)) return
+  Object.assign(space, storedDisplayCategory(space))
+  delete space.spaceCategory
+  delete space.spaceCategoryGeneration
 }
 
 export function displayCategoryLabel(value?: string | null): string {

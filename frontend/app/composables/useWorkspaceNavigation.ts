@@ -21,7 +21,7 @@ export function useWorkspaceNavigation() {
       { id: 'products', label: '产品库', to: '/products', pending: false },
       { id: 'workbench', label: '项目工作台', to: floorId ? projectOverviewRoute(floorId) : projectBenchPath, pending: false },
       { id: 'space', label: '空间编辑', to: { path: '/canvas', query: { floorId } }, pending: false },
-      { id: 'productCanvas', label: '产品画布', to: null, pending: true },
+      { id: 'productCanvas', label: '产品画布', to: { path: '/product-canvas', query: { floorId } }, pending: false },
       { id: 'proposalBook', label: '提案册', to: { path: '/proposal-book', query: { floorId } }, pending: false },
       { id: 'proposal', label: '全案清单', to: { path: '/proposal', query: { floorId } }, pending: false },
     ]
@@ -32,6 +32,7 @@ export function useWorkspaceNavigation() {
     if (name === 'proposal-book' || path === '/proposal-book' || path.startsWith('/proposal-book/')) return 'proposalBook'
     if (String(name).startsWith('products') || path === '/products' || path.startsWith('/products/')) return 'products'
     if (name === 'proposal' || path === '/proposal') return 'proposal'
+    if (name === 'product-canvas' || path === '/product-canvas' || path.startsWith('/product-canvas/')) return 'productCanvas'
     if (name === 'canvas' || path === '/canvas' || name === 'agent' || path === '/agent') return 'space'
   })
 
