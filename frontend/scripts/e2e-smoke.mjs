@@ -91,7 +91,7 @@ await shot('02-overview')
 
 if (mockApi) {
   const canvas = page.getByRole('img', { name: '空间核对画布', exact: true })
-  const outside = page.locator('.contour-edit-bar')
+  const outside = page.getByTestId('enter-room')
   const selectButton = page.getByRole('button', { name: '选择', exact: true })
   const panButton = page.getByRole('button', { name: '拖动', exact: true })
   const selectHint = page.locator('#review-select-shortcut')

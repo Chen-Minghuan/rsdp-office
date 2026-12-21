@@ -848,8 +848,9 @@ try {
   assert.deepEqual(transformed.sourcePolygon, traced.sourcePolygon)
   assert.deepEqual((await stored()).objects.find(o => o.id === 'TEST-ROOM'), originalTransformObjects.find(o => o.id === 'TEST-ROOM'))
   await page.getByRole('button', { name: '撤销', exact: true }).click()
-  await page.getByRole('checkbox', { name: '锁定比例（角点 / Shift）' }).check()
+  await page.keyboard.down('Shift')
   await handleDrag('se', 40, 10)
+  await page.keyboard.up('Shift')
   transformed = (await stored()).objects.find(o => o.id === 'TEST-L')
   const scaleX = (transformed.polygon[1][0] - transformed.polygon[0][0]) / (baseRing[1][0] - baseRing[0][0])
   const scaleY = (transformed.polygon[5][1] - transformed.polygon[0][1]) / (baseRing[5][1] - baseRing[0][1])
@@ -1101,110 +1102,80 @@ try {
   await page.waitForTimeout(200)
   drawn = (await stored()).objects.filter(object => object.kind === 'zone' && object.geometrySource === 'manual_geometry')
   assert.equal(drawn.length, 4, '撤销移除 Enter 保存的空间')
-  // 已画空间旋转：绕质心、屏幕顺时针为正（存储环 Y 向下，正角即屏幕顺时针），逐顶点核对
+  // 已画空间拖拽旋转：绕包围盒中心、屏幕顺时针为正（存储环 Y 向下，正角即屏幕顺时针），逐顶点核对
   {
-    const centroid = ring => {
-      let twiceArea = 0, cx = 0, cy = 0
-      for (let i = 0; i < ring.length; i++) {
-        const [x0, y0] = ring[i], [x1, y1] = ring[(i + 1) % ring.length]
-        const cross = x0 * y1 - x1 * y0
-        twiceArea += cross; cx += (x0 + x1) * cross; cy += (y0 + y1) * cross
-      }
-      return { x: cx / (3 * twiceArea), y: cy / (3 * twiceArea) }
+    const boundsCenter = ring => {
+      const xs = ring.map(p => p[0]), ys = ring.map(p => p[1])
+      return { x: (Math.min(...xs) + Math.max(...xs)) / 2, y: (Math.min(...ys) + Math.max(...ys)) / 2 }
     }
     const rotate = (ring, angleDeg) => {
-      const c = centroid(ring), rad = angleDeg * Math.PI / 180, cos = Math.cos(rad), sin = Math.sin(rad)
+      const c = boundsCenter(ring), rad = angleDeg * Math.PI / 180, cos = Math.cos(rad), sin = Math.sin(rad)
       return ring.map(([x, y]) => [c.x + (x - c.x) * cos - (y - c.y) * sin, c.y + (x - c.x) * sin + (y - c.y) * cos])
     }
+    // 右下角手柄拖到左上角手柄位置 = 绕包围盒中心旋转 180°（180° 也是 15° 步进的整数倍）。
+    async function dragRotate180(shift = false, cancel = false) {
+      const se = await page.getByTestId('rotate-handle-se').boundingBox()
+      const nw = await page.getByTestId('rotate-handle-nw').boundingBox()
+      if (shift) await page.keyboard.down('Shift')
+      await page.mouse.move(se.x + se.width / 2, se.y + se.height / 2)
+      await page.mouse.down()
+      await page.mouse.move(nw.x + nw.width / 2, nw.y + nw.height / 2, { steps: 8 })
+      if (cancel) await page.keyboard.press('Escape')
+      await page.mouse.up()
+      if (shift) await page.keyboard.up('Shift')
+    }
     await page.locator('.review-rooms').getByRole('button', { name: '选择空间 手动空间 4', exact: true }).click()
-    await page.locator('[data-testid="rotate-form"]').waitFor()
+    await page.getByTestId('rotate-handle-se').waitFor()
     const before = drawn[3].polygon
     assert.equal(before.length, 6, '以六顶点 L 形验证任意多边形旋转')
-    await page.getByLabel('空间旋转角度（度，顺时针为正）').fill('30')
-    // 调整角度只预览不落库
+    // 拖拽预览不写库：move 后、up 前存盘几何不变
     {
+      const se = await page.getByTestId('rotate-handle-se').boundingBox()
+      const nw = await page.getByTestId('rotate-handle-nw').boundingBox()
+      await page.mouse.move(se.x + se.width / 2, se.y + se.height / 2)
+      await page.mouse.down()
+      await page.mouse.move(nw.x + nw.width / 2, nw.y + nw.height / 2, { steps: 8 })
       const during = (await stored()).objects.find(object => object.id === drawn[3].id)
       during.polygon.forEach(([px, py], i) => {
-        assert.ok(Math.abs(px - before[i][0]) < 1e-9 && Math.abs(py - before[i][1]) < 1e-9, '输入角度未应用前存盘几何不变')
+        assert.ok(Math.abs(px - before[i][0]) < 1e-9 && Math.abs(py - before[i][1]) < 1e-9, '拖拽预览未松手前存盘几何不变')
       })
+      await page.mouse.up()
     }
-    await page.locator('[data-testid="apply-rotation"]').click()
     await page.waitForTimeout(200)
     let rotated = (await stored()).objects.find(object => object.id === drawn[3].id)
-    const expected = rotate(before, 30)
+    const expected180 = rotate(before, 180)
     rotated.polygon.forEach(([px, py], i) => {
-      assert.ok(Math.abs(px - expected[i][0]) < 1e-6 && Math.abs(py - expected[i][1]) < 1e-6, '旋转后顶点 ' + i + ' 与质心旋转 30° 一致')
+      assert.ok(Math.abs(px - expected180[i][0]) < 1e-6 && Math.abs(py - expected180[i][1]) < 1e-6, '拖拽 180° 后顶点 ' + i + ' 与包围盒中心旋转一致')
     })
     assert.ok(rotated.actualWidthMm > 0 && rotated.actualDepthMm > 0, '旋转后尺寸派生自新轮廓')
-    // 再转 -30° 回到原轮廓（质心不动点，连续旋转不漂移）；Enter 热键应用
-    await page.getByLabel('空间旋转角度（度，顺时针为正）').fill('-30')
-    await page.getByLabel('空间旋转角度（度，顺时针为正）').press('Enter')
-    await page.waitForTimeout(200)
-    rotated = (await stored()).objects.find(object => object.id === drawn[3].id)
-    rotated.polygon.forEach(([px, py], i) => {
-      assert.ok(Math.abs(px - before[i][0]) < 1e-6 && Math.abs(py - before[i][1]) < 1e-6, '反向旋转 30° 恢复原轮廓')
-    })
     // 撤销恢复旋转前状态
-    await page.getByRole('button', { name: '撤销', exact: true }).click()
     await page.getByRole('button', { name: '撤销', exact: true }).click()
     await page.waitForTimeout(200)
     rotated = (await stored()).objects.find(object => object.id === drawn[3].id)
     rotated.polygon.forEach(([px, py], i) => {
       assert.ok(Math.abs(px - before[i][0]) < 1e-6 && Math.abs(py - before[i][1]) < 1e-6, '撤销恢复旋转前轮廓')
     })
-    // 点击空白处只是放弃预览，不会应用
-    await page.getByLabel('空间旋转角度（度，顺时针为正）').fill('15')
-    {
-      const box = await page.getByRole('img', { name: '空间核对画布', exact: true }).boundingBox()
-      await page.mouse.click(box.x + box.width * 0.05, box.y + box.height * 0.95)
-    }
+    // Esc 取消拖拽：不应用任何旋转
+    await dragRotate180(false, true)
     await page.waitForTimeout(200)
     rotated = (await stored()).objects.find(object => object.id === drawn[3].id)
     rotated.polygon.forEach(([px, py], i) => {
-      assert.ok(Math.abs(px - before[i][0]) < 1e-9 && Math.abs(py - before[i][1]) < 1e-9, '点击空白处不应用旋转')
+      assert.ok(Math.abs(px - before[i][0]) < 1e-9 && Math.abs(py - before[i][1]) < 1e-9, 'Esc 取消拖拽不应用旋转')
     })
-    // 预览放弃后「应用」仍按当前角度提交
+    // Shift 15° 步进：拖到对角仍是 180°（步进整数倍），逐顶点一致
     await page.locator('.review-rooms').getByRole('button', { name: '选择空间 手动空间 4', exact: true }).click()
-    await page.locator('[data-testid="apply-rotation"]').click()
-    await page.waitForTimeout(200)
-    rotated = (await stored()).objects.find(object => object.id === drawn[3].id)
-    const expected15 = rotate(before, 15)
-    rotated.polygon.forEach(([px, py], i) => {
-      assert.ok(Math.abs(px - expected15[i][0]) < 1e-6 && Math.abs(py - expected15[i][1]) < 1e-6, '点「应用」提交 15° 旋转')
-    })
-    // Esc 取消预览：之后点击画布同样不应用
-    await page.locator('.review-rooms').getByRole('button', { name: '选择空间 手动空间 4', exact: true }).click()
-    await page.getByLabel('空间旋转角度（度，顺时针为正）').fill('10')
-    await page.getByLabel('空间旋转角度（度，顺时针为正）').press('Escape')
-    {
-      const box = await page.getByRole('img', { name: '空间核对画布', exact: true }).boundingBox()
-      await page.mouse.click(box.x + box.width * 0.05, box.y + box.height * 0.95)
-    }
+    await page.getByTestId('rotate-handle-se').waitFor()
+    await dragRotate180(true)
     await page.waitForTimeout(200)
     rotated = (await stored()).objects.find(object => object.id === drawn[3].id)
     rotated.polygon.forEach(([px, py], i) => {
-      assert.ok(Math.abs(px - expected15[i][0]) < 1e-6 && Math.abs(py - expected15[i][1]) < 1e-6, 'Esc 取消后点击画布不应用')
+      assert.ok(Math.abs(px - expected180[i][0]) < 1e-6 && Math.abs(py - expected180[i][1]) < 1e-6, 'Shift 步进拖拽 180° 逐顶点一致')
     })
     await page.getByRole('button', { name: '撤销', exact: true }).click()
     await page.waitForTimeout(200)
     rotated = (await stored()).objects.find(object => object.id === drawn[3].id)
     rotated.polygon.forEach(([px, py], i) => {
-      assert.ok(Math.abs(px - before[i][0]) < 1e-6 && Math.abs(py - before[i][1]) < 1e-6, '撤销已应用的旋转')
-    })
-    // 一键旋转 90°：点击即应用，无需输入角度
-    await page.locator('.review-rooms').getByRole('button', { name: '选择空间 手动空间 4', exact: true }).click()
-    await page.locator('[data-testid="rotate-90"]').click()
-    await page.waitForTimeout(200)
-    rotated = (await stored()).objects.find(object => object.id === drawn[3].id)
-    const expected90 = rotate(before, 90)
-    rotated.polygon.forEach(([px, py], i) => {
-      assert.ok(Math.abs(px - expected90[i][0]) < 1e-6 && Math.abs(py - expected90[i][1]) < 1e-6, '一键旋转 90° 逐顶点一致')
-    })
-    await page.getByRole('button', { name: '撤销', exact: true }).click()
-    await page.waitForTimeout(200)
-    rotated = (await stored()).objects.find(object => object.id === drawn[3].id)
-    rotated.polygon.forEach(([px, py], i) => {
-      assert.ok(Math.abs(px - before[i][0]) < 1e-6 && Math.abs(py - before[i][1]) < 1e-6, '撤销一键 90° 旋转')
+      assert.ok(Math.abs(px - before[i][0]) < 1e-6 && Math.abs(py - before[i][1]) < 1e-6, '撤销 Shift 拖拽旋转')
     })
   }
   // 合并/剔除（GEOM-014）：两个相邻矩形合并为大矩形；重叠剔除收窄轮廓；拒绝分支与撤销
