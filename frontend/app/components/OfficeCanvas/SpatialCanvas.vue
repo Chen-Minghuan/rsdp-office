@@ -49,9 +49,11 @@ const props = withDefaults(defineProps<{
   problemSpaceIds?: string[]
   annotationZones?: ZoneObject[]
   annotationDraft?: { shape: 'rect' | 'ellipse' | 'line' | 'poly'; points: Array<{ x: number; y: number }>; color: string } | null
+  annotationHoverActive?: boolean
+  cursorOverride?: 'move' | 'grabbing' | null
   spaceColors?: Map<string, SpaceColorPair>
   traceColor?: SpaceColorPair | null
-}>(), { showUnderlay: true, showOutline: true, showDimensions: true, underlayOpacity: 0.65, tool: 'select', obstacleEditing: true, problemSpaceIds: () => [], selectedSpaceIds: () => [], annotationZones: () => [], annotationDraft: null })
+}>(), { showUnderlay: true, showOutline: true, showDimensions: true, underlayOpacity: 0.65, tool: 'select', obstacleEditing: true, problemSpaceIds: () => [], selectedSpaceIds: () => [], annotationZones: () => [], annotationDraft: null, annotationHoverActive: false, cursorOverride: null })
 
 const emit = defineEmits<{
   (e: 'selectSpace', id: string): void
@@ -280,6 +282,13 @@ function ringPath(ring: Array<[number, number]>) {
   }).join(' ') + 'Z'
 }
 const isAnnotationDrawingTool = computed(() => props.tool.startsWith('constraints-') || props.tool.startsWith('region-') || props.tool.startsWith('facility-'))
+const canvasCursorClass = computed(() => {
+  if (props.cursorOverride === 'grabbing') return 'cursor-grabbing'
+  if (props.cursorOverride === 'move') return 'cursor-move'
+  return drag.value?.pan ? 'cursor-grabbing'
+    : (props.tool === 'pan' || spacePanHeld.value) ? 'cursor-grab'
+      : (props.pointerInSourceCoordinates || isAnnotationDrawingTool.value) ? 'cursor-crosshair' : 'cursor-default'
+})
 const facilityColors: Record<SpatialFacilityKind, string> = {
   FIRE_FACILITY: '#e5534b',
   ELECTRICAL_BOX: '#d97706',
@@ -424,7 +433,7 @@ function onPointerDown(event: PointerEvent) {
   }
 }
 function onPointerMove(event: PointerEvent) {
-  if (!drag.value && (props.traceHoverActive || props.measureActive) && svgRef.value) {
+  if (!drag.value && (props.traceHoverActive || props.measureActive || props.annotationHoverActive) && svgRef.value) {
     emit('pointerMove', svgToPoint(screenPoint(event)))
     return
   }
@@ -535,7 +544,7 @@ onBeforeUnmount(() => {
 
 <template>
   <svg ref="svgRef" role="img" aria-label="空间核对画布" tabindex="0" class="absolute inset-0 h-full w-full touch-none select-none"
-    :class="drag?.pan ? 'cursor-grabbing' : (tool === 'pan' || spacePanHeld) ? 'cursor-grab' : (pointerInSourceCoordinates || isAnnotationDrawingTool) ? 'cursor-crosshair' : 'cursor-default'"
+    :class="canvasCursorClass"
     @pointerenter="onCanvasEnter" @pointerleave="onPointerLeave" @blur="clearSpacePan"
     @keydown.space="onSpaceDown" @keyup.space="clearSpacePan"
     @pointerdown="onPointerDown" @pointermove="onPointerMove" @pointerup="onPointerUp" @pointercancel="onPointerCancel" @lostpointercapture="onPointerCancel"

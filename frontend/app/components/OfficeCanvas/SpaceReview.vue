@@ -268,10 +268,33 @@ const annotationDrag = ref<{ zoneId: string; start: { x: number; y: number }; cu
 const annotationPolyPoints = ref<Array<{ x: number; y: number }>>([])
 // 记录每次点击实际放入环中的点引用，闭合后点中间边插入再“退回一点”时只移除最近一次点击的点。
 const annotationPolyAdded = ref<Array<{ x: number; y: number }>>([])
+const annotationPolyDragIndex = ref<number | null>(null)
+const annotationPolyDragStart = ref<{ x: number; y: number } | null>(null)
+const annotationPolyHoverIndex = ref<number | null>(null)
+const ANNOTATION_POLY_POINT_HIT_PX = 8
+const ANNOTATION_POLY_POINT_DRAG_THRESHOLD_PX = 3
 function resetAnnotationPolyPoints() {
   annotationPolyPoints.value = []
   annotationPolyAdded.value = []
+  annotationPolyDragIndex.value = null
+  annotationPolyDragStart.value = null
+  annotationPolyHoverIndex.value = null
 }
+function annotationPolyPointIndexAt(point: { x: number; y: number }): number | null {
+  if (tool.value !== 'region-poly') return null
+  let hit: number | null = null
+  let nearest = ANNOTATION_POLY_POINT_HIT_PX / camera.value.zoom
+  annotationPolyPoints.value.forEach((existing, index) => {
+    const distance = Math.hypot(point.x - existing.x, point.y - existing.y)
+    if (distance <= nearest) { hit = index; nearest = distance }
+  })
+  return hit
+}
+const annotationPolyCursor = computed<'move' | 'grabbing' | null>(() => {
+  if (tool.value !== 'region-poly') return null
+  if (annotationPolyDragIndex.value != null) return 'grabbing'
+  return annotationPolyHoverIndex.value != null ? 'move' : null
+})
 function addAnnotationPolyPoint(point: { x: number; y: number }) {
   const points = annotationPolyPoints.value
   if (points.length >= 3) {
@@ -1643,7 +1666,12 @@ function pointerDown(point: { x: number; y: number }) {
   }
   if (isAnnotationTool.value && selected.value) {
     if (tool.value === 'region-poly') {
-      addAnnotationPolyPoint(point)
+      const hit = annotationPolyPointIndexAt(point)
+      if (hit != null) {
+        annotationPolyDragIndex.value = hit
+        annotationPolyDragStart.value = { x: point.x, y: point.y }
+        annotationPolyHoverIndex.value = hit
+      } else addAnnotationPolyPoint(point)
     } else if (tool.value.startsWith('facility-') && isFixedIconFacility(activeFacilityKind.value)) {
       const zone = selected.value
       const kind = activeFacilityKind.value
@@ -2178,6 +2206,21 @@ function pointerMove(point: { x: number; y: number }) {
   }
   if (annotationDrag.value) { annotationDrag.value.current = point; return }
   if (sketchDrag.value) { sketchDrag.value.current = point; return }
+  if (annotationPolyDragIndex.value != null) {
+    const moved = annotationPolyPoints.value[annotationPolyDragIndex.value]
+    const start = annotationPolyDragStart.value
+    if (moved && (!start || Math.hypot(point.x - start.x, point.y - start.y) * camera.value.zoom >= ANNOTATION_POLY_POINT_DRAG_THRESHOLD_PX)) {
+      annotationPolyDragStart.value = null
+      moved.x = point.x
+      moved.y = point.y
+    }
+    annotationPolyHoverIndex.value = annotationPolyDragIndex.value
+    return
+  }
+  if (tool.value === 'region-poly') {
+    annotationPolyHoverIndex.value = annotationPolyPointIndexAt(point)
+    return
+  }
   if (!drag.value) return
   const draft = drag.value
   if (!draft.uniformScale && !draft.operation && draft.index >= 0 && draft.start) {
@@ -2221,9 +2264,19 @@ function pointerMove(point: { x: number; y: number }) {
     draft.polygon[draft.index] = [current.x, current.y]
   }
 }
+function pointerLeave() {
+  pointHover.value = null
+  measureHover.value = null
+  annotationPolyHoverIndex.value = null
+}
 async function pointerUp() {
   scalePointer.value = null
   axisGuides.value = null
+  if (annotationPolyDragIndex.value != null) {
+    annotationPolyDragIndex.value = null
+    annotationPolyDragStart.value = null
+    annotationPolyHoverIndex.value = null
+  }
   if (annotationDrag.value) {
     const draft = annotationDrag.value
     annotationDrag.value = null
@@ -2680,7 +2733,8 @@ onBeforeUnmount(() => {
             :fallback-image-url="imageUrl" :show-underlay="showUnderlay" :show-outline="showOutline"
             :show-dimensions="showDimensions" :underlay-opacity="underlayOpacity" :original-geometries="originalGeometries"
             @viewport="onViewport" @update-camera="onCameraUpdate" @pan-change="temporaryPanning = $event" @select-space="selectSpace" @marquee-select="onMarqueeSelect" @space-context-menu="onSpaceContextMenu" @space-label="onSpaceLabel" @select-vertex="selectVertex" @insert-vertex="insertVertex" @transform-start="startTransform" @pointer-cancel="cancelInteraction"
-            @pointer-down="pointerDown" @pointer-move="pointerMove" @pointer-up="pointerUp" @pointer-leave="pointHover = null; measureHover = null" @blank-pointer-down="blankPointerDown" />
+            :annotation-hover-active="tool === 'region-poly'" :cursor-override="annotationPolyCursor"
+            @pointer-down="pointerDown" @pointer-move="pointerMove" @pointer-up="pointerUp" @pointer-leave="pointerLeave" @blank-pointer-down="blankPointerDown" />
           <div v-if="scaleDragHint" class="pointer-events-none absolute z-30 border border-line bg-white/95 px-2 py-1.5 text-[11px] text-[#4f493f] shadow-panel" :style="scaleDragHint.style" data-testid="contour-scale-hint">
             <div>{{ scaleDragHint.text }}</div>
             <div class="mt-0.5 text-[10px] text-muted">Esc 取消本次拖拽</div>
