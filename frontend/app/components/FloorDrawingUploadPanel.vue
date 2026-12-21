@@ -163,17 +163,18 @@ async function confirmStopRecognitionTracking() {
           <span v-if="upload.isParsing">{{ upload.activeFile === upload.currentFile?.name ? '识别中…' : '处理中…' }}</span>
           <span v-else>{{ upload.currentFile ? recognizeLabel(upload.currentFile.name, upload.currentFile.mock) : '识别图纸' }}</span>
         </button>
-        <button
-          v-if="upload.canStopTracking"
-          type="button"
-          data-testid="stop-recognition-tracking"
-          class="shrink-0 rounded-xl border border-line bg-white px-3 py-2.5 text-xs font-semibold text-muted transition hover:bg-[#faf9fc] hover:text-ink"
-          @click="stopTrackingDialog?.showModal()"
-        >
-          停止查看进度
-        </button>
       </div>
+      </template>
 
+      <button
+        v-if="canEdit && upload.canStopTracking"
+        type="button"
+        data-testid="stop-recognition-tracking"
+        class="self-start rounded-xl border border-line bg-white px-3 py-2 text-xs font-semibold text-muted transition hover:bg-[#faf9fc] hover:text-ink"
+        @click="stopTrackingDialog?.showModal()"
+      >
+        停止查看进度
+      </button>
       <div
         v-if="upload.trackingPaused"
         role="status"
@@ -182,7 +183,6 @@ async function confirmStopRecognitionTracking() {
       >
         已停止查看进度，后台会继续识别。
       </div>
-      </template>
     </div>
 
     <div v-if="!barOnly" class="flex flex-col gap-3">

@@ -100,7 +100,7 @@ if (mockApi) {
   assert.equal(await page.locator('.review-tool-shortcut:visible').count(), 0, '默认隐藏所有快捷键提示')
   await selectButton.hover()
   await selectHint.waitFor()
-  assert.match(await selectHint.innerText(), /点击选择空间.*滚轮/)
+  assert.match(await selectHint.innerText(), /拖动房间可移动.*框选/, '选择工具提示与当前精简文案一致')
   assert.deepEqual(await canvas.boundingBox(), beforeHint, '显示提示不改变画布位置和尺寸')
   await panButton.hover()
   await panHint.waitFor()
@@ -200,6 +200,7 @@ if (mockApi) {
 
   assert.ok(!(await undoButton.isDisabled()), '存在历史编辑时撤销可用')
   await page.getByRole('button', { name: '新建房间', exact: true }).click()
+  await page.getByTestId('sketch-shape-rect').click()
   assert.ok(await undoButton.isDisabled(), '绘制新空间期间撤销禁用')
   await page.keyboard.press('Escape')
   assert.ok(!(await undoButton.isDisabled()), '退出绘制后撤销恢复可用')

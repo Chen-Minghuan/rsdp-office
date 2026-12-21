@@ -50,6 +50,7 @@ try {
     polygon: [[0, 0], [4000, 0], [4000, 3000], [0, 3000]],
   })
   const syncedFile = (drawingId, name) => ({ drawingId, name, size: 10, type: 'PNG', mock: false })
+  let syncedCart = []
   let syncedCanvasRecord = {
     projectId: 'OFLR-SYNCED-0001', objects: [syncedZone('旧房间')], files: [syncedFile('D-OLD', 'old.png')],
     mode: 'overview', designZoneId: null, revision: 5, schemeToken: 'tok', blank: false,
@@ -73,7 +74,7 @@ try {
       canvasRecord = { ...payload, revision: (canvasRecord?.revision || 1) + (canvasRecord ? 1 : 0), schemeToken: 'tok' }
       return respond(canvasRecord)
     }
-    if (path.endsWith('/cart')) return respond([])
+    if (path.endsWith('/cart')) return respond(path.includes('/OFLR-SYNCED-0001/') ? syncedCart : [])
     if (path.includes('/floor-plan/')) return respond(null)
     if (path.endsWith('/floors') || path.includes('/room-scheme')) return respond(null)
     return respond([])
@@ -248,6 +249,7 @@ try {
       zones: store.zones.map(zone => zone.name),
       canvasRevision: store.canvasRevision,
       savedCanvasRevision: store.savedCanvasRevision,
+      cart: store.cart.map(item => item.id),
     }
   })
   const waitSyncedFloor = () => page.waitForFunction(floorId => {
@@ -281,9 +283,13 @@ try {
   // 本地确有未同步草稿时，即使远端修订更靠前也不能覆盖本地状态。
   await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
-    store.$patch({ canvasRevision: store.canvasRevision + 1 })
+    store.$patch({
+      canvasRevision: store.canvasRevision + 1,
+      cart: [{ id: 'LOCAL-CART', productId: 'PRODUCT-LOCAL', zoneId: 'NEW-ROOM', zoneName: '新房间', qty: 1 }],
+    })
     store.saveLocal()
   })
+  syncedCart = [{ id: 'REMOTE-CART', productId: 'PRODUCT-REMOTE', zoneId: 'NEW-ROOM', zoneName: '远端房间', qty: 2 }]
   syncedCanvasRecord = {
     ...syncedCanvasRecord,
     objects: [syncedZone('远端房间')], files: [syncedFile('D-REMOTE', 'remote.png')], revision: 7,
@@ -294,6 +300,7 @@ try {
   const syncedProtected = await syncedState()
   assert.equal(syncedProtected.files[0]?.drawingId, 'D-NEW', '未同步本地草稿不被远端新版本覆盖')
   assert.deepEqual(syncedProtected.zones, ['新房间'])
+  assert.deepEqual(syncedProtected.cart, ['LOCAL-CART'], '保护未同步画布时也保留本地未同步购物车')
 
   assert.deepEqual(errors, [])
   console.log('画布入口回归通过')
