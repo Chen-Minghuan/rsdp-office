@@ -52,8 +52,8 @@ function updatePanelPosition() {
   if (!triggerElement) return
   const aside = root.value?.closest('aside')?.getBoundingClientRect()
   const triggerRect = triggerElement.getBoundingClientRect()
-  const width = Math.min(192, window.innerWidth - 24)
   const isTopbar = props.variant === 'topbar'
+  const width = Math.min(isTopbar ? triggerRect.width : 192, window.innerWidth - 24)
   const preferredLeft = isTopbar ? triggerRect.right - width : (aside?.left ?? triggerRect.left) + 16
   const left = Math.max(12, Math.min(preferredLeft, window.innerWidth - width - 12))
   panelStyle.value = {
@@ -228,18 +228,18 @@ onBeforeUnmount(() => {
     <button
       ref="trigger"
       type="button"
-      class="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-1 py-1 text-left transition hover:bg-cream focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-bronze"
+      class="flex min-w-0 flex-1 items-center justify-between gap-1.5 rounded-lg px-1.5 py-1 text-left transition hover:bg-cream focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-bronze"
       :class="{ 'bg-cream': open }"
       :aria-expanded="open"
       :aria-controls="panelId"
       data-testid="workspace-center-trigger"
       @click="togglePanel"
     >
-      <span v-if="avatarChar" class="session-avatar grid h-8 w-8 flex-none place-items-center rounded-full bg-accent-tint text-xs font-semibold text-accent-ink" aria-hidden="true">{{ avatarChar }}</span>
       <span class="min-w-0 flex-1">
         <span class="block truncate text-xs">{{ displayName }}</span>
         <span v-if="user?.factorySales" class="mt-0.5 block text-[10px] text-muted" data-testid="user-session-role">厂家业务员</span>
       </span>
+      <span v-if="avatarChar" class="session-avatar grid h-8 w-8 flex-none place-items-center rounded-full bg-accent-tint text-xs font-semibold text-accent-ink" aria-hidden="true">{{ avatarChar }}</span>
     </button>
 
     <Transition name="workspace-center-panel">

@@ -130,7 +130,7 @@ try {
   assert.equal(await panel.getByText('开发经销商主号', { exact: true }).count(), 0, '浮层不重复显示账号信息')
   const panelBox = await panel.boundingBox()
   const triggerBox = await trigger.boundingBox()
-  assert.ok(Math.abs(panelBox.width - 192) < 2, '浮层收缩为单列菜单宽度')
+  assert.ok(Math.abs(panelBox.width - triggerBox.width) < 2, '浮层宽度与顶栏账号入口一致')
   assert.ok(panelBox.height < 240, '浮层只保留菜单项与退出登录')
   assert.ok(Math.abs(panelBox.x + panelBox.width - (triggerBox.x + triggerBox.width)) < 2, '浮层右对齐顶栏账号入口')
   assert.ok(Math.abs(panelBox.y - (triggerBox.y + triggerBox.height + 8)) < 2, '浮层位于顶栏账号入口下方并保留 8px 间距')
