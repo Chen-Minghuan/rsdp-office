@@ -5,7 +5,7 @@ import { sameOriginAssetUrl } from '~/utils/apiBase'
 import { catalogProductPath } from '~/utils/catalogProductReference'
 import { selectedProduct } from '~/utils/catalogSelection'
 import { money } from '~/utils/helpers'
-import { furnitureCatalogTemplates, furnitureCategories } from '~/utils/manualFurniture'
+import { furnitureCatalogSeatlessTemplates, furnitureCatalogTemplates, furnitureCategories } from '~/utils/manualFurniture'
 import { canvasMirrorAxisForView } from '~/utils/officeCanvasView'
 import { deleteReferenceSelection, duplicateReferenceSelection, mirrorReferenceSelection, replaceReferenceSelection, resizeReferenceSelection, rotateReferenceSelection, REFERENCE_TEMPLATES } from '~/utils/mixedLayout'
 
@@ -74,7 +74,7 @@ const replacementGroups = computed(() => [
   ...(isReference.value ? [] : [{ label: '自定义图例', templates: store.customModules }]),
   ...furnitureCategories.map(label => ({
     label,
-    templates: furnitureCatalogTemplates.filter(template => template.category === label && (!isReference.value || referenceTemplateIds.has(template.id))),
+    templates: (isReference.value ? furnitureCatalogTemplates : furnitureCatalogSeatlessTemplates).filter(template => template.category === label && (!isReference.value || referenceTemplateIds.has(template.id))),
   })),
 ].filter(group => group.templates.length))
 const boundProduct = computed(() => {
