@@ -52,7 +52,7 @@ import { mixedOfficeSeats, mixedOfficeUnits, mixedPlacementProblem } from '~/uti
 import { clampChannelsToZone } from '~/utils/layoutChannels'
 import { detectTranslation, shiftZoneOwnedObjects, translateZonePatch } from '~/utils/spatial/zoneTranslation'
 import { MAX_SPACE_NAME_LENGTH, planZoneRenames } from '~/utils/spatial/spaceBatchRename'
-import { clearDisplayCategory, isCustomDisplayCategory } from '~/utils/spatial/spaceCategories'
+import { clearDisplayCategory, isCustomDisplayCategory, normalizeLegacyDisplayCategory } from '~/utils/spatial/spaceCategories'
 import { proposalFurnitureCartMismatches, type ProposalFurnitureCartMismatch } from '~/utils/proposalFurnitureGate'
 import { normalizeCustomerComment } from '~/utils/proposalCustomerComment'
 import { planCartLineReduction, planZoneCartRestore, planZoneContentClear, planZoneDeletion } from '~/utils/cartLineReduction'
@@ -78,6 +78,9 @@ function zonePatchHits(zone: ZoneObject, patch: Partial<OfficeObject>, keys: rea
 
 /** 规范化旧画布数据，返回建筑约束发生变化、需重新确认排版的空间。 */
 function migrateLegacyCanvasObjects(objects: OfficeObject[]) {
+  for (const object of objects) {
+    if (object.kind === 'zone') normalizeLegacyDisplayCategory(object)
+  }
   const changedLayoutZones = [...new Set([
     ...migrateLegacyDoorClearances(objects),
     ...migrateLayoutExclusions(objects),

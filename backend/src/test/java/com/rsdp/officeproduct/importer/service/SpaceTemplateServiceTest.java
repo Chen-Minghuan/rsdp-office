@@ -40,6 +40,22 @@ class SpaceTemplateServiceTest {
         scene.setSpaces(List.of(room));
         var request = new SpaceTemplateCreateRequest(); request.setName("一层空间模板"); request.setClientChangeId("CHANGE"); request.setSourceCanvasRevision(7L); request.setScene(scene); return request;
     }
+
+    @Test void readsLegacyDisplayCategoryFromSavedTemplate() {
+        var created = service.create("P", request());
+        var historicScene = json.valueToTree(created.getScene());
+        ((ObjectNode) historicScene.path("spaces").get(0)).put("spaceCategory", "员工").put("spaceCategoryGeneration", "legacy-generation");
+        String rawScene = historicScene.toString();
+        saved.get().setSceneJson(rawScene);
+        when(mapper.get("P", created.getTemplateId())).thenReturn(saved.get());
+
+        var room = service.get("P", created.getTemplateId()).getScene().getSpaces().getFirst();
+        assertEquals("CUSTOM:员工", room.getDisplayCategory());
+        assertEquals("legacy-generation", room.getDisplayCategoryGeneration());
+        assertEquals("MEETING_ROOM", room.getCategory());
+        assertEquals(rawScene, saved.get().getSceneJson());
+    }
+
     @Test void recomputesAreaPreservesConcavityAndDoesNotMutateOriginalOrInventReview() {
         var request = request(); var room = request.getScene().getSpaces().get(0);
         room.setDesignGeometry(shape(List.of(List.of(0.0,0.0),List.of(6000.0,0.0),List.of(6000.0,2000.0),List.of(2000.0,2000.0),List.of(2000.0,6000.0),List.of(0.0,6000.0))));

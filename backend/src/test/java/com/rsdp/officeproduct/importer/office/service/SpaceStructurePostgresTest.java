@@ -157,6 +157,40 @@ class SpaceStructurePostgresTest {
     }
 
     @Test
+    void legacySpaceCategoriesAreSharedAndCannotBypassArchival() {
+        var project = fixture("旧版分类");
+        var floor = new CreateOfficeFloorRequest();
+        floor.setName("2F");
+        String secondFloor = projects.addFloor(project.projectId(), floor).getFloorId();
+        String name = "员工";
+        var saved = canvas.saveCanvas(categorizedRoom(secondFloor, 1, name, null));
+        jdbc.update("""
+            UPDATE office_canvas SET objects_json = jsonb_set(
+                objects_json #- '{0,displayCategory}' #- '{0,displayCategoryColor}', '{0,spaceCategory}', to_jsonb(cast(? as text)))
+            WHERE project_id = ?
+            """, name, secondFloor);
+        assertEquals(List.of(name), projects.listSpaceCategories(project.projectId()).stream().map(rule -> rule.name()).toList());
+        var room = firstRoom(canvas.getCanvas(secondFloor));
+        assertEquals("CUSTOM:" + name, room.get("displayCategory"));
+        assertEquals("MEETING_ROOM", room.get("zoneType"));
+        assertEquals(saved.getRevision(), canvas.getCanvas(secondFloor).getRevision());
+        assertEquals(name, jdbc.queryForObject(
+            "SELECT objects_json->0->>'spaceCategory' FROM office_canvas WHERE project_id = ?", String.class, secondFloor));
+
+        projects.setSpaceCategoryAvailable(project.projectId(), name, false);
+        var recreated = projects.setSpaceCategoryAvailable(project.projectId(), name, true);
+        assertNotNull(recreated.generation());
+        assertNull(firstRoom(canvas.getCanvas(secondFloor)).get("displayCategory"));
+        var oldDraft = drawing(secondFloor, 2, saved.getSchemeToken(), "样本会议室");
+        oldDraft.setObjects(List.of(Map.of("id", "CZ-1", "kind", "zone", "name", "样本会议室", "zoneType", "MEETING_ROOM",
+            "x", 0, "y", 0, "w", 4000, "h", 3000, "spaceCategory", name)));
+        var filtered = firstRoom(canvas.saveCanvas(oldDraft));
+        assertNull(filtered.get("displayCategory"));
+        assertFalse(filtered.containsKey("spaceCategory"));
+        assertNull(projects.setSpaceCategoryAvailable(project.projectId(), "全新分类", true).generation());
+    }
+
+    @Test
     void treeWaitsForCanvasBeforeReadingRevisionOrWritingRows() throws Exception {
         Fixture fixture = fixture("空间并发改名");
         CanvasDto base = canvas.saveCanvas(drawing(fixture.floorId(), 1, null, "原名"));

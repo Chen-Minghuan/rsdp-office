@@ -40,9 +40,17 @@ public interface OfficeDesignFloorMapper extends BaseMapper<OfficeDesignFloor> {
         CROSS JOIN LATERAL jsonb_array_elements(
             CASE WHEN jsonb_typeof(canvas.objects_json) = 'array' THEN canvas.objects_json ELSE '[]'::jsonb END
         ) zone
-        CROSS JOIN LATERAL (SELECT substring(zone->>'displayCategory' FROM 8) AS name,
-            zone->>'displayCategoryGeneration' AS generation, zone->>'displayCategoryColor' AS color) category
-        WHERE f.project_id = #{projectId} AND zone->>'kind' = 'zone' AND zone->>'displayCategory' LIKE 'CUSTOM:%'
+        CROSS JOIN LATERAL (
+            SELECT substring(zone->>'displayCategory' FROM 8) AS name,
+                zone->>'displayCategoryGeneration' AS generation, zone->>'displayCategoryColor' AS color
+            WHERE zone->>'displayCategory' LIKE 'CUSTOM:%'
+            UNION ALL
+            SELECT btrim(zone->>'spaceCategory'), nullif(zone->>'spaceCategoryGeneration', ''), NULL::varchar
+            WHERE nullif(btrim(zone->>'displayCategory'), '') IS NULL
+                AND char_length(btrim(zone->>'spaceCategory')) BETWEEN 1 AND 40
+                AND zone->>'spaceCategory' !~ '[[:cntrl:]]'
+        ) category
+        WHERE f.project_id = #{projectId} AND zone->>'kind' = 'zone'
         ORDER BY category.name, category.generation, category.color
         """)
     List<OfficeSpaceCategory> listUsedSpaceCategories(@Param("projectId") String projectId);

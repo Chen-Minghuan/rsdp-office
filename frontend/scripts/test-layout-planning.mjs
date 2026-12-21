@@ -305,6 +305,12 @@ assert.equal(zonesFromTemplate(bathroomTemplate)[0].zoneType, 'BATHROOM', '卫�
 const legacyTemplate = captureSpaceTemplate([zone], null, 3, '旧模板')
 delete legacyTemplate.scene.spaces[0].displayCategory
 assert.equal(zonesFromTemplate(legacyTemplate)[0].displayCategory, zone.zoneType, '旧模板缺字段时回退标准用途')
+legacyTemplate.scene.spaces[0].spaceCategory = '员工'
+legacyTemplate.scene.spaces[0].spaceCategoryGeneration = 'legacy-generation'
+const restoredLegacy = zonesFromTemplate(legacyTemplate)[0]
+assert.equal(restoredLegacy.displayCategory, 'CUSTOM:员工', '旧模板恢复分类名称')
+assert.equal(restoredLegacy.displayCategoryGeneration, 'legacy-generation')
+assert.equal(restoredLegacy.zoneType, zone.zoneType)
 assert.ok(plan(constrainedZone, [], request).problem, 'meeting table must avoid the reviewed column')
 const meeting = plan(zone, [], request)
 assert.equal(meeting.problem, null)
