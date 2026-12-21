@@ -318,6 +318,8 @@ export interface RuleGroupGridOptions {
   wallMm?: number
   maxGroups?: number
   tryRotate?: boolean
+  /** 优先使用的旋转角；仅在优先方向放不下任何一组时才回退另一方向。 */
+  preferAngle?: 0 | 90
   counts?: (group: RuleGroup) => RulePlacementCounts
   extraCheck?: (item: FurnitureObject) => boolean
   gapMm?: number
@@ -333,36 +335,46 @@ export function placeGroupGrid(state: RulePlacementState, group: RuleGroup, opts
   const limit = maxGroupsForGoal(state, group.seats, opts.maxGroups)
   if (!Number.isFinite(limit) ? false : limit <= 0) return 0
   const align = opts.align || 'center'
-  const orientations = opts.tryRotate ? [0, 90] : [0]
+  const orientationPasses: Array<Array<0 | 90>> = opts.tryRotate && opts.preferAngle != null
+    ? [[opts.preferAngle], [opts.preferAngle === 0 ? 90 : 0]]
+    : [opts.tryRotate ? [0, 90] : [0]]
   let best: { rotated: number; pieces: RulePiece[] } | null = null
   let bestScore = -1
-  for (const angle of orientations) {
-    const rotated = rotateGroup(group, angle)
-    const spanX = bounds.maxX - bounds.minX, spanY = bounds.maxY - bounds.minY
-    if (rotated.width + wall * 2 > spanX + EPS || rotated.height + wall * 2 > spanY + EPS) continue
-    const nx = Math.max(0, Math.floor((spanX - wall * 2 + gapX + EPS) / (rotated.width + gapX)))
-    const ny = Math.max(0, Math.floor((spanY - wall * 2 + gapY + EPS) / (rotated.height + gapY)))
-    if (!nx || !ny) continue
-    const usedW = nx * rotated.width + (nx - 1) * gapX
-    const usedH = ny * rotated.height + (ny - 1) * gapY
-    const stepX = align === 'spread' && nx > 1 ? (spanX - wall * 2 - rotated.width) / (nx - 1) : rotated.width + gapX
-    const stepY = align === 'spread' && ny > 1 ? (spanY - wall * 2 - rotated.height) / (ny - 1) : rotated.height + gapY
-    const x0 = align === 'spread' ? bounds.minX + wall : bounds.minX + wall + (spanX - wall * 2 - usedW) / 2
-    const y0 = align === 'spread' ? bounds.minY + wall : bounds.minY + wall + (spanY - wall * 2 - usedH) / 2
-    const placements: RulePiece[] = []
-    let count = 0
-    for (let row = 0; row < ny && count < limit; row++) {
-      for (let col = 0; col < nx && count < limit; col++) {
-        const pieces = shiftPieces(rotated, x0 + col * stepX, y0 + row * stepY)
-        if (!canPlacePieces(state, pieces, { gapMm: opts.gapMm, extraCheck: opts.extraCheck })) continue
-        placements.push(...pieces)
-        count++
+  for (const orientations of orientationPasses) {
+    if (best) break
+    for (const angle of orientations) {
+      const rotated = rotateGroup(group, angle)
+      const spanX = bounds.maxX - bounds.minX, spanY = bounds.maxY - bounds.minY
+      if (rotated.width + wall * 2 > spanX + EPS || rotated.height + wall * 2 > spanY + EPS) continue
+      const nxRaw = Math.max(0, Math.floor((spanX - wall * 2 + gapX + EPS) / (rotated.width + gapX)))
+      const nyRaw = Math.max(0, Math.floor((spanY - wall * 2 + gapY + EPS) / (rotated.height + gapY)))
+      if (!nxRaw || !nyRaw) continue
+      // 当外排因座席净空贴墙被整排剔除时，尝试退 1 排/列重新居中，避免少于更松档位。
+      const nxChoices = align === 'spread' ? [nxRaw] : nxRaw > 1 ? [nxRaw, nxRaw - 1] : [nxRaw]
+      const nyChoices = align === 'spread' ? [nyRaw] : nyRaw > 1 ? [nyRaw, nyRaw - 1] : [nyRaw]
+      for (const nx of nxChoices) for (const ny of nyChoices) {
+        const usedW = nx * rotated.width + (nx - 1) * gapX
+        const usedH = ny * rotated.height + (ny - 1) * gapY
+        const stepX = align === 'spread' && nx > 1 ? (spanX - wall * 2 - rotated.width) / (nx - 1) : rotated.width + gapX
+        const stepY = align === 'spread' && ny > 1 ? (spanY - wall * 2 - rotated.height) / (ny - 1) : rotated.height + gapY
+        const x0 = align === 'spread' ? bounds.minX + wall : bounds.minX + wall + (spanX - wall * 2 - usedW) / 2
+        const y0 = align === 'spread' ? bounds.minY + wall : bounds.minY + wall + (spanY - wall * 2 - usedH) / 2
+        const placements: RulePiece[] = []
+        let count = 0
+        for (let row = 0; row < ny && count < limit; row++) {
+          for (let col = 0; col < nx && count < limit; col++) {
+            const pieces = shiftPieces(rotated, x0 + col * stepX, y0 + row * stepY)
+            if (!canPlacePieces(state, pieces, { gapMm: opts.gapMm, extraCheck: opts.extraCheck })) continue
+            placements.push(...pieces)
+            count++
+          }
+        }
+        const score = count * (group.seats || 1)
+        if (count && score > bestScore) {
+          bestScore = score
+          best = { rotated: angle, pieces: placements }
+        }
       }
-    }
-    const score = count * (group.seats || 1)
-    if (count && score > bestScore) {
-      bestScore = score
-      best = { rotated: angle, pieces: placements }
     }
   }
   if (!best) return 0

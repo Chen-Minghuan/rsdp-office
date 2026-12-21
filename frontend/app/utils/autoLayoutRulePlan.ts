@@ -99,7 +99,7 @@ export function planRuleLayoutTiers(zone: ZoneObject, existing: FurnitureObject[
   if (!preset) return empty('所选排版方式缺少对应排布预设')
   const spacing: OfficeLayoutSpacing = { ...OFFICE_LAYOUT_SPACING, ...(preset.defaults || {}) }
   const variants = officeLayoutSpacingVariants(spacing)
-  const tiers = RULE_LAYOUT_TIERS.map(meta => {
+  const solveTier = (meta: { id: RuleTierId; label: string; desc: string }, preferTurned?: boolean): RuleTierPlan => {
     const variant = variants.find(item => item.tier === meta.id) || variants.find(item => item.tier === 'standard') || variants[0]
     const base = { tier: meta.id, label: meta.label, desc: meta.desc }
     if (!variant) return { ...base, proposal: null, problem: '缺少间距档位', available: false }
@@ -112,12 +112,27 @@ export function planRuleLayoutTiers(zone: ZoneObject, existing: FurnitureObject[
         spacing: variant.spacing,
         preferences: JSON.parse(JSON.stringify(preferences)) as LayoutPreferences,
         mapping: mapping!,
+        preferTurned,
       })
       tierProblem = proposal.problem || (proposal.furniture.length ? null : '当前空间没有可应用的排版结果')
     } catch (error) {
       tierProblem = error instanceof Error ? error.message : '排版求解失败'
     }
     return { ...base, proposal, problem: tierProblem, available: !tierProblem && !!proposal?.furniture.length }
-  })
+  }
+  // 先求解标准档以锁定三档的主朝向，避免切换紧凑/标准/舒适时整屋突然旋转 90°。
+  const standardMeta = RULE_LAYOUT_TIERS.find(meta => meta.id === 'standard')!
+  const standardTier = solveTier(standardMeta)
+  let preferTurned: boolean | undefined
+  if (rule.key === 'staff' && input.unit?.id !== 'y-desk' && input.layoutLabel !== '靠墙' && standardTier.proposal) {
+    const primaryDesks = standardTier.proposal.furniture.filter(item => {
+      const tpl = furnitureById.get(item.furnitureTemplateId || '')
+      return item.layoutRole !== 'seat' && tpl?.category === '职员桌'
+    })
+    const turnedCount = primaryDesks.filter(item => item.rotation % 180 === 90).length
+    const alignedCount = primaryDesks.filter(item => item.rotation % 180 === 0).length
+    if (turnedCount !== alignedCount) preferTurned = turnedCount > alignedCount
+  }
+  const tiers = RULE_LAYOUT_TIERS.map(meta => meta.id === 'standard' ? standardTier : solveTier(meta, preferTurned))
   return { tiers, preferences, spacing, problem: null }
 }

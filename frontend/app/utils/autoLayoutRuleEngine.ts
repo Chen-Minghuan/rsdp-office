@@ -27,6 +27,7 @@ export interface RuleProposalOptions {
   spacing: OfficeLayoutSpacing
   preferences: LayoutPreferences
   mapping: RuleArrangementMapping
+  preferTurned?: boolean
 }
 
 type Rect = { x: number; y: number; w: number; h: number }
@@ -364,6 +365,7 @@ function placeStaffGridDesks(
   d: number,
   arrangement: string,
   targetDesks: number,
+  preferTurned?: boolean,
 ) {
   const ctx = state.ctx
   const spacing = ctx.spacing
@@ -386,6 +388,7 @@ function placeStaffGridDesks(
     const count = placeGroupGrid(state, group, {
       wallMm: Math.max(wall, chairClearance),
       gapX, gapY: Math.max(gapY, spacing.faceGapMm ?? gapY, ctx.includeChairs ? STAFF_CHAIR_PAIR_GAP_MM : 0), tryRotate: true,
+      preferAngle: preferTurned != null ? (preferTurned ? 90 : 0) : undefined,
       maxGroups: Number.isFinite(maxDesks) ? Math.max(0, Math.ceil(maxDesks / 2)) : undefined,
       counts: group => ({ seats: group.seats }),
     })
@@ -517,7 +520,7 @@ function placeStaffAccessories(state: RulePlacementState, comboLabel: string) {
   }
 }
 
-function planStaff(state: RulePlacementState, input: RulePlanInput): string | null {
+function planStaff(state: RulePlacementState, input: RulePlanInput, preferTurned?: boolean): string | null {
   const ctx = state.ctx
   const template = ctx.template
   const w = ctx.widthMm, d = ctx.depthMm
@@ -544,20 +547,21 @@ function planStaff(state: RulePlacementState, input: RulePlanInput): string | nu
   }
 
   if (arrangement === '背靠背' || arrangement === '错位') {
-    const placed = placeStaffGridDesks(state, template, w, d, arrangement, targetDesks)
+    const placed = placeStaffGridDesks(state, template, w, d, arrangement, targetDesks, preferTurned)
     if (!placed) return `当前空间无法容纳${arrangement}排布`
     if (layout === '混合') addStaffEdgeFills(state, template, w, d, targetDesks)
     placeStaffChairsForPlacedDesks(state)
     return null
   }
 
-  // 单排 / 对坐：复用现有自适应排布，按布局方式选择桌岛（仅主网格）、混合（主网格 + 沿墙补位）。
+  // 单排 / 对坐：复用现有自适应排布，按布局方式选择桌岛（仅主网格，不按补位打分）、混合（主网格 + 沿墙补位）。
   const style = productStyleForTemplate(template)
   const effectiveSpacing = staffSpacingForChairs(ctx, arrangement)
   const plan = planAdaptiveArrangement(
     ctx.zone, w, d, style, ctx.presetId, effectiveSpacing,
     blockersForPlanner(ctx, state) as never,
     ctx.goal > 0 ? targetDesks : 0,
+    { allowEdgeFill: layout !== '桌岛', preferTurned },
   )
   let slots = plan.slots
   if (layout === '桌岛') slots = slots.filter(slot => !slot.fill)
@@ -1098,7 +1102,7 @@ export function planRuleLayoutProposal(
   const ctx = contextFor(zone, existing, rule, options, input.layoutLabel)
   const state = createRuleState(ctx)
   let problem: string | null = null
-  if (rule.key === 'staff') problem = planStaff(state, input)
+  if (rule.key === 'staff') problem = planStaff(state, input, options.preferTurned)
   else if (rule.key === 'executive') problem = planExecutive(state, input)
   else if (rule.key === 'meeting') problem = planMeeting(state, input)
   else if (rule.key === 'training') problem = planTraining(state, input)
