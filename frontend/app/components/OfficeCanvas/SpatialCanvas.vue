@@ -51,7 +51,8 @@ const props = withDefaults(defineProps<{
   annotationDraft?: { shape: 'rect' | 'ellipse' | 'line' | 'poly'; points: Array<{ x: number; y: number }>; color: string } | null
   spaceColors?: Map<string, SpaceColorPair>
   traceColor?: SpaceColorPair | null
-}>(), { showUnderlay: true, showOutline: true, showDimensions: true, underlayOpacity: 0.65, tool: 'select', obstacleEditing: true, problemSpaceIds: () => [], selectedSpaceIds: () => [], annotationZones: () => [], annotationDraft: null })
+  canRotate?: boolean
+}>(), { showUnderlay: true, showOutline: true, showDimensions: true, underlayOpacity: 0.65, tool: 'select', obstacleEditing: true, problemSpaceIds: () => [], selectedSpaceIds: () => [], annotationZones: () => [], annotationDraft: null, canRotate: true })
 
 const emit = defineEmits<{
   (e: 'selectSpace', id: string): void
@@ -64,6 +65,7 @@ const emit = defineEmits<{
   (e: 'blankPointerDown'): void
   (e: 'insertVertex', spaceId: string, edgeIndex: number): void
   (e: 'transformStart', spaceId: string, operation: ContourOperation, point: { x: number; y: number }): void
+  (e: 'rotateStart', spaceId: string, point: { x: number; y: number }): void
   (e: 'pointerCancel'): void
   (e: 'pointerLeave'): void
   (e: 'pointerDown', p: { x: number; y: number }): void
@@ -126,6 +128,30 @@ const spaceStrokeDasharray = (space: SpatialSpace) => {
 }
 // Keep the active contour editor above every room fill so overlapping rooms cannot steal its handles.
 const editingSpace = computed(() => selected.value && props.showOutline && !props.pointerInSourceCoordinates && props.tool === 'edit' ? selected.value : null)
+
+/** 飞书式旋转：选择模式下单选空间时，在包围盒右下角常驻双向弧形箭头手柄，四角提供旋转热区。 */
+const rotateSelection = computed(() => {
+  const space = selected.value
+  if (!props.canRotate || !space || props.tool !== 'select' || !props.showOutline || props.pointerInSourceCoordinates || props.interactionActive) return null
+  if ((props.selectedSpaceIds?.length ?? 0) > 1) return null
+  const ring = space.designGeometry.outer
+  if (ring.length < 3) return null
+  const pts = ring.map(([x, y]) => pointToSvg({ x, y }))
+  const xs = pts.map(p => p.x), ys = pts.map(p => p.y)
+  if (![...xs, ...ys].every(Number.isFinite)) return null
+  const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys)
+  return {
+    spaceId: space.spaceId,
+    corners: [
+      { key: 'nw', x: minX, y: minY, dx: -1, dy: -1 },
+      { key: 'ne', x: maxX, y: minY, dx: 1, dy: -1 },
+      { key: 'se', x: maxX, y: maxY, dx: 1, dy: 1 },
+      { key: 'sw', x: minX, y: maxY, dx: -1, dy: 1 },
+    ],
+  }
+})
+const ROTATE_HANDLE_OFFSET = 18
+const rotateCursor = `url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'><g fill='none' stroke='%237c3aed' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'><path d='M5 11a7 7 0 0 1 12-4.5'/><path d='M17 3v4h-4'/><path d='M19 13a7 7 0 0 1-12 4.5'/><path d='M7 21v-4h4'/></g></svg>") 12 12, crosshair`
 const hoveredVertex = ref<{ spaceId: string; vertexId: string } | null>(null)
 const vertexTooltip = computed(() => {
   const hovered = hoveredVertex.value
@@ -395,6 +421,17 @@ function onPointerDown(event: PointerEvent) {
   if (temporaryPan) emit('panChange', true)
   if (isPan) return
   const element = event.target as Element
+  // 飞书式旋转手柄：优先于空间移动/框选，进入拖拽旋转。
+  const rotateHandle = props.canRotate && props.tool === 'select' ? element.closest('[data-rotate-handle]') : null
+  if (rotateHandle) {
+    const rotateSpaceId = rotateHandle.getAttribute('data-rotate-handle')
+    if (rotateSpaceId) {
+      emit('selectSpace', rotateSpaceId)
+      emit('selectObstacle', null)
+      emit('rotateStart', rotateSpaceId, svgToPoint(screen))
+      return
+    }
+  }
   const spaceId = element.closest('[data-space-id]')?.getAttribute('data-space-id')
   const vertexId = element.getAttribute('data-vertex-id')
   const edgeIndex = element.getAttribute('data-edge-index')
@@ -677,6 +714,29 @@ onBeforeUnmount(() => {
           @pointerenter="showVertexTooltip(editingSpace.spaceId, editingSpace.designGeometry.outerVertexIds[index]!)"
           @pointerleave="hideVertexTooltip(editingSpace.spaceId, editingSpace.designGeometry.outerVertexIds[index]!)" />
       </g>
+      <g v-if="rotateSelection" data-layer="rotate-handles">
+        <g v-for="corner in rotateSelection.corners" :key="'rotate-' + corner.key" class="rotate-corner" :class="'rotate-corner-' + corner.key"
+          :data-rotate-handle="rotateSelection.spaceId" :data-rotate-corner="corner.key">
+          <rect
+            :x="corner.x - 13" :y="corner.y - 13" width="26" height="26"
+            fill="transparent" pointer-events="all" :style="{ cursor: rotateCursor }"
+            :data-testid="'rotate-handle-' + corner.key">
+            <title>拖动旋转空间（按住 Shift 按 15° 步进）</title>
+          </rect>
+          <g class="rotate-icon" :transform="`translate(${corner.x + corner.dx * ROTATE_HANDLE_OFFSET},${corner.y + corner.dy * ROTATE_HANDLE_OFFSET})`">
+            <circle r="13" fill="transparent" pointer-events="all" :style="{ cursor: rotateCursor }">
+              <title>拖动旋转空间（按住 Shift 按 15° 步进）</title>
+            </circle>
+            <circle r="11" fill="#fff" stroke="var(--color-accent)" stroke-width="1.4" pointer-events="none" />
+            <g fill="none" stroke="var(--color-accent)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" pointer-events="none">
+              <path d="M-6 -1a6.5 6.5 0 0 1 10-4.2" />
+              <path d="M4 -8v4H0" />
+              <path d="M6 1a6.5 6.5 0 0 1-10 4.2" />
+              <path d="M-4 8v-4h4" />
+            </g>
+          </g>
+        </g>
+      </g>
       <g v-if="vertexTooltip" data-testid="contour-vertex-tooltip" pointer-events="none"
         :transform="`translate(${vertexTooltip.x},${vertexTooltip.y})`">
         <rect :width="vertexTooltip.width" :height="vertexTooltip.height" rx="6" fill="#252b27" fill-opacity="0.94" />
@@ -718,3 +778,10 @@ onBeforeUnmount(() => {
     </g>
   </svg>
 </template>
+
+<style scoped>
+/* 飞书式旋转：四角热区 hover 显示双向弧形箭头，右下角手柄常显。 */
+.rotate-corner .rotate-icon { opacity: 0; transition: opacity .12s; }
+.rotate-corner:hover .rotate-icon { opacity: 1; }
+.rotate-corner-se .rotate-icon { opacity: 1; }
+</style>
