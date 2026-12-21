@@ -6,16 +6,20 @@ import { reviewScene, zoneLayoutProblem, zoneMeasurements, zoneReviewMessage } f
 import { polygonBounds } from './geometry'
 import { mapRoomType } from '~/utils/floorPlan'
 import { createUuid } from '../uuid'
+import { storedDisplayCategory } from './spaceCategories.ts'
 
 export function templateSignature(scene: SpatialSceneSnapshot) {
   return JSON.stringify({
-    spaces: scene.spaces.map(space => ({
-      id: space.spaceId, name: space.name, category: space.category,
-      displayCategory: space.displayCategory || space.category,
-      displayCategoryColor: space.displayCategoryColor ?? null,
-      displayCategoryGeneration: space.displayCategoryGeneration ?? null,
-      geometry: { outer: space.designGeometry.outer, holes: space.designGeometry.holes || [] },
-    })).sort((a, b) => a.id.localeCompare(b.id)),
+    spaces: scene.spaces.map(space => {
+      const category = storedDisplayCategory(space)
+      return {
+        id: space.spaceId, name: space.name, category: space.category,
+        displayCategory: category.displayCategory || space.category,
+        displayCategoryColor: category.displayCategoryColor ?? null,
+        displayCategoryGeneration: category.displayCategoryGeneration ?? null,
+        geometry: { outer: space.designGeometry.outer, holes: space.designGeometry.holes || [] },
+      }
+    }).sort((a, b) => a.id.localeCompare(b.id)),
     obstacles: (scene.obstacles || []).map(obstacle => ({ id: obstacle.obstacleId, kind: obstacle.kind, spaceId: obstacle.spaceId, geometry: obstacle.geometry, excludesFloorArea: obstacle.excludesFloorArea })).sort((a, b) => a.id.localeCompare(b.id)),
   })
 }
@@ -55,12 +59,11 @@ export function zonesFromTemplate(template: SpaceTemplate): ZoneObject[] {
   return template.scene.spaces.map((space, index) => {
     const polygon = space.designGeometry.outer.map(([x, y]): [number, number] => [x, -y])
     const bounds = polygonBounds(space.designGeometry)!
+    const category = storedDisplayCategory(space)
     return {
       id: space.spaceId, kind: 'zone', x: bounds.minX, y: -bounds.maxY, w: bounds.maxX - bounds.minX, h: bounds.maxY - bounds.minY,
       name: space.name, zoneType: mapRoomType(space.category), seats: 0, note: '', tone: (['blue', 'green', 'pink', 'yellow', 'purple'] as const)[index % 5] as ZoneObject['tone'],
-      displayCategory: space.displayCategory || space.category,
-      displayCategoryColor: space.displayCategoryColor,
-      displayCategoryGeneration: space.displayCategoryGeneration,
+      ...category, displayCategory: category.displayCategory || space.category,
       polygon, sourcePolygon: polygon.map(([x, y]) => [x, y]), reviewUnit: 'mm', mmPerSourceUnit: 1, pixelToMeter: 0.001,
       actualWidthMm: space.derived.rectangleDimensions?.widthMm, actualDepthMm: space.derived.rectangleDimensions?.depthMm,
       source: 'recognition', geometrySource: space.origin === 'VISION' ? 'ai_vision' : space.origin === 'CAD' ? 'cad_geometry' : 'manual_geometry',

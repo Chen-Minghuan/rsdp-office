@@ -1,3 +1,7 @@
+2026-12-21 将远程 `origin/main`（`a091f60d`）合入 `zwx/feat-Create-Strategy`，解决 2 处冲突：`docs/status.md` 两侧进度条目并存保留；`e2e-workflows.mjs` 保留当前分支旧图纸页下线后的重定向与无手动绘图入口断言，并采用主线含「产品画布」的 6 项顶部导航断言。验证通过：前端 `pnpm build`、纯函数测试（`test:space-categories`、`test:space-structure`、`test:layout-planning`、`test:space-boolean`）、模拟 UI 回归（`e2e:topbar-nav`、`e2e:workflows`，本地开发服务上以 `BASE_URL=http://localhost:3000` 运行）、Java 全量测试（1,069 项，0 失败、0 错误、138 项跳过）与 `git diff --check`；真实后端/数据库联调与人工验收未执行。
+
+2026-12-21 [旧版项目分类兼容](tasks/SPACE-001-room-settings-panel.md#2026-12-21-旧版项目分类兼容)。当前分类管理可读取旧版画布、草稿和模板上的分类名称及代次，项目候选覆盖各楼层。旧版数据库允许新建分类使用空代次。
+
 2026-12-21 将远程 `origin/main`（`5320ab57`）合入 `zwx/feat-Create-Strategy`，解决 2 处冲突：`docs/status.md` 两侧进度条目并存保留；`e2e-space-structure.mjs` 保留主线新增的 `tool-sketch` 激活等待断言。前端 `pnpm build`、相关纯函数测试（`test:space-structure`、`test:split-reassign`、`test:cart-line-reduction`、`test:proposal-zone-grouping`、`test:zone-content-clear`）与 Java 全量测试（1,061 项，0 失败、0 错误、136 项跳过）通过；UI 模拟回归、真实后端/数据库联调与人工验收未执行。
 
 2026-12-18 [UPLOAD-004 画布缓存只保护未同步草稿](tasks/UPLOAD-004-canvas-entry-guard.md#2026-12-18-已同步本地缓存可被远端新版本更新)。修复其他浏览器换图并保存后，旧浏览器刷新仍显示旧图纸/旧房间的问题：画布初始化不再以“本地图纸 ID 不在远端”阻断整份远端画布，改为持久化服务端确认修订号并只在本地确有未同步草稿（本地修订大于已确认修订或领先远端）时保护本地缓存；服务端保存路径与模块选品写回同步确认修订号。新增 `canvasCacheSync` 纯函数测试并扩展 `e2e:canvas-entry-guard` 覆盖已同步缓存采纳远端新版本与未同步草稿保护。实际通过：`pnpm build`、`pnpm test:canvas-cache-sync`、`pnpm e2e:canvas-entry-guard`、`pnpm e2e:overview-upload`、`pnpm e2e:workflows`、`pnpm test:product-application-state`；均为模拟 API，未做真实后端/数据库联调、人工验收或独立 lint/typecheck。
@@ -19,6 +23,8 @@
 2026-12-18 [UPLOAD-005 未识别上传图片的画布底图](tasks/UPLOAD-005-canvas-local-underlay.md)。已识别/描摹沿用方案底图；仅上传图片未识别时画布读取 IndexedDB 本地上传原图作底图并可继续画区；未上传图片不显示底图。前端构建与扩展后的 `e2e:canvas-entry-guard` 通过，未执行真实后端联调与人工验收。
 
 2026-12-18 [UPLOAD-004 仅上传未识别时的画布入口与楼层匹配](tasks/UPLOAD-004-canvas-entry-guard.md)。上传新图纸推进本地画布修订并阻止未同步的本地图纸被旧远端画布覆盖；仅上传未识别时直接显示画布并保留已有空间与方案编辑；`/canvas` 增加 `floorId` 与当前楼层一致性校验，避免任意楼层值在加载或重定向期间渲染画布。前端构建、新增 `e2e:canvas-entry-guard`、`git diff --check` 通过；既有图纸入口、上传、楼层、复核竞态、审计脚本因当前分支 UI 文案/结构差异停在无关的旧断言或选择器。真实后端联调与人工验收未执行。
+2026-12-18 [SE-020 从空间编辑进入产品画布](tasks/SE-020-enter-product-canvas.md) 产品画布暂为占位页：整层画布右下角、进入房间选品步骤右下角和顶部导航「产品画布」均跳转到 `/product-canvas`，两处按钮共用同一条样式。顶部导航升至 6 项并同步模拟回归断言。前端构建与 `e2e:topbar-nav` 通过；产品画布实际功能、四态阻断、刷新直达、只读验收和后端正式推荐核验留待后续任务。
+
 2026-12-18 [PR #127 职员桌扩展评审修复](tasks/LAYOUT-058-four-person-desk-module.md#pr-127-合并与评审修复)。自定义桌对向扩展保留两件原规格模块。纵向 L 型对桌改尺寸时，图例、白模及前后端碰撞校验共用对应的侧翼尺寸规则，柜体贴边可摆放，进入桌板占地时拦截。
 
 2026-12-18 [PR #125 拆分空间评审修复](tasks/GEOM-021-space-geometry-content-guard.md#pr-125-合并与评审修复)。清空拆分后的撤销按原房间拆分旧共享选品行，重绑家具并恢复轮廓。确认弹窗限制键盘焦点，旧明细的确认仅刷新清空范围，需再次确认才能提交。

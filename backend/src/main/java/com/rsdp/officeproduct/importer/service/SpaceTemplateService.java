@@ -2,6 +2,7 @@ package com.rsdp.officeproduct.importer.service;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.dto.request.SpaceTemplateCreateRequest;
 import com.rsdp.officeproduct.importer.dto.response.SpaceTemplateResponse;
@@ -9,6 +10,7 @@ import com.rsdp.officeproduct.importer.dto.spatial.*;
 import com.rsdp.officeproduct.importer.entity.SpaceTemplate;
 import com.rsdp.officeproduct.importer.mapper.SpaceTemplateMapper;
 import com.rsdp.officeproduct.importer.office.service.OfficeCanvasReviewPolicy;
+import com.rsdp.officeproduct.importer.service.spatial.SpaceCategoryCompatibility;
 import com.rsdp.officeproduct.importer.service.spatial.SpatialGeometryService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -165,8 +167,15 @@ public class SpaceTemplateService {
         var result=json.convertValue(entry, com.fasterxml.jackson.databind.node.ObjectNode.class);
         result.remove(List.of("sceneJson", "clientChangeId"));
         SpaceTemplateResponse response=json.convertValue(result, SpaceTemplateResponse.class);
-        if (entry.getSceneJson()!=null) try { response.setScene(json.readValue(entry.getSceneJson(),SpatialSceneSnapshot.class)); }
-        catch (JsonProcessingException e) { throw new BusinessException("空间模板数据不可读取"); }
+        if (entry.getSceneJson() != null) {
+            try {
+                var scene = json.readTree(entry.getSceneJson());
+                for (var space : scene.path("spaces")) {
+                    if (space instanceof ObjectNode object) SpaceCategoryCompatibility.normalize(object);
+                }
+                response.setScene(json.treeToValue(scene, SpatialSceneSnapshot.class));
+            } catch (JsonProcessingException e) { throw new BusinessException("空间模板数据不可读取"); }
+        }
         return response;
     }
 }
