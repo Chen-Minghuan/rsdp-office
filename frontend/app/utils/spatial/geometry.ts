@@ -312,8 +312,25 @@ export function sketchShapePolygon(shape: SketchShapeKind, a: { x: number; y: nu
   return ring.map(([x, y]): [number, number] => [cx + (x - cx) * cos - (y - cy) * sin, cy + (x - cx) * sin + (y - cy) * cos])
 }
 
-/** 绕多边形面积质心旋转（角度在当前坐标系内，度；Y 向下坐标系中正值在屏幕上为顺时针）。质心是旋转不动点，连续旋转不漂移。 */
-export function rotateRing(ring: Array<[number, number]>, angleDeg: number): Array<[number, number]> | null {
+/** 环的包围盒中心（飞书式旋转的固定点）。坐标与输入环一致，不做单位或 Y 轴换算。 */
+export function ringBoundsCenter(ring: Array<[number, number]>): { x: number; y: number } | null {
+  if (ring.length < 3) return null
+  const xs = ring.map(point => point[0]), ys = ring.map(point => point[1])
+  if (![...xs, ...ys].every(Number.isFinite)) return null
+  return { x: (Math.min(...xs) + Math.max(...xs)) / 2, y: (Math.min(...ys) + Math.max(...ys)) / 2 }
+}
+
+/** 绕指定中心旋转（角度在当前坐标系内，度；Y 向下坐标系中正值在屏幕上为顺时针）。 */
+export function rotateRingAround(ring: Array<[number, number]>, center: { x: number; y: number }, angleDeg: number): Array<[number, number]> | null {
+  if (ring.length < 3 || !Number.isFinite(angleDeg) || !angleDeg) return null
+  if (!Number.isFinite(center.x) || !Number.isFinite(center.y)) return null
+  const rad = angleDeg * Math.PI / 180, cos = Math.cos(rad), sin = Math.sin(rad)
+  return ring.map(([x, y]): [number, number] => [center.x + (x - center.x) * cos - (y - center.y) * sin, center.y + (x - center.x) * sin + (y - center.y) * cos])
+}
+
+/** 默认绕多边形面积质心旋转（角度在当前坐标系内，度；Y 向下坐标系中正值在屏幕上为顺时针）。质心是旋转不动点，连续旋转不漂移。传入 center 时改为绕指定中心（如画布手柄拖拽使用的包围盒中心）。 */
+export function rotateRing(ring: Array<[number, number]>, angleDeg: number, center?: { x: number; y: number }): Array<[number, number]> | null {
+  if (center) return rotateRingAround(ring, center, angleDeg)
   if (ring.length < 3 || !Number.isFinite(angleDeg) || !angleDeg) return null
   let twiceArea = 0, cx = 0, cy = 0
   for (let i = 0; i < ring.length; i++) {
@@ -326,6 +343,5 @@ export function rotateRing(ring: Array<[number, number]>, angleDeg: number): Arr
   if (Math.abs(twiceArea) < 1e-9) return null
   cx /= 3 * twiceArea
   cy /= 3 * twiceArea
-  const rad = angleDeg * Math.PI / 180, cos = Math.cos(rad), sin = Math.sin(rad)
-  return ring.map(([x, y]): [number, number] => [cx + (x - cx) * cos - (y - cy) * sin, cy + (x - cx) * sin + (y - cy) * cos])
+  return rotateRingAround(ring, { x: cx, y: cy }, angleDeg)
 }

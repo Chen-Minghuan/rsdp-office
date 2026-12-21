@@ -2774,37 +2774,37 @@ export const useOfficeStore = defineStore('office', {
       }, clearIds)
     },
 
-    /** 旋转已确认/绘制空间轮廓：绕面积质心，屏幕顺时针为正（存储环 Y 向下，直接按正角旋转即屏幕顺时针）。柱/门洞等建筑约束随轮廓同步旋转，校验失败不落库。 */
-    async rotateZone(id: string, angleDeg: number, clearIds: string[] = []) {
+    /** 旋转已确认/绘制空间轮廓：默认绕面积质心，传入 center 时绕指定中心（画布手柄拖拽用包围盒中心）；屏幕顺时针为正（存储环 Y 向下，直接按正角旋转即屏幕顺时针）。柱/门洞等建筑约束随轮廓同步旋转，校验失败不落库。 */
+    async rotateZone(id: string, angleDeg: number, clearIds: string[] = [], center?: { x: number; y: number }) {
       const zone = this.zones.find(item => item.id === id)
       if (!zone?.polygon?.length) return '空间缺少可旋转轮廓'
       if (zone.locked) return '已锁定，请先解锁后再旋转空间'
       if (!Number.isFinite(angleDeg) || !angleDeg) return '请输入非零旋转角度'
-      const polygon = rotateRing(zoneRing(zone), angleDeg)
+      const polygon = rotateRing(zoneRing(zone), angleDeg, center)
       if (!polygon) return '轮廓退化，无法旋转'
       const problem = ringProblem(polygon)
       if (problem) return problem
       const factor = zone.reviewUnit === 'mm' ? -1 : 1
       const obstacles = (zone.obstacles || []).map(obstacle => {
-        const ring = rotateRing(obstacleRing(zone, obstacle), angleDeg)
+        const ring = rotateRing(obstacleRing(zone, obstacle), angleDeg, center)
         if (!ring) return obstacle
         return { ...obstacle, geometry: { ...obstacle.geometry, outer: ring.map(([x, y]): [number, number] => [x, y * factor]) } }
       })
-      // 泡泡图实际轮廓、标准形状控制框与旧椭圆控制框共用同一质心点变换，避免旋转后漂移。
+      // 泡泡图实际轮廓、标准形状控制框与旧椭圆控制框共用同一中心点变换，避免旋转后漂移。传入 center 时所有子对象绕同一中心，缺省保持各区域自身质心。
       const rad = angleDeg * Math.PI / 180, cos = Math.cos(rad), sin = Math.sin(rad)
       const layoutRegions = (zone.layoutRegions || []).map(region => {
         const ring = layoutRegionRing(zone, region)
-        const center = polygonCentroid({ type: 'POLYGON', coordinateSystem: 'SOURCE_PAGE', outer: ring, outerVertexIds: [], holes: [], holeVertexIds: [] })
-        if (!center) return region
+        const regionCenter = center ?? polygonCentroid({ type: 'POLYGON', coordinateSystem: 'SOURCE_PAGE', outer: ring, outerVertexIds: [], holes: [], holeVertexIds: [] })
+        if (!regionCenter) return region
         return transformLayoutRegionGeometry(region, ([x, y]) => {
           const canvasY = y * factor
           return [
-            center.x + (x - center.x) * cos - (canvasY - center.y) * sin,
-            (center.y + (x - center.x) * sin + (canvasY - center.y) * cos) * factor,
+            regionCenter.x + (x - regionCenter.x) * cos - (canvasY - regionCenter.y) * sin,
+            (regionCenter.y + (x - regionCenter.x) * sin + (canvasY - regionCenter.y) * cos) * factor,
           ]
         })
       })
-      const centroid = polygonCentroid({ type: 'POLYGON', coordinateSystem: 'SOURCE_PAGE', outer: zoneRing(zone), outerVertexIds: [], holes: [], holeVertexIds: [] })
+      const centroid = center ?? polygonCentroid({ type: 'POLYGON', coordinateSystem: 'SOURCE_PAGE', outer: zoneRing(zone), outerVertexIds: [], holes: [], holeVertexIds: [] })
       const facilities = (zone.facilities || []).map(facility => {
         if (!centroid) return facility
         const points = facilityCanvasPoints(zone, facility).map(([x, y]): [number, number] => [centroid.x + (x - centroid.x) * cos - (y - centroid.y) * sin, centroid.y + (x - centroid.x) * sin + (y - centroid.y) * cos])
