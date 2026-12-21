@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { CustomOfficeModule, OfficeModuleTemplate } from '~/types/officeModule'
-import { furnitureCatalogTemplates, furnitureCategories, furnitureCategoryForItem, furnitureTemplateShowsSeat, preferredFurnitureCategory } from '~/utils/manualFurniture'
+import { furnitureCatalogSeatlessTemplates, furnitureCategories, furnitureCategoryForItem, preferredFurnitureCategory } from '~/utils/manualFurniture'
 import { moduleGlyphId } from '~/utils/officeModules'
 import { OFFICE_LAYOUT_SPACING } from '~/utils/officeAutoLayout'
 import { OFFICE_MODULE_DRAG_TYPE } from '~/utils/officeManualPlacement'
@@ -16,7 +16,7 @@ const items = computed(() => zone.value ? store.furnitureForZone(zone.value.id) 
 const catalogCategories = computed(() => zone.value?.zoneType === 'MEETING_ROOM' ? ['会议与洽谈', ...furnitureCategories.filter(category => category !== '会议与洽谈')] : furnitureCategories)
 const selectedItem = computed(() => items.value.find(item => item.id === selectedId.value) || null)
 const catalog = ref<HTMLElement | null>(null)
-const manualCatalogTemplates = furnitureCatalogTemplates.filter(template => !furnitureTemplateShowsSeat(template) && !template.manualCatalogHidden)
+const manualCatalogTemplates = furnitureCatalogSeatlessTemplates.filter(template => !template.manualCatalogHidden)
 const preferredCatalogCategory = computed(() => furnitureCategoryForItem(selectedItem.value) || preferredFurnitureCategory(zone.value))
 watch([() => zone.value?.id, preferredCatalogCategory], ([, category]) => {
   nextTick(() => {

@@ -31,6 +31,8 @@ const builtInFurniture: FurnitureTemplate[] = [
     sizeOptions: [[1600, 700], [1600, 750], [1600, 800]] },
   { id: 'desk-manager-l', name: '主管 L 桌', category: '主管桌', kind: 'l-desk', widthMm: 1800, depthMm: 1600,
     sizeOptions: [[1600, 1200], [1600, 1400], [1600, 1600], [1800, 1200], [1800, 1400], [1800, 1600], [2000, 1600], [2200, 1600]] },
+  { id: 'desk-manager-side', name: '带副柜主管桌', category: '主管桌', kind: 'l-desk', widthMm: 1800, depthMm: 1400,
+    sizeOptions: [[1800, 1400], [2000, 1500]] },
   { id: 'desk-executive', name: '高管直线桌', category: '高管桌', kind: 'desk', widthMm: 2000, depthMm: 800,
     sizeOptions: [[2000, 800], [2400, 800], [2800, 850], [3200, 900]] },
   { id: 'desk-executive-l', name: '高管 L 桌', category: '高管桌', kind: 'l-desk', widthMm: 2000, depthMm: 1600,
@@ -44,6 +46,9 @@ const builtInFurniture: FurnitureTemplate[] = [
   { id: 'chair-lounge', name: '休闲单椅', category: '座椅', kind: 'chair', widthMm: 850, depthMm: 850 },
   ...meetingFurnitureTemplates.filter(template => template.id === 'table-conference-rect'),
   ...meetingFurnitureTemplates.filter(template => template.id !== 'table-conference-rect'),
+  { id: 'table-meeting-training-single', name: '单人培训桌', category: '会议与洽谈', kind: 'table', widthMm: 700, depthMm: 600, heightMm: 750 },
+  { id: 'table-meeting-training-trapezoid', name: '梯形培训桌', category: '会议与洽谈', kind: 'table', widthMm: 1100, depthMm: 600, heightMm: 750 },
+  { id: 'podium-teacher', name: '讲台', category: '设备辅助', kind: 'table', widthMm: 1400, depthMm: 600, heightMm: 1100 },
   { id: 'table-conference-oval', name: '椭圆形会议桌', category: '会议与洽谈', kind: 'oval-table', widthMm: 2800, depthMm: 1200, catalogHidden: true },
   { id: 'table-meeting-square', name: '方形洽谈桌', category: '会议与洽谈', kind: 'table', widthMm: 900, depthMm: 900 },
   { id: 'cabinet-low', name: '底抽柜', category: '收纳', kind: 'cabinet', widthMm: 1200, depthMm: 450,
@@ -53,6 +58,7 @@ const builtInFurniture: FurnitureTemplate[] = [
   { id: 'cabinet-high', name: '高柜', category: '收纳', kind: 'cabinet', widthMm: 1200, depthMm: 450,
     heightMm: 1800, heightMinMm: 1500, heightMaxMm: 3000 },
   { id: 'cabinet-mobile', name: '活动柜', category: '收纳', kind: 'cabinet', widthMm: 420, depthMm: 500 },
+  { id: 'cabinet-side', name: '边柜', category: '收纳', kind: 'cabinet', widthMm: 800, depthMm: 400, heightMm: 800 },
   { id: 'sofa-double', name: '双人沙发', category: '接待休闲', kind: 'sofa', widthMm: 1600, depthMm: 850 },
   { id: 'sofa-triple', name: '三人沙发', category: '接待休闲', kind: 'sofa', widthMm: 2100, depthMm: 850 },
   { id: 'coffee-rect', name: '长方形茶几', category: '接待休闲', kind: 'table', widthMm: 1100, depthMm: 550 },
@@ -80,6 +86,7 @@ export const MANUAL_FURNITURE_TEMPLATES = builtInFurniture.flatMap(template =>
 
 export const furnitureById = new Map<string, FurnitureTemplate>(MANUAL_FURNITURE_TEMPLATES.map(template => [template.id, template]))
 export const furnitureCatalogTemplates = MANUAL_FURNITURE_TEMPLATES.filter(template => !template.catalogHidden)
+export const furnitureCatalogSeatlessTemplates = furnitureCatalogTemplates.filter(template => !furnitureTemplateShowsSeat(template))
 
 export function manualFurnitureDisplayName(name: string | undefined, category?: string | null) {
   const value = name?.trim() || ''
