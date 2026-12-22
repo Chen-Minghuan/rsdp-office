@@ -21,7 +21,8 @@ import type { AxisGuides, ContourOperation, ContourPoint } from '~/utils/spatial
 import { polygonBounds, polygonCentroid, rotateRing, sketchShapePolygon } from '~/utils/spatial/geometry'
 import { measureText, snapAxisPoint } from '~/utils/spatial/reviewMeasure'
 import { doorClearanceObstacle, lineOnZoneWall, obstacleLabel, rectangleObstacle, windowOnWall } from '~/utils/spatial/obstacles'
-import { constrainSquareEnd, ellipseRingFromBounds, insertPointIntoNearestPolygonEdge, layoutRegionsForZone, nextLayoutRegionName } from '~/utils/spatial/layoutRegions'
+import { constrainSquareEnd, ellipseRingFromBounds, layoutRegionsForZone, nextLayoutRegionName } from '~/utils/spatial/layoutRegions'
+import { useAnnotationPolygonSketch } from '~/composables/useAnnotationPolygonSketch'
 import { FIRE_FACILITY_DEFAULT_CLEARANCE_MM, facilityLabel, fixedFacilityRingMm, isFixedIconFacility, snapPointToNearestZoneWall } from '~/utils/spatial/facilities'
 import { uid } from '~/utils/helpers'
 import { standardZoneType, ZONE_TYPES } from '~/utils/zoneTypes'
@@ -265,65 +266,19 @@ const openSketchPopover = ref(false)
 const toolbarRoot = ref<HTMLElement | null>(null)
 const openAnnotationPopover = ref<AnnotationPopoverKind | null>(null)
 const annotationDrag = ref<{ zoneId: string; start: { x: number; y: number }; current: { x: number; y: number } } | null>(null)
-const annotationPolyPoints = ref<Array<{ x: number; y: number }>>([])
-// 记录每次点击实际放入环中的点引用，闭合后点中间边插入再“退回一点”时只移除最近一次点击的点。
-const annotationPolyAdded = ref<Array<{ x: number; y: number }>>([])
-const annotationPolyDragIndex = ref<number | null>(null)
-const annotationPolyDragStart = ref<{ x: number; y: number } | null>(null)
-const annotationPolyHoverIndex = ref<number | null>(null)
-const ANNOTATION_POLY_POINT_HIT_PX = 8
-const ANNOTATION_POLY_POINT_DRAG_THRESHOLD_PX = 3
-function resetAnnotationPolyPoints() {
-  annotationPolyPoints.value = []
-  annotationPolyAdded.value = []
-  annotationPolyDragIndex.value = null
-  annotationPolyDragStart.value = null
-  annotationPolyHoverIndex.value = null
-}
-function annotationPolyPointIndexAt(point: { x: number; y: number }): number | null {
-  if (tool.value !== 'region-poly') return null
-  let hit: number | null = null
-  let nearest = ANNOTATION_POLY_POINT_HIT_PX / camera.value.zoom
-  annotationPolyPoints.value.forEach((existing, index) => {
-    const distance = Math.hypot(point.x - existing.x, point.y - existing.y)
-    if (distance <= nearest) { hit = index; nearest = distance }
-  })
-  return hit
-}
-const annotationPolyCursor = computed<'move' | 'grabbing' | null>(() => {
-  if (tool.value !== 'region-poly') return null
-  if (annotationPolyDragIndex.value != null) return 'grabbing'
-  return annotationPolyHoverIndex.value != null ? 'move' : null
+const {
+  points: annotationPolyPoints,
+  cursor: annotationPolyCursor,
+  reset: resetAnnotationPolyPoints,
+  undoPoint: undoAnnotationPolyPoint,
+  pointerDown: annotationPolyPointerDown,
+  pointerMove: annotationPolyPointerMove,
+  pointerUp: annotationPolyPointerUp,
+  pointerLeave: annotationPolyPointerLeave,
+} = useAnnotationPolygonSketch({
+  active: computed(() => tool.value === 'region-poly'),
+  zoom: computed(() => camera.value.zoom),
 })
-function annotationPolyRingValid(points: Array<{ x: number; y: number }>): boolean {
-  return points.length < 3 || ringProblem(points.map(point => [point.x, point.y])) === null
-}
-function addAnnotationPolyPoint(point: { x: number; y: number }) {
-  const points = annotationPolyPoints.value
-  if (points.length >= 3) {
-    if (points.some(existing => Math.hypot(point.x - existing.x, point.y - existing.y) * camera.value.zoom <= 3)) return
-    const next = insertPointIntoNearestPolygonEdge(points, point).points
-    if (!annotationPolyRingValid(next)) return
-    annotationPolyPoints.value = next
-  } else {
-    const prev = points.at(-1)
-    if (prev && Math.hypot(point.x - prev.x, point.y - prev.y) * camera.value.zoom <= 3) return
-    annotationPolyPoints.value = [...points, point]
-  }
-  annotationPolyAdded.value = [...annotationPolyAdded.value, point]
-}
-function undoAnnotationPolyPoint() {
-  const last = annotationPolyAdded.value.at(-1)
-  if (last) {
-    annotationPolyAdded.value = annotationPolyAdded.value.slice(0, -1)
-    const index = annotationPolyPoints.value.indexOf(last)
-    if (index >= 0) {
-      annotationPolyPoints.value = annotationPolyPoints.value.filter((_, i) => i !== index)
-      return
-    }
-  }
-  annotationPolyPoints.value = annotationPolyPoints.value.slice(0, -1)
-}
 const isAnnotationTool = computed(() => tool.value.startsWith('constraints-') || tool.value.startsWith('region-') || tool.value.startsWith('facility-'))
 const activeConstraintKind = computed<SpatialObstacleKind>(() => tool.value.startsWith('constraints-') ? tool.value.slice('constraints-'.length) as SpatialObstacleKind : 'NO_PLACEMENT')
 const activeFacilityKind = computed<SpatialFacilityKind>(() => {
@@ -1671,12 +1626,7 @@ function pointerDown(point: { x: number; y: number }) {
   }
   if (isAnnotationTool.value && selected.value) {
     if (tool.value === 'region-poly') {
-      const hit = annotationPolyPointIndexAt(point)
-      if (hit != null) {
-        annotationPolyDragIndex.value = hit
-        annotationPolyDragStart.value = { x: point.x, y: point.y }
-        annotationPolyHoverIndex.value = hit
-      } else addAnnotationPolyPoint(point)
+      annotationPolyPointerDown(point)
     } else if (tool.value.startsWith('facility-') && isFixedIconFacility(activeFacilityKind.value)) {
       const zone = selected.value
       const kind = activeFacilityKind.value
@@ -2211,26 +2161,7 @@ function pointerMove(point: { x: number; y: number }) {
   }
   if (annotationDrag.value) { annotationDrag.value.current = point; return }
   if (sketchDrag.value) { sketchDrag.value.current = point; return }
-  if (annotationPolyDragIndex.value != null) {
-    const index = annotationPolyDragIndex.value
-    const moved = annotationPolyPoints.value[index]
-    const start = annotationPolyDragStart.value
-    if (moved && (!start || Math.hypot(point.x - start.x, point.y - start.y) * camera.value.zoom >= ANNOTATION_POLY_POINT_DRAG_THRESHOLD_PX)) {
-      annotationPolyDragStart.value = null
-      const candidate = annotationPolyPoints.value.map((item, i) => i === index ? { ...item, x: point.x, y: point.y } : item)
-      // 拖动顶点不得让轮廓自交或退化；无效位置保持在上一个有效位置。
-      if (annotationPolyRingValid(candidate)) {
-        moved.x = point.x
-        moved.y = point.y
-      }
-    }
-    annotationPolyHoverIndex.value = annotationPolyDragIndex.value
-    return
-  }
-  if (tool.value === 'region-poly') {
-    annotationPolyHoverIndex.value = annotationPolyPointIndexAt(point)
-    return
-  }
+  if (annotationPolyPointerMove(point)) return
   if (!drag.value) return
   const draft = drag.value
   if (!draft.uniformScale && !draft.operation && draft.index >= 0 && draft.start) {
@@ -2277,16 +2208,12 @@ function pointerMove(point: { x: number; y: number }) {
 function pointerLeave() {
   pointHover.value = null
   measureHover.value = null
-  annotationPolyHoverIndex.value = null
+  annotationPolyPointerLeave()
 }
 async function pointerUp() {
   scalePointer.value = null
   axisGuides.value = null
-  if (annotationPolyDragIndex.value != null) {
-    annotationPolyDragIndex.value = null
-    annotationPolyDragStart.value = null
-    annotationPolyHoverIndex.value = null
-  }
+  annotationPolyPointerUp()
   if (annotationDrag.value) {
     const draft = annotationDrag.value
     annotationDrag.value = null

@@ -12,6 +12,10 @@ async function load(path) {
       source = source.replaceAll(`'${spec}'`, `'${new URL('../node_modules/polygon-clipping/dist/polygon-clipping.esm.js', import.meta.url).href}'`)
       continue
     }
+    if (spec === 'vue') {
+      source = source.replaceAll(`'${spec}'`, `'${new URL('../node_modules/vue/index.mjs', import.meta.url).href}'`)
+      continue
+    }
     if (!spec.startsWith('.') && !spec.startsWith('~/')) continue
     const resolved = new URL((spec.startsWith('~/') ? '../app/' + spec.slice(2) : spec) + (spec.endsWith('.ts') ? '' : '.ts'), spec.startsWith('~/') ? import.meta.url : path)
     source = source.replaceAll(`'${spec}'`, `'${await load(resolved)}'`)
@@ -29,6 +33,7 @@ const {
   insertPointIntoNearestPolygonEdge,
 } = regions
 const { officePlacementHardProblem } = await import(await load(new URL('../app/utils/officeManualPlacement.ts', import.meta.url)))
+const { useAnnotationPolygonSketch } = await import(await load(new URL('../app/composables/useAnnotationPolygonSketch.ts', import.meta.url)))
 
 // 画布坐标（毫米场景 Y 向下）矩形环。
 const rect = (x, y, w, h) => [[x, y], [x + w, y], [x + w, y + h], [x, y + h]]
@@ -379,4 +384,81 @@ const room = rect(0, 0, 9000, 6000)
   assert.deepEqual(square, snapshot, '插入不修改输入数组')
 }
 
-console.log('layout-regions: 25 groups of assertions passed')
+// 26. 两个画布共用草稿：最近边加点、非法插入拒绝、拖动后仍精确撤回实际加点。
+{
+  const sketch = useAnnotationPolygonSketch({ active: true, zoom: 1 })
+  const square = [{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 100 }, { x: 0, y: 100 }]
+  square.forEach(point => sketch.pointerDown(point))
+  assert.deepEqual(sketch.points.value, square)
+
+  sketch.pointerDown({ x: 120, y: 50 })
+  assert.equal(sketch.points.value.length, 5)
+  assert.deepEqual(sketch.points.value[2], { x: 120, y: 50 }, '闭合后插入右边而非追加末尾')
+  assert.equal(sketch.pointerDown({ x: 122, y: 52 }), 'vertex')
+  sketch.pointerMove({ x: 140, y: 60 })
+  sketch.pointerUp()
+  assert.deepEqual(sketch.points.value[2], { x: 140, y: 60 }, '新插入顶点可拖动')
+  sketch.undoPoint()
+  assert.deepEqual(sketch.points.value.map(point => ({ ...point })), square, '撤回移除移动后的实际加点，不误删末尾顶点')
+
+  const concave = [{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 100 }, { x: 50, y: 50 }, { x: 0, y: 100 }]
+  let rejectedInsertion = null
+  for (let x = -200; x <= 200 && !rejectedInsertion; x += 20) {
+    for (let y = -200; y <= 200 && !rejectedInsertion; y += 20) {
+      sketch.points.value = concave.map(point => ({ ...point }))
+      sketch.addPoint({ x, y })
+      if (sketch.points.value.length === concave.length) rejectedInsertion = { x, y }
+    }
+  }
+  assert.ok(rejectedInsertion, '测试夹具覆盖一个会导致自交的最近边插入位置')
+  assert.deepEqual(sketch.points.value, concave, '插入导致自交时保留最后有效草稿')
+}
+
+// 27. 共用草稿：8px 命中、3px 拖拽阈值、光标与单击已有顶点。
+{
+  const sketch = useAnnotationPolygonSketch({ active: true, zoom: 1 })
+  const square = [{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 100 }, { x: 0, y: 100 }]
+  square.forEach(point => sketch.pointerDown(point))
+  sketch.pointerUp()
+
+  assert.equal(sketch.pointerDown({ x: 1, y: 1 }), 'vertex', '8px 内命中已有顶点')
+  assert.equal(sketch.cursor.value, 'grabbing')
+  sketch.pointerMove({ x: 2, y: 2 })
+  assert.deepEqual(sketch.points.value[0], square[0], '不足 3px 不移动顶点')
+  sketch.pointerMove({ x: -10, y: -10 })
+  assert.deepEqual(sketch.points.value[0], { x: -10, y: -10 }, '达到阈值后拖动顶点')
+  sketch.pointerUp()
+  assert.equal(sketch.cursor.value, null)
+  assert.equal(sketch.points.value.length, 4, '点击已有顶点不新增点')
+
+  sketch.pointerMove({ x: -9, y: -9 })
+  assert.equal(sketch.hoverIndex.value, 0)
+  assert.equal(sketch.cursor.value, 'move')
+  sketch.pointerLeave()
+  assert.equal(sketch.hoverIndex.value, null)
+}
+
+// 28. 共用草稿：非法拖动保留最后有效位置，重置清理所有状态。
+{
+  let active = true
+  const sketch = useAnnotationPolygonSketch({ active: () => active, zoom: 1 })
+  const square = [{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 100 }, { x: 0, y: 100 }]
+  square.forEach(point => sketch.pointerDown(point))
+  sketch.pointerDown({ x: 0, y: 0 })
+  sketch.pointerMove({ x: 100, y: 100 })
+  assert.deepEqual(sketch.points.value.map(point => ({ ...point })), square, '拖到自交/重复顶点位置时保持原有效轮廓')
+  sketch.pointerMove({ x: -20, y: -20 })
+  assert.deepEqual(sketch.points.value[0], { x: -20, y: -20 }, '后续合法位置仍可拖动')
+
+  sketch.reset()
+  assert.equal(sketch.points.value.length, 0)
+  assert.equal(sketch.dragIndex.value, null)
+  assert.equal(sketch.hoverIndex.value, null)
+  assert.equal(sketch.cursor.value, null)
+  active = false
+  assert.equal(sketch.pointerDown({ x: 50, y: 50 }), null)
+  assert.equal(sketch.pointerMove({ x: 50, y: 50 }), false)
+  assert.equal(sketch.points.value.length, 0, '非激活工具不收集点')
+}
+
+console.log('layout-regions: 28 groups of assertions passed')
