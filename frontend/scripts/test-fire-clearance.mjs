@@ -26,6 +26,8 @@ const facilities = await import(await load(new URL('../app/utils/spatial/facilit
 const fire = await import(await load(new URL('../app/utils/spatial/fireClearance.ts', import.meta.url)))
 const placement = await import(await load(new URL('../app/utils/officeManualPlacement.ts', import.meta.url)))
 const autoLayout = await import(await load(new URL('../app/utils/officeAutoLayout.ts', import.meta.url)))
+const planning = await import(await load(new URL('../app/utils/layoutPlanning.ts', import.meta.url)))
+const { furnitureById } = await import(await load(new URL('../app/utils/manualFurniture.ts', import.meta.url)))
 
 const { facilityShape, facilityLayoutHints, fireClearanceState, fireClearanceStatusText, isConfirmedFireClearance, sanitizeFacilities, facilityClearanceRing } = facilities
 const { isFireClearanceRestrictedFurniture, confirmedFireClearanceRegions, fireClearanceBindingSignature } = fire
@@ -140,6 +142,30 @@ const zeroSpacing = { wallMm: 0, gapMm: 0, aisleMm: 0 }
   const legacyZone = makeZone(room, { facilities: [{ ...fireConfirmed, clearanceConfirmed: undefined }] })
   const legacyPlan = planOfficeFurniture(legacyZone, 1200, 600, 'auto', spacing)
   assert.equal(legacyPlan.slots.length, baseline.slots.length, '历史提示型净空不进入自动排版硬阻挡')
+}
+
+// 独立座椅在通用居中和网格候选生成时仍可使用净空内的唯一位置。
+{
+  const zone = makeZone(rect(0, 0, 900, 900), {
+    facilities: [makeFire(rect(400, 400, 100, 100), { clearanceMm: 450, clearanceConfirmed: true })],
+  })
+  for (const presetId of ['general-center', 'general-auto']) {
+    const request = {
+      widthMm: 650, depthMm: 650, spacing: zeroSpacing, productStyleId: 'general', presetId,
+      preferences: planning.defaultLayoutPreferences(),
+    }
+    const seat = { ...request, module: furnitureById.get('chair-office') }
+    const proposal = planning.planLayoutProposal(zone, [], seat)
+    const baseline = planning.planLayoutProposal({ ...zone, facilities: [] }, [], seat)
+    assert.equal(proposal.problem, null, presetId)
+    assert.equal(proposal.furniture.length, 1, presetId)
+    assert.deepEqual(proposal.furniture, baseline.furniture, presetId)
+    assert.equal(officePlacementHardProblem(zone, proposal.furniture[0], [], zeroSpacing), null, presetId)
+
+    const cabinet = { ...request, module: furnitureById.get('cabinet-mobile') }
+    assert.equal(planning.planLayoutProposal({ ...zone, facilities: [] }, [], cabinet).furniture.length, 1, presetId)
+    assert.equal(planning.planLayoutProposal(zone, [], cabinet).furniture.length, 0, presetId)
+  }
 }
 
 // 5. 确认净空变更检测：调整确认净空后签名变化（供 store 失效受影响排版）；显隐不影响绑定签名。

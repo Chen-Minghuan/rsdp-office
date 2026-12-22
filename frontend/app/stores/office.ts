@@ -2870,6 +2870,7 @@ export const useOfficeStore = defineStore('office', {
     /** GEOM-018 保存/更新设施标注（校验通过才落库）；提示型对象不失效排版，唯消防净空确认/调整使受影响排版确认失效。 */
     saveZoneFacility(zoneId: string, facility: SpatialFacility): string | null {
       if (!canEditFloor(this.workspaceId)) return '当前为只读查看模式'
+      if (this.canvasCartBusy) return '画布正在保存，请稍后重试'
       if (this.annotationsLockedForZone(zoneId)) return '已锁定标注，请先开锁'
       const zone = this.zones.find(item => item.id === zoneId)
       if (!zone || facility.spaceId !== zoneId) return '设施标注归属无效'
@@ -2881,21 +2882,27 @@ export const useOfficeStore = defineStore('office', {
       const facilities = zone.facilities?.some(item => item.facilityId === facility.facilityId)
         ? zone.facilities.map(item => item.facilityId === facility.facilityId ? facility : item)
         : [...(zone.facilities || []), facility]
-      this.updateObject(zoneId, { facilities } as Partial<ZoneObject>)
-      if (bindingChanged) this._invalidateZoneLayoutConfirmation(zoneId)
+      this.objectUpdate(() => {
+        zone.facilities = facilities
+        if (bindingChanged) this._invalidateZoneLayoutConfirmation(zoneId)
+      })
       return null
     },
 
-    removeZoneFacility(zoneId: string, facilityId: string): boolean {
-      if (!canEditFloor(this.workspaceId) || this.annotationsLockedForZone(zoneId)) return false
+    removeZoneFacility(zoneId: string, facilityId: string): string | null {
+      if (!canEditFloor(this.workspaceId)) return '当前为只读查看模式'
+      if (this.canvasCartBusy) return '画布正在保存，请稍后重试'
+      if (this.annotationsLockedForZone(zoneId)) return '已锁定标注，请先开锁'
       const zone = this.zones.find(item => item.id === zoneId)
       const removed = zone?.facilities?.find(item => item.facilityId === facilityId)
-      if (!zone || !removed) return false
-      if (zone.locked) return false
+      if (!zone || !removed) return '设施标注不存在'
+      if (zone.locked) return '已锁定，请先解锁后再修改设施标注'
       const bindingChanged = fireClearanceBindingSignature(zone, removed) !== null
-      this.updateObject(zoneId, { facilities: zone.facilities.filter(item => item.facilityId !== facilityId) } as Partial<ZoneObject>)
-      if (bindingChanged) this._invalidateZoneLayoutConfirmation(zoneId)
-      return true
+      this.objectUpdate(() => {
+        zone.facilities = zone.facilities?.filter(item => item.facilityId !== facilityId)
+        if (bindingChanged) this._invalidateZoneLayoutConfirmation(zoneId)
+      })
+      return null
     },
 
     async calibrateReviewPage(referenceDistance: number, lengthMm: number, excludedZoneIds: string[] = [], clearIds: string[] = []) {

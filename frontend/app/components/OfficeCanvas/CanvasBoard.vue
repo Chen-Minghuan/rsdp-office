@@ -2132,7 +2132,9 @@ function removeSelectedFacility() {
   if (annotationInteractionBlocked()) return
   const zone = designZone.value
   if (!zone || !selectedFacilityId.value) return
-  if (store.removeZoneFacility(zone.id, selectedFacilityId.value)) { report('已删除设施标注，可撤销', 'success') }
+  const problem = store.removeZoneFacility(zone.id, selectedFacilityId.value)
+  report(problem || '已删除设施标注，可撤销', problem ? 'error' : 'success')
+  if (problem) return
   selectedFacilityIds.value = []
   facilityEditPreview.value = null
 }

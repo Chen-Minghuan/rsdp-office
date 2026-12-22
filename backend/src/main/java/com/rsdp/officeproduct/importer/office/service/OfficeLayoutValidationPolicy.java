@@ -69,7 +69,7 @@ public final class OfficeLayoutValidationPolicy {
                 if (!"WINDOW".equals(obstacleKind) && !"DOOR_OPENING".equals(obstacleKind)) exclusions.add(obstacleArea);
             }
             // SE-R08：仅人工确认的消防净空构成禁放硬规则；历史提示型/无可信尺寸保持仅提示。
-            List<Area> fireClearances = fireClearances(zone);
+            List<Area> fireClearances = fireClearanceBounds(zone).stream().map(Area::new).toList();
             // 通道禁放带：语义对齐前端 channelRects（宽度+2×净距、包围盒裁剪、「仅从二排起」按 firstBlockDepthMm 豁免首排）。
             List<Rectangle2D.Double> channelBands = channelBands(points, preferences, furniture);
             JsonNode mixedSpacing = preferences.path("mixed").path("spacing");
@@ -301,10 +301,10 @@ public final class OfficeLayoutValidationPolicy {
      * 与前端 fireClearance.ts/facilityClearanceRing 同口径：人工确认且有正数净空的消防设备，
      * 按占地包围盒外扩 clearanceMm 生成禁放区（设施坐标 WORLD_MM Y 向上，转为画布 Y 向下）。
      */
-    private static List<Area> fireClearances(JsonNode zone) {
-        List<Area> areas = new ArrayList<>();
+    static List<Rectangle2D.Double> fireClearanceBounds(JsonNode zone) {
+        List<Rectangle2D.Double> bounds = new ArrayList<>();
         JsonNode facilities = zone.path("facilities");
-        if (!facilities.isArray()) return areas;
+        if (!facilities.isArray()) return bounds;
         for (JsonNode facility : facilities) {
             if (!"FIRE_FACILITY".equals(facility.path("kind").asText())) continue;
             if (!"polygon".equals(facility.path("shape").asText())) continue;
@@ -323,10 +323,10 @@ public final class OfficeLayoutValidationPolicy {
                 minY = Math.min(minY, y); maxY = Math.max(maxY, y);
             }
             if (maxX - minX <= 0 || maxY - minY <= 0) throw new BusinessException("消防净空标注尺寸无效");
-            areas.add(new Area(new Rectangle2D.Double(minX - clearance, minY - clearance,
-                maxX - minX + 2 * clearance, maxY - minY + 2 * clearance)));
+            bounds.add(new Rectangle2D.Double(minX - clearance, minY - clearance,
+                maxX - minX + 2 * clearance, maxY - minY + 2 * clearance));
         }
-        return areas;
+        return bounds;
     }
 
     /** 与前端 isFireClearanceRestrictedFurniture 一致：仅座椅类家具（可移动）允许进入消防净空。 */

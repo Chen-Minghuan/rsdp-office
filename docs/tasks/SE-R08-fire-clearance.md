@@ -1,7 +1,7 @@
 # SE-R08 消防净空禁放规则与贯通校验
 
 日期：2026-12-21
-状态：已实现并通过前端纯函数、前端构建与 Java 专项校验；真实后端联调、UI 回归与业务验收未执行。
+状态：已合入本地 `main` 并修复三项 P2。验证范围与待验收项见下方记录。
 
 ## 目标与规则（定稿）
 
@@ -37,3 +37,18 @@
 
 - 前置：[GEOM-018 设施/点位标注](GEOM-018-spatial-facilities.md)、`frontend/app/utils/spatial/obstacles.ts`、`docs/architecture.md` 空间核对与排版校验约定。
 - 验收点对应：规则明确（本文件「目标与规则」）；三入口一致（前端纯函数 + Java 专项测试）；历史提示型与无可信尺寸明确表现（状态文案、提示文案与不阻断测试）；调整净空后受影响排版复核失效（绑定签名 + store 失效 + UI 提示）。
+
+## 2026-12-22 PR #132 复审修复
+
+- 房间 Plan 切换使用包含有效消防净空矩形的排版约束快照。旧 Plan 遇到约束变化时仍可切入，家具与选品保留，排版恢复为待复核。旧快照缺少净空字段时按无有效净空比较。名称及显隐变化不影响快照。
+- 通用单件居中和网格在候选生成前按所选家具识别消防净空限制。独立办公转椅继续使用净空内可用位置，柜体等受限家具仍须避让。
+- 画布与清单事务忙时，确认、编辑或删除设施标注会提示重试。设施更新与排版确认失效共用一次画布修订、一次撤销记录和同一份保存快照。
+
+| 范围 | 本轮验证结果 |
+| --- | --- |
+| 前端生产构建 | `pnpm build` 通过。 |
+| 前端纯函数 | `test:fire-clearance`、`test:auto-layout`、`test:auto-layout-primary`、`test:layout-planning`、`test:layout-facilities`、`test:layout-regions`、`test:mixed-layout`、`test:reference-layouts`、`test:rule-layouts` 通过。消防净空专项覆盖独立转椅居中和网格的唯一可用位置，以及同坐标柜体继续避让。 |
+| Java / 隔离 PostgreSQL | `mvn -f backend/pom.xml test` 共 1,100 项，0 失败、0 错误、7 跳过。含 43 项排版校验和 5 组方案切换用例，覆盖启用、调整、移除净空及改名、显隐兼容。 |
+| Chromium 模拟 API | `e2e:room-context-actions`、`e2e:auto-layout-rules` 通过。延迟重做房间方案粘贴，期间确认净空提示稍后重试且画布修订、设施和家具保持原状态；保存完成后可重试确认并撤销。 |
+| 其他回归 | `test:adaptive-layout` 的 T 型对组数量断言和 `e2e:workflows` 的手动布局页签断言在合入前的 `9573253d` 同样失败。模拟冒烟停在旧空间选择提示文案。`e2e:layout-regions` 的旧版排版入口及后续泡泡图面板断言阻塞，未到达设施用例。 |
+| 未覆盖 | 浏览器连接真实后端的完整流程和人工业务验收。 |

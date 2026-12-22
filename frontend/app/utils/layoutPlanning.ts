@@ -178,10 +178,13 @@ export function planLayoutProposal(zone: ZoneObject, existing: FurnitureObject[]
       && !fireClearanceFurnitureRegion(zone, entry)
       && !peers.some(other => footprintsOverlap(entry, other, spacing.gapMm))
   }
+  const primaryFurniture = {
+    furnitureTemplateId: request.module.id,
+    ...('custom' in request.module ? { moduleSnapshot: { ...request.module } } : {}),
+  }
   const item = (id: string, x: number, y: number, width: number, depth: number, rotation: number, seat = false): FurnitureObject => ({
     id, kind: 'furniture', zoneId: zone.id, productId: '', x, y, w: width, h: depth, rotation,
-    furnitureTemplateId: seat ? 'chair-meeting' : request.module.id,
-    ...(!seat && 'custom' in request.module ? { moduleSnapshot: { ...request.module } } : {}),
+    ...(seat ? { furnitureTemplateId: 'chair-meeting' } : primaryFurniture),
     label: seat ? '会议椅' : request.module.name, layoutGroupId: `auto:${zone.id}`, layoutRole: seat ? 'seat' : 'primary', layoutConfirmed: false,
     heightMm: seat ? undefined : request.module.heightMm, wingWidthMm: seat ? undefined : 550,
     layoutSettings: { mode: 'auto', spacing: { ...spacing }, productStyleId: request.productStyleId, arrangementPresetId: request.presetId,
@@ -309,7 +312,9 @@ export function planLayoutProposal(zone: ZoneObject, existing: FurnitureObject[]
   } else {
     // LAYOUT-034：课桌式网格把 auto 内部评估过的其他有效变体（朝向/对齐）也作为候选；首个仍是既有默认方案。
     const primary = general
-      ? request.presetId === 'general-center' ? planMeetingFurniture(zone, w, d, spacing) : planOfficeFurniture(zone, w, d, 'auto', spacing, channels, prefs.seatClearanceMm)
+      ? request.presetId === 'general-center'
+        ? planMeetingFurniture(zone, w, d, spacing, primaryFurniture)
+        : planOfficeFurniture(zone, w, d, 'auto', spacing, channels, prefs.seatClearanceMm, primaryFurniture)
       : planAdaptiveArrangement(zone, w, d, request.productStyleId, request.presetId, spacing, [...retainedBlocks, ...blockerAreas], neededSeats)
     const plans = [primary, ...(primary.alternates || [])]
     for (const plan of plans) {

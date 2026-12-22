@@ -397,6 +397,8 @@ RSDP 商品详情的 `GET /api/v1/products/{rspuId}` 返回主档 `materialTags`
 
 2026-12-17 房间方案扩展为 Plan A/B/C（FLOW-010）：每个房间仍只有当前激活槽使用楼层画布和清单，`office_room_scheme.inactive_json` 保存其余槽位的 `A/B/C → Slot` 映射；启动迁移把旧版单个非激活 Slot 读取为映射，数据库约束允许 A/B/C。新槽按 A→B→C 顺序创建并复制当时激活方案，切换时保存当前槽、恢复目标槽并轮换方案令牌。`room-scheme` 的 `State.slots` 返回已创建槽位，`room-scheme/slots` 的 `Slots.bySlot` 返回各槽家具摘要；旧 `alternativeSaved`、`active`/`inactive` 字段保留兼容。方案选择确认/取消校验当前激活槽，确认后禁止切换，楼层正式确认门禁不变。见 [FLOW-010](tasks/FLOW-010-plan-c.md)。
 
+2026-12-22 起，非激活槽的排版约束快照同时记录有效消防净空矩形，使用与后端确认相同的毫米边界，并排序去重。切换时按当前共用房间的约束核对目标槽，发生变化时保留家具与选品并将排版置为待复核。旧槽缺少净空字段时按空约束比较，当前存在有效净空时切入后需重新确认。设施名称、显隐与历史提示型净空不影响此比较。详见 [SE-R08](tasks/SE-R08-fire-clearance.md)。
+
 2026-12-11 空间的 `note` 仅表示需求描述，可选 `customerComment` 独立表示客户批注。批注使用 `version + blocks` 保存普通文本和商品引用，商品块含稳定 `mentionId`、`productId` 与插入时的 `productName`；显示编号按块顺序派生，不作为商品关联键。批注随画布 `objects_json` 持久化，正式确认另存于 `rooms.{zoneId}.customerComment`，不进入效果图场景；旧画布无该字段时按空批注处理，无需数据库迁移。
 
 批注写入使用 `PUT /api/v1/office/floors/{floorId}/spaces/{zoneId}/customer-comment`，参数为 `baseCanvasRevision`、`schemeToken`、`customerComment`。后端在楼层写锁内对照当前画布，修订或令牌已变更时返回冲突。画布修订变化使此前的方案确认转为历史。项目清单 CSV 预览与下载使用同一楼层确认 ID，服务端在生成清单前后复核；核价沿用请求时的当前商品价格。
