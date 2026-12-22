@@ -458,7 +458,7 @@ function onPointerDown(event: PointerEvent) {
     if (props.tool === 'select' && !startMarquee) {
       emit('transformStart', spaceId, 'move', svgToPoint(screen))
     } else if (props.tool === 'edit') {
-      if (vertexId) emit('selectVertex', spaceId, vertexId, { uniformScale: event.ctrlKey || event.metaKey })
+      if (vertexId) emit('selectVertex', spaceId, vertexId, { uniformScale: event.shiftKey })
       else if (edgeIndex !== null) emit('insertVertex', spaceId, Number(edgeIndex))
       else if (boundaryEdge !== null) emit('transformStart', spaceId, { edge: Number(boundaryEdge) }, svgToPoint(screen))
       else emit('transformStart', spaceId, 'move', svgToPoint(screen))
@@ -717,7 +717,7 @@ onBeforeUnmount(() => {
           :fill="selectedVertexId === editingSpace.designGeometry.outerVertexIds[index] || scaleModifierActive ? 'var(--color-accent)' : '#fff'"
           :fill-opacity="scaleModifierActive && selectedVertexId !== editingSpace.designGeometry.outerVertexIds[index] ? 0.35 : 1"
           stroke="var(--color-accent)" stroke-width="1.8" :style="{ cursor: vertexCursor(editingSpace, index) }"
-          aria-label="拖动：微调顶点位置；Ctrl / Command + 拖动：等比缩放"
+          aria-label="拖动：微调顶点位置；Shift + 拖动：等比缩放"
           @pointerenter="showVertexTooltip(editingSpace.spaceId, editingSpace.designGeometry.outerVertexIds[index]!)"
           @pointerleave="hideVertexTooltip(editingSpace.spaceId, editingSpace.designGeometry.outerVertexIds[index]!)" />
       </g>
@@ -749,7 +749,7 @@ onBeforeUnmount(() => {
         <rect :width="vertexTooltip.width" :height="vertexTooltip.height" rx="6" fill="#252b27" fill-opacity="0.94" />
         <text x="12" y="19" fill="#fff" font-size="12">
           <tspan x="12">拖动：微调顶点位置</tspan>
-          <tspan x="12" dy="18">Ctrl / ⌘ + 拖动：等比缩放</tspan>
+          <tspan x="12" dy="18">Shift + 拖动：等比缩放</tspan>
         </text>
       </g>
       <g v-if="pointerInSourceCoordinates && measurePoints?.length" data-layer="measure" data-testid="review-measure" pointer-events="none">
