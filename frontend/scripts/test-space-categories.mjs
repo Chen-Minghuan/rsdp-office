@@ -116,6 +116,7 @@ const { preserveManualFunctionalZones } = await import(await moduleUrl('../app/u
 const north = [[0, 0], [4000, 0], [4000, 3000], [0, 3000]]
 const south = [[0, 5000], [4000, 5000], [4000, 8000], [0, 8000]]
 const source = { analysisId: 'next-analysis', imageSha256: 'same-image' }
+const previousSource = { ...source, analysisId: 'previous-analysis' }
 const identifiedRoom = (id, sourcePolygon) => ({ id, name: '会议室', sourcePolygon, displayCategory: 'FUNC:MEETING' })
 const manualRoom = {
   ...identifiedRoom('old-north', north), sourceAnalysisId: 'previous-analysis', sourceImageSha256: 'same-image',
@@ -123,16 +124,21 @@ const manualRoom = {
 }
 const northReversed = [north[2], north[1], north[0], north[3], north[2]]
 const nextRooms = [identifiedRoom('new-south', south), identifiedRoom('new-north', northReversed)]
-const [nextSouth, nextNorth] = preserveManualFunctionalZones(nextRooms, [manualRoom], source, null)
+const [nextSouth, nextNorth] = preserveManualFunctionalZones(nextRooms, [manualRoom], source, previousSource)
 assert.equal(nextSouth, nextRooms[0], '同名的不同位置空间沿用自己的识别结果')
 assert.equal(nextNorth.displayCategory, 'CUSTOM:展陈区', '同一图纸原始轮廓唯一匹配可继承')
 assert.equal(nextNorth.displayCategoryGeneration, 'current-generation')
 assert.deepEqual(preserveManualFunctionalZones(nextRooms, [manualRoom, {
-  ...identifiedRoom('another-old-north', north), sourceImageSha256: 'same-image',
-}], source, null), nextRooms, '旧轮廓不唯一时保留识别结果')
+  ...manualRoom, id: 'another-old-north', displayCategoryManual: false,
+}], source, previousSource), nextRooms, '旧轮廓不唯一时保留识别结果')
 const duplicateNew = [...nextRooms, identifiedRoom('other-new-north', north)]
-assert.deepEqual(preserveManualFunctionalZones(duplicateNew, [manualRoom], source, null), duplicateNew, '新轮廓不唯一时保留识别结果')
+assert.deepEqual(preserveManualFunctionalZones(duplicateNew, [manualRoom], source, previousSource), duplicateNew, '新轮廓不唯一时保留识别结果')
 const stableId = [identifiedRoom('old-north', south)]
-assert.equal(preserveManualFunctionalZones(stableId, [manualRoom], source, null)[0].displayCategoryManual, true, '同图纸可按唯一稳定 ID 继承')
-assert.deepEqual(preserveManualFunctionalZones(stableId, [manualRoom], { ...source, imageSha256: 'another-image' }, null), stableId,
+assert.equal(preserveManualFunctionalZones(stableId, [manualRoom], previousSource, null)[0].displayCategoryManual, true, '同一识别可按唯一稳定 ID 继承')
+assert.deepEqual(preserveManualFunctionalZones(stableId, [manualRoom], source, previousSource), stableId, '新识别复用旧 ID 时仍需匹配原始轮廓')
+assert.deepEqual(preserveManualFunctionalZones(nextRooms, [manualRoom], { ...source, unitResolution: { pageNumber: 2 } }, previousSource),
+  nextRooms, '同一 PDF 的不同页不继承手动分区')
+assert.deepEqual(preserveManualFunctionalZones(nextRooms, [{ ...manualRoom, sourceYAxis: 'up' }], source, previousSource),
+  nextRooms, '原始轮廓坐标方向不同不继承手动分区')
+assert.deepEqual(preserveManualFunctionalZones(stableId, [manualRoom], { ...previousSource, imageSha256: 'another-image' }, null), stableId,
   '不同图纸中相同 ID 不继承')

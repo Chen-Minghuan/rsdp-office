@@ -148,6 +148,11 @@ class SpaceStructurePostgresTest {
         assertEquals("CUSTOM:" + name, jdbc.queryForObject(
             "SELECT objects_json->0->>'displayCategory' FROM office_canvas WHERE project_id = ?", String.class, project.floorId()));
 
+        var beforeSave = structure.get(project.projectId());
+        var resaved = structure.save(project.projectId(), beforeSave);
+        assertEquals("FUNC:OTHER", resaved.floors().stream().filter(savedFloor -> project.floorId().equals(savedFloor.floorId()))
+            .findFirst().orElseThrow().ungroupedSpaces().getFirst().functionalZone());
+
         var recreated = projects.setSpaceCategoryAvailable(project.projectId(), name, true);
         assertTrue(recreated.available());
         assertEquals(archived.generation(), recreated.generation());
@@ -289,6 +294,27 @@ class SpaceStructurePostgresTest {
         var saved = structure.save(project.projectId(), valid);
         assertEquals("CUSTOM:" + category, onlySpace(saved).functionalZone());
         assertTrue(projects.listSpaceCategories(project.projectId()).stream().anyMatch(rule -> rule.name().equals(category) && rule.available()));
+    }
+
+    @Test
+    void archivedCategoryRejectsTreeDraftAndRollsBackOtherNewCategories() {
+        var project = fixture("停用功能分区");
+        String category = "设备展陈区";
+        String otherCategory = "临时办公区";
+        projects.setSpaceCategoryAvailable(project.projectId(), category, false);
+        var before = structure.get(project.projectId());
+        var room = new SpaceStructureDto.Space(null, "展陈室", 0, null, "CUSTOM:" + category);
+        var floors = draft(before, List.of(room), List.of()).floors();
+        var stale = new SpaceStructureDto(project.projectId(), before.revision(), floors,
+            List.of(), List.of(), List.of(), List.of(otherCategory));
+
+        assertEquals(409, assertThrows(BusinessException.class, () -> structure.save(project.projectId(), stale)).getCode());
+        assertEquals(before, structure.get(project.projectId()));
+        assertTrue(projects.listSpaceCategories(project.projectId()).stream().noneMatch(rule -> rule.name().equals(otherCategory)));
+
+        var recreate = new SpaceStructureDto(project.projectId(), before.revision(), floors,
+            List.of(), List.of(), List.of(), List.of(category));
+        assertEquals("CUSTOM:" + category, onlySpace(structure.save(project.projectId(), recreate)).functionalZone());
     }
 
     @Test
