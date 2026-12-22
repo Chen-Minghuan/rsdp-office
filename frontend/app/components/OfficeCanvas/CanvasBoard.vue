@@ -234,7 +234,7 @@ const {
 } = useAnnotationPolygonSketch({
   active: computed(() => sketchActive.value && !annotationLocked.value),
   zoom: () => store.zoom,
-  dragProblem: candidate => {
+  boundaryProblem: candidate => {
     const zone = designZone.value
     if (!zone) return null
     const ring = candidate.map((point): [number, number] => [point.x, point.y])
@@ -3504,8 +3504,10 @@ watch([mode, () => store.workspaceId, () => {
   nextTick(() => fitBoard())
 }, { immediate: true })
 
-/** 双击结束逐点绘制（多边形布置区 / 踢脚线）。 */
-function onDoubleClick() {
+/** 只有画布内容或画布空白处的双击可以结束逐点绘制。 */
+function onDoubleClick(event: MouseEvent) {
+  const target = event.target
+  if (target !== canvasWindow.value && !(target instanceof Element && board.value?.contains(target))) return
   if (sketchActive.value && sketchPoints.value.length) finishSketch()
 }
 
@@ -3574,7 +3576,7 @@ function furnitureProduct(o: FurnitureObject) {
     @blur="clearSpacePan"
     @dblclick="onDoubleClick"
   >
-    <div v-if="sketchActive" class="contour-edit-bar absolute inset-x-0 top-0 z-30 shadow-sm" data-testid="annotation-bar" @pointerdown.stop>
+    <div v-if="sketchActive" class="contour-edit-bar absolute inset-x-0 top-0 z-30 shadow-sm" data-testid="annotation-bar" @pointerdown.stop @dblclick.stop>
       <span>{{ regionPolygonRedrawId ? `正在重新绘制当前泡泡图 · 已选 ${sketchPoints.length} 点` : `已选 ${sketchPoints.length} 点` }}</span>
       <button type="button" data-testid="annotation-poly-undo" :disabled="!sketchPoints.length" @click="undoSketchPoint">退回一点</button>
       <button type="button" data-testid="annotation-poly-save" :disabled="sketchPoints.length < 3" @click="finishSketch">完成</button>

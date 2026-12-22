@@ -282,7 +282,7 @@ const {
 } = useAnnotationPolygonSketch({
   active: computed(() => tool.value === 'region-poly'),
   zoom: computed(() => camera.value.zoom),
-  dragProblem: candidate => {
+  boundaryProblem: candidate => {
     const zone = selected.value
     return zone ? layoutRegionDraftProblem(zone, candidate.map(point => [point.x, point.y])) : null
   },

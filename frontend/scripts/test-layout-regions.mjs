@@ -482,7 +482,7 @@ const room = rect(0, 0, 9000, 6000)
   const sketch = useAnnotationPolygonSketch({
     active: true,
     zoom: 1,
-    dragProblem: candidate => layoutRegionDraftProblem(zone, candidate.map(point => [point.x, -point.y])),
+    boundaryProblem: candidate => layoutRegionDraftProblem(zone, candidate.map(point => [point.x, -point.y])),
     onProblem: message => messages.push(message),
   })
   const square = [{ x: 20, y: 20 }, { x: 80, y: 20 }, { x: 80, y: 80 }, { x: 20, y: 80 }]
@@ -528,4 +528,42 @@ const room = rect(0, 0, 9000, 6000)
   assert.equal(sketch.points.value.length, 0, '重置后撤回不会恢复旧点')
 }
 
-console.log('layout-regions: 30 groups of assertions passed')
+// 31. 形成闭合环或在最近边插点时复用房间边界校验。
+{
+  const zone = makeZone(rect(0, 0, 100, 100))
+  const messages = []
+  const sketch = useAnnotationPolygonSketch({
+    active: true,
+    zoom: 1,
+    boundaryProblem: candidate => layoutRegionDraftProblem(zone, candidate.map(point => [point.x, -point.y])),
+    onProblem: message => messages.push(message),
+  })
+  const first = { x: 20, y: 20 }, second = { x: 80, y: 20 }, third = { x: 80, y: 80 }
+  sketch.addPoint(first)
+  sketch.addPoint(second)
+  assert.equal(sketch.addPoint({ x: 80, y: 120 }), false, '第三点越界时不形成闭合环')
+  assert.deepEqual(sketch.points.value, [first, second])
+  assert.equal(sketch.addPoint(third), true)
+  assert.equal(sketch.addPoint({ x: 120, y: 50 }), false, '闭合后拒绝在房间外插点')
+  assert.deepEqual(sketch.points.value, [first, second, third])
+  assert.deepEqual(messages, Array(2).fill('布置区超出空间净轮廓，请调整边界'))
+  sketch.undoPoint()
+  assert.deepEqual(sketch.points.value, [first, second], '拒绝点不占用撤点记录')
+}
+
+// 32. 撤回插入点前结束拖动，后续指针移动不能修改剩余顶点。
+{
+  const sketch = useAnnotationPolygonSketch({ active: true, zoom: 1 })
+  const triangle = [{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 100 }]
+  triangle.forEach(point => sketch.addPoint(point))
+  sketch.addPoint({ x: 50, y: 0 })
+  assert.equal(sketch.pointerDown({ x: 100, y: 0 }), 'vertex')
+  assert.equal(sketch.dragIndex.value, 2)
+  sketch.undoPoint()
+  assert.equal(sketch.dragIndex.value, null)
+  assert.equal(sketch.hoverIndex.value, null)
+  sketch.pointerMove({ x: 110, y: 30 })
+  assert.deepEqual(sketch.points.value, triangle)
+}
+
+console.log('layout-regions: 32 groups of assertions passed')

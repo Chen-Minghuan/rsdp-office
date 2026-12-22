@@ -24,6 +24,14 @@
 - `pnpm --dir frontend e2e:workflows` 通过（使用本次生产构建的隔离预览）。`pnpm --dir frontend e2e:layout-regions` 在进入本次新增场景前停在既有 `constraint-popover` 内 `strong` 选择器超时（第 233 行）；临时修正该选择器后又停在既有通道弹层点击后仍可见断言（第 243 行），确认是 main 同文的旧基线漂移。`pnpm --dir frontend e2e:space-review` 停在既有 `sketch-bar` 的「按 Esc 或」文本断言（第 403 行，main 同文，新建房间已改为先选矩形/描点弹层）。两项均未计为通过，脚本内本次新增的 `e2e:layout-regions` 断言因提前中止未执行，同等双页行为由 `e2e:annotation-polygon` 与纯函数覆盖；未为绕过旧基线而修改无关生产代码。
 - 浏览器真实会话仅到登录页；真实账号、真实后端/PostgreSQL 和人工业务验收未执行。Java/CAD、独立 lint/typecheck 与统一 CI 未执行。本轮功能提交位于 `zwx/fix-paopao-polygon` 分支（`5aeec677..e2d30c3f`），评审补测与文档为未提交工作区；未推送或部署。
 
+## 2026-12-22 PR #135 复审修复
+
+- 产品选型画布只在画布内容或空白区域收到双击时提交草稿。草稿操作条拦截双击，快速退两点后仍保留草稿和原画布修订。
+- 空间核对和产品选型共用的撤点先结束顶点拖动，再移除最近新增的点。指针继续移动也不会改动索引已变化的顶点。
+- 第三点闭合和闭合后插点都使用既有房间边界校验。越界时立即提示并保留当前点集，不写入草稿撤点历史。
+
+前端生产构建与 `git diff --check` 通过。`test:layout-regions` 32 组、`test:bubble-contour` 11 组、`test:rule-layouts` 1,932 组及 `test:fire-clearance` 通过。`e2e:annotation-polygon` 在模拟 API 上覆盖双击操作条、拖动中撤点、两处越界加点及直接双击画布完成。`e2e:room-context-actions` 模拟回归通过。`e2e:layout-regions` 停在已有的 `functional-category-workstation` 选择器，`e2e:workflows` 停在重新进入房间后的选品页签断言。未执行真实业务验收、Java 或 CAD 测试。
+
 ## 2026-12-16 四种形状、独立边框与键盘退出
 
 ### 行为与实现

@@ -16,8 +16,8 @@ export const ANNOTATION_POLY_DUPLICATE_POINT_PX = 3
 export function useAnnotationPolygonSketch(options: {
   active: MaybeRefOrGetter<boolean>
   zoom: MaybeRefOrGetter<number>
-  /** 闭合草稿拖动时的额外校验；返回现有业务提示文案。 */
-  dragProblem?: (candidate: AnnotationPolygonPoint[]) => string | null
+  /** 加点和拖动共用的房间边界校验。 */
+  boundaryProblem?: (candidate: AnnotationPolygonPoint[]) => string | null
   onProblem?: (message: string) => void
 }) {
   const points = ref<AnnotationPolygonPoint[]>([])
@@ -82,7 +82,7 @@ export function useAnnotationPolygonSketch(options: {
     const current = points.value
     if (current.some(existing => withinPx(point, existing, ANNOTATION_POLY_DUPLICATE_POINT_PX))) return false
     const next = current.length >= 3 ? insertPointIntoNearestPolygonEdge(current, point).points : [...current, point]
-    const problem = ringProblemOf(next)
+    const problem = ringProblemOf(next) || (next.length >= 3 ? options.boundaryProblem?.(next) : null)
     if (problem) {
       options.onProblem?.(problem)
       return false
@@ -93,6 +93,8 @@ export function useAnnotationPolygonSketch(options: {
   }
 
   function undoPoint() {
+    // 顶点索引将在撤点后变化，先结束本次拖动和悬停。
+    pointerUp()
     const last = addedPoints.value.at(-1)
     if (last) {
       addedPoints.value = addedPoints.value.slice(0, -1)
@@ -136,7 +138,7 @@ export function useAnnotationPolygonSketch(options: {
             options.onProblem?.(ringError)
           }
         } else {
-          const problem = options.dragProblem?.(candidate)
+          const problem = options.boundaryProblem?.(candidate)
           if (problem) {
             const origin = dragOrigin.value
             if (origin) { moved.x = origin.x; moved.y = origin.y }
