@@ -2,11 +2,12 @@ import type { FurnitureObject, ZoneObject } from '~/types/office'
 import type { LayoutCandidate, LayoutCandidateScoreDetail, LayoutObjective, LayoutPreferences, LayoutProposal, LayoutRequest } from '~/types/layoutPlanning'
 import { layoutRectInsideRing, planOfficeFurniture, planMeetingFurniture, seatSideRect, seatWallClearance, workstationSeatCorner, workstationSeatOverhang, officeLayoutSpacingVariants } from './officeAutoLayout'
 import { planAdaptiveArrangement } from './officeAdaptiveLayout'
-import { furnitureChannelProblem, officeFurnitureFootprint, officePlacementHardProblem, officePlacementSoftWarning, savedFurnitureChannelBlockers } from './officeManualPlacement'
+import { fireClearanceFurnitureRegion, furnitureChannelProblem, officeFurnitureFootprint, officePlacementHardProblem, officePlacementSoftWarning, savedFurnitureChannelBlockers } from './officeManualPlacement'
 import { canvasZoneBounds } from './officeCanvasView'
 import { OFFICE_ARRANGEMENT_RULE_VERSION, productStyleForTemplate, presetsForProductStyle } from './officeArrangementPresets'
 import { zoneLayoutExclusions } from './spatial/obstacles'
 import { facilityLayoutHints } from './spatial/facilities'
+import { confirmedFireClearanceRegions } from './spatial/fireClearance'
 import { rectOverlapsBlocker } from './layoutConstraints'
 import { footprintsOverlap, furnitureFootprintRects, rectOverlapsFootprints } from './furnitureFootprint'
 import { channelRects, validateChannels } from './layoutChannels'
@@ -126,9 +127,10 @@ export function planLayoutProposal(zone: ZoneObject, existing: FurnitureObject[]
   const general = request.productStyleId === 'general'
   const channels = prefs.channels || []
   const exclusions = zoneLayoutExclusions(zone)
+  const firedClearances = confirmedFireClearanceRegions(zone)
   const replaceIds = replaceableLayoutIds(zone, existing, request)
   const retained = existing.filter(item => item.zoneId === zone.id && !replaceIds.includes(item.id))
-  const result: LayoutProposal = { furniture: [], replaceIds, retainedIds: retained.map(item => item.id), seats: 0, shortfall: goal, label: '', problem: null, warnings: [exclusions.length ? '已按已记录的柱、门洞净空和禁放区避障；请复核现场通道' : '门窗、柱及真实通道尚未自动核验；请在空间核对中补充'], sourceKey: layoutSourceKey(zone, existing) }
+  const result: LayoutProposal = { furniture: [], replaceIds, retainedIds: retained.map(item => item.id), seats: 0, shortfall: goal, label: '', problem: null, warnings: [exclusions.length ? '已按已记录的柱、门洞净空和禁放区避障；请复核现场通道' : '门窗、柱及真实通道尚未自动核验；请在空间核对中补充', ...(firedClearances.length ? ['已按已确认消防净空避让大型不便移动家具（可移动座椅允许）'] : [])], sourceKey: layoutSourceKey(zone, existing) }
   if (objective === 'max-capacity') result.warnings.push('最大容量为当前硬约束下的可容纳上限探索值，不等于施工或法规核准容量')
   if (channels.length && !general) result.warnings.push('「仅从二排起」仅对课桌式网格排布生效；当前排布按全深避让通道')
   const problem = automaticModuleProblem(zone, request)
@@ -160,6 +162,7 @@ export function planLayoutProposal(zone: ZoneObject, existing: FurnitureObject[]
     return insideLayout(expanded)
       && !blocks.some(block => retainedBlocks.some(other => rectOverlapsBlocker(block, other, blockerGap)))
       && !blocks.some(block => blockerAreas.some(area => rectOverlapsBlocker(block, area, blockerGap)))
+      && !fireClearanceFurnitureRegion(zone, item)
       && !peers.some(other => footprintsOverlap(item, other, spacing.gapMm))
   }
   // Adaptive workstation entries are checked like the planner: the wall
@@ -172,12 +175,16 @@ export function planLayoutProposal(zone: ZoneObject, existing: FurnitureObject[]
     return insideLayout(seatSideRect({ ...footprint, rotation: entry.rotation, mirrorX: entry.mirrorX, mirrorY: entry.mirrorY }, seatWallClearance(spacing, seatOverhang), seatCorner))
       && !blocks.some(block => retainedBlocks.some(other => rectOverlapsBlocker(block, other, spacing.aisleMm)))
       && !blocks.some(block => blockerAreas.some(area => rectOverlapsBlocker(block, area, spacing.aisleMm)))
+      && !fireClearanceFurnitureRegion(zone, entry)
       && !peers.some(other => footprintsOverlap(entry, other, spacing.gapMm))
+  }
+  const primaryFurniture = {
+    furnitureTemplateId: request.module.id,
+    ...('custom' in request.module ? { moduleSnapshot: { ...request.module } } : {}),
   }
   const item = (id: string, x: number, y: number, width: number, depth: number, rotation: number, seat = false): FurnitureObject => ({
     id, kind: 'furniture', zoneId: zone.id, productId: '', x, y, w: width, h: depth, rotation,
-    furnitureTemplateId: seat ? 'chair-meeting' : request.module.id,
-    ...(!seat && 'custom' in request.module ? { moduleSnapshot: { ...request.module } } : {}),
+    ...(seat ? { furnitureTemplateId: 'chair-meeting' } : primaryFurniture),
     label: seat ? '会议椅' : request.module.name, layoutGroupId: `auto:${zone.id}`, layoutRole: seat ? 'seat' : 'primary', layoutConfirmed: false,
     heightMm: seat ? undefined : request.module.heightMm, wingWidthMm: seat ? undefined : 550,
     layoutSettings: { mode: 'auto', spacing: { ...spacing }, productStyleId: request.productStyleId, arrangementPresetId: request.presetId,
@@ -305,7 +312,9 @@ export function planLayoutProposal(zone: ZoneObject, existing: FurnitureObject[]
   } else {
     // LAYOUT-034：课桌式网格把 auto 内部评估过的其他有效变体（朝向/对齐）也作为候选；首个仍是既有默认方案。
     const primary = general
-      ? request.presetId === 'general-center' ? planMeetingFurniture(zone, w, d, spacing) : planOfficeFurniture(zone, w, d, 'auto', spacing, channels, prefs.seatClearanceMm)
+      ? request.presetId === 'general-center'
+        ? planMeetingFurniture(zone, w, d, spacing, primaryFurniture)
+        : planOfficeFurniture(zone, w, d, 'auto', spacing, channels, prefs.seatClearanceMm, primaryFurniture)
       : planAdaptiveArrangement(zone, w, d, request.productStyleId, request.presetId, spacing, [...retainedBlocks, ...blockerAreas], neededSeats)
     const plans = [primary, ...(primary.alternates || [])]
     for (const plan of plans) {

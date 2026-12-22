@@ -35,12 +35,15 @@ class QwenImageClientTest {
     }
     @Test void transmitsLayoutAndProductImagesInOrder() {
         properties.setApiKey("test-secret");
-        server.expect(anything()).andExpect(jsonPath("$.input.messages[0].content[0].image").value("data:image/png;base64,AQ=="))
+        properties.setModel("MiniMax-H3-Image");
+        server.expect(anything()).andExpect(jsonPath("$.model").value("qwen-image-3.0"))
+            .andExpect(jsonPath("$.input.messages[0].content[0].image").value("data:image/png;base64,AQ=="))
             .andExpect(jsonPath("$.input.messages[0].content[1].image").value("data:image/png;base64,Ag=="))
             .andExpect(jsonPath("$.input.messages[0].content[2].text").value("商品外观"))
             .andRespond(withSuccess("{\"output\":{\"task_id\":\"task-2\"}}",MediaType.APPLICATION_JSON));
-        client.submit(java.util.List.of(new byte[]{1},new byte[]{2}),"商品外观"); server.verify();
-        assertThrows(BusinessException.class,()->client.submit(java.util.List.of(new byte[0],new byte[0],new byte[0],new byte[0]),"x"));
+        var options=com.rsdp.officeproduct.importer.office.service.RenderGenerationOptions.baseline();
+        client.submit("qwen-image-3.0",java.util.List.of(new byte[]{1},new byte[]{2}),"商品外观",options); server.verify();
+        assertThrows(BusinessException.class,()->client.submit("qwen-image-3.0",java.util.List.of(new byte[0],new byte[0],new byte[0],new byte[0]),"x",options));
     }
     @Test void directPromptExtensionAndSeedAreSentForTheExplicitExperiment() {
         properties.setApiKey("test-secret");var options=com.rsdp.officeproduct.importer.office.service.RenderGenerationOptions.from("CONCISE_V11","GUIDE_PLAN_PRODUCT",true,1101L,1);
@@ -49,6 +52,7 @@ class QwenImageClientTest {
         client.submit(java.util.List.of(new byte[]{1}),"精简",options);server.verify();
     }    @Test void pollsSameRegionAndDoesNotResubmit() {
         properties.setApiKey("test-secret");
+        properties.setModel("MiniMax-H3-Image");
         server.expect(requestTo("https://dashscope.aliyuncs.com/api/v1/tasks/task-1")).andExpect(method(HttpMethod.GET))
             .andRespond(withSuccess("{\"output\":{\"task_status\":\"RUNNING\"}}",MediaType.APPLICATION_JSON));
         assertEquals("RUNNING",client.poll("task-1",client.base()).path("output").path("task_status").asText());
@@ -57,7 +61,7 @@ class QwenImageClientTest {
     @Test void missingKeyWrongEndpointAndProviderErrorsAreExplicitAndRedacted() {
         assertThrows(BusinessException.class,()->client.submit(new byte[0],"x"));
         properties.setApiKey("test-secret"); properties.setBaseUrl("https://dashscope.aliyuncs.com/compatible-mode/v1");
-        assertThrows(BusinessException.class,client::requireConfigured);
+        assertThrows(BusinessException.class,()->client.requireConfigured("qwen-image-3.0"));
         properties.setBaseUrl("https://dashscope.aliyuncs.com/api/v1");
         server.expect(anything()).andRespond(withStatus(HttpStatus.FORBIDDEN).body("secret-provider-debug"));
         String error=assertThrows(BusinessException.class,()->client.submit(new byte[0],"x")).getMessage();

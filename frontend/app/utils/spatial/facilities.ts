@@ -1,6 +1,8 @@
 import type { SpatialFacility, SpatialFacilityKind } from '~/types/spatial'
 import type { OfficeObject, ZoneObject } from '~/types/office'
 import { ringProblem, ringsOverlap, zoneRing } from './review'
+import { FIRE_FACILITY_DEFAULT_CLEARANCE_MM, fireClearanceState, fireClearanceStatusText, isConfirmedFireClearance, type FireClearanceState } from './fireClearance'
+export { FIRE_FACILITY_DEFAULT_CLEARANCE_MM, fireClearanceState, fireClearanceStatusText, isConfirmedFireClearance, type FireClearanceState }
 
 /**
  * GEOM-018 设施/点位标注纯函数。
@@ -15,7 +17,6 @@ import { ringProblem, ringsOverlap, zoneRing } from './review'
  * 坐标约定与障碍物一致：pointsMm 为世界毫米、Y 向上；画布坐标按 zone.reviewUnit 取反 Y。
  */
 
-export const FIRE_FACILITY_DEFAULT_CLEARANCE_MM = 300
 export const FIRE_FACILITY_ICON_SIZE_MM = { widthMm: 260, depthMm: 160 }
 export const POINT_FACILITY_ICON_SIZE_MM = 180
 
@@ -324,10 +325,14 @@ export function facilityLayoutHints(zone: ZoneObject, targets: Array<{ id: strin
       if (facility.kind === 'FIRE_FACILITY' && (target.role === 'seat' || target.movable)) continue
       const name = target.label || target.id
       if (facility.kind === 'FIRE_FACILITY') {
-        const manual = Number.isFinite(facility.clearanceMm) && facility.clearanceMm! > 0
-        const range = manual ? facility.clearanceMm! : FIRE_FACILITY_DEFAULT_CLEARANCE_MM
-        const source = manual ? '标注净空' : '默认参考范围'
-        hints.push({ facilityId: facility.facilityId, kind: facility.kind, targetId: target.id, message: `家具「${name}」进入${label}的${source} ${Math.round(range)}mm，请现场复核或调整` })
+        const state = fireClearanceState(facility)
+        if (state === 'confirmed') {
+          hints.push({ facilityId: facility.facilityId, kind: facility.kind, targetId: target.id, message: `家具「${name}」进入${label}的已确认消防净空 ${Math.round(facility.clearanceMm!)}mm 禁放范围，大型不便移动家具不可摆放，请调整` })
+        } else if (state === 'legacy-hint') {
+          hints.push({ facilityId: facility.facilityId, kind: facility.kind, targetId: target.id, message: `家具「${name}」进入${label}的历史提示型净空 ${Math.round(facility.clearanceMm!)}mm 范围（未确认，仅提示，不阻断）` })
+        } else {
+          hints.push({ facilityId: facility.facilityId, kind: facility.kind, targetId: target.id, message: `家具「${name}」靠近${label}，未设置可信净空尺寸（默认参考范围 ${FIRE_FACILITY_DEFAULT_CLEARANCE_MM}mm，仅提示，不阻断）` })
+        }
       } else if (facility.shape === 'point' || isOutletKind(facility.kind)) {
         hints.push({ facilityId: facility.facilityId, kind: facility.kind, targetId: target.id, message: `家具「${name}」压住了${label}，接线或检修位置被遮挡，请现场复核` })
       } else {
@@ -382,6 +387,9 @@ export function sanitizeFacilities(spaceId: string, raw: unknown): SpatialFacili
       ring = [[cx - halfW, cy - halfD], [cx + halfW, cy - halfD], [cx + halfW, cy + halfD], [cx - halfW, cy + halfD]]
     }
     if ((shape === 'point' && ring.length !== 1) || (shape === 'polyline' && ring.length < 2) || (shape === 'polygon' && ring.length < 3)) continue
+    const clearanceRaw = candidate.clearanceMm
+    const clearanceMm = Number.isFinite(clearanceRaw) && (clearanceRaw as number) > 0 ? clearanceRaw as number : undefined
+    const clearanceConfirmed = kind === 'FIRE_FACILITY' && candidate.clearanceConfirmed === true && clearanceMm !== undefined ? true : undefined
     seen.add(facilityId)
     facilities.push({
       facilityId,
@@ -393,7 +401,8 @@ export function sanitizeFacilities(spaceId: string, raw: unknown): SpatialFacili
       name: typeof candidate.name === 'string' && candidate.name ? candidate.name : undefined,
       sizeMm: shape === 'point' && legacySize ? legacySize : undefined,
       rotationDeg: Number.isFinite(candidate.rotationDeg) ? candidate.rotationDeg as number : undefined,
-      clearanceMm: Number.isFinite(candidate.clearanceMm) && (candidate.clearanceMm as number) > 0 ? candidate.clearanceMm as number : undefined,
+      clearanceMm,
+      clearanceConfirmed,
       visible: candidate.visible !== false,
       source: candidate.source === 'CAD_GEOMETRY' || candidate.source === 'AI_VISION' ? candidate.source : 'MANUAL',
       note: typeof candidate.note === 'string' && candidate.note ? candidate.note : undefined,

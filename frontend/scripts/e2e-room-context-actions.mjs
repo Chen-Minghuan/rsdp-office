@@ -35,9 +35,14 @@ const unselected = furniture('SOURCE-EMPTY', 'SOURCE', 2200, 900, { productId: '
 const targetOriginal = furniture('TARGET-ORIGINAL', 'TARGET', 10300, 1500, {
   productId: 'PRODUCT-B', productSelection: { product: { id: 'PRODUCT-B', name: '商品 B' }, cartLineId: 'CART-B', sourceCanvasRevision: 8 },
 })
+const fireFacility = {
+  facilityId: 'TARGET-FIRE', spaceId: 'TARGET', kind: 'FIRE_FACILITY', shape: 'polygon',
+  pointsMm: [[10500, -3000], [10800, -3000], [10800, -3300], [10500, -3300]],
+  clearanceMm: 300, source: 'MANUAL', visible: true,
+}
 let canvas = {
   projectId: floorId, revision: 8, schemeToken: 'revision-8', files: [], mode: 'overview', designZoneId: null, blank: false,
-  objects: [zone('SOURCE', '来源房间', 0), zone('TARGET', '目标房间', 7000), selected, unselected, targetOriginal],
+  objects: [zone('SOURCE', '来源房间', 0), { ...zone('TARGET', '目标房间', 7000), facilities: [fireFacility] }, selected, unselected, targetOriginal],
 }
 let cart = [
   { lineId: 'CART-A', projectId: floorId, zoneId: 'SOURCE', zoneName: '来源房间', productId: 'PRODUCT-A', qty: 1 },
@@ -49,6 +54,7 @@ let retireNextPaste = false
 let showAlternative = false
 let schemeActivations = 0
 let transactionCount = 0
+let delayedTransaction
 let browser
 try {
   for (let attempt = 0; ; attempt++) {
@@ -65,7 +71,7 @@ try {
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
   await context.route('**/api/auth/me', route => route.fulfill({ json: { code: 200, data: { userId: 'MOCK-USER', username: 'test', role: 'DEALER' } } }))
-  await context.route('**/api/v1/**', route => {
+  await context.route('**/api/v1/**', async route => {
     const request = route.request()
     const path = new URL(request.url()).pathname
     const ok = data => route.fulfill({ json: { code: 200, data } })
@@ -77,12 +83,17 @@ try {
     if (path.endsWith('/cart') && request.method() === 'GET') return ok(cart)
     if (path.endsWith('/canvas/cart-transaction')) {
       transactionCount++
+      if (delayedTransaction) {
+        const delay = delayedTransaction
+        delayedTransaction = undefined
+        await delay
+      }
       if (failTransaction) {
         failTransaction = false
         return route.fulfill({ json: { code: 500, message: '模拟报价写入失败' } })
       }
       const body = request.postDataJSON()
-      assert.equal(body.canvas.expectedCanvasRevision, canvas.revision)
+      assert.equal(body.canvas.expectedCanvasRevision, canvas.revision, `事务 ${transactionCount} 必须基于当前服务端修订`)
       assert.deepEqual(body.previousCart, previousCart())
       if (retireNextPaste) {
         retireNextPaste = false
@@ -112,7 +123,7 @@ try {
   })
   const storeState = () => page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
-    return JSON.parse(JSON.stringify({ objects: store.objects, cart: store.cart, issues: store.proposalFurnitureCartMismatches, undo: store.undoStack.length, redo: store.redoStack.length }))
+    return JSON.parse(JSON.stringify({ objects: store.objects, cart: store.cart, issues: store.proposalFurnitureCartMismatches, revision: store.canvasRevision, undo: store.undoStack.length, redo: store.redoStack.length }))
   })
   const layoutOnly = state => ({ furniture: state.objects.filter(item => item.kind === 'furniture'), cart: state.cart, undo: state.undo, redo: state.redo })
   const openMenu = async id => {
@@ -226,6 +237,41 @@ try {
   assert.equal(redone.objects.find(item => item.id === 'TARGET-ORIGINAL').layoutConfirmed, false)
   assert.equal(await annotationLock.getAttribute('aria-pressed'), 'true')
   await annotationLock.click()
+
+  // 重做粘贴的请求在途时，确认净空既不改设施，也不提前使当前家具失效。
+  await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').undo())
+  await page.locator('[data-facility-id="TARGET-FIRE"]').click()
+  const confirmClearance = page.getByTestId('fire-clearance-confirm')
+  const status = page.getByTestId('fire-clearance-status')
+  await confirmClearance.waitFor()
+  assert.match(await status.textContent(), /历史提示型/)
+  const beforeBusy = await storeState()
+  assert.equal(beforeBusy.objects.find(item => item.id === 'TARGET-ORIGINAL').layoutConfirmed, true)
+  const released = Promise.withResolvers()
+  delayedTransaction = released.promise
+  const redoRequest = page.waitForRequest(request => new URL(request.url()).pathname.endsWith('/canvas/cart-transaction'))
+  await page.evaluate(() => { void document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').redo() })
+  try {
+    await redoRequest
+    assert.equal(await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').canvasCartBusy), true)
+    await confirmClearance.dispatchEvent('click', { bubbles: true }, { timeout: 5000 })
+    await page.getByTestId('notify-toast').filter({ hasText: '画布正在保存，请稍后重试' }).waitFor({ timeout: 5000 })
+    assert.deepEqual(await storeState(), beforeBusy, '保存期间净空、家具确认、画布版本及历史均不变')
+    assert.match(await status.textContent(), /历史提示型/)
+  } finally {
+    released.resolve()
+  }
+  await page.waitForFunction(() => !document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').canvasCartBusy)
+  const afterBusy = await storeState()
+  await confirmClearance.click()
+  assert.match(await status.textContent(), /已确认消防净空/)
+  const afterConfirm = await storeState()
+  assert.equal(afterConfirm.revision, afterBusy.revision + 1)
+  assert.equal(afterConfirm.undo, afterBusy.undo + 1)
+  assert.equal(afterConfirm.objects.find(item => item.id === 'SOURCE-SELECTED').layoutConfirmed, true)
+  await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').undo())
+  assert.deepEqual((await storeState()).objects, afterBusy.objects, '一次撤销恢复确认前的设施和家具状态')
+  assert.equal(await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').flushPendingCanvasSave()), true)
 
   await page.getByTestId('exit-room').click()
   await page.getByTestId('enter-room').waitFor()
@@ -366,7 +412,7 @@ try {
   assert.equal(schemeActivations, 0, '全案清单不得向服务端发出锁定房间的切换请求')
 
   assert.deepEqual(errors, [])
-  console.log('房间右键、选择只读、整组粘贴、报价原子失败/成功、撤销重做、锁定与窄视口回归通过（模拟 API）')
+  console.log('房间右键、整组粘贴、报价原子保存、撤销重做、保存期间消防净空确认、锁定与窄视口回归通过（模拟 API）')
 } finally {
   await browser?.close()
   app.kill()

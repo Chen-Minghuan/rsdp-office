@@ -222,7 +222,7 @@ onBeforeUnmount(() => {
             <ProjectRequirementsSection class="split-pane split-pane-req" :class="{ 'is-collapsed': isCollapsed('requirements') }" />
           </template>
         </div>
-        <ProjectActivitySidebar v-if="showProjectActivity" class="sidebar-activity flex-none" />
+        <ProjectActivitySidebar v-if="showProjectActivity" class="flex-none" />
       </template>
     </div>
     <div
@@ -263,7 +263,6 @@ onBeforeUnmount(() => {
 .sidebar-admin-nav { gap: 4px 12px; padding: 6px 14px; border-bottom: 1px solid #e8e5e5; }
 .sidebar-admin-nav a { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 600; color: #5b2a80; }
 .sidebar-admin-nav a:hover { text-decoration: underline; }
-.sidebar-activity { border-bottom: 1px solid #e8e5e5; }
 
 .sidebar-resize-handle {
   position: absolute;

@@ -88,7 +88,11 @@ public class RsdpCatalogGateway {
         });
 
     private final Semaphore variantFetchPermits = new Semaphore(VARIANT_FETCH_MAX_CONCURRENCY);
+    private final RenderInputCache<RenderVariantKey, OfficeProductDto> renderVariants =
+        new RenderInputCache<>(Duration.ofSeconds(30), 256, ignored -> 1);
     private volatile long legacyCatalogUntil;
+
+    private record RenderVariantKey(String viewMode, String rspuId, String variantId) {}
 
     public Map<String, BigDecimal> retailPrices(String viewMode, Set<String> ids) {
         return retailPrices(viewMode, ids, false);
@@ -276,13 +280,68 @@ public class RsdpCatalogGateway {
 
     public OfficeProductDto currentVariant(String viewMode, String rspuId, String variantId) {
         if ("none".equals(viewMode) || !StringUtils.hasText(rspuId) || !StringUtils.hasText(variantId)) return null;
-        return readProducts(viewMode, true, rspuId).stream()
+        return rememberRenderVariant(viewMode, rspuId, variantId,
+            findVariant(readProducts(viewMode, true, rspuId), rspuId, variantId));
+    }
+
+    /** Reuse a recent active SKU read, including the check performed when binding a selection. */
+    public OfficeProductDto renderVariant(String viewMode, String rspuId, String variantId) {
+        if ("none".equals(viewMode) || !StringUtils.hasText(rspuId) || !StringUtils.hasText(variantId)) return null;
+        var cached = renderVariants.get(new RenderVariantKey(viewMode, rspuId, variantId));
+        if (cached != null) return copyProduct(cached);
+        var products = withCatalogCompatibility(false,
+            () -> loadProductPage(viewMode, 1, 1, "", "active", rspuId).rows(),
+            () -> readLegacyRenderProduct(viewMode, rspuId));
+        return rememberRenderVariant(viewMode, rspuId, variantId, findVariant(products, rspuId, variantId));
+    }
+
+    private List<ProductListItemDto> readLegacyRenderProduct(String viewMode, String rspuId) {
+        String encodedId = encode(rspuId);
+        JsonNode rows = rsdpClient.get("/api/v1/products?page=1&size=1&" + queryScope(viewMode)
+            + "&status=active&rspuId=" + encodedId + "&keyword=" + encodedId).path("rows");
+        if (!rows.isArray()) throw new BusinessException("主项目商品查询结果格式无效");
+        if (rows.isEmpty()) return List.of();
+        JsonNode row = rows.get(0);
+        if (!rspuId.equals(row.path("rspuId").asText())) {
+            // Resolve through the scoped master list if the older server ignores both filters.
+            return readLegacyProducts(viewMode, true, rspuId);
+        }
+        if ("managed".equals(viewMode) && (!row.path("ownerVerified").asBoolean()
+                || !rsdpClient.catalogFactoryCode().equals(row.path("ownerFactoryCode").asText()))) return List.of();
+        return List.of(toListItem(row));
+    }
+
+    /** Older saved bindings may only carry the SKU. Resolve its parent before scoped validation. */
+    public String renderVariantParent(String variantId) {
+        if (!StringUtils.hasText(variantId)) return null;
+        if (variantId.matches("RSPU-[0-9a-fA-F-]{36}-V[0-9]+")) {
+            return variantId.substring(0, variantId.lastIndexOf("-V"));
+        }
+        var product = loadQuotationProducts(Set.of(variantId)).get(variantId);
+        return product == null ? null : product.getRspuId();
+    }
+
+    private OfficeProductDto findVariant(List<ProductListItemDto> products, String rspuId, String variantId) {
+        return products.stream()
             .filter(product -> rspuId.equals(product.getRspuId()))
             .findFirst()
             .flatMap(product -> toOfficeProductDtos(product).stream()
                 .filter(item -> variantId.equals(item.getId()))
                 .findFirst())
             .orElse(null);
+    }
+
+    private OfficeProductDto rememberRenderVariant(String viewMode, String rspuId, String variantId, OfficeProductDto product) {
+        var key = new RenderVariantKey(viewMode, rspuId, variantId);
+        if (product == null) renderVariants.remove(key);
+        else renderVariants.put(key, copyProduct(product));
+        return product;
+    }
+
+    private static OfficeProductDto copyProduct(OfficeProductDto product) {
+        var copy = new OfficeProductDto();
+        org.springframework.beans.BeanUtils.copyProperties(product, copy);
+        return copy;
     }
 
     private List<OfficeProductDto> fetchOfficeProducts(String viewMode) {
@@ -659,6 +718,36 @@ public class RsdpCatalogGateway {
         return rspuId != null && !readProducts(viewMode, "full".equals(viewMode), rspuId).isEmpty();
     }
 
+    /** The render has already checked the selected SKU and only needs its product's media. */
+    public List<ProductDetailDto.Image> renderProductImages(String rspuId) {
+        JsonNode detail=rsdpClient.get("/api/v1/products/"+rspuId);
+        if(!rspuId.equals(detail.path("rspu").path("rspuId").asText())) {
+            throw new BusinessException("主项目商品参考图结果无效");
+        }
+        return productImages(detail);
+    }
+
+    private List<ProductDetailDto.Image> productImages(JsonNode detail) {
+        List<ProductDetailDto.Image> images=new ArrayList<>();
+        if (detail.path("images") instanceof com.fasterxml.jackson.databind.node.ArrayNode rows) {
+            rows.forEach(img -> {
+                ProductDetailDto.Image image = new ProductDetailDto.Image();
+                image.setImageId(img.path("imageId").asText());
+                image.setVariantId(textOrNull(img, "variantId"));
+                image.setImageType(textOrNull(img, "imageType"));
+                image.setStorageUrl(imageUrl(img.path("imageId").asText()));
+                image.setPrimary(img.path("primary").asBoolean(false));
+                image.setFileSize(img.path("fileSize").isNumber() ? img.path("fileSize").asLong() : null);
+                image.setWidth(img.path("width").isNumber() ? img.path("width").asInt() : null);
+                image.setHeight(img.path("height").isNumber() ? img.path("height").asInt() : null);
+                image.setFormat(textOrNull(img, "format"));
+                image.setCreatedAt(dateOrNull(img, "createdAt"));
+                images.add(image);
+            });
+        }
+        return images;
+    }
+
     /** 拉取商品资料供已核验的设计流程使用。 */
     public ProductDetailDto getProductDetail(String rspuId) {
         JsonNode detail = rsdpClient.get("/api/v1/products/" + rspuId);
@@ -686,23 +775,7 @@ public class RsdpCatalogGateway {
         dto.setCreatedAt(dateOrNull(rspu, "createdAt"));
         dto.setUpdatedAt(dateOrNull(rspu, "updatedAt"));
 
-        JsonNode images = detail.path("images");
-        if (images.isArray()) {
-            images.forEach(img -> {
-                ProductDetailDto.Image image = new ProductDetailDto.Image();
-                image.setImageId(img.path("imageId").asText());
-                image.setVariantId(textOrNull(img, "variantId"));
-                image.setImageType(textOrNull(img, "imageType"));
-                image.setStorageUrl(imageUrl(img.path("imageId").asText()));
-                image.setPrimary(img.path("primary").asBoolean(false));
-                image.setFileSize(img.path("fileSize").isNumber() ? img.path("fileSize").asLong() : null);
-                image.setWidth(img.path("width").isNumber() ? img.path("width").asInt() : null);
-                image.setHeight(img.path("height").isNumber() ? img.path("height").asInt() : null);
-                image.setFormat(textOrNull(img, "format"));
-                image.setCreatedAt(dateOrNull(img, "createdAt"));
-                dto.getImages().add(image);
-            });
-        }
+        dto.getImages().addAll(productImages(detail));
         dto.getImages().stream().filter(img -> Boolean.TRUE.equals(img.getPrimary())).findFirst()
             .ifPresent(img -> dto.setPrimaryImageUrl(img.getStorageUrl()));
 

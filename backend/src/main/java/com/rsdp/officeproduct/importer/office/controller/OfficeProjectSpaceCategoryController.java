@@ -29,6 +29,11 @@ public class OfficeProjectSpaceCategoryController {
         return Result.ok(projects.setSpaceCategoryAvailable(projectId, change.name(), true));
     }
 
+    @PostMapping("/rename")
+    public Result<OfficeSpaceCategory> rename(@PathVariable String projectId, @RequestBody OfficeSpaceCategory.Rename change) {
+        return Result.ok(projects.renameSpaceCategory(projectId, change.name(), change.newName()));
+    }
+
     @PostMapping("/remove")
     public Result<OfficeSpaceCategory> remove(@PathVariable String projectId, @RequestBody OfficeSpaceCategory.Change change) {
         return Result.ok(projects.setSpaceCategoryAvailable(projectId, change.name(), false));

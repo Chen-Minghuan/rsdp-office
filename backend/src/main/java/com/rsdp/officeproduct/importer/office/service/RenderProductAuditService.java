@@ -24,6 +24,11 @@ public class RenderProductAuditService {
 
     public ObjectNode audit(byte[] result,byte[] guide,List<byte[]> productBoards,
                             RenderFurnitureBindings.Prepared bindings,ArrayNode products,JsonNode layoutFacts) {
+        return audit(result,guide,productBoards,bindings,products,layoutFacts,false);
+    }
+
+    public ObjectNode audit(byte[] result,byte[] guide,List<byte[]> productBoards,
+                            RenderFurnitureBindings.Prepared bindings,ArrayNode products,JsonNode layoutFacts,boolean automaticView) {
         List<byte[]> images=new ArrayList<>();images.add(result);images.add(guide);images.addAll(productBoards);
         String prompt="""
             你是办公空间效果图核对员。图1是生成结果，图2是带F编号的45度结构参考，后续图片是带P编号的商品参考板，商品组顺序与商品绑定中的P编号一致。
@@ -41,8 +46,10 @@ public class RenderProductAuditService {
             composition必须单独检查：只要成品混入商品参考板、平面图、F/P编号、上下分栏或拼贴，composition.status必须为FAIL，不能因家具数量正确而给PASS。
             这里的“成品”始终只指图1，不包括图2和后续商品参考板。
             """.formatted(bindings.items().size(),bindings.manifest().toString(),auditProducts(products).toString(),layoutFacts==null?"{}":layoutFacts.toString());
+        if(automaticView)prompt+="\n成图可采用独立摄影机位。按实际空间关系核对，透视差异不表示家具移位。若只是部分家具被遮挡、无法确定总数，请返回UNCERTAIN。";
+        else prompt+="\n成图应沿用图2的机位。先在图1定位图2每个F对应的桌面或座位，检查相邻关系、行列和朝向，再看商品外观。相似颜色的商品必须对照支撑、抽屉和柜体结构区分。仅看见同款出现在其他位置不能给通过。位置或关键结构看不清时给UNCERTAIN。";
         JsonNode raw=vision.auditRender(prompt,images);
-        return normalize(raw,bindings,layoutFacts);
+        return normalize(raw,bindings,layoutFacts,automaticView);
     }
 
     private static ArrayNode auditProducts(ArrayNode products) {
@@ -63,6 +70,9 @@ public class RenderProductAuditService {
 
     ObjectNode normalize(JsonNode raw,RenderFurnitureBindings.Prepared bindings) { return normalize(raw,bindings,null); }
     ObjectNode normalize(JsonNode raw,RenderFurnitureBindings.Prepared bindings,JsonNode layoutFacts) {
+        return normalize(raw,bindings,layoutFacts,false);
+    }
+    ObjectNode normalize(JsonNode raw,RenderFurnitureBindings.Prepared bindings,JsonNode layoutFacts,boolean automaticView) {
         if(raw==null || !raw.isObject()) throw new BusinessException("效果图检查没有返回有效对象");
         ObjectNode result=JsonNodeFactory.instance.objectNode();
         List<String> statuses=new ArrayList<>();
@@ -75,7 +85,8 @@ public class RenderProductAuditService {
         Integer observed=observedValid?observedNode.asInt():null;
         if(observed!=null)count.put("observed",observed);else count.putNull("observed");
         String reportedCountStatus=validStatus(rawCount.path("status"));
-        String countStatus=observed!=null&&observed!=expected?"FAIL":observed==null||!expectedValid||reportedCountStatus==null?"UNCERTAIN":reportedCountStatus;
+        boolean possiblyOccluded=automaticView&&"UNCERTAIN".equals(reportedCountStatus)&&observed!=null&&observed<expected;
+        String countStatus=observed!=null&&observed!=expected&&!possiblyOccluded?"FAIL":observed==null||!expectedValid||reportedCountStatus==null?"UNCERTAIN":reportedCountStatus;
         count.put("status",countStatus);statuses.add(countStatus);
 
         ObjectNode layout=result.putObject("layout");String reportedLayoutStatus=validStatus(raw.path("layout").path("status"));

@@ -24,6 +24,13 @@ const budgetApi = useWorkspaceApi()
 const workspace = useWorkspaceStore()
 const referenceSaver = useFloorReferenceSaver()
 const pricingRevision = ref(0)
+const {
+  promptOpen: spaceEditPromptOpen,
+  highlightButton: spaceEditButtonHighlighted,
+  clearHighlight: clearSpaceEditButtonHighlight,
+  reset: resetSpaceEditGuard,
+} = useSpaceEditGuard()
+const canvasEditButtonRef = ref<HTMLButtonElement | null>(null)
 
 /** 仅具有项目 EDIT 权限的成员可上传/删除楼层参考图，只读成员不显示编辑入口。 */
 const canEditProject = computed(() => !props.project.auditView && (!authEnabled || user.value?.role === 'DEALER'
@@ -104,6 +111,7 @@ onBeforeUnmount(() => {
     URL.revokeObjectURL(uploadedReferenceImageUrl.value)
     uploadedReferenceImageUrl.value = ''
   }
+  resetSpaceEditGuard()
 })
 const documentManualFloor = computed(() => workspace.currentFloor?.spaceMode === 'DOCUMENT_MANUAL')
 const upload = useFloorDrawingUpload({
@@ -677,7 +685,7 @@ const decisionProceeding = ref(false)
 const decisionWaiting = ref(false)
 const decisionModalOpen = ref(false)
 const overviewModalOpen = computed(() => showProposalDate.value || drawingPreviewOpen.value || decisionModalOpen.value
-  || upload.zoneOverwritePending)
+  || upload.zoneOverwritePending || spaceEditPromptOpen.value)
 const decisionModalRevision = ref<number | null>(null)
 const decisionModalSteps = ref<DecisionCategory[]>([])
 const decisionContextAnswers = ref<DecisionProfile>({})
@@ -782,6 +790,7 @@ watch([() => props.project.projectId, () => props.project.requirementsRevision, 
 
 async function openCanvasEdit() {
   if (decisionProceeding.value || overviewModalOpen.value) return
+  clearSpaceEditButtonHighlight()
   if (!canEditProject.value) return router.push({ path: '/canvas', query: { floorId: props.floorId } })
   decisionProceeding.value = true
   decisionWaiting.value = true
@@ -844,6 +853,10 @@ async function completeDecisionCard(payload: { answers: DecisionProfile }) {
 watch([() => props.project.projectId, () => props.floorId, storageScope, canEditProject], () => {
   decisionModalOpen.value = false
   decisionModalRevision.value = null
+  resetSpaceEditGuard()
+})
+watch(spaceEditButtonHighlighted, highlighted => {
+  if (highlighted) nextTick(() => canvasEditButtonRef.value?.focus())
 })
 
 const confirmingReviewId = ref<string | null>(null)
@@ -1268,8 +1281,10 @@ async function confirmRoomReview(zone: ZoneObject) {
                 @delete="deleteRoom"
                 @confirm="confirmRoomReview"
               />
-              <button type="button" data-testid="overview-open-canvas-edit"
+              <button ref="canvasEditButtonRef" type="button" data-testid="overview-open-canvas-edit"
                 :disabled="decisionProceeding || overviewModalOpen"
+                :class="{ 'canvas-edit-button-guided': spaceEditButtonHighlighted }"
+                :aria-describedby="spaceEditButtonHighlighted ? 'overview-open-canvas-guide' : undefined"
                 class="canvas-edit-button fixed bottom-6 right-6 z-40 flex min-w-64 cursor-pointer items-center justify-between rounded-full bg-accent-tint py-2 pl-4 pr-2 text-sm font-medium text-neutral-900 transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-70"
                 @click="openCanvasEdit">
                 <span class="flex-1 text-center">{{ decisionWaiting ? '正在分析需求…' : '直接跳转到空间编辑' }}</span>
@@ -1277,6 +1292,8 @@ async function confirmRoomReview(zone: ZoneObject) {
                   <AppIcon name="arrowRight" size="5" />
                 </span>
               </button>
+              <div v-if="spaceEditButtonHighlighted" id="overview-open-canvas-guide"
+                class="canvas-edit-guide-bubble" role="status" data-testid="overview-open-canvas-guide">请点这里</div>
               <p v-if="spaceActionError" role="alert" class="mt-1 text-xs text-red-700">{{ spaceActionError }}</p>
             </div>
           </aside>
@@ -1343,8 +1360,10 @@ async function confirmRoomReview(zone: ZoneObject) {
         <div class="w-full max-w-md rounded-2xl bg-white p-6 text-neutral-900 shadow-2xl">
           <div class="flex items-start justify-between gap-3">
             <div>
-              <h2 id="overwrite-zones-title" class="text-lg font-bold">当前画布已有空间</h2>
-              <p class="mt-2 text-sm leading-6 text-neutral-600">当前画布上已有空间，是否全部删除并使用最新识别结果？</p>
+              <h2 id="overwrite-zones-title" class="text-lg font-bold">{{ upload.activeTrace ? '替换描摹稿' : '当前画布已有空间' }}</h2>
+              <p class="mt-2 text-sm leading-6 text-neutral-600">{{ upload.activeTrace
+                ? '识别完成后将用新结果替换当前描摹稿，是否继续？'
+                : '当前画布上已有空间，是否全部删除并使用最新识别结果？' }}</p>
             </div>
             <button type="button" aria-label="关闭" :disabled="upload.isApplying"
               class="rounded-lg p-2 text-neutral-500 hover:bg-neutral-100 disabled:cursor-not-allowed disabled:opacity-50"
@@ -1355,6 +1374,12 @@ async function confirmRoomReview(zone: ZoneObject) {
           </p>
           <p v-if="upload.zoneOverwriteError" role="alert" data-testid="overwrite-zones-error"
             class="mt-2 text-xs text-red-700">{{ upload.zoneOverwriteError }}</p>
+          <div v-if="upload.confirmationRooms?.length" class="mt-3 text-xs leading-5 text-neutral-600">
+            <p>最新画布的 {{ upload.confirmationRooms.length }} 个房间</p>
+            <ul class="mt-1 max-h-32 list-disc overflow-auto pl-5">
+              <li v-for="(room, index) in upload.confirmationRooms" :key="index">{{ room.name }}{{ room.locked ? '（已锁定）' : '' }}</li>
+            </ul>
+          </div>
           <div class="mt-5 flex justify-end gap-3">
             <button type="button" data-testid="overwrite-zones-cancel" :disabled="upload.isApplying"
               class="rounded-xl border border-line px-4 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50"
@@ -1381,6 +1406,60 @@ async function confirmRoomReview(zone: ZoneObject) {
 .canvas-edit-button > span:last-child { border-radius: 9999px !important; }
 /* 识别图纸按钮保持直角，显式覆盖全局圆角重置。 */
 .recognize-drawing-button { border-radius: 0 !important; }
+
+.canvas-edit-button.canvas-edit-button-guided {
+  outline: 3px solid var(--color-accent) !important;
+  outline-offset: 5px;
+  box-shadow: 0 0 24px rgba(129, 70, 183, 0.35) !important;
+}
+.canvas-edit-button.canvas-edit-button-guided::before,
+.canvas-edit-button.canvas-edit-button-guided::after {
+  content: '';
+  position: absolute;
+  inset: -8px;
+  border: 2px solid var(--color-accent);
+  border-radius: 9999px !important;
+  pointer-events: none;
+  animation: canvas-edit-guide-pulse 1.6s ease-out infinite;
+}
+.canvas-edit-button.canvas-edit-button-guided::after { animation-delay: 0.8s; }
+@keyframes canvas-edit-guide-pulse {
+  0% { transform: scale(1); opacity: 0.55; }
+  70%, 100% { transform: scale(1.12); opacity: 0; }
+}
+.canvas-edit-guide-bubble {
+  position: fixed;
+  right: 56px;
+  bottom: 96px;
+  z-index: 41;
+  display: inline-flex;
+  align-items: center;
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 10px !important;
+  background: #642f92;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 700;
+  white-space: nowrap;
+  box-shadow: 0 8px 20px rgba(100, 47, 146, 0.24) !important;
+  pointer-events: none;
+}
+.canvas-edit-guide-bubble::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: -5px;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px !important;
+  background: #642f92;
+  transform: translateX(-50%) rotate(45deg);
+}
+@media (prefers-reduced-motion: reduce) {
+  .canvas-edit-button.canvas-edit-button-guided::before,
+  .canvas-edit-button.canvas-edit-button-guided::after { animation: none; opacity: 0.45; }
+}
 .floor-link[aria-current='page'] { background: var(--color-accent); color: white; }
 .preview-message { background: #f5f5f5; color: #525252; padding: 1.1rem; font-size: 0.875rem; }
 th, td { padding: 0.65rem 0.5rem; }

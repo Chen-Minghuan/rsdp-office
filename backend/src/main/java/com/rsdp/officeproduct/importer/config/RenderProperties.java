@@ -14,9 +14,24 @@ public class RenderProperties {
     /** Native DashScope API, independent of the recognition Chat Completions endpoint. */
     private String baseUrl = "https://dashscope.aliyuncs.com/api/v1";
     private String model = "qwen-image-3.0";
+    private MiniMax miniMax = new MiniMax();
+    private Ttapi ttapi = new Ttapi();
     private String storageDirectory = "uploads/render-previews";
     private ProductAgent productAgent = new ProductAgent();
     private GeometryAudit geometryAudit = new GeometryAudit();
+
+    @Data
+    public static class MiniMax {
+        @ToString.Exclude
+        private String apiKey;
+        private String baseUrl = "https://api.minimax.cn/v1";
+    }
+
+    @Data
+    public static class Ttapi {
+        @ToString.Exclude
+        private String apiKey;
+    }
 
     @Data
     public static class GeometryAudit {

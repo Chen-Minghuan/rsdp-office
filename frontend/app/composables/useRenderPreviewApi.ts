@@ -1,9 +1,9 @@
-import type { RenderFurnitureSpacing, RenderPreview, RenderPreviewRequest } from '~/types/renderPreview'
+import type { RenderFurnitureSpacing, RenderModelOptions, RenderPreview, RenderPreviewRequest } from '~/types/renderPreview'
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8082'
 export function useRenderPreviewApi(floorId?: string) {
   const resolveFloor = floorId === undefined ? useOfficeApi() : null
-  async function request<T>(path: string, body?: RenderPreviewRequest): Promise<T> {
+  async function request<T>(path: string, body?: RenderPreviewRequest | Record<string, never>): Promise<T> {
     const target = floorId ?? resolveFloor?.projectId
     if (!target) throw new Error('请先选择楼层')
     const base = API_BASE + '/api/v1/office/projects/' + encodeURIComponent(target) + '/render-previews'
@@ -15,6 +15,7 @@ export function useRenderPreviewApi(floorId?: string) {
   }
   return {
     create: (body: RenderPreviewRequest) => request<RenderPreview>('', body),
+    models: () => request<RenderModelOptions>('/models'),
     list: (zoneId: string) => request<RenderPreview[]>('?zoneId=' + encodeURIComponent(zoneId)),
     layoutSpacing: (zoneId: string, confirmationId?: string) => {
       const params = new URLSearchParams({ zoneId })
@@ -22,6 +23,7 @@ export function useRenderPreviewApi(floorId?: string) {
       return request<{ snapshot: RenderPreview['snapshot']; spacing: RenderFurnitureSpacing }>('/layout-spacing?' + params)
     },
     get: (id: string) => request<RenderPreview>('/' + encodeURIComponent(id)),
+    reviewInstances: (id: string) => request<RenderPreview>('/' + encodeURIComponent(id) + '/instance-audit', {}),
     imageUrl: (path?: string) => path?.startsWith('/uploads/render-previews/') ? API_BASE + path : '',
   }
 }

@@ -1,19 +1,62 @@
-# Qwen-Image-3.0 单空间效果预览
+# 单空间 AI 效果图
 
-更新日期：2026-11-24。模型默认 `qwen-image-3.0`，输出带透视、材质和光影的二维 PNG；不需要三维模型。
+更新日期：2026-12-16。空间效果图可选 Nano Banana 3（TTAPI）、MiniMax H3 和 Qwen Image。各模型使用当前空间和家具参考图，结果由后端保存为 PNG。
 
 ## 使用方式
 
 1. 在 `/canvas` 进入单空间设计，校准实际比例并摆放家具。
-2. 点击画布工具栏 **AI 效果图**，或从3D白模点击 **AI 概念效果图**；填写装修风格和材质、灯光偏好。两个入口统一使用后端生成的 **45°斜俯视家具定位结构图**，不上传白模相机截图。
-3. 点击 **生成效果预览**。系统先保存当前排版，再提交无F编号的45°结构图和无编号平面图，以及已选商品P编号参考板；提示词同时携带F/P文字映射、地面坐标和程序计算的排列特征。带F白模另存为审核附件，不参与生图。
-4. 等待生成时可关闭窗口继续编辑。项目成员重新打开窗口后会读取历史并查询进行中的任务，系统管理员巡查可手动刷新已保存的记录。完成后可查看参考布局、自动核对结果、生成耗时并下载图片。
+2. 打开 **AI 效果图** 或从 3D 白模点击 **AI 概念效果图**，选择 **生成模型**。可选填补充偏好，装修风格、材质和灯光由模型根据空间决定。Nano Banana 3 和 MiniMax H3 的常规任务使用立体场景图的固定机位。
+3. 点击 **生成效果预览**。系统先保存当前排版，再提交立体参考、平面图和可用的商品板。Nano Banana 3 和 MiniMax H3 复用前端白模几何，离屏导出固定机位立体场景，配合带 F 编号与朝向箭头的实例平面图及带 F/P 对应关系的商品板。浏览器无法导出时，后端提供简化结构图。精简提示词携带实例选款、实算间距和生成约束，另存一张带 F 标记的立体图供审核使用。
+4. 项目成员等待生成时可关闭窗口继续编辑，重新打开后会读取历史任务并查询进行中的任务。系统管理员巡查可手动刷新已保存的记录。任务完成后可查看参考布局、自动核对结果、生成耗时并下载图片。
 
 空间设计的 **概念效果预览** 允许从尚未确认排版、尚未选商品的模块生成。完成楼层选品后，也可先在 **项目清单** 确认楼层，再进入 **产品方案 → 生成方案效果图**，请求将使用该确认版本。
 空间必须有有效毫米多边形，家具必须有有效实际尺寸、位置和朝向；后端检查当前版本、快照一致性、越界与重叠。单次最多 100 个家具模块。
 图中的家具数量、位置和款式仍需对照排版核对；未提供的层高、门窗、材质由模型补充，不能当作已有建筑信息。演示空间的快照保留 `evidenceKind=DEMO`。
 
+### 单图软装预览
+
+选择 **Nano Banana 3（TTAPI）** 或 **MiniMax H3**，将 **出图方式** 切到 **单图软装预览（试验）**。选择浅灰商务或暖木自然，并按需勾选绿植、墙饰、线性灯。布局放不下时会略过相应元素。点击 **生成软装预览**。AI 生成失败时，页面直接展示已保存的装修底图。TTAPI 任务失败且已配置 MiniMax H3 时，可点击 **改用 MiniMax H3 生成**，按当前布局和该任务的软装设置提交一次新任务。
+
+请求使用 `view=AUTO`、固定机位 `sceneReference` 和 `decoration`。其中 `theme` 为 `slate` 或 `oak`，软装开关为 `plant`、`wallAccent`、`linearLights`。浏览器需要可用的 WebGL 来导出底图。单图结果标为软装概念图，正式方案入口发起时仍绑定该确认版本。用 **标准多图** 对照商品或生成正式款式参考。实际对照见 [RENDER-021](tasks/RENDER-021-decor-render.md)。
+
+已有选品的空间可选 **装修底图＋已选商品**。模型依次收到固定机位的装修底图、同机位家具编号图和商品参考板。编号把商品名称和规格对应到画面中的家具位置，平面图留在记录中用于核对。该方式使用 `promptMode=CONCISE_V11` 及 `referenceMode=GUIDE_PRODUCT`。单图历史可直接切换到这项设置，再点击生成。
+
 ## 后端配置
+
+### TTAPI Nano Banana 3
+
+在 Java 启动环境中设置 `RSDP_RENDER_TTAPI_API_KEY`，或者写入本机私有文件 `~/.config/rsdp-office/render-ttapi.properties`，然后重启后端。Docker Compose 从部署环境读取同名变量。
+
+```properties
+RSDP_RENDER_TTAPI_API_KEY=你的TTAPI密钥
+RSDP_RENDER_MODEL=gemini-nano-banana-3
+```
+
+密钥生效后，概念预览和正式方案的「生成模型」均会显示 **Nano Banana 3（TTAPI）**。设置 `RSDP_RENDER_MODEL` 可将它设为默认项。Java 通过 `TT-API-KEY` 调用 TTAPI，用 `refer_images` 直接发送参考图的 Base64 数据，提交 3:2、1K 异步任务，并按保存的 `jobId` 查询和保存成图。图片下载失败时可以再次查询同一任务。Qwen 的 Direct 改写和固定种子实验仍需选择 Qwen。
+
+参考 [TTAPI Nano Banana 3 模型说明](https://ttapi.io/models/gemini-nano-banana-3)和[任务查询文档](https://docs.ttapi.io/api/cn/gemini/fetch)。
+
+### MiniMax H3
+
+在启动环境或本机 `~/.config/rsdp-office/render-minimax.properties` 中指定以下配置，重启 Java 后端即可生效。
+
+```properties
+RSDP_RENDER_MODEL=MiniMax-H3-Image
+RSDP_RENDER_MINIMAX_API_KEY=你的MiniMax密钥
+RSDP_RENDER_MINIMAX_BASE_URL=https://api.minimax.cn/v1
+```
+
+中国站使用 `https://api.minimax.cn/v1`，国际站使用 `https://api.minimax.io/v1`。密钥需要和账号所在站点对应，并开通 H3 图片编辑权限。该密钥独立于百炼的识别、商品理解和自动核对配置。
+
+新任务通过 `POST /v1/images/edits` 按顺序传入 45°结构图、平面图和可用的商品参考板。H3 默认使用精简提示词，请求一张 1536×1024 PNG。模型始终启用自己的提示词增强，旧的 Qwen Direct 和固定种子实验需要切回 Qwen 运行。
+
+提交后端任务后，前端轮询现有预览接口。后台最多并行处理两个 H3 请求，结果直接保存为本地 PNG。图片就绪后可下载，自动核对完成后更新同一条记录。连接结果未知时，可根据平台记录判断是否需要重新提交。旧 Qwen 任务继续使用原百炼站点和密钥查询。
+
+参考 [MiniMax 图片编辑官方接口](https://platform.minimax.cn/docs/api-reference/image-generation-h3-edits) 和 [MiniMax 国际站文档](https://platform.minimax.io/docs/api-reference/image-generation-h3-edits)。
+
+### 百炼 Qwen
+
+生成模型选 Qwen 后可选择「保留排版」。此模式用固定机位白模、实例定位图和商品板约束家具，并对生成结果逐件检查桌面分缝及家具结构。审核有疑问时展示保留 3D 家具与位置的配色预览，Qwen 原图可展开比较。历史 Qwen 成图可点击「逐件复核」。详见 [RENDER-022](tasks/RENDER-022-qwen-preserve-layout.md)。
 
 沿用 `~/.config/rsdp-office/vision.properties` 的本机配置导入，或在 Java 启动环境变量中填写：
 
@@ -28,7 +71,7 @@ RSDP_RENDER_BASE_URL=https://dashscope.aliyuncs.com/api/v1
 | `DASHSCOPE_API_KEY` | 已有识别密钥默认同时供生图使用；账号需开通对应模型和地域权限 |
 | `RSDP_RENDER_API_KEY` | 可选独立生图密钥；不需要时省略，显式空值不会回退 |
 | `RSDP_RENDER_BASE_URL` | 百炼**原生 API** 基地址，末尾到 `/api/v1`；与识别的 `/compatible-mode/v1` 不同 |
-| `RSDP_RENDER_MODEL` | 默认 `qwen-image-3.0`；也支持显式改为 `qwen-image-3.0-pro`，不自动回退模型 |
+| `RSDP_RENDER_MODEL` | 配置弹窗默认模型和旧客户端未指定模型时使用的模型。也可将对应供应商的选项配置为 `qwen-image-3.0-pro`、`MiniMax-H3-Image-Highspeed` 或 `gemini-nano-banana-3` |
 | `RSDP_RENDER_STORAGE_DIRECTORY` | 本地图片目录，默认 `uploads/render-previews`；由后端提供 `/uploads/render-previews/**` |
 
 支持业务空间专属地址，例如 `https://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/api/v1`；新加坡地址为 `https://{WorkspaceId}.ap-southeast-1.maas.aliyuncs.com/api/v1`（旧地址 `https://dashscope-intl.aliyuncs.com/api/v1`）。密钥与地域需对应。
@@ -41,11 +84,12 @@ Compose 已传入生图配置并为默认图片目录配置独立持久卷。手
 
 | 方法 | 路径 | 行为 |
 | --- | --- | --- |
-| `POST` | 楼层路径 | 请求 `clientChangeId`、`zoneId`、`canvasRevision`、`expectedSnapshot`、`style`、`view`、`instructions`；正式生成另带 `confirmationId` |
+| `POST` | 楼层路径 | 请求 `clientChangeId`、`zoneId`、`canvasRevision`、`expectedSnapshot`、`style`、`view`、`instructions`。可选 `model` 指定模型，正式生成另带 `confirmationId` |
+| `GET` | 楼层路径 + `/models` | 返回当前配置的可选模型与默认值，不调用生成服务 |
 | `GET` | 楼层路径 + `?zoneId=…` | 最近 30 条当前空间的任务，含不可变快照；不触发收费生成 |
-| `GET` | 楼层路径 + `/{previewId}` | 项目成员查询进行中任务时会访问百炼，成功后下载并保存 PNG。系统管理员巡查只读取已保存的任务状态、结果和审核记录 |
+| `GET` | 楼层路径 + `/{previewId}` | 项目成员查询进行中的百炼任务时会读取供应商状态，任务成功后下载并保存 PNG。MiniMax 查询本地后台任务状态。系统管理员巡查只读取已保存的任务状态、结果和审核记录 |
 
-新任务的 `view` 固定为 `ISOMETRIC`；历史 `INTERIOR` 和白模截图任务仅保留读取。快照的字段投影见前端 `renderPreview.ts` 与后端 `RenderPreviewScene`，包含空间轮廓、家具毫米位置/尺寸/旋转、目录快照和已选商品引用，不包含视图缩放、便签或确认标记。
+当前界面提交 `view=AUTO`，无需填写 `style`。45°结构图提供空间和家具的立体参考，平面图提供家具数量、朝向、位置和间距。成图的摄影机位由模型选择。既有客户端仍可提交 `ISOMETRIC` 和非空 `style`。历史 `INTERIOR` 和白模截图任务支持读取。快照字段见前端 `renderPreview.ts` 与后端 `RenderPreviewScene`。
 概念预览记录为 `CONCEPT_PREVIEW`，当前空间、排版或商品改变后标为历史。正式效果图记录为 `CONFIRMED_SCHEME`，保存楼层确认 ID，若确认失效即标为历史，晚到的结果仍绑定原输入。两种记录均包含实际模型、任务 ID、来源快照、参数和时间。
 
 百炼创建任务使用 `POST /api/v1/services/aigc/image-generation/generation`，带 `X-DashScope-Async: enable`；查询使用 `GET /api/v1/tasks/{task_id}`。v10 未选品时提交2张无编号布局参考图，已选品时追加1张商品参考板；三图模式单次最多12种商品。`n=1`、`size=1536*1024`，正式默认使用 `prompt_extend=true`、`prompt_extend_mode=direct`；实验回测可显式关闭自动改写。
@@ -56,8 +100,8 @@ Compose 已传入生图配置并为默认图片目录配置独立持久卷。手
 ## 存储与失败处理
 
 启动期幂等建立 `office_render_preview` 表，保存效果图快照、参数、模型、任务状态、正式确认 ID 和本地资源地址；不存储 API Key。
-布局参考图与效果 PNG 保存到配置目录，下载成功才标记 `SUCCEEDED`。只下载供应商返回的 HTTPS 阿里云 OSS 地址，限制文件大小和像素数，且不向图片地址转发密钥。
-百炼任务及临时图片地址有效期约 24 小时。项目成员打开窗口时每 3 秒查询任务，关闭后暂停查询，重新打开恢复。**当前没有后台常驻任务回收器**，运行超过 23 小时的未完成任务将在项目成员下次查询时标记超时，可能需要重新生成。
+布局参考图与效果 PNG 保存到配置目录，保存成功才标记 `SUCCEEDED`。百炼结果只从其 HTTPS OSS 地址下载，且不会向图片地址转发密钥。MiniMax 使用接口内联的 PNG。两条路径均限制文件大小和像素数。
+项目成员打开窗口时每 3 秒查询进行中或待核对的任务，关闭后暂停查询，重新打开后恢复。系统管理员巡查只通过手动刷新读取已有数据。百炼任务及临时图片地址有效期约 24 小时，当前没有后台常驻任务回收器，运行超过 23 小时的未完成百炼任务将在项目成员下次查询时标为超时，可能需要重新生成。
 查询或图片下载暂时失败时保留原任务，可点 **重新查询任务**；不自动重新计费。未配置密钥、权限/地域错误、限流、任务失败均明确反馈，无演示结果回退。
 项目重置不删除预览历史；被删除空间的任务继续保存在数据库，当前 UI 只提供当前空间记录入口，不提供全项目归档管理。
 
@@ -81,14 +125,14 @@ Compose 已传入生图配置并为默认图片目录配置独立持久卷。手
 
 新任务从后端已校验scene自动分配F家具编号和P商品编号：一件家具一个F，同款商品共用P。当前45°结构图、平面控制图和商品参考板均绘制对应编号，提示词使用同一F/P映射；成品不得保留编号。早期无编号实验仅适用于历史任务，历史数据不回填。
 
-PNG下载成功后，系统使用现有Qwen-VL配置执行商品/建筑审核和位置几何审核。后者输入结果图、45°结构图和平面图，通过一对一实例匹配计算中心偏移和地面轮廓IoU。页面可能显示PASS、FAIL、UNCERTAIN或UNAVAILABLE；审核不可用不影响已生成图片，审核不通过也不会自动重新生图。SUCCEEDED仍只代表生图和保存成功。详见 [RENDER-011](tasks/RENDER-011-spatial-layout-control.md)。
+PNG 保存后，系统使用现有 Qwen-VL 配置核对家具数量、相对布局、建筑和商品外观。自动构图采用画面核对，家具的实际位置和间距仍需对照平面图。固定机位任务另按 45° 参考投影计算中心偏移和地面轮廓 IoU。`SUCCEEDED` 表示已生成并保存图片。详见 [RENDER-011](tasks/RENDER-011-spatial-layout-control.md)。
 ## 生图前商品视觉理解智能体（2026-11-23，实验）
 
 设置 `RSDP_RENDER_PRODUCT_AGENT_ENABLED=true` 后，已选商品会先经现有 Qwen-VL 视觉配置生成商品档案，再由程序保守选图并编译提示词；`RSDP_RENDER_PRODUCT_AGENT_MAX_NEW=4` 限制单次首次理解款数。档案按图片内容哈希、模型和协议版本缓存，页面可核对智能体/降级状态及实际选图。设置为 `false` 可回到静态 v6 提示词和候选图行为；任务版本仍标记 v7 以区分代码链路。
 
 商品理解使用 `DASHSCOPE_API_KEY`、`DASHSCOPE_BASE_URL` 和 `RSDP_VISION_MODEL`，不是再调用一次 `RSDP_RENDER_MODEL`。真实 A/B 时两边的生图模型和参数必须相同。新任务会从可靠贴墙的人工门窗标注生成结构洞口并记录未解析标注；高度仍是示意，不能当成实测。详见 [RENDER-010](tasks/RENDER-010-product-visual-agent.md)。
 
-新版效果图任务使用无F编号的45°结构图、无编号平面图和带P编号的商品参考板，带F结构图仅供审核和人工追溯。商品理解 v2 会先报告单品/套组/多商品并识别目标主体；套组只有在目标区域可靠、可裁剪时才进入生图，否则报错要求核对或补充单品图。目标框裁剪不是像素级分割，页面会保留人工复核提示。旧任务和历史商品档案保持原样，需重启后端并新建任务使用新协议。
+新版效果图任务使用无F编号的45°结构图、无编号平面图和带P编号的商品参考板，带F结构图仅供审核和人工追溯。45°参考图保留房间周边的完整墙面，近侧墙以半透明方式显示，门窗洞口贴合已保存的标注。商品理解 v2 会先报告单品/套组/多商品并识别目标主体；套组只有在目标区域可靠、可裁剪时才进入生图，否则报错要求核对或补充单品图。目标框裁剪不是像素级分割，页面会保留人工复核提示。旧任务和历史商品档案保持原样，需重启后端并新建任务使用新协议。
 
 ## 三图空间控制与几何审核（2026-11-24，实验）
 

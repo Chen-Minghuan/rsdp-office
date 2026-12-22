@@ -5,8 +5,8 @@ const recentItems = computed(() => items.value.slice(0, activityLimit))
 </script>
 
 <template>
-  <section class="mb-3 border-y border-line px-2 py-3" aria-label="最近项目动态">
-    <div class="mb-3 flex items-center justify-between gap-2">
+  <section class="mb-2 border-t border-line px-2 py-2" aria-label="最近项目动态">
+    <div class="mb-2 flex items-center justify-between gap-2">
       <h2 class="text-sm font-semibold">项目动态</h2>
       <NuxtLink to="/workspace/project-activity" class="text-xs text-accent-ink hover:underline">查看全部</NuxtLink>
     </div>

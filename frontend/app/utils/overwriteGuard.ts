@@ -1,3 +1,5 @@
+import type { ProjectFile } from '~/types/office'
+
 /**
  * 识别覆盖确认基线：按用户确认时看到的画布内容生成稳定指纹，
  * 重试/刷新后与远端最新画布比对，避免仅凭客户端修订号误删他人保存的内容。
@@ -11,11 +13,7 @@ export interface CanvasSnapshotInput {
     zoneName?: string
     qty?: number
   }>
-  files: Array<{
-    drawingId?: string
-    name?: string
-    size?: number
-  }>
+  files: ProjectFile[]
   blank?: boolean
 }
 
@@ -69,6 +67,12 @@ export function canvasSnapshotFingerprint(input: CanvasSnapshotInput): string {
       drawingId: file.drawingId ?? '',
       name: file.name ?? '',
       size: file.size ?? 0,
+      analysisId: file.analysisId ?? '',
+      appliedAnalysisId: file.appliedAnalysisId ?? '',
+      analysisPageNumber: file.analysisPageNumber ?? null,
+      trace: file.trace ?? null,
+      reviewCalibration: file.reviewCalibration ?? null,
+      previousDesignDrawing: file.previousDesignDrawing ?? null,
     })),
     cart: (input.cart ?? [])
       .map(item => ({
@@ -81,5 +85,5 @@ export function canvasSnapshotFingerprint(input: CanvasSnapshotInput): string {
       .sort((left, right) => left.id.localeCompare(right.id)),
     objects: (input.objects ?? []).map(normalizeObject),
   }
-  return `v1:${fingerprintHash(stableStringify(normalized))}`
+  return `v2:${fingerprintHash(stableStringify(normalized))}`
 }

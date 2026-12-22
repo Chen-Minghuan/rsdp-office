@@ -9,16 +9,24 @@ public class RenderPreviewRequest {
     private String zoneId;
     private Integer canvasRevision;
     private String confirmationId;
+    /** Optional model selected in the render dialog. Older callers use the configured default. */
+    private String model;
     /** Compared with saved server geometry, never trusted as the source of the render. */
     private JsonNode expectedSnapshot;
     private String style;
     private String view;
+    /** Use the captured camera and individual furniture geometry for Qwen rendering. */
+    private boolean preserveLayout;
     private String instructions;
-    /**
-     * Optional white-model viewport screenshot (data:image/png;base64,...). When present it becomes the
-     * primary structure reference (whiteModelView); the server decodes and validates it, never trusting pixels blindly.
-     */
+    /** Legacy viewport screenshot field, accepted only when replaying a historical request. */
     private String viewImage;
+    /** Fixed-camera Three.js reference tied to the expected saved snapshot. */
+    private SceneReference sceneReference;
+    public record SceneReference(String png, Frame frame) {}
+    public record Frame(double originX,double originY,double scale) {}
+    /** Present when the fixed-camera reference includes decor. GUIDE_PRODUCT also sends selected product references. */
+    private Decoration decoration;
+    public record Decoration(String theme, boolean plant, boolean wallAccent, boolean linearLights) {}
     /** Optional controlled render experiment; null values preserve the current v10 baseline. */
     private String promptMode;
     private String referenceMode;

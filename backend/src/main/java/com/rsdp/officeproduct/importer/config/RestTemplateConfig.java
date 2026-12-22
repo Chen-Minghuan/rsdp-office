@@ -35,4 +35,12 @@ public class RestTemplateConfig {
             .setReadTimeout(Duration.ofMinutes(3))
             .build();
     }
+
+    @Bean
+    public RestTemplate functionalZoneRestTemplate(RestTemplateBuilder builder) {
+        return builder
+            .setConnectTimeout(Duration.ofSeconds(5))
+            .setReadTimeout(Duration.ofSeconds(25))
+            .build();
+    }
 }
