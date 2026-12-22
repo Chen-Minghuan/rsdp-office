@@ -47,3 +47,10 @@
 合入远程主线 `53c5d9c8` 时保留楼层规划、识别覆盖保护和相关数据库迁移。前端构建、分区相关纯函数测试、功能分区、空间结构、弹窗交互、全案清单、多边形标注、决策卡和覆盖识别模拟回归通过。Java 全量测试在隔离 PostgreSQL 上运行 1,107 项，0 失败，0 错误，7 项跳过。模拟冒烟仍停在旧版画布快捷键提示的文本断言。
 
 主工作流脚本补上空间问答入口操作，并按当前默认布局模式显式切换到手动布局。`e2e:workflows` 重跑通过。
+
+### 主分支整合补充验证
+
+- 空间结构提交拒绝停用分区，与同批预览新增分区一起回滚。画布同步到空间树时复用停用和代次过滤，避免旧画布中的历史值恢复到空间树。
+- 同一识别的唯一 ID 可继承手动分区。重新识别须匹配同一图纸页和唯一原始轮廓，坐标方向不同或新识别复用旧 ID 时保留识别结果。
+- 前端构建、`test:space-categories`、`test:space-structure`、`test:proposal-zone-grouping` 通过。模拟 API 回归通过 `e2e:functional-zones`、`e2e:space-structure`、`e2e:space-dialog-interaction`、`e2e:overwrite-recognition`、`e2e:proposal-zone-groups`、`e2e:space-rotate-handle` 和 `e2e:workflows`。
+- Java 全量在隔离 PostgreSQL 运行 1,110 项。需求摘要并发测试首次失败，自动重试通过。空间结构 PostgreSQL 和需求摘要定向复测 27 项通过。

@@ -248,6 +248,20 @@ try {
     await transact(() => page.getByTestId('geometry-guard-clear-' + zoneId).click())
     await dialogGone()
   }
+  // 飞书式拖拽旋转：从右下角手柄拖到屏幕顺时针 90° 位置（绕包围盒中心），松手触发旋转与几何守卫。
+  async function dragRotate90() {
+    await page.getByTestId('rotate-handle-se').waitFor()
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    const se = await page.getByTestId('rotate-handle-se').boundingBox()
+    const nw = await page.getByTestId('rotate-handle-nw').boundingBox()
+    const sx = se.x + se.width / 2, sy = se.y + se.height / 2
+    const cx = (sx + nw.x + nw.width / 2) / 2, cy = (sy + nw.y + nw.height / 2) / 2
+    const halfW = (se.x - nw.x) / 2, halfH = (se.y - nw.y) / 2
+    await page.mouse.move(sx, sy)
+    await page.mouse.down()
+    await page.mouse.move(cx - halfH, cy + halfW, { steps: 8 })
+    await page.mouse.up()
+  }
   async function openSavedScenario(stateFactory) {
     setServerCanvas(stateFactory())
     await page.evaluate(() => localStorage.clear())
@@ -462,7 +476,7 @@ try {
     const beforePolygon = zoneOf(baseline, 'A').polygon
     const beforeUndo = baseline.undoCount
 
-    await page.getByTestId('rotate-90').click()
+    await dragRotate90()
     await waitDialog()
     assert.equal(await page.getByTestId('geometry-guard-row').first().getAttribute('data-zone-id'), 'A')
     await page.getByTestId('geometry-guard-undo-A').click()
@@ -497,7 +511,7 @@ try {
     await page.getByTestId('cancel-edit').click()
     await page.getByTestId('edit-bar').waitFor({ state: 'detached' })
 
-    await page.getByTestId('rotate-90').click()
+    await dragRotate90()
     await waitDialog()
     await clearZone('A')
     await page.waitForTimeout(150)

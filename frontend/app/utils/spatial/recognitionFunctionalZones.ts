@@ -1,7 +1,7 @@
 import type { FloorPlanAnalysisResponse } from '~/types/floorPlan'
 import type { ZoneObject } from '~/types/office'
 
-type RecognitionSource = Pick<FloorPlanAnalysisResponse, 'analysisId' | 'imageSha256' | 'sourceDrawingId'>
+type RecognitionSource = Pick<FloorPlanAnalysisResponse, 'analysisId' | 'imageSha256' | 'sourceDrawingId' | 'unitResolution'>
 
 function sourceOutlineKey(zone: ZoneObject): string | undefined {
   const ring = zone.sourcePolygon
@@ -14,7 +14,7 @@ function sourceOutlineKey(zone: ZoneObject): string | undefined {
   const reverse = [forward[0], ...forward.slice(1).reverse()]
   const key = forward.join(';')
   const reversed = reverse.join(';')
-  return key < reversed ? key : reversed
+  return `${zone.sourceYAxis ?? 'down'}:${key < reversed ? key : reversed}`
 }
 
 function uniqueBy(zones: ZoneObject[], keyFor: (zone: ZoneObject) => string | undefined) {
@@ -29,13 +29,19 @@ function uniqueBy(zones: ZoneObject[], keyFor: (zone: ZoneObject) => string | un
 /** 手动分区只能带入同一识别来源中 ID 或原始轮廓可唯一对应的空间。 */
 export function preserveManualFunctionalZones(incoming: ZoneObject[], existing: ZoneObject[],
   source: RecognitionSource, previousSource: RecognitionSource | null | undefined): ZoneObject[] {
+  const page = (value: RecognitionSource['unitResolution']) => (value as { pageNumber?: number } | null)?.pageNumber ?? 1
+  const samePage = page(source.unitResolution) === page(previousSource?.unitResolution)
   const sameSource = existing.filter(zone => {
-    if (source.imageSha256 && zone.sourceImageSha256) return source.imageSha256 === zone.sourceImageSha256
-    return !!zone.sourceAnalysisId && (zone.sourceAnalysisId === source.analysisId
-      || (zone.sourceAnalysisId === previousSource?.analysisId
-        && !!source.sourceDrawingId && source.sourceDrawingId === previousSource?.sourceDrawingId))
+    if (!zone.sourceAnalysisId) return false
+    if (zone.sourceAnalysisId === source.analysisId) {
+      return !source.imageSha256 || !zone.sourceImageSha256 || source.imageSha256 === zone.sourceImageSha256
+    }
+    if (!samePage || !previousSource || zone.sourceAnalysisId !== previousSource.analysisId) return false
+    const previousHash = zone.sourceImageSha256 || previousSource.imageSha256
+    if (source.imageSha256 && previousHash) return source.imageSha256 === previousHash
+    return !!source.sourceDrawingId && source.sourceDrawingId === previousSource.sourceDrawingId
   })
-  const oldById = uniqueBy(sameSource, zone => zone.id)
+  const oldById = uniqueBy(sameSource.filter(zone => zone.sourceAnalysisId === source.analysisId), zone => zone.id)
   const newById = uniqueBy(incoming, zone => zone.id)
   const oldByOutline = uniqueBy(sameSource, sourceOutlineKey)
   const newByOutline = uniqueBy(incoming, sourceOutlineKey)

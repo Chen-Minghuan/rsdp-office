@@ -86,7 +86,7 @@ public class SpaceStructureCanvasSynchronizer {
         List<OfficeCanvas> latestList = canvasMapper.selectLatestByFloorIds(List.of(floorId));
         if (latestList == null || latestList.isEmpty()) return;
         OfficeCanvas latest = latestList.get(0);
-        List<CanvasZone> canvasZones = readCanvasZones(latest.getObjectsJson());
+        List<CanvasZone> canvasZones = readCanvasZones(floorId, latest.getObjectsJson());
         if (canvasZones == null) return;
         boolean changed = canvasZones.stream().anyMatch(CanvasZone::recognized)
             && floorModeService.markDrawingRecognition(floorId);
@@ -276,11 +276,12 @@ public class SpaceStructureCanvasSynchronizer {
         if (floor != null && (unbound || reset)) projectMapper.bumpSpaceStructureRevision(floor.getProjectId(), now);
     }
 
-    private List<CanvasZone> readCanvasZones(String objectsJson) {
+    private List<CanvasZone> readCanvasZones(String floorId, String objectsJson) {
         if (!StringUtils.hasText(objectsJson)) return List.of();
         try {
             JsonNode root = objectMapper.readTree(objectsJson);
             if (!root.isArray()) return null;
+            projectService.filterArchivedSpaceCategories(floorId, root);
             List<CanvasZone> zones = new ArrayList<>();
             for (JsonNode node : root) {
                 if (!"zone".equals(node.path("kind").asText())) continue;
@@ -295,7 +296,7 @@ public class SpaceStructureCanvasSynchronizer {
                     SpaceFunctionalZones.normalize(node.path("displayCategory").asText(null))));
             }
             return zones;
-        } catch (Exception error) {
+        } catch (JsonProcessingException error) {
             log.warn("读取画布空间失败，跳过同步: {}", error.getMessage());
             return null;
         }

@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.office.dto.CreateOfficeFloorRequest;
 import com.rsdp.officeproduct.importer.office.dto.OfficeFloorDto;
+import com.rsdp.officeproduct.importer.office.dto.OfficeSpaceCategory;
 import com.rsdp.officeproduct.importer.office.dto.SpaceStructureDto;
 import com.rsdp.officeproduct.importer.office.entity.OfficeDesignFloor;
 import com.rsdp.officeproduct.importer.office.entity.OfficeDesignProject;
@@ -33,6 +34,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 @Service
 public class SpaceStructureService {
@@ -134,12 +136,23 @@ public class SpaceStructureService {
         }
         try {
             if (request.newFunctionalZoneNames() != null) {
+                if (request.newFunctionalZoneNames().size() > MAX_ZONES_PER_FLOOR) {
+                    throw new BusinessException("新增功能分区过多");
+                }
                 for (String name : request.newFunctionalZoneNames().stream().distinct().toList()) {
                     String code = SpaceFunctionalZones.customCode(name);
                     if (code == null) throw new BusinessException("自定义功能分区名称无效");
                     floorMapper.activateSpaceCategory(projectId, code.substring(SpaceFunctionalZones.CUSTOM_PREFIX.length()));
                 }
             }
+            Set<String> archived = new HashSet<>();
+            for (OfficeSpaceCategory rule : floorMapper.listSpaceCategoryRules(projectId)) {
+                if (!rule.available()) archived.add(SpaceFunctionalZones.CUSTOM_PREFIX + rule.name());
+            }
+            boolean usesArchived = normalizedFloors.stream()
+                .flatMap(floor -> Stream.concat(floor.ungroupedSpaces().stream(), floor.zones().stream().flatMap(zone -> zone.spaces().stream())))
+                .anyMatch(space -> archived.contains(space.functionalZone()));
+            if (usesArchived) throw new BusinessException(409, "功能分区已停用，请刷新后重新选择");
             applyChanges(projectId, normalizedFloors, floorById, zoneById, spaceById, deleteFloorIds, deleteZoneIds, deleteSpaceIds);
         } catch (DuplicateKeyException error) {
             throw new BusinessException("楼层、功能分区或空间名称与保留节点重复，请刷新后检查名称", error);
