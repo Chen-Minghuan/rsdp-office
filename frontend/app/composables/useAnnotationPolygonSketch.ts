@@ -7,8 +7,10 @@ export interface AnnotationPolygonPoint {
   y: number
 }
 
+/** 屏幕像素交互阈值（按当前 zoom 换算），只用于命中/拖动/去重，不是几何容差或行业标准。 */
 export const ANNOTATION_POLY_POINT_HIT_PX = 8
 export const ANNOTATION_POLY_POINT_DRAG_THRESHOLD_PX = 3
+export const ANNOTATION_POLY_DUPLICATE_POINT_PX = 3
 
 /** 两个画布共用的多边形泡泡图草稿：最近边加点、顶点拖拽、合法性校验与精确撤点。 */
 export function useAnnotationPolygonSketch(options: {
@@ -16,23 +18,33 @@ export function useAnnotationPolygonSketch(options: {
   zoom: MaybeRefOrGetter<number>
   /** 闭合草稿拖动时的额外校验；返回现有业务提示文案。 */
   dragProblem?: (candidate: AnnotationPolygonPoint[]) => string | null
-  onDragProblem?: (message: string) => void
+  onProblem?: (message: string) => void
 }) {
   const points = ref<AnnotationPolygonPoint[]>([])
   // 记录每次点击实际放入环中的点引用；插入中间边后仍能精确撤回最近一次点击。
-  const added = ref<AnnotationPolygonPoint[]>([])
+  const addedPoints = ref<AnnotationPolygonPoint[]>([])
   const dragIndex = ref<number | null>(null)
   const dragStart = ref<AnnotationPolygonPoint | null>(null)
   const dragOrigin = ref<AnnotationPolygonPoint | null>(null)
   const hoverIndex = ref<number | null>(null)
+  // 同一次拖动停留在非法位置时只提示一次原因，移动回合法位置后重新允许提示。
+  let dragProblemNotified = false
 
   function pixelsPerUnit() {
     const zoom = Number(toValue(options.zoom))
     return Number.isFinite(zoom) && zoom > 0 ? zoom : 1
   }
 
-  function ringValid(candidate: AnnotationPolygonPoint[]) {
-    return candidate.length < 3 || ringProblem(candidate.map(point => [point.x, point.y])) === null
+  function distancePx(a: AnnotationPolygonPoint, b: AnnotationPolygonPoint) {
+    return Math.hypot(a.x - b.x, a.y - b.y) * pixelsPerUnit()
+  }
+
+  function withinPx(a: AnnotationPolygonPoint, b: AnnotationPolygonPoint, limitPx: number) {
+    return distancePx(a, b) <= limitPx
+  }
+
+  function ringProblemOf(candidate: AnnotationPolygonPoint[]): string | null {
+    return candidate.length < 3 ? null : ringProblem(candidate.map(point => [point.x, point.y]))
   }
 
   function pointIndexAt(point: AnnotationPolygonPoint): number | null {
@@ -56,34 +68,34 @@ export function useAnnotationPolygonSketch(options: {
     dragIndex.value = null
     dragStart.value = null
     dragOrigin.value = null
+    dragProblemNotified = false
   }
 
   function reset() {
     points.value = []
-    added.value = []
+    addedPoints.value = []
     clearDrag()
     hoverIndex.value = null
   }
 
-  function addPoint(point: AnnotationPolygonPoint) {
+  function addPoint(point: AnnotationPolygonPoint): boolean {
     const current = points.value
-    if (current.length >= 3) {
-      if (current.some(existing => Math.hypot(point.x - existing.x, point.y - existing.y) * pixelsPerUnit() <= 3)) return
-      const next = insertPointIntoNearestPolygonEdge(current, point).points
-      if (!ringValid(next)) return
-      points.value = next
-    } else {
-      const previous = current.at(-1)
-      if (previous && Math.hypot(point.x - previous.x, point.y - previous.y) * pixelsPerUnit() <= 3) return
-      points.value = [...current, point]
+    if (current.some(existing => withinPx(point, existing, ANNOTATION_POLY_DUPLICATE_POINT_PX))) return false
+    const next = current.length >= 3 ? insertPointIntoNearestPolygonEdge(current, point).points : [...current, point]
+    const problem = ringProblemOf(next)
+    if (problem) {
+      options.onProblem?.(problem)
+      return false
     }
-    added.value = [...added.value, point]
+    points.value = next
+    addedPoints.value = [...addedPoints.value, point]
+    return true
   }
 
   function undoPoint() {
-    const last = added.value.at(-1)
+    const last = addedPoints.value.at(-1)
     if (last) {
-      added.value = added.value.slice(0, -1)
+      addedPoints.value = addedPoints.value.slice(0, -1)
       const index = points.value.indexOf(last)
       if (index >= 0) {
         points.value = points.value.filter((_, i) => i !== index)
@@ -100,11 +112,11 @@ export function useAnnotationPolygonSketch(options: {
       dragIndex.value = hit
       dragStart.value = { x: point.x, y: point.y }
       dragOrigin.value = { ...points.value[hit]! }
+      dragProblemNotified = false
       hoverIndex.value = hit
       return 'vertex'
     }
-    addPoint(point)
-    return 'point'
+    return addPoint(point) ? 'point' : null
   }
 
   function pointerMove(point: AnnotationPolygonPoint): boolean {
@@ -113,21 +125,28 @@ export function useAnnotationPolygonSketch(options: {
       const index = dragIndex.value
       const moved = points.value[index]
       const start = dragStart.value
-      if (moved && (!start || Math.hypot(point.x - start.x, point.y - start.y) * pixelsPerUnit() >= ANNOTATION_POLY_POINT_DRAG_THRESHOLD_PX)) {
+      if (moved && (!start || distancePx(point, start) >= ANNOTATION_POLY_POINT_DRAG_THRESHOLD_PX)) {
         dragStart.value = null
         const candidate = points.value.map((item, i) => i === index ? { ...item, x: point.x, y: point.y } : item)
-        // 自交/退化保持上一个有效位置；越出空间则撤回整次拖动并恢复按下时的点位。
-        if (ringValid(candidate)) {
-          const problem = candidate.length >= 3 ? options.dragProblem?.(candidate) : null
+        // 自交/退化保持上一个有效位置并提示原因；越出空间则撤回整次拖动并恢复按下时的点位。
+        const ringError = ringProblemOf(candidate)
+        if (ringError) {
+          if (!dragProblemNotified) {
+            dragProblemNotified = true
+            options.onProblem?.(ringError)
+          }
+        } else {
+          const problem = options.dragProblem?.(candidate)
           if (problem) {
             const origin = dragOrigin.value
             if (origin) { moved.x = origin.x; moved.y = origin.y }
             clearDrag()
             hoverIndex.value = null
-            options.onDragProblem?.(problem)
+            options.onProblem?.(problem)
           } else {
             moved.x = point.x
             moved.y = point.y
+            dragProblemNotified = false
           }
         }
       }

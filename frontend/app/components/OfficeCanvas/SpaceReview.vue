@@ -282,7 +282,7 @@ const {
     const zone = selected.value
     return zone ? layoutRegionDraftProblem(zone, candidate.map(point => [point.x, point.y])) : null
   },
-  onDragProblem: message => notify(message, { type: 'error' }),
+  onProblem: message => notify(message, { type: 'error' }),
 })
 const isAnnotationTool = computed(() => tool.value.startsWith('constraints-') || tool.value.startsWith('region-') || tool.value.startsWith('facility-'))
 const activeConstraintKind = computed<SpatialObstacleKind>(() => tool.value.startsWith('constraints-') ? tool.value.slice('constraints-'.length) as SpatialObstacleKind : 'NO_PLACEMENT')
@@ -444,6 +444,7 @@ watch(readOnly, value => {
   cancelSketch()
   cancelBoolean()
   cancelInteraction()
+  resetAnnotationPolyPoints()
   tool.value = 'select'
 })
 watch(pointCollecting, collecting => {
@@ -2125,7 +2126,7 @@ function traceKey(event: KeyboardEvent) {
   }
 }
 function keyUp(event: KeyboardEvent) { shiftPressed.value = event.shiftKey; scaleModifierPressed.value = event.ctrlKey || event.metaKey }
-function cancelInteraction() { drag.value = null; selectedVertex.value = null; axisGuides.value = null; sketchDrag.value = null; pointHover.value = null; closeLabelEdit(); shiftPressed.value = false; scaleModifierPressed.value = false; scalePointer.value = null; temporaryPanning.value = false }
+function cancelInteraction() { drag.value = null; selectedVertex.value = null; axisGuides.value = null; sketchDrag.value = null; pointHover.value = null; closeLabelEdit(); shiftPressed.value = false; scaleModifierPressed.value = false; scalePointer.value = null; temporaryPanning.value = false; annotationPolyPointerUp() }
 function startTransform(zoneId: string, operation: ContourOperation, point: ContourPoint) {
   if (readOnly.value || calibrating.value || tracing.value || sketching.value) return
   selectedVertex.value = null

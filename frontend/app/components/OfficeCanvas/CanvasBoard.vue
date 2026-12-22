@@ -231,7 +231,7 @@ const {
   pointerUp: sketchPointerUp,
   pointerLeave: sketchPointerLeave,
 } = useAnnotationPolygonSketch({
-  active: sketchActive,
+  active: computed(() => sketchActive.value && !annotationLocked.value),
   zoom: () => store.zoom,
   dragProblem: candidate => {
     const zone = designZone.value
@@ -239,7 +239,7 @@ const {
     const ring = candidate.map((point): [number, number] => [point.x, point.y])
     return layoutRegionDraftProblem(zone, layoutRegionWorldRing(zone, ring))
   },
-  onDragProblem: message => report(message, 'error'),
+  onProblem: message => report(message, 'error'),
 })
 
 const designRegions = computed(() => designZone.value ? layoutRegionsForZone(designZone.value) : [])
@@ -1064,6 +1064,11 @@ watch(annotationLocked, locked => {
   regionEditPreview.value = null
   selectedFacilityIds.value = []
   facilityEditPreview.value = null
+  resetSketch()
+  if (regionPolygonRedrawId.value) {
+    regionPolygonRedrawId.value = null
+    if (tool.value === 'region-poly') tool.value = 'select'
+  }
 })
 /** 一次性测距：端点自动识别——点对象为对象端点，点底图空白为坐标点；完成后再点开始新一次，Esc 或再点工具按钮退出。 */
 const measureLinkActive = defineModel<boolean>('measureLinkActive', { default: false })
@@ -3245,10 +3250,11 @@ function onCanvasPointerLeave() {
 function onWindowBlur() {
   clearSpacePan()
   finishViewportPan()
+  sketchPointerUp()
 }
 
 function onPolygonHistoryShortcut(e: KeyboardEvent) {
-  if (!sketchActive.value || !e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || e.key.toLowerCase() !== 'z') return
+  if (!sketchActive.value || annotationLocked.value || !e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || e.key.toLowerCase() !== 'z') return
   if (e.defaultPrevented || store.canvasCartBusy || props.updatingScheme || props.readOnly || document.querySelector('[aria-modal="true"], dialog:modal, [data-testid="white-model-preview"]')) return
   const target = e.target instanceof HTMLElement ? e.target : null
   if (target?.isContentEditable || target?.closest('input, textarea, select, [contenteditable], [role="textbox"], [role="combobox"], [role="spinbutton"]')) return

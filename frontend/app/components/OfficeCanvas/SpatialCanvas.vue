@@ -283,11 +283,11 @@ function ringPath(ring: Array<[number, number]>) {
 }
 const isAnnotationDrawingTool = computed(() => props.tool.startsWith('constraints-') || props.tool.startsWith('region-') || props.tool.startsWith('facility-'))
 const canvasCursorClass = computed(() => {
+  if (drag.value?.pan) return 'cursor-grabbing'
+  if (props.tool === 'pan' || spacePanHeld.value) return 'cursor-grab'
   if (props.cursorOverride === 'grabbing') return 'cursor-grabbing'
   if (props.cursorOverride === 'move') return 'cursor-move'
-  return drag.value?.pan ? 'cursor-grabbing'
-    : (props.tool === 'pan' || spacePanHeld.value) ? 'cursor-grab'
-      : (props.pointerInSourceCoordinates || isAnnotationDrawingTool.value) ? 'cursor-crosshair' : 'cursor-default'
+  return (props.pointerInSourceCoordinates || isAnnotationDrawingTool.value) ? 'cursor-crosshair' : 'cursor-default'
 })
 const facilityColors: Record<SpatialFacilityKind, string> = {
   FIRE_FACILITY: '#e5534b',

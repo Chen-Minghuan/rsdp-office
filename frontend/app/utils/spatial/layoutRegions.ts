@@ -607,7 +607,7 @@ export function pointInRing(ring: Ring, x: number, y: number): boolean {
   return inside
 }
 
-/** 闭合多边形（≥3 点）点击加点：按垂直距离找最近边，在该边两端之间插入点击点；<3 点按开放折线追加。 */
+/** 闭合多边形（≥3 点）点击加点：按点到线段距离找最近边，在该边两端之间插入点击点；<3 点按开放折线追加。 */
 export function insertPointIntoNearestPolygonEdge<T extends { x: number; y: number }>(
   points: readonly T[],
   point: T,
