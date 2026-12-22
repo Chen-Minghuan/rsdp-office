@@ -18,7 +18,7 @@ import { MIN_DOOR_OPENING_LENGTH_MM, validDoorOpeningLength, rectangleObstacle, 
 import { snapAxisPoint } from '~/utils/spatial/reviewMeasure'
 import type { SpatialObstacle, SpatialObstacleKind, LayoutRegion, SpatialFacility, SpatialFacilityKind } from '~/types/spatial'
 import type { SchemeProductTarget } from '~/types/productScheme'
-import { constrainSquareEnd, ellipseRingFromBounds, layoutRegionRing, layoutRegionControlRing, layoutRegionWorldRing, layoutRegionsForZone, layoutRegionProblem, layoutRegionEdgeMeasurements, moveLayoutRegion, moveLayoutRegionVertex, resizeLayoutRegionRect, resizeLayoutRegionShape, resizeLayoutRegionShapeEdge, resizeLayoutRegionEllipse, toggleLayoutRegionShape, changeLayoutRegionShape, replaceLayoutRegionPolygon, layoutRegionColor, layoutRegionFillOpacity, layoutRegionBorderColor, layoutRegionBorderOpacity, layoutRegionBorderStyle, layoutRegionBorderWidth, nextLayoutRegionName, setPrimaryLayoutRegion, removeLayoutRegion } from '~/utils/spatial/layoutRegions'
+import { constrainSquareEnd, ellipseRingFromBounds, layoutRegionRing, layoutRegionControlRing, layoutRegionWorldRing, layoutRegionsForZone, layoutRegionDraftProblem, layoutRegionProblem, layoutRegionEdgeMeasurements, moveLayoutRegion, moveLayoutRegionVertex, resizeLayoutRegionRect, resizeLayoutRegionShape, resizeLayoutRegionShapeEdge, resizeLayoutRegionEllipse, toggleLayoutRegionShape, changeLayoutRegionShape, replaceLayoutRegionPolygon, layoutRegionColor, layoutRegionFillOpacity, layoutRegionBorderColor, layoutRegionBorderOpacity, layoutRegionBorderStyle, layoutRegionBorderWidth, nextLayoutRegionName, setPrimaryLayoutRegion, removeLayoutRegion } from '~/utils/spatial/layoutRegions'
 import { FIRE_FACILITY_DEFAULT_CLEARANCE_MM, facilityCanvasPoints, facilityFootprintRing, facilityClearanceRing, facilityLabel, facilityShape, facilitiesForZone, isOutletKind, scaleOutletRectMm, resizeFacilityRectMm, isFixedIconFacility, fixedFacilityRingMm, facilityWallGuideInfo, pointWallGuides, snapPointToNearestZoneWall, facilityLayoutHints } from '~/utils/spatial/facilities'
 import type { LayoutChannel, LayoutExclusion, LayoutPreview, LayoutReferenceEditing, LayoutReferenceMark } from '~/types/layoutPlanning'
 import type { LayoutBlocker } from '~/utils/layoutConstraints'
@@ -230,7 +230,17 @@ const {
   pointerMove: sketchPointerMove,
   pointerUp: sketchPointerUp,
   pointerLeave: sketchPointerLeave,
-} = useAnnotationPolygonSketch({ active: sketchActive, zoom: () => store.zoom })
+} = useAnnotationPolygonSketch({
+  active: sketchActive,
+  zoom: () => store.zoom,
+  dragProblem: candidate => {
+    const zone = designZone.value
+    if (!zone) return null
+    const ring = candidate.map((point): [number, number] => [point.x, point.y])
+    return layoutRegionDraftProblem(zone, layoutRegionWorldRing(zone, ring))
+  },
+  onDragProblem: message => report(message, 'error'),
+})
 
 const designRegions = computed(() => designZone.value ? layoutRegionsForZone(designZone.value) : [])
 const hiddenRegions = computed(() => designRegions.value.filter(region => !region.visible))

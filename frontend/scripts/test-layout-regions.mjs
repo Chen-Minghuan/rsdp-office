@@ -26,7 +26,7 @@ async function load(path) {
 }
 const regions = await import(await load(new URL('../app/utils/spatial/layoutRegions.ts', import.meta.url)))
 const {
-  layoutRegionRing, layoutRegionWorldRing, ringWithinPlacementAreas, layoutRegionProblem, layoutRegionEdgeMeasurements,
+  layoutRegionRing, layoutRegionWorldRing, ringWithinPlacementAreas, layoutRegionProblem, layoutRegionDraftProblem, layoutRegionEdgeMeasurements,
   sanitizeLayoutRegions, setPrimaryLayoutRegion, removeLayoutRegion,
   moveLayoutRegion, moveLayoutRegionVertex, resizeLayoutRegionRect, resizeLayoutRegionEllipse, toggleLayoutRegionShape,
   transformLayoutRegionGeometry, layoutRegionControlRing, layoutRegionColor, LAYOUT_REGION_ELLIPSE_SEGMENTS, nextLayoutRegionName, pointInRing,
@@ -461,4 +461,34 @@ const room = rect(0, 0, 9000, 6000)
   assert.equal(sketch.points.value.length, 0, '非激活工具不收集点')
 }
 
-console.log('layout-regions: 28 groups of assertions passed')
+// 29. 顶点越出空间时撤回整次拖动，复用正式越界提示并保留草稿继续编辑。
+{
+  const zone = makeZone(rect(0, 0, 100, 100))
+  const messages = []
+  const sketch = useAnnotationPolygonSketch({
+    active: true,
+    zoom: 1,
+    dragProblem: candidate => layoutRegionDraftProblem(zone, candidate.map(point => [point.x, -point.y])),
+    onDragProblem: message => messages.push(message),
+  })
+  const square = [{ x: 20, y: 20 }, { x: 80, y: 20 }, { x: 80, y: 80 }, { x: 20, y: 80 }]
+  const original = square.map(point => ({ ...point }))
+  square.forEach(point => sketch.pointerDown(point))
+  sketch.pointerUp()
+  sketch.pointerDown({ x: 20, y: 20 })
+  sketch.pointerMove({ x: 10, y: 10 })
+  assert.deepEqual(sketch.points.value[0], { x: 10, y: 10 }, '界内拖动正常预览')
+  sketch.pointerMove({ x: -20, y: 20 })
+  assert.deepEqual(sketch.points.value.map(point => ({ ...point })), original, '越界后恢复本次拖动前的顶点，而非最后中间位置')
+  assert.equal(sketch.dragIndex.value, null, '越界立即结束本次拖动')
+  assert.deepEqual(messages, ['布置区超出空间净轮廓，请调整边界'], '复用正式布置区越界提示且只提示一次')
+  sketch.pointerMove({ x: 130, y: 20 })
+  assert.equal(messages.length, 1, '越界取消拖动后的移动不重复提示')
+
+  sketch.pointerDown({ x: 20, y: 20 })
+  sketch.pointerMove({ x: 30, y: 30 })
+  sketch.pointerUp()
+  assert.deepEqual(sketch.points.value[0], { x: 30, y: 30 }, '回退后仍可使用现有点位再次拖动')
+}
+
+console.log('layout-regions: 29 groups of assertions passed')

@@ -277,6 +277,14 @@ export function layoutRegionProblem(zone: ZoneObject, region: LayoutRegion): str
   return null
 }
 
+/** 未保存的多边形草稿复用正式布置区校验，不触发保存或修订。 */
+export function layoutRegionDraftProblem(zone: ZoneObject, polygonMm: Array<[number, number]>): string | null {
+  return layoutRegionProblem(zone, {
+    regionId: 'draft', spaceId: zone.id, name: '草稿', polygonMm,
+    isPrimary: false, visible: true, enabled: true,
+  })
+}
+
 /** 点到线段距离。 */
 function pointSegmentDistance(px: number, py: number, ax: number, ay: number, bx: number, by: number): number {
   const dx = bx - ax, dy = by - ay

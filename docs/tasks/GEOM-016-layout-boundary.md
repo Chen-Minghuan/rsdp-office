@@ -12,12 +12,13 @@
 - 新增 `useAnnotationPolygonSketch`，空间核对页和产品选型页共用同一份草稿状态与交互：三点后按最近边插点，8px 顶点命中、3px 拖拽阈值，新增和拖动均经 `ringProblem` 拒绝自交、重复顶点及退化轮廓；撤回按实际加点引用删除，中间插点拖动后仍不会误删其他顶点。
 - 产品页新建和标准形状转多边形重绘均接入共享草稿。三点后显示闭合半透明轮廓与白底描边顶点，普通取点、顶点悬停和拖动分别显示 pointer/move/grabbing 光标；顶部提供点数、退回一点、完成和取消。保留 Enter、双击、Esc、Backspace、自动保存、撤销及排版失效规则，保存失败保留草稿。
 - 空间核对页只替换原有本地实现，提交、工具切换和只读守卫不变；未修改共用入口 `SpaceAnnotationPopovers.vue`、家具/通道/设施、已保存普通多边形编辑、后端接口或持久化契约。
+- 两个页面的草稿顶点拖动继续复用正式 `layoutRegionProblem` 空间净轮廓校验。候选轮廓越界时，恢复本次按下时的顶点、结束当前拖动并提示「布置区超出空间净轮廓，请调整边界」；不会停留在越界前的中间位置，现有点位可再次拖动。自交/退化仍保持最后一个有效位置。
 
 ### 验证记录
 
-- `pnpm --dir frontend test:layout-regions`：28 组通过；新增最近边插点、精确撤回、8px/3px 阈值、非法插入/拖动和重置覆盖。`pnpm --dir frontend test:bubble-contour`：11 组通过。仅有 Node `stripTypeScriptTypes` ExperimentalWarning。
+- `pnpm --dir frontend test:layout-regions`：29 组通过；新增最近边插点、精确撤回、8px/3px 阈值、非法插入/拖动、越界整次回退、单次提示、回退后复用点位和重置覆盖。`pnpm --dir frontend test:bubble-contour`：11 组通过。仅有 Node `stripTypeScriptTypes` ExperimentalWarning。
 - `pnpm --dir frontend build` 通过；`git diff --check` 通过。
-- `pnpm --dir frontend e2e:annotation-polygon` 通过。该新增聚焦脚本使用独立生产构建并拦截全部 API，实际在空间核对页与产品页验证闭合预览、最近边插点、move/grabbing 光标、合法拖动、退化拖动不生效、拖动后精确撤点；产品页另验证完成保存、刷新恢复、重绘插点/撤点、Esc 恢复原图及完成后保留 `regionId`。
+- `pnpm --dir frontend e2e:annotation-polygon` 通过。该新增聚焦脚本使用独立生产构建并拦截全部 API，实际在空间核对页与产品页验证闭合预览、最近边插点、move/grabbing 光标、合法拖动、退化拖动不生效、越界恢复按下点位并显示现有提示、拖动后精确撤点；产品页另验证完成保存、刷新恢复、重绘插点/撤点、Esc 恢复原图及完成后保留 `regionId`。
 - `pnpm --dir frontend e2e:workflows` 通过。`pnpm --dir frontend e2e:layout-regions` 在进入本次新增场景前停在既有 `constraint-popover` 内 `strong` 选择器超时（第 233 行）；`pnpm --dir frontend e2e:space-review` 停在既有 `sketch-bar` 的「按 Esc 或」文本断言（第 403 行）。两项均未计为通过，也未为绕过旧基线而修改无关生产代码。
 - 浏览器真实会话仅到登录页；真实账号、真实后端/PostgreSQL 和人工业务验收未执行。Java/CAD、独立 lint/typecheck 与统一 CI 未执行；本轮未提交、推送或部署。
 

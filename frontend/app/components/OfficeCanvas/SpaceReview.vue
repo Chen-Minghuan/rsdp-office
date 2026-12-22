@@ -21,7 +21,7 @@ import type { AxisGuides, ContourOperation, ContourPoint } from '~/utils/spatial
 import { polygonBounds, polygonCentroid, rotateRing, sketchShapePolygon } from '~/utils/spatial/geometry'
 import { measureText, snapAxisPoint } from '~/utils/spatial/reviewMeasure'
 import { doorClearanceObstacle, lineOnZoneWall, obstacleLabel, rectangleObstacle, windowOnWall } from '~/utils/spatial/obstacles'
-import { constrainSquareEnd, ellipseRingFromBounds, layoutRegionsForZone, nextLayoutRegionName } from '~/utils/spatial/layoutRegions'
+import { constrainSquareEnd, ellipseRingFromBounds, layoutRegionDraftProblem, layoutRegionsForZone, nextLayoutRegionName } from '~/utils/spatial/layoutRegions'
 import { useAnnotationPolygonSketch } from '~/composables/useAnnotationPolygonSketch'
 import { FIRE_FACILITY_DEFAULT_CLEARANCE_MM, facilityLabel, fixedFacilityRingMm, isFixedIconFacility, snapPointToNearestZoneWall } from '~/utils/spatial/facilities'
 import { uid } from '~/utils/helpers'
@@ -278,6 +278,11 @@ const {
 } = useAnnotationPolygonSketch({
   active: computed(() => tool.value === 'region-poly'),
   zoom: computed(() => camera.value.zoom),
+  dragProblem: candidate => {
+    const zone = selected.value
+    return zone ? layoutRegionDraftProblem(zone, candidate.map(point => [point.x, point.y])) : null
+  },
+  onDragProblem: message => notify(message, { type: 'error' }),
 })
 const isAnnotationTool = computed(() => tool.value.startsWith('constraints-') || tool.value.startsWith('region-') || tool.value.startsWith('facility-'))
 const activeConstraintKind = computed<SpatialObstacleKind>(() => tool.value.startsWith('constraints-') ? tool.value.slice('constraints-'.length) as SpatialObstacleKind : 'NO_PLACEMENT')

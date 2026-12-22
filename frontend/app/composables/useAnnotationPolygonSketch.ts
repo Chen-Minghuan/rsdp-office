@@ -14,12 +14,16 @@ export const ANNOTATION_POLY_POINT_DRAG_THRESHOLD_PX = 3
 export function useAnnotationPolygonSketch(options: {
   active: MaybeRefOrGetter<boolean>
   zoom: MaybeRefOrGetter<number>
+  /** 闭合草稿拖动时的额外校验；返回现有业务提示文案。 */
+  dragProblem?: (candidate: AnnotationPolygonPoint[]) => string | null
+  onDragProblem?: (message: string) => void
 }) {
   const points = ref<AnnotationPolygonPoint[]>([])
   // 记录每次点击实际放入环中的点引用；插入中间边后仍能精确撤回最近一次点击。
   const added = ref<AnnotationPolygonPoint[]>([])
   const dragIndex = ref<number | null>(null)
   const dragStart = ref<AnnotationPolygonPoint | null>(null)
+  const dragOrigin = ref<AnnotationPolygonPoint | null>(null)
   const hoverIndex = ref<number | null>(null)
 
   function pixelsPerUnit() {
@@ -48,11 +52,16 @@ export function useAnnotationPolygonSketch(options: {
     return hoverIndex.value != null ? 'move' : null
   })
 
+  function clearDrag() {
+    dragIndex.value = null
+    dragStart.value = null
+    dragOrigin.value = null
+  }
+
   function reset() {
     points.value = []
     added.value = []
-    dragIndex.value = null
-    dragStart.value = null
+    clearDrag()
     hoverIndex.value = null
   }
 
@@ -90,6 +99,7 @@ export function useAnnotationPolygonSketch(options: {
     if (hit != null) {
       dragIndex.value = hit
       dragStart.value = { x: point.x, y: point.y }
+      dragOrigin.value = { ...points.value[hit]! }
       hoverIndex.value = hit
       return 'vertex'
     }
@@ -106,10 +116,19 @@ export function useAnnotationPolygonSketch(options: {
       if (moved && (!start || Math.hypot(point.x - start.x, point.y - start.y) * pixelsPerUnit() >= ANNOTATION_POLY_POINT_DRAG_THRESHOLD_PX)) {
         dragStart.value = null
         const candidate = points.value.map((item, i) => i === index ? { ...item, x: point.x, y: point.y } : item)
-        // 无效位置保持在上一个有效位置，不让草稿产生自交或退化。
+        // 自交/退化保持上一个有效位置；越出空间则撤回整次拖动并恢复按下时的点位。
         if (ringValid(candidate)) {
-          moved.x = point.x
-          moved.y = point.y
+          const problem = candidate.length >= 3 ? options.dragProblem?.(candidate) : null
+          if (problem) {
+            const origin = dragOrigin.value
+            if (origin) { moved.x = origin.x; moved.y = origin.y }
+            clearDrag()
+            hoverIndex.value = null
+            options.onDragProblem?.(problem)
+          } else {
+            moved.x = point.x
+            moved.y = point.y
+          }
         }
       }
       hoverIndex.value = dragIndex.value
@@ -120,8 +139,7 @@ export function useAnnotationPolygonSketch(options: {
   }
 
   function pointerUp() {
-    dragIndex.value = null
-    dragStart.value = null
+    clearDrag()
     hoverIndex.value = null
   }
 
