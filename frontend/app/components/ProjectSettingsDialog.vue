@@ -3,7 +3,6 @@ import { authEnabled, useAuth } from '~/composables/useAuth'
 import type { SpaceStructure, SpaceStructureDraft } from '~/types/workspace'
 import { projectSettingsAccess } from '~/utils/projectPermissions'
 import {
-  customFunctionalZoneNamesFromParsed,
   mergeParsedDraft,
   toDraftStructure,
   toSpaceStructurePayload,
@@ -35,7 +34,6 @@ const error = ref('')
 const busy = computed(() => saving.value || uploadBusy.value)
 const treeEditor = ref<{
   flushCategoryEdits: () => Promise<boolean>
-  refreshCategories: () => Promise<void>
 } | null>(null)
 
 watch(() => workspace.currentProjectId, (id) => {
@@ -117,19 +115,6 @@ function closeDialog() {
 
 function applyParsed(parsed: SpaceStructureDraft) {
   draft.value = mergeParsedDraft(draft.value, parsed)
-  const customNames = customFunctionalZoneNamesFromParsed(parsed)
-  const projectId = workspace.currentProjectId
-  if (!customNames.length || !projectId || !canEdit.value) return
-  void (async () => {
-    try {
-      const api = useWorkspaceApi()
-      for (const name of customNames) await api.activateSpaceCategory(projectId, name)
-    } catch (cause) {
-      error.value = errorMessage(cause, '自动创建解析出的功能分区失败')
-    } finally {
-      await treeEditor.value?.refreshCategories()
-    }
-  })()
 }
 
 function structureSaveOptions() {

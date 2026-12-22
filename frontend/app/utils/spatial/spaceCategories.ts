@@ -184,3 +184,34 @@ export function clearHeightOrDefault(zone: Pick<ZoneObject, 'clearHeightMm'>): n
   const value = zone.clearHeightMm
   return Number.isFinite(value) && (value as number) > 0 ? value as number : DEFAULT_CLEAR_HEIGHT_MM
 }
+
+/** 已识别的新稿只继承同一来源的唯一空间，房名不能作为身份。 */
+export function preserveManualFunctionalZones(incoming: ZoneObject[], existing: ZoneObject[], sameDrawing: boolean): ZoneObject[] {
+  const sourceKey = (zone: ZoneObject) => zone.sourceAnalysisId ? JSON.stringify([zone.sourceAnalysisId, zone.id]) : null
+  const contourKey = (zone: ZoneObject) => sameDrawing && zone.sourcePolygon?.length
+    ? JSON.stringify([zone.sourceYAxis, zone.sourcePolygon]) : null
+  const indexUnique = (zones: ZoneObject[], key: (zone: ZoneObject) => string | null) => {
+    const unique = new Map<string, ZoneObject | null>()
+    for (const zone of zones) {
+      const identity = key(zone)
+      if (identity) unique.set(identity, unique.has(identity) ? null : zone)
+    }
+    return unique
+  }
+  const existingBySource = indexUnique(existing, sourceKey)
+  const incomingBySource = indexUnique(incoming, sourceKey)
+  const existingByContour = indexUnique(existing, contourKey)
+  const incomingByContour = indexUnique(incoming, contourKey)
+  for (const zone of incoming) {
+    const source = sourceKey(zone)
+    const contour = contourKey(zone)
+    const stable = source && incomingBySource.get(source) === zone ? existingBySource.get(source) : null
+    const previous = stable ?? (contour && incomingByContour.get(contour) === zone ? existingByContour.get(contour) : null)
+    if (!previous?.displayCategoryManual || !previous.displayCategory) continue
+    zone.displayCategory = previous.displayCategory
+    zone.displayCategoryColor = previous.displayCategoryColor
+    zone.displayCategoryGeneration = previous.displayCategoryGeneration
+    zone.displayCategoryManual = true
+  }
+  return incoming
+}

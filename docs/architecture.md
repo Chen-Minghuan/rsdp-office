@@ -57,6 +57,8 @@ Viewport（平移、缩放）独立于上述物理几何
 
 楼层空间规划使用 `office_floor_space_plan`，按现有楼层 ID 单独保存有序节点和修订号。房间可直接挂楼层或引用同楼层的分区 ID，标准用途可空。画布关联使用该楼层已保存的空间 ID，新增关联时复核归属及唯一性。规划节点独立于识别和设计几何。详见 [WORKSPACE-008](tasks/WORKSPACE-008-project-space-plan.md)。
 
+项目级功能分区与旧楼层分区分别保存。空间结构修改保留既有 `zone_id`，以及尚未迁移的旧分区 ID 和颜色。空间结构 PUT 可携带 `newFunctionalZones`，与楼层和空间同事务入库。向画布同步自定义分区时使用项目当前规则代次。分区改名在项目和楼层锁内追加画布修订并更新方案令牌，旧名称保留归档标记。详见 [SPACE-002](tasks/SPACE-002-functional-zone-unification.md#2026-12-22-pr-129-复审修复)。
+
 楼层的 `floorId` 直接作为既有业务表 `project_id` 与路径 `projectId` 的隔离键，复用上传、画布、模板、选品和预览能力。旧 `OFFICE-PROJECT-001` 项目与楼层映射保留历史数据。启动时只初始化表结构，项目和楼层由用户创建；上传与画布保存核验所选楼层存在。前端按楼层隔离 Office localStorage、识别 sessionStorage 和 IndexedDB 原图，切层时保存旧层并完整加载目标层，过期响应不得污染当前层。客户需求只作提醒，不自动使几何变化或替代下游复核。实现见 [WORKSPACE-003](tasks/WORKSPACE-003-project-floors.md)。
 
 2026-11-20 项目需求增加只读展示用 AI 总结：`POST /api/v1/office/projects/{projectId}/requirements/summary` 按 `requirementsRevision` 获取或生成结构化 `keyPoints`，后端核验项目权限并读取当前原文。原文仍由 `customerRequirements` 保存，AI 总结单独写入 JSONB 及原文修订、模型、提示词版本和生成时间；总结不参与下游排版、推荐或报价输入。需求修订由专用 Mapper 原子递增，总结写入使用显式 JSONB 转换和原文修订条件；旧响应与过期结果不得成为当前展示。缓存请求合并当前仅覆盖单 JVM。实现和验证边界见 [WORKSPACE-004](tasks/WORKSPACE-004-project-requirements-ai-summary.md)。

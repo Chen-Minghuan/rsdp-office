@@ -111,3 +111,19 @@ assert.equal(clearHeightOrDefault({ clearHeightMm: 0 }), 2800)
 assert.equal(clearHeightOrDefault({ clearHeightMm: Number.NaN }), 2800)
 
 console.log('PASS: 功能分区五类/默认其他区/新增校验/配色稳定性/净高度回退')
+
+const { preserveManualFunctionalZones } = categories
+const previousRoom = { id: 'OLD-1', name: '会议室', sourceAnalysisId: 'OLD', sourceYAxis: 'down',
+  sourcePolygon: [[0, 0], [2, 0], [2, 2]], displayCategory: 'CUSTOM:展陈区',
+  displayCategoryManual: true, displayCategoryGeneration: 'generation-2' }
+const room = { id: 'NEW-1', name: '会议室', sourceAnalysisId: 'NEW', sourceYAxis: 'down',
+  sourcePolygon: previousRoom.sourcePolygon, displayCategory: 'FUNC:MEETING' }
+const another = { ...room, id: 'NEW-2', sourcePolygon: [[4, 0], [6, 0], [6, 2]], displayCategory: 'FUNC:OFFICE' }
+assert.deepEqual(preserveManualFunctionalZones([{ ...room }, { ...another }], [previousRoom], false),
+  [room, another], '另一次上传不能按房名继承')
+const identified = preserveManualFunctionalZones([{ ...room }, { ...another }], [previousRoom], true)
+assert.equal(identified[0].displayCategory, 'CUSTOM:展陈区')
+assert.equal(identified[0].displayCategoryGeneration, 'generation-2')
+assert.equal(identified[1].displayCategory, 'FUNC:OFFICE')
+const ambiguous = preserveManualFunctionalZones([{ ...room }, { ...room, id: 'NEW-3' }], [previousRoom], true)
+assert.ok(ambiguous.every(candidate => candidate.displayCategory === 'FUNC:MEETING'), '轮廓不唯一时使用各自识别结果')

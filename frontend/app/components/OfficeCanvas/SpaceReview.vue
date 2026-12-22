@@ -181,10 +181,10 @@ const sketchTarget = computed(() => {
   if (!floor || floor.spaceMode !== 'DOCUMENT_MANUAL') return null
   for (const zone of floor.zones) {
     const space = zone.spaces.find(space => space.spaceId === spaceId && !space.canvasZoneId)
-    if (space) return { spaceId, name: space.name, functionalZone: space.functionalZone || DEFAULT_FUNCTIONAL_ZONE }
+    if (space) return { spaceId, name: space.name, functionalZone: space.functionalZone || DEFAULT_FUNCTIONAL_ZONE, functionalZoneGeneration: space.functionalZoneGeneration }
   }
   const space = floor.ungroupedSpaces.find(space => space.spaceId === spaceId && !space.canvasZoneId)
-  return space ? { spaceId, name: space.name, functionalZone: space.functionalZone || DEFAULT_FUNCTIONAL_ZONE } : null
+  return space ? { spaceId, name: space.name, functionalZone: space.functionalZone || DEFAULT_FUNCTIONAL_ZONE, functionalZoneGeneration: space.functionalZoneGeneration } : null
 })
 const sketchTargetColor = computed(() => {
   const target = sketchTarget.value
@@ -1825,7 +1825,7 @@ function saveSketchRing(raw: Array<[number, number]>, snapMm: boolean) {
   const problem = ringProblem(ring)
   if (problem) { notify(problem + '，请调整后再保存', { type: 'error' }); return }
   const target = sketchTarget.value
-  const zone = store.addDrawnZone(ring, asMm, target ? { structureSpaceId: target.spaceId, name: target.name, functionalZone: target.functionalZone } : undefined)
+  const zone = store.addDrawnZone(ring, asMm, target ? { structureSpaceId: target.spaceId, name: target.name, functionalZone: target.functionalZone, functionalZoneGeneration: target.functionalZoneGeneration } : undefined)
   if (!zone) { notify('空间未保存，请重新绘制', { type: 'error' }); return }
   if (target) {
     sketchTargetSpaceId.value = null

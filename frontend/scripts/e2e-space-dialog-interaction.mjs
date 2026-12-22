@@ -128,8 +128,8 @@ try {
   await dialog.waitFor({ state: 'detached' })
   assert.equal(putBodies.length, putsBeforeFirstEnter + 1, '第二次 Enter 保存整个弹窗')
   const savedFirst = putBodies.at(-1).floors.find(floor => floor.floorId === 'OFLR-1')
-  assert.deepEqual(savedFirst.zones, [], '图三保存不写楼层分区')
-  const savedFirstSpaces = savedFirst.ungroupedSpaces
+  assert.equal(savedFirst.zones[0].spaces[0].spaceId, 'OSP-1', '保存时保留原楼层分区关联')
+  const savedFirstSpaces = [...savedFirst.ungroupedSpaces, ...savedFirst.zones.flatMap(zone => zone.spaces)]
   assert.ok(savedFirstSpaces.some(space => space.name === '洽谈室2' && space.functionalZone === 'FUNC:OTHER'), '新空间保存到其他区')
   assert.ok(savedFirstSpaces.some(space => space.name === '洽谈室' && space.functionalZone === 'FUNC:MEETING'), '原空间保留功能分区')
 

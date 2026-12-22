@@ -44,7 +44,13 @@ const categoryNotice = ref('')
 const renameFailed = ref(false)
 let pendingCategoryRename: Promise<void> | null = null
 
-const activeCustomCategories = computed(() => categoryList.value.filter(rule => rule.available))
+const activeCustomCategories = computed(() => {
+  const rules = new Map(categoryList.value.filter(rule => rule.available).map(rule => [rule.name, rule]))
+  for (const name of draft.value.newFunctionalZones ?? []) {
+    if (!rules.has(name)) rules.set(name, { name, available: true })
+  }
+  return [...rules.values()]
+})
 const categoryOptions = computed(() => displayCategoryOptions(activeCustomCategories.value))
 const categoryOptionsFor = (space: DraftSpace) => {
   const options = categoryOptions.value
@@ -340,18 +346,29 @@ async function renameFunctionalZone(floor: DraftFloor, functionalZone: string, e
   const oldCode = customDisplayCategory(oldName)
   const newCode = customDisplayCategory(newName)
   try {
-    const rule = await workspaceApi.renameSpaceCategory(projectId, oldName, newName)
+    const draftOnly = draft.value.newFunctionalZones?.includes(oldName)
+      && !categoryList.value.some(rule => rule.available && rule.name === oldName)
+    const rule = draftOnly
+      ? { name: newName, available: true, color: null }
+      : await workspaceApi.renameSpaceCategory(projectId, oldName, newName)
+    if (draft.value.newFunctionalZones?.includes(oldName)) {
+      draft.value.newFunctionalZones = draft.value.newFunctionalZones.filter(name => name !== oldName)
+      if (draftOnly) draft.value.newFunctionalZones.push(newName)
+    }
     const previous = categoryList.value.find(entry => entry.name === oldName)
     const next = categoryList.value
       .filter(entry => entry.name !== oldName && entry.name !== rule.name)
       .concat([{ ...rule, color: rule.color || previous?.color || null }])
-    categoryList.value = next
+    if (!draftOnly) categoryList.value = next
     for (const draftFloor of draft.value.floors) {
       for (const space of draftFloor.spaces) {
         if (space.functionalZone === oldCode) space.functionalZone = newCode
       }
     }
     categoryNotice.value = `已修改功能分区名称为「${rule.name}」`
+    if (!draftOnly && workspace.currentFloorId) {
+      await useOfficeStore().refreshCanvasAfterStructureRename(workspace.currentFloorId)
+    }
   } catch (error) {
     fail(error instanceof Error ? error.message : '修改功能分区失败')
   } finally {
@@ -372,7 +389,7 @@ async function flushCategoryEdits() {
   return !renameFailed.value
 }
 
-defineExpose({ flushCategoryEdits, refreshCategories: loadCategories })
+defineExpose({ flushCategoryEdits })
 
 function functionalZoneColor(value: string) {
   const base = categoryOptions.value.find(option => option.value === value)?.color

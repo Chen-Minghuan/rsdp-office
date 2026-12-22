@@ -59,6 +59,7 @@ try {
   const putBodies = []
   const canvasPutBodies = []
   const categoryPosts = []
+  const savedCategories = new Set()
   let currentCanvas = null
   let parsePages = null
   let inspectCount = 0
@@ -131,6 +132,7 @@ try {
         return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 409, message: '空间结构已更新，请刷新后重试', data: null }) })
       }
       putBodies.push(JSON.parse(JSON.stringify(body)))
+      for (const name of body.newFunctionalZones ?? []) savedCategories.add(name)
       return respond(applyStructureSave(body))
     }
     if (path === `/api/v1/office/projects/${projectId}/space-structure/inspect` && method === 'POST') {
@@ -154,11 +156,12 @@ try {
       })
     }
     if (path === `/api/v1/office/projects/${projectId}/space-categories` && method === 'GET') {
-      return respond(categoryPosts.map(item => ({ name: item.name, generation: null, available: true, color: '#3D6E86' })))
+      return respond([...savedCategories].map(name => ({ name, generation: null, available: true, color: '#3D6E86' })))
     }
     if (path === `/api/v1/office/projects/${projectId}/space-categories` && method === 'POST') {
       const body = request.postDataJSON()
       categoryPosts.push(body)
+      savedCategories.add(body.name)
       return respond({ name: body.name, generation: null, available: true, color: '#3D6E86' })
     }
     if (path === `/api/v1/office/projects/${projectId}/requirements/attachments` && method === 'GET') {
@@ -307,12 +310,23 @@ try {
   assert.equal(inspectCount, 1, '选择 PDF 后读取页数')
   await dialog.getByLabel('起始页码').fill('2')
   await dialog.getByLabel('结束页码').fill('3')
-  const parsedCategoryCreate = page.waitForResponse(response =>
-    response.url().endsWith(`/api/v1/office/projects/${projectId}/space-categories`) && response.request().method() === 'POST')
-  await dialog.getByTestId('space-parse-button').click()
-  await dialog.getByText('AI 解析完成，请检查并调整楼层、功能分区和空间后点击保存', { exact: true }).waitFor()
-  await parsedCategoryCreate
-  assert.deepEqual(categoryPosts.map(item => item.name), ['研发办公区'], 'AI 解析出的新功能分区自动创建为项目自定义功能分区')
+  const parseDocument = async () => {
+    await dialog.getByTestId('space-parse-button').click()
+    await dialog.getByText('AI 解析完成，请检查并调整楼层、功能分区和空间后点击保存', { exact: true }).waitFor()
+  }
+  await parseDocument()
+  assert.deepEqual(categoryPosts, [], '解析预览不写入项目功能分区')
+  await dialog.getByRole('button', { name: '关闭', exact: true }).click()
+  await dialog.waitFor({ state: 'detached' })
+  assert.equal(savedCategories.has('研发办公区'), false, '关闭预览后项目中没有该分区')
+  assert.equal(putBodies.length, 0, '关闭不会保存空间结构')
+  await pencil.click()
+  await dialog.getByLabel('上传空间结构文档').setInputFiles({ name: '空间需求.pdf', mimeType: 'application/pdf', buffer: pdf })
+  await dialog.getByLabel('起始页码').fill('2')
+  await dialog.getByLabel('结束页码').fill('3')
+  await parseDocument()
+  await dialog.getByRole('button', { name: '展开楼层 2F', exact: true }).click()
+  await floorBlock(1).getByRole('button', { name: '展开功能分区 办公区', exact: true }).click()
   assert.equal(parsePages, '2-3', '超过 3 页的 PDF 按所选页码范围解析')
 
   // 预览合并：同名保留原节点，新名新增，未解析到的旧楼层保持不动
@@ -348,8 +362,11 @@ try {
   assert.deepEqual(saved.deletedSpaceIds, [], '无删除时不提交空间删除列表')
   assert.equal(saved.floors.length, 3)
   assert.equal(saved.floors[0].floorId, 'OFLR-1')
-  assert.deepEqual(saved.floors[0].zones, [], '图三保存不再写楼层分区')
-  const savedFirstFloorSpaces = saved.floors[0].ungroupedSpaces
+  assert.deepEqual(saved.newFunctionalZones, ['研发办公区'])
+  assert.equal(savedCategories.has('研发办公区'), true)
+  assert.equal(saved.floors[0].zones[0].zoneId, 'OSZ-1')
+  assert.deepEqual(saved.floors[0].zones[0].spaces.map(space => space.spaceId), ['OSP-1'], '原分区关联随保存保留')
+  const savedFirstFloorSpaces = [...saved.floors[0].ungroupedSpaces, ...saved.floors[0].zones[0].spaces]
   assert.equal(savedFirstFloorSpaces.find(space => space.name === '洽谈室A').spaceId, 'OSP-1', '同名空间保留原 ID')
   assert.equal(savedFirstFloorSpaces.find(space => space.name === '储物间').functionalZone, 'FUNC:MEETING', '移入分区的空间保存新功能分区')
   assert.equal(savedFirstFloorSpaces.find(space => space.name === '前台').functionalZone, 'FUNC:RECEPTION')

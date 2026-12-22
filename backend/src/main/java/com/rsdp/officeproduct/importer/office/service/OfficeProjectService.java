@@ -746,14 +746,12 @@ public class OfficeProjectService {
             throw new BusinessException("功能分区名称「" + newName + "」与内置分类重名，请换个名字");
         }
         workspaceLocks.lockProject(projectId);
+        floorMapper.selectList(new QueryWrapper<OfficeDesignFloor>().eq("project_id", projectId)).stream()
+            .map(OfficeDesignFloor::getFloorId).sorted().forEach(workspaceLocks::lockWorkspace);
         var existing = listSpaceCategories(projectId);
-        if (existing.stream().noneMatch(rule -> name.equals(rule.name()))) {
-            throw new BusinessException("功能分区不存在");
-        }
-        if (name.equals(newName)) {
-            return existing.stream().filter(rule -> name.equals(rule.name())).findFirst()
-                .orElseThrow(() -> new BusinessException("功能分区不存在"));
-        }
+        var original = existing.stream().filter(rule -> name.equals(rule.name()) && rule.available())
+            .findFirst().orElseThrow(() -> new BusinessException("功能分区不存在"));
+        if (name.equals(newName)) return original;
         if (existing.stream().anyMatch(rule -> newName.equals(rule.name()))) {
             throw new BusinessException("功能分区名称「" + newName + "」已存在，请换个名字");
         }
@@ -763,7 +761,10 @@ public class OfficeProjectService {
         String oldCode = SpaceFunctionalZones.CUSTOM_PREFIX + name;
         String newCode = SpaceFunctionalZones.CUSTOM_PREFIX + newName;
         floorMapper.replaceSpaceFunctionalZone(projectId, oldCode, newCode);
-        floorMapper.renameSpaceCategoryOnLatestCanvases(projectId, oldCode, newCode);
+        floorMapper.renameSpaceCategoryOnLatestCanvases(projectId, name, oldCode, newCode, original.generation(),
+            UUID.randomUUID().toString());
+        // 保留旧名称的归档记录，旧草稿或方案复用时不能复活旧分区。
+        floorMapper.archiveSpaceCategory(projectId, name, UUID.randomUUID().toString());
         floorMapper.renameFloorPlanRoomFunctionalZone(projectId, oldCode, newCode);
         return listSpaceCategories(projectId).stream().filter(rule -> newName.equals(rule.name())).findFirst()
             .orElseThrow(() -> new BusinessException("功能分区改名失败"));

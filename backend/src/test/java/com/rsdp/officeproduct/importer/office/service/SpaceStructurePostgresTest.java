@@ -196,14 +196,23 @@ class SpaceStructurePostgresTest {
         var other = fixture("独立改名项目");
         String oldName = "展陈区";
         String newName = "展陈展示区";
-        canvas.saveCanvas(categorizedRoom(project.floorId(), 1, oldName, null));
+        var before = canvas.saveCanvas(categorizedRoom(project.floorId(), 1, oldName, null));
         canvas.saveCanvas(categorizedRoom(other.floorId(), 1, oldName, null));
 
         var renamed = projects.renameSpaceCategory(project.projectId(), oldName, newName);
         assertEquals(newName, renamed.name());
         assertTrue(renamed.available());
         assertEquals("#506AC0", renamed.color());
-        assertEquals(List.of(newName), projects.listSpaceCategories(project.projectId()).stream().map(rule -> rule.name()).toList());
+        assertEquals(List.of(newName), projects.listSpaceCategories(project.projectId()).stream()
+            .filter(rule -> rule.available()).map(rule -> rule.name()).toList());
+        assertTrue(projects.listSpaceCategories(project.projectId()).stream()
+            .anyMatch(rule -> oldName.equals(rule.name()) && !rule.available()));
+        var latest = canvas.getCanvas(project.floorId());
+        assertEquals(before.getRevision() + 1, latest.getRevision());
+        assertNotEquals(before.getSchemeToken(), latest.getSchemeToken());
+        var stale = categorizedRoom(project.floorId(), latest.getRevision(), oldName, null);
+        stale.setSchemeToken(before.getSchemeToken());
+        assertEquals(409, assertThrows(BusinessException.class, () -> canvas.saveCanvas(stale)).getCode());
         var room = firstRoom(canvas.getCanvas(project.floorId()));
         assertEquals("CUSTOM:" + newName, room.get("displayCategory"));
         assertEquals("#506AC0", room.get("displayCategoryColor"));
@@ -219,6 +228,52 @@ class SpaceStructurePostgresTest {
             () -> projects.renameSpaceCategory(project.projectId(), newName, "运营区")).getMessage().contains("已存在"));
         assertEquals(newName, projects.listSpaceCategories(project.projectId()).stream()
             .filter(rule -> rule.available() && !rule.name().equals("运营区")).findFirst().orElseThrow().name());
+    }
+
+    @Test
+    void flattenedOldDraftDoesNotUnbindLegacyZones() {
+        var fixture = fixture("旧楼层保留分区");
+        var original = structure.get(fixture.projectId());
+        var legacy = new SpaceStructureDto.Zone(null, "旧分区", "#ACBDEF", 0, List.of(
+            new SpaceStructureDto.Space(null, "房间甲", 0, null),
+            new SpaceStructureDto.Space(null, "房间乙", 1, null)));
+        var seeded = structure.save(fixture.projectId(), new SpaceStructureDto(fixture.projectId(), original.revision(),
+            List.of(new SpaceStructureDto.Floor(fixture.floorId(), "1F", 0, List.of(legacy), List.of()))));
+        var zone = seeded.floors().getFirst().zones().getFirst();
+        var first = zone.spaces().getFirst();
+        var second = zone.spaces().getLast();
+        var saved = structure.save(fixture.projectId(), draft(seeded, List.of(
+            new SpaceStructureDto.Space(first.spaceId(), "房间甲更名", 0, null), second), List.of()));
+        var retained = saved.floors().getFirst().zones().getFirst();
+        assertEquals(zone.zoneId(), retained.zoneId());
+        assertEquals(List.of("房间甲更名", "房间乙"), retained.spaces().stream().map(SpaceStructureDto.Space::name).toList());
+        assertTrue(saved.floors().getFirst().ungroupedSpaces().isEmpty());
+    }
+
+    @Test
+    void restoredCategoryGenerationIsSavedWithStructureAndCanvas() {
+        var fixture = fixture("分区代次联动");
+        String name = "展陈区";
+        projects.setSpaceCategoryAvailable(fixture.projectId(), name, false);
+        var base = canvas.saveCanvas(drawing(fixture.floorId(), 1, null, "样本会议室"));
+        var tree = structure.get(fixture.projectId());
+        var updated = new SpaceStructureDto.Space(onlySpace(tree).spaceId(), "样本会议室", 0, null, "CUSTOM:" + name);
+        var request = draft(tree, List.of(updated), List.of());
+        var rejected = new SpaceStructureDto(request.projectId(), request.revision(),
+            request.floors(), List.of(), List.of(), List.of(), List.of("无效保存中的新分区"));
+        assertEquals(409, assertThrows(BusinessException.class, () -> structure.save(fixture.projectId(), rejected)).getCode());
+        assertTrue(projects.listSpaceCategories(fixture.projectId()).stream()
+            .noneMatch(rule -> rule.name().equals("无效保存中的新分区")));
+        var saved = structure.save(fixture.projectId(), new SpaceStructureDto(request.projectId(), request.revision(),
+            request.floors(), List.of(), List.of(), List.of(), List.of(name)));
+        var space = onlySpace(saved);
+        assertNotNull(space.functionalZoneGeneration());
+        assertEquals("CUSTOM:" + name, space.functionalZone());
+        var latest = canvas.getCanvas(fixture.floorId());
+        var room = firstRoom(latest);
+        assertEquals("CUSTOM:" + name, room.get("displayCategory"));
+        assertEquals(space.functionalZoneGeneration(), room.get("displayCategoryGeneration"));
+        assertNotEquals(base.getSchemeToken(), latest.getSchemeToken());
     }
 
     @Test

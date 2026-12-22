@@ -104,35 +104,43 @@ public interface OfficeDesignFloorMapper extends BaseMapper<OfficeDesignFloor> {
                                          @Param("oldCode") String oldCode,
                                          @Param("newCode") String newCode);
 
-    @Update("""
-        UPDATE office_canvas c
-        SET objects_json = (
-            SELECT jsonb_agg(
-                CASE WHEN elem->>'kind' = 'zone' AND elem->>'displayCategory' = #{oldCode}
-                     THEN jsonb_set(elem, '{displayCategory}', to_jsonb(cast(#{newCode} as text)))
-                     ELSE elem END
-                ORDER BY ord)
+    @Insert("""
+        INSERT INTO office_canvas (project_id, revision, scheme_token, mode, design_zone_id, objects_json, files_json, blank, created_at)
+        SELECT c.project_id, coalesce(c.revision, 1) + 1, #{schemeToken}, c.mode, c.design_zone_id,
+            jsonb_agg(CASE WHEN z.matched THEN
+                (z.elem - 'spaceCategory' - 'spaceCategoryGeneration' - 'displayCategoryGeneration')
+                    || jsonb_strip_nulls(jsonb_build_object('displayCategory', cast(#{newCode} as text),
+                                                           'displayCategoryGeneration', cast(#{generation} as text)))
+                ELSE z.elem END ORDER BY z.ord),
+            c.files_json, c.blank, greatest(clock_timestamp()::timestamp, c.created_at + interval '1 microsecond')
+        FROM office_canvas c
+        CROSS JOIN LATERAL (
+            SELECT elem, ord, elem->>'kind' = 'zone' AND (
+                (elem->>'displayCategory' = #{oldCode}
+                    AND (elem->>'displayCategoryGeneration') IS NOT DISTINCT FROM cast(#{generation} as text))
+                OR (nullif(btrim(elem->>'displayCategory'), '') IS NULL
+                    AND btrim(elem->>'spaceCategory') = #{oldName}
+                    AND nullif(elem->>'spaceCategoryGeneration', '') IS NOT DISTINCT FROM cast(#{generation} as text))
+            ) AS matched
             FROM jsonb_array_elements(
                 CASE WHEN jsonb_typeof(c.objects_json) = 'array' THEN c.objects_json ELSE '[]'::jsonb END
             ) WITH ORDINALITY AS t(elem, ord)
-        )
+        ) z
         WHERE c.canvas_id IN (
             SELECT DISTINCT ON (f.floor_id) oc.canvas_id
-            FROM office_design_floor f
-            JOIN office_canvas oc ON oc.project_id = f.floor_id
+            FROM office_design_floor f JOIN office_canvas oc ON oc.project_id = f.floor_id
             WHERE f.project_id = #{projectId}
             ORDER BY f.floor_id, oc.created_at DESC, oc.canvas_id DESC
         )
-          AND EXISTS (
-              SELECT 1 FROM jsonb_array_elements(
-                  CASE WHEN jsonb_typeof(c.objects_json) = 'array' THEN c.objects_json ELSE '[]'::jsonb END
-              ) z
-              WHERE z->>'kind' = 'zone' AND z->>'displayCategory' = #{oldCode}
-          )
+        GROUP BY c.canvas_id
+        HAVING bool_or(z.matched)
         """)
     int renameSpaceCategoryOnLatestCanvases(@Param("projectId") String projectId,
+                                            @Param("oldName") String oldName,
                                             @Param("oldCode") String oldCode,
-                                            @Param("newCode") String newCode);
+                                            @Param("newCode") String newCode,
+                                            @Param("generation") String generation,
+                                            @Param("schemeToken") String schemeToken);
 
     @Select("SELECT COALESCE(MAX(sort_order), -1) + 1 FROM office_design_floor WHERE project_id = #{projectId}")
     int nextSortOrder(@Param("projectId") String projectId);

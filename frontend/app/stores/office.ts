@@ -58,7 +58,7 @@ import { mixedOfficeSeats, mixedOfficeUnits, mixedPlacementProblem } from '~/uti
 import { clampChannelsToZone } from '~/utils/layoutChannels'
 import { detectTranslation, shiftZoneOwnedObjects, translateZonePatch } from '~/utils/spatial/zoneTranslation'
 import { MAX_SPACE_NAME_LENGTH, planZoneRenames } from '~/utils/spatial/spaceBatchRename'
-import { DEFAULT_FUNCTIONAL_ZONE, clearDisplayCategory, isCustomDisplayCategory, normalizeLegacyDisplayCategory } from '~/utils/spatial/spaceCategories'
+import { DEFAULT_FUNCTIONAL_ZONE, clearDisplayCategory, isCustomDisplayCategory, normalizeLegacyDisplayCategory, preserveManualFunctionalZones } from '~/utils/spatial/spaceCategories'
 import { proposalFurnitureCartMismatches, type ProposalFurnitureCartMismatch } from '~/utils/proposalFurnitureGate'
 import { normalizeCustomerComment } from '~/utils/proposalCustomerComment'
 import { planCartLineReduction, planZoneCartRestore, planZoneContentClear, planZoneDeletion } from '~/utils/cartLineReduction'
@@ -569,17 +569,9 @@ function syncDrawingAnalysisId(files: ProjectFile[], floorPlan: FloorPlanAnalysi
   drawing.appliedAnalysisId = floorPlan.analysisId
 }
 
-function preserveManualFunctionalZones(incoming: ZoneObject[], existing: ZoneObject[]): ZoneObject[] {
-  const manualByName = new Map(existing.filter(zone => zone.displayCategoryManual && zone.displayCategory).map(zone => [zone.name, zone]))
-  for (const zone of incoming) {
-    const previous = manualByName.get(zone.name)
-    if (!previous) continue
-    zone.displayCategory = previous.displayCategory
-    zone.displayCategoryColor = previous.displayCategoryColor
-    zone.displayCategoryGeneration = previous.displayCategoryGeneration
-    zone.displayCategoryManual = true
-  }
-  return incoming
+function sameRecognitionDrawing(previous: FloorPlanAnalysisResponse | null, next: FloorPlanAnalysisResponse) {
+  return !!previous?.sourceDrawingId && previous.sourceDrawingId === next.sourceDrawingId
+    && (previous.unitResolution?.pageNumber ?? 1) === (next.unitResolution?.pageNumber ?? 1)
 }
 
 function recognizedZones(plan: FloorPlanAnalysisResponse): ZoneObject[] {
@@ -1198,7 +1190,7 @@ export const useOfficeStore = defineStore('office', {
     },
 
     /** 空间总览手动画区。空白画布（无图纸）或已校准底图直接按毫米建空间；未校准底图上以源单位记录，随两点校准统一换算。 */
-    addDrawnZone(polygon: Array<[number, number]>, asMm: boolean, target?: { structureSpaceId: string, name: string, functionalZone?: string }) {
+    addDrawnZone(polygon: Array<[number, number]>, asMm: boolean, target?: { structureSpaceId: string, name: string, functionalZone?: string, functionalZoneGeneration?: string | null }) {
       const bounds = polygonBoundsMm(polygon)
       if (!bounds || ringProblem(polygon)) return null
       const count = this.zones.length
@@ -1209,6 +1201,7 @@ export const useOfficeStore = defineStore('office', {
         id: uid('zone'), kind: 'zone',
         x: bounds.minX, y: bounds.minY, w: bounds.maxX - bounds.minX, h: bounds.maxY - bounds.minY,
         name: target?.name ?? `手动空间 ${count + 1}`, structureSpaceId: target?.structureSpaceId, zoneType: 'OPEN_OFFICE', displayCategory: target?.functionalZone || DEFAULT_FUNCTIONAL_ZONE, seats: 0, note: '', tone,
+        displayCategoryGeneration: target?.functionalZoneGeneration ?? undefined, displayCategoryManual: !!target,
         polygon, sourcePolygon: polygon.map(([x, y]) => [x / inheritedScale, y / inheritedScale] as [number, number]),
         reviewUnit: asMm ? 'mm' : 'source', mmPerSourceUnit: inheritedScale,
         pixelToMeter: asMm ? 0.001 : undefined,
@@ -1401,7 +1394,8 @@ export const useOfficeStore = defineStore('office', {
         spaceTemplate: this.spaceTemplateCurrent ? this.spaceTemplate : null, spaceTemplateDirty: true,
       })
       const existingZoneIds = new Set(remote.objects.filter(object => object.kind === 'zone').map(zone => zone.id))
-      const newZones = recognizedZones(plan)
+      const newZones = preserveManualFunctionalZones(recognizedZones(plan),
+        remote.objects.filter((object): object is ZoneObject => object.kind === 'zone'), sameRecognitionDrawing(previousPlan, plan))
       let commitError: unknown
       let changedLocally = false
       const applied = await this.commitCanvasCart(() => {
@@ -3123,7 +3117,7 @@ export const useOfficeStore = defineStore('office', {
         } else this.floorPlanError = '来源识别版本已变化，已保留当前编辑；请核对新版本后重新导入，不自动替换底图'
         return
       }
-      const newZones = preserveManualFunctionalZones(recognizedZones(plan), this.zones)
+      const newZones = preserveManualFunctionalZones(recognizedZones(plan), this.zones, sameRecognitionDrawing(this.floorPlan, plan))
       this.objectUpdate(() => {
         this.floorPlan = plan
         this.floorPlanError = null

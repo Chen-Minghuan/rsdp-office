@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.office.entity.OfficeCanvas;
+import com.rsdp.officeproduct.importer.office.dto.OfficeSpaceCategory;
 import com.rsdp.officeproduct.importer.office.entity.OfficeDesignFloor;
 import com.rsdp.officeproduct.importer.office.entity.OfficeProjectSpace;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeCanvasMapper;
@@ -29,6 +30,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 
@@ -84,7 +86,7 @@ public class SpaceStructureCanvasSynchronizer {
         List<OfficeCanvas> latestList = canvasMapper.selectLatestByFloorIds(List.of(floorId));
         if (latestList == null || latestList.isEmpty()) return;
         OfficeCanvas latest = latestList.get(0);
-        List<CanvasZone> canvasZones = readCanvasZones(latest.getObjectsJson());
+        List<CanvasZone> canvasZones = readCanvasZones(floorId, latest.getObjectsJson());
         if (canvasZones == null) return;
         boolean changed = canvasZones.stream().anyMatch(CanvasZone::recognized)
             && floorModeService.markDrawingRecognition(floorId);
@@ -191,8 +193,8 @@ public class SpaceStructureCanvasSynchronizer {
     }
 
     private boolean syncFunctionalZone(OfficeProjectSpace target, CanvasZone zone, LocalDateTime now) {
-        if (target == null) return false;
-        String desired = desiredFunctionalZone(zone);
+        if (target == null || zone.functionalZone() == null) return false;
+        String desired = zone.functionalZone();
         if (desired.equals(target.getFunctionalZone())) return false;
         target.setFunctionalZone(desired);
         target.setUpdatedAt(now);
@@ -212,6 +214,9 @@ public class SpaceStructureCanvasSynchronizer {
         try {
             JsonNode root = objectMapper.readTree(latest.getObjectsJson());
             if (!root.isArray()) return;
+            Map<String, OfficeSpaceCategory> rules = new HashMap<>();
+            if (!categories.isEmpty()) floorMapper.spaceCategoryRulesForFloor(floorId)
+                .forEach(rule -> rules.put(SpaceFunctionalZones.CUSTOM_PREFIX + rule.name(), rule));
             boolean changed = false;
             for (JsonNode node : root) {
                 if (!(node instanceof ObjectNode zone) || !"zone".equals(zone.path("kind").asText())) continue;
@@ -222,12 +227,17 @@ public class SpaceStructureCanvasSynchronizer {
                     changed = true;
                 }
                 String functional = categories.get(zoneId);
-                if (functional != null && !functional.equals(zone.path("displayCategory").asText(null))) {
-                    zone.put("displayCategory", functional);
-                    zone.remove("displayCategoryColor");
-                    zone.remove("displayCategoryGeneration");
-                    changed = true;
-                }
+                if (functional == null) continue;
+                OfficeSpaceCategory rule = rules.get(functional);
+                if (rule != null && !rule.available()) throw new BusinessException(409, "功能分区已变更，请刷新后重试");
+                String generation = rule == null ? null : rule.generation();
+                if (functional.equals(zone.path("displayCategory").asText(null))
+                    && Objects.equals(generation, zone.path("displayCategoryGeneration").asText(null))) continue;
+                zone.put("displayCategory", functional);
+                zone.put("displayCategoryManual", true);
+                zone.remove(List.of("displayCategoryColor", "displayCategoryGeneration", "spaceCategory", "spaceCategoryGeneration"));
+                if (generation != null) zone.put("displayCategoryGeneration", generation);
+                changed = true;
             }
             if (!changed) return;
             OfficeCanvas clone = new OfficeCanvas();
@@ -260,11 +270,12 @@ public class SpaceStructureCanvasSynchronizer {
         if (floor != null && (unbound || reset)) projectMapper.bumpSpaceStructureRevision(floor.getProjectId(), now);
     }
 
-    private List<CanvasZone> readCanvasZones(String objectsJson) {
+    private List<CanvasZone> readCanvasZones(String floorId, String objectsJson) {
         if (!StringUtils.hasText(objectsJson)) return List.of();
         try {
             JsonNode root = objectMapper.readTree(objectsJson);
             if (!root.isArray()) return null;
+            projectService.filterArchivedSpaceCategories(floorId, root);
             List<CanvasZone> zones = new ArrayList<>();
             for (JsonNode node : root) {
                 if (!"zone".equals(node.path("kind").asText())) continue;

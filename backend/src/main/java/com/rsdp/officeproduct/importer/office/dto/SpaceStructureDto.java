@@ -3,7 +3,12 @@ package com.rsdp.officeproduct.importer.office.dto;
 import java.util.List;
 
 public record SpaceStructureDto(String projectId, Integer revision, List<Floor> floors,
-                                List<String> deletedFloorIds, List<String> deletedZoneIds, List<String> deletedSpaceIds) {
+                                List<String> deletedFloorIds, List<String> deletedZoneIds, List<String> deletedSpaceIds,
+                                List<String> newFunctionalZones) {
+    public SpaceStructureDto(String projectId, Integer revision, List<Floor> floors,
+                             List<String> deletedFloorIds, List<String> deletedZoneIds, List<String> deletedSpaceIds) {
+        this(projectId, revision, floors, deletedFloorIds, deletedZoneIds, deletedSpaceIds, List.of());
+    }
     public SpaceStructureDto(String projectId, List<Floor> floors) {
         this(projectId, 0, floors, List.of(), List.of(), List.of());
     }
@@ -24,7 +29,11 @@ public record SpaceStructureDto(String projectId, Integer revision, List<Floor> 
                        List<Space> spaces) {
     }
 
-    public record Space(String spaceId, String name, Integer sortOrder, String canvasZoneId, String functionalZone) {
+    public record Space(String spaceId, String name, Integer sortOrder, String canvasZoneId, String functionalZone,
+                        String functionalZoneGeneration) {
+        public Space(String spaceId, String name, Integer sortOrder, String canvasZoneId, String functionalZone) {
+            this(spaceId, name, sortOrder, canvasZoneId, functionalZone, null);
+        }
         public Space(String spaceId, String name, Integer sortOrder, String canvasZoneId) {
             this(spaceId, name, sortOrder, canvasZoneId, null);
         }

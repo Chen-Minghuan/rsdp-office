@@ -181,6 +181,9 @@ assert.equal(unchangedPayload.revision, 4)
 assert.deepEqual(unchangedPayload.deletedFloorIds, [])
 assert.deepEqual(unchangedPayload.deletedZoneIds, [], '旧楼层分区数据暂不删除，等待映射迁移')
 assert.deepEqual(unchangedPayload.deletedSpaceIds, [])
+assert.deepEqual(unchangedPayload.floors.map(floor => floor.zones[0].zoneId), ['OSZ-1', 'OSZ-2'])
+assert.deepEqual(unchangedPayload.floors[0].zones[0].spaces.map(space => space.spaceId), ['OSP-1', 'OSP-2'])
+assert.deepEqual(unchangedPayload.floors[0].ungroupedSpaces.map(space => space.spaceId), ['OSP-3'])
 const editedDraft = {
   floors: [{
     ...loadedDraft.floors[0],
