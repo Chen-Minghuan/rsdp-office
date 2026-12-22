@@ -186,7 +186,7 @@ function openBulkReplace(item: FurnitureObject, ids: string[]) {
 function onEditFurniture(id: string, fromGroup: boolean) {
   if (isProductScheme.value && schemeStep.value === 'select') {
     selectedId.value = id
-    selectedFurnitureIds.value = [id]
+    if (!selectedFurnitureIds.value.includes(id) || selectedFurnitureIds.value.length <= 1) selectedFurnitureIds.value = [id]
     return
   }
   if (canvasReadOnly.value) return

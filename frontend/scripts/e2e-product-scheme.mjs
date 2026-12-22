@@ -425,7 +425,7 @@ try {
   await page.mouse.move(deskCenter.x, deskCenter.y)
   await page.mouse.up()
   const wheelBox = await openWheel()
-  assert.deepEqual(await wheel.locator('.sector').evaluateAll(nodes => nodes.map(node => node.querySelectorAll('svg').length)), [1, 2, 2, 1, 2, 2])
+  assert.deepEqual(await wheel.locator('.sector').evaluateAll(nodes => nodes.map(node => node.querySelectorAll('svg').length)), [1, 2, 1, 1, 2, 1])
   assert.equal(await wheel.getByRole('button').count(), 1, '只有中心拖动手柄可操作')
   for (const circle of [wheel, wheel.getByRole('button')]) {
     assert.equal(await circle.evaluate(node => getComputedStyle(node).borderRadius), '50%', '全局直角样式不得覆盖菜单圆形')
@@ -472,6 +472,135 @@ try {
   assert.equal(await wheel.count(), 0, '非选品页面不启用长按菜单')
   await page.mouse.up()
   console.log('Furniture radial menu: route, drag, hold, icons, zoom, rotation, edges and right click passed')
+
+  // 产品组合：多选组合、整组选中/移动/旋转、追加成员、刷新恢复与解除组合。
+  const localStorageBeforeGroups = await page.evaluate(() => ({ ...localStorage }))
+  const productGroupPrefix = 'rsdp-office-furniture-product-groups:'
+  const readProductGroups = () => page.evaluate(prefix => {
+    const result = []
+    for (const key of Object.keys(localStorage)) {
+      if (!key.startsWith(prefix)) continue
+      try {
+        const parsed = JSON.parse(localStorage.getItem(key) || '{}')
+        const groups = parsed.zones?.ROOM
+        if (Array.isArray(groups)) result.push(...groups)
+      } catch {}
+    }
+    return result
+  }, productGroupPrefix)
+  const readFurniture = () => page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return store.objects.filter(object => object.kind === 'furniture').map(object => ({
+      id: object.id, x: object.x, y: object.y, rotation: object.rotation,
+    }))
+  })
+  const openWheelAt = async locator => {
+    const box = await locator.boundingBox()
+    const cx = box.x + box.width / 2
+    const cy = box.y + box.height / 2
+    await page.mouse.move(cx, cy)
+    await page.mouse.down()
+    await wheel.waitFor({ timeout: 1500 })
+    await page.mouse.up()
+    return box
+  }
+  const combineSector = () => wheel.locator('.sector').nth(5).locator('.placeholder-icon')
+  const waitCombineLabel = label => page.waitForFunction(expected => {
+    const icon = document.querySelector('[data-testid="furniture-radial-menu"] .sector:nth-child(6) .placeholder-icon')
+    return icon?.getAttribute('aria-label') === expected
+  }, label, { timeout: 2000 })
+  const clickCombine = async label => {
+    await waitCombineLabel(label)
+    await combineSector().locator('svg').click()
+  }
+  await page.evaluate(prefix => {
+    for (const key of Object.keys(localStorage)) if (key.startsWith(prefix)) localStorage.removeItem(key)
+  }, productGroupPrefix)
+  const groupFurniture = [
+    { ...furniture, id: 'DESK-A', x: 500, y: 500, label: '桌A', layoutConfirmed: true },
+    { ...furniture, id: 'DESK-B', x: 2300, y: 500, label: '桌B', layoutConfirmed: true },
+    { ...furniture, id: 'DESK-C', x: 4100, y: 500, label: '桌C', layoutConfirmed: true },
+  ]
+  canvas = { ...initialCanvas, objects: [zone, ...groupFurniture] }
+  await page.goto(schemeUrl, { waitUntil: 'networkidle' })
+  const deskA = page.locator('.board-element[data-id="DESK-A"]')
+  const deskB = page.locator('.board-element[data-id="DESK-B"]')
+  const deskC = page.locator('.board-element[data-id="DESK-C"]')
+  await deskA.waitFor()
+  await deskA.click()
+  await openWheelAt(deskA)
+  await clickCombine('产品组合')
+  assert.deepEqual(await readProductGroups(), [], '单个产品点击组合不生效')
+  await page.keyboard.press('Escape')
+  assert.equal(await wheel.count(), 0)
+
+  await deskB.click({ modifiers: ['Shift'] })
+  await page.getByText('已选 2 件模块', { exact: true }).waitFor()
+  await openWheelAt(deskA)
+  await clickCombine('产品组合')
+  await waitCombineLabel('解除组合')
+  assert.deepEqual(await readProductGroups(), [['DESK-A', 'DESK-B']], '组合应写入 localStorage')
+  await page.keyboard.press('Escape')
+
+  await deskC.click()
+  await deskA.click()
+  await page.getByText('已选 2 件模块', { exact: true }).waitFor()
+  const rotateInput = page.getByTestId('rotate-angle-form').locator('input')
+  await rotateInput.fill('30')
+  await rotateInput.press('Enter')
+  await page.waitForFunction(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return ['DESK-A', 'DESK-B'].every(id => store.objects.find(object => object.id === id)?.rotation === 30)
+  })
+  const rotated = await readFurniture()
+  assert.equal(rotated.find(item => item.id === 'DESK-C')?.rotation, 0, '旋转组合不应影响组外家具')
+
+  await deskA.click()
+  await page.getByText('已选 2 件模块', { exact: true }).waitFor()
+  const beforeDragA = await deskA.boundingBox()
+  const beforeDragB = await deskB.boundingBox()
+  const beforeDragC = await deskC.boundingBox()
+  const dragStart = { x: beforeDragA.x + beforeDragA.width / 2, y: beforeDragA.y + beforeDragA.height / 2 }
+  await page.mouse.move(dragStart.x, dragStart.y)
+  await page.mouse.down()
+  await page.mouse.move(dragStart.x, dragStart.y + 45, { steps: 6 })
+  await page.mouse.up()
+  const afterDragA = await deskA.boundingBox()
+  const afterDragB = await deskB.boundingBox()
+  const afterDragC = await deskC.boundingBox()
+  assert.ok(afterDragA.y > beforeDragA.y + 25, '拖动组合应移动被拖家具')
+  assert.ok(Math.abs(afterDragB.x - beforeDragB.x - (afterDragA.x - beforeDragA.x)) < 2, '拖动组合应同时移动组内其他家具')
+  assert.ok(Math.abs(afterDragB.y - beforeDragB.y - (afterDragA.y - beforeDragA.y)) < 2)
+  assert.ok(Math.abs(afterDragC.x - beforeDragC.x) < 1 && Math.abs(afterDragC.y - beforeDragC.y) < 1, '拖动组合不应移动组外家具')
+
+  await deskC.click({ modifiers: ['Shift'] })
+  await page.getByText('已选 3 件模块', { exact: true }).waitFor()
+  await openWheelAt(deskA)
+  await clickCombine('产品组合')
+  await waitCombineLabel('解除组合')
+  assert.deepEqual(await readProductGroups(), [['DESK-A', 'DESK-B', 'DESK-C']], '多选追加成员后应合并为一个组合')
+  await page.keyboard.press('Escape')
+
+  await page.goto(schemeUrl, { waitUntil: 'networkidle' })
+  await deskA.waitFor()
+  await deskA.click()
+  await page.getByText('已选 3 件模块', { exact: true }).waitFor()
+  await openWheelAt(deskA)
+  await waitCombineLabel('解除组合')
+  await clickCombine('解除组合')
+  await waitCombineLabel('产品组合')
+  assert.deepEqual(await readProductGroups(), [], '解除组合应移除 localStorage 组合记录')
+  await page.keyboard.press('Escape')
+  const blankCanvas = await page.getByTestId('office-design-canvas').boundingBox()
+  await page.mouse.click(blankCanvas.x + 10, blankCanvas.y + 10)
+  await deskA.click()
+  assert.equal(await page.getByText('已选 3 件模块', { exact: true }).count(), 0, '解除组合后点击单个家具不再选中整组')
+  await page.waitForTimeout(700)
+  await page.evaluate(snapshot => {
+    localStorage.clear()
+    for (const [key, value] of Object.entries(snapshot)) localStorage.setItem(key, value)
+  }, localStorageBeforeGroups)
+  console.log('Furniture product groups: combine, group move/rotate, add member, reload persistence and ungroup passed')
   canvas = initialCanvas
 
   let releaseCatalog

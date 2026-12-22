@@ -32,6 +32,7 @@ import { parseWallEdgeId, pointToSegmentDistanceMm, wallEdgeId } from '~/utils/o
 import { zoneRing, zoneLayoutProblem } from '~/utils/spatial/review'
 import { cloneReferenceEditing } from '~/utils/layoutReference'
 import { canSetManualFurnitureMain, manualFurnitureGroupIds, manualFurnitureWholeGroupSelected, rotateManualFurnitureItems } from '~/utils/manualFurnitureGroup'
+import { combineProductGroups, expandProductGroupSelection, normalizeProductGroups, productGroupForSelection, productGroupIdsFor as findProductGroupIds, readFurnitureProductGroups, ungroupProductGroups, writeFurnitureProductGroups, type FurnitureProductGroup, type FurnitureProductGroupMap } from '~/utils/furnitureProductGroups'
 import { manualFurnitureGrowthHandles, manualFurnitureHasCombinationOptions, type ManualGrowthCombination, type ManualGrowthHandle, type ManualGrowthType } from '~/utils/manualFurnitureGrowth'
 
 const notifyService = useNotify()
@@ -1280,6 +1281,36 @@ const moveProblem = ref('')
 const rotateAngle = ref<number | ''>(45)
 const rotatePreview = ref<{ ids: string[]; scope: string } | null>(null)
 const { storageScope } = useAuth()
+const productGroups = ref<FurnitureProductGroupMap>({})
+function reloadProductGroups() {
+  productGroups.value = readFurnitureProductGroups(storageScope.value, store.workspaceId)
+}
+watch([storageScope, () => store.workspaceId], reloadProductGroups, { immediate: true })
+const zoneProductGroups = computed(() => normalizeProductGroups(
+  store.designZoneId ? productGroups.value[store.designZoneId] : undefined,
+  furniture.value.map(item => item.id),
+))
+const selectedProductGroup = computed(() => productGroupForSelection(zoneProductGroups.value, selectedFurnitureIds.value))
+function expandWithProductGroups(ids: string[]) {
+  return expandProductGroupSelection(zoneProductGroups.value, ids)
+}
+function saveZoneProductGroups(groups: FurnitureProductGroup[]) {
+  const zoneId = store.designZoneId
+  if (!zoneId) return
+  const next = { ...productGroups.value, [zoneId]: normalizeProductGroups(groups, furniture.value.map(item => item.id)) }
+  productGroups.value = next
+  writeFurnitureProductGroups(storageScope.value, store.workspaceId, next)
+}
+function combineSelectedFurniture() {
+  if (props.readOnly || !store.designZoneId) return
+  if (selectedFurnitureIds.value.length < 2 || selectedProductGroup.value) return
+  saveZoneProductGroups(combineProductGroups(zoneProductGroups.value, selectedFurnitureIds.value))
+}
+function ungroupSelectedFurniture() {
+  if (props.readOnly || !store.designZoneId) return
+  if (!selectedProductGroup.value) return
+  saveZoneProductGroups(ungroupProductGroups(zoneProductGroups.value, selectedFurnitureIds.value))
+}
 const rotateScope = computed(() => JSON.stringify([storageScope.value, store.workspaceId, store.designZoneId, store.schemeToken]))
 watch(rotateScope, () => {
   cancelManualGrowth()
@@ -1433,7 +1464,7 @@ watch(selectedId, id => {
     regionEditPreview.value = null
   }
   if (id && furniture.value.some(item => item.id === id) && !selectedFurnitureIds.value.includes(id)) {
-    selectedFurnitureIds.value = [id]
+    selectedFurnitureIds.value = expandWithProductGroups([id])
   }
 })
 // 恢复被删除的家具时立即撤下提示，重新删除同一件家具仍会产生新结果。
@@ -2459,8 +2490,8 @@ function onFurnitureContextMenu(f: FurnitureObject, event: MouseEvent) {
     return
   }
   if (mode.value !== 'design') return
+  selectedFurnitureIds.value = expandWithProductGroups([f.id])
   selectedId.value = f.id
-  selectedFurnitureIds.value = [f.id]
   emit('editSize', f.id, event.currentTarget as HTMLElement | undefined)
 }
 
@@ -2599,20 +2630,26 @@ function onPointerDown(e: PointerEvent) {
           return
         }
         if (additive) {
+          const productGroupIds = findProductGroupIds(zoneProductGroups.value, id)
+          const memberIds = productGroupIds.length > 1 ? productGroupIds : [id]
           const togglingOff = selectedFurnitureIds.value.includes(id)
-          selectedFurnitureIds.value = togglingOff
-            ? selectedFurnitureIds.value.filter(item => item !== id)
-            : [...selectedFurnitureIds.value, id]
-          selectedId.value = selectedFurnitureIds.value.length === 1 ? selectedFurnitureIds.value[0]! : null
+          const next = togglingOff
+            ? selectedFurnitureIds.value.filter(item => !memberIds.includes(item))
+            : [...new Set([...selectedFurnitureIds.value, ...memberIds])]
+          selectedFurnitureIds.value = next
+          selectedId.value = next.length === 1 ? next[0]! : null
           return
         }
+        const productGroupIds = findProductGroupIds(zoneProductGroups.value, id)
         const groupIds = manualFurnitureGroupIds(furniture.value, id)
-        const wholeGroupSelected = groupIds.length > 1 && manualFurnitureWholeGroupSelected(selectedFurnitureIds.value, furniture.value)
+        const wholeGroupSelected = productGroupIds.length <= 1 && groupIds.length > 1 && manualFurnitureWholeGroupSelected(selectedFurnitureIds.value, furniture.value)
           && groupIds.every(groupId => selectedFurnitureIds.value.includes(groupId))
         const editingSingle = selectedFurnitureIds.value.length === 1 && selectedFurnitureIds.value[0] === id
         const selectedSubset = selectedFurnitureIds.value.length > 1 && selectedFurnitureIds.value.includes(id) && !wholeGroupSelected
-        const ids = editingSingle ? [id] : selectedSubset ? [...selectedFurnitureIds.value]
-          : groupIds.length > 1 ? groupIds : selectedFurnitureIds.value.includes(id) ? [...selectedFurnitureIds.value] : [id]
+        const ids = productGroupIds.length > 1
+          ? (productGroupIds.every(groupId => selectedFurnitureIds.value.includes(groupId)) ? [...selectedFurnitureIds.value] : productGroupIds)
+          : editingSingle ? [id] : selectedSubset ? [...selectedFurnitureIds.value]
+            : groupIds.length > 1 ? groupIds : selectedFurnitureIds.value.includes(id) ? [...selectedFurnitureIds.value] : [id]
         selectedFurnitureIds.value = ids
         selectedId.value = ids.length === 1 ? id : null
         if (!props.readOnly) beginFurnitureDrag(e, p, ids, { id, ...(wholeGroupSelected ? { singleEditId: id } : {}) })
@@ -3105,7 +3142,8 @@ function onPointerUp(e: PointerEvent) {
         const rect = officeFurnitureFootprint(item)
         return rectMatchesMarquee(rect, { left, right, top, bottom }, exactMarquee.value)
       }).map(item => item.id)
-      selectedFurnitureIds.value = e.shiftKey || e.ctrlKey || e.metaKey ? [...new Set([...selectedFurnitureIds.value, ...ids])] : ids
+      const merged = e.shiftKey || e.ctrlKey || e.metaKey ? [...new Set([...selectedFurnitureIds.value, ...ids])] : ids
+      selectedFurnitureIds.value = expandWithProductGroups(merged)
       selectedId.value = selectedFurnitureIds.value.length === 1 ? selectedFurnitureIds.value[0]! : null
     }
   } else if (d.mode === 'furniture' && d.ids?.length && store.designZoneId) {
@@ -3577,7 +3615,7 @@ function furnitureProduct(o: FurnitureObject) {
     @blur="clearSpacePan"
     @dblclick="onDoubleClick"
   >
-    <OfficeCanvasFurnitureRadialMenu v-if="menuAnchor" :anchor="menuAnchor" :viewport="viewportSize" @close="dismissFurnitureMenu" @replace="onRadialReplace" />
+    <OfficeCanvasFurnitureRadialMenu v-if="menuAnchor" :anchor="menuAnchor" :viewport="viewportSize" :grouped="!!selectedProductGroup" @close="dismissFurnitureMenu" @replace="onRadialReplace" @combine="combineSelectedFurniture" @ungroup="ungroupSelectedFurniture" />
     <div v-if="activePropertyCard === 'constraint' && selectedConstraintArea" class="absolute bottom-12 left-3 z-20 max-h-[calc(100%-96px)] max-w-[calc(100%-24px)] select-text overflow-y-auto border border-line bg-white/95 text-[11px] text-[#5b5751]" :class="selectedConstraint?.kind === 'DOOR_CLEARANCE' ? 'w-64 rounded-md px-3 py-2.5 shadow-sm' : 'w-56 p-2.5'" data-testid="design-constraint-editor" @pointerdown.stop>
       <template v-if="selectedConstraint?.kind === 'DOOR_CLEARANCE'">
         <div class="flex items-center justify-end">

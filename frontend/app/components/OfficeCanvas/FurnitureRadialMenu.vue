@@ -2,8 +2,9 @@
 const props = defineProps<{
   anchor: { left: number; right: number; centerY: number }
   viewport: { width: number; height: number }
+  grouped?: boolean
 }>()
-const emit = defineEmits<{ close: []; replace: [] }>()
+const emit = defineEmits<{ close: []; replace: []; combine: []; ungroup: [] }>()
 const menu = ref<HTMLElement | null>(null)
 
 const sectors = [
@@ -18,26 +19,22 @@ const labels: Record<string, string> = {
   replace: '产品替换',
   settings: '设置',
 }
-const ungrouped = ref(false)
 const unlocked = ref(false)
-function toggleCombine() {
-  ungrouped.value = !ungrouped.value
-}
 function toggleLock() {
   unlocked.value = !unlocked.value
 }
 function onIconClick(icon: string) {
   if (icon === 'replace') emit('replace')
-  else if (icon === 'combine') toggleCombine()
+  else if (icon === 'combine') emit(props.grouped ? 'ungroup' : 'combine')
   else if (icon === 'lock') toggleLock()
 }
 function labelFor(icon: string) {
-  if (icon === 'combine') return ungrouped.value ? '解除组合' : '产品组合'
+  if (icon === 'combine') return props.grouped ? '解除组合' : '产品组合'
   if (icon === 'lock') return unlocked.value ? '解锁' : '产品上锁'
   return labels[icon]
 }
 function displayIcon(icon: string) {
-  if (icon === 'combine') return ungrouped.value ? 'ungroup' : 'combine'
+  if (icon === 'combine') return props.grouped ? 'ungroup' : 'combine'
   if (icon === 'lock') return unlocked.value ? 'unlock' : 'lock'
   return icon
 }
