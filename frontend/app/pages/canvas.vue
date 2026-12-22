@@ -705,7 +705,7 @@ watch(() => store.designZoneId && store.canEnterZoneLayout(store.designZoneId), 
                 :class="canvasFeedback.warning ? 'border-red-200 text-red-700' : 'border-line text-muted'">{{ canvasFeedback.text }}</span>
             </p>
             <p v-if="sizeMessage" role="status" class="max-w-full border border-[#d8e6c8] bg-[#f3f9ee] px-2 py-1.5 text-[10px] text-[#4d713d]">{{ sizeMessage }}</p>
-            <NotifyHost :scope-ids="['canvas-board', 'design-layout', 'mixed-layout']" />
+            <NotifyHost :scope-ids="['canvas-board', 'design-layout', 'mixed-layout', 'rule-layout']" />
           </div>
         </div>
         <div v-if="designZoneLocked && mode === 'design' && !roomLayoutPasteActive" class="room-locked-banner" data-testid="room-locked-banner">

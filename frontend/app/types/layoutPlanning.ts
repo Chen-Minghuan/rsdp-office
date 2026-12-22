@@ -186,6 +186,9 @@ export interface LayoutProposal {
   replaceIds: string[]
   retainedIds: string[]
   seats: number
+  /** 规则排版（如经理办公室）的办公/接待分项容量；普通方案缺省。 */
+  officeSeats?: number
+  guestSeats?: number
   shortfall: number
   label: string
   /** Second-pass wall-strip fill singles included in the proposal. */

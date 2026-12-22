@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { CustomOfficeModule } from '~/types/officeModule'
-import { furnitureById, groupFurnitureCatalogTemplates } from '~/utils/manualFurniture'
+import { furnitureById, furnitureCatalogSeatlessTemplates, groupFurnitureCatalogTemplates } from '~/utils/manualFurniture'
 
 const props = defineProps<{ module?: CustomOfficeModule | null; sourceId: string; widthMm: number; depthMm: number }>()
 const emit = defineEmits<{ close: []; saved: [module: CustomOfficeModule] }>()
@@ -12,7 +12,7 @@ const depth = ref(props.module?.depthMm || props.depthMm)
 const height = ref<number | ''>(props.module?.heightMm ?? furnitureById.get(props.sourceId)?.heightMm ?? '')
 const error = ref('')
 const source = computed(() => furnitureById.get(glyphId.value))
-const glyphGroups = groupFurnitureCatalogTemplates()
+const glyphGroups = groupFurnitureCatalogTemplates(furnitureCatalogSeatlessTemplates)
 const glyphOpen = ref(false)
 function chooseGlyph(id: string) {
   glyphId.value = id
