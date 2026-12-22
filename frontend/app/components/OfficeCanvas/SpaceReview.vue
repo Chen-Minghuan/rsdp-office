@@ -19,7 +19,7 @@ import type { LayoutRegion } from '~/types/layoutPlanning'
 import type { SpatialFacility, SpatialFacilityKind, SpatialObstacleKind } from '~/types/spatial'
 import { snapPointToAxisGuides, transformContour, scalePolygonContourUniform, scaleRectangleContourUniform } from '~/utils/spatial/contourTransform'
 import type { AxisGuides, ContourOperation, ContourPoint } from '~/utils/spatial/contourTransform'
-import { polygonBounds, polygonCentroid, rotateRing, sketchShapePolygon } from '~/utils/spatial/geometry'
+import { polygonBounds, polygonCentroid, rotateRing, ringBoundsCenter, sketchShapePolygon } from '~/utils/spatial/geometry'
 import { measureText, snapAxisPoint } from '~/utils/spatial/reviewMeasure'
 import { doorClearanceObstacle, lineOnZoneWall, obstacleLabel, rectangleObstacle, windowOnWall } from '~/utils/spatial/obstacles'
 import { constrainSquareEnd, ellipseRingFromBounds, layoutRegionDraftProblem, layoutRegionsForZone, nextLayoutRegionName } from '~/utils/spatial/layoutRegions'
@@ -139,23 +139,16 @@ const measureError = ref('')
 const measureResume = ref(false)
 let measureErrorTimer: ReturnType<typeof setTimeout> | null = null
 const calibrationLength = ref(1200), calibrationInput = ref<HTMLInputElement | null>(null)
-const drag = ref<{ zoneId: string; index: number; polygon: Array<[number, number]>; initial?: Array<[number, number]>; start?: ContourPoint; operation?: ContourOperation; inserted?: boolean; uniformScale?: boolean; uniformScaleInvalid?: boolean } | null>(null)
+const drag = ref<{ zoneId: string; index: number; polygon: Array<[number, number]>; initial?: Array<[number, number]>; start?: ContourPoint; operation?: ContourOperation; inserted?: boolean; uniformScale?: boolean; uniformScaleInvalid?: boolean; rotation?: { center: ContourPoint; startAngle: number; angle: number } } | null>(null)
 const selectedVertex = ref<{ zoneId: string; index: number } | null>(null)
 const axisGuides = ref<AxisGuides | null>(null)
-const keepAspect = ref(false)
-const rotateAngle = ref(90)
-const rotateDirty = ref(false)
-watch(selectedId, () => { rotateDirty.value = false; selectedVertex.value = null; axisGuides.value = null })
-/** 仅「应用」/Enter 保存旋转；点击画布、选中空间、拖动或失焦只丢弃预览，不应用。 */
-function discardRotatePreview() { rotateDirty.value = false }
-function onRotateInput() { rotateDirty.value = true }
-function onRotateEsc() { rotateDirty.value = false }
-function onRotateBlur() { rotateDirty.value = false }
+watch(selectedId, () => { selectedVertex.value = null; axisGuides.value = null })
 // Stays false while the camera is only auto-fitted; manual pan/zoom disables resize refit.
 const cameraTouched = ref(false)
 const shiftPressed = ref(false)
 const scaleModifierPressed = ref(false)
 const scalePointer = ref<ContourPoint | null>(null)
+const rotatePointer = ref<ContourPoint | null>(null)
 const tracing = ref<{ zoneId: string; points: Array<{ x: number; y: number }> } | null>(null)
 const sketching = ref<{ points: Array<{ x: number; y: number }> } | null>(null)
 const labelEditing = ref(false)
@@ -220,16 +213,8 @@ watch(() => store.reviewFocusZoneId, id => {
   focusSelectedSpace()
 }, { immediate: true })
 
-/** 旋转角度调整中的实时预览：仅渲染层覆盖，应用/Enter 后才落库。 */
-const rotatePreviewRing = computed(() => {
-  const zone = store.zones.find(item => item.id === selectedId.value)
-  if (!rotateDirty.value || drag.value || !zone?.polygon?.length) return null
-  if (!Number.isFinite(rotateAngle.value) || !rotateAngle.value) return null
-  return rotateRing(zone.polygon, rotateAngle.value)
-})
 const zones = computed(() => store.zones.map(zone => {
   if (drag.value?.zoneId === zone.id) return { ...zone, polygon: drag.value.polygon }
-  if (rotatePreviewRing.value && zone.id === selectedId.value) return { ...zone, polygon: rotatePreviewRing.value }
   return zone
 }))
 const scene = computed(() => reviewScene(zones.value, usingLocalUnderlay.value ? null : store.floorPlan, pixelBounds.value,
@@ -987,6 +972,21 @@ const scaleDragHint = computed(() => {
 })
 const scaleOriginalRing = computed(() => drag.value?.uniformScale && scalePointer.value ? drag.value.initial || null : null)
 
+/** 拖拽旋转时跟随指针的角度气泡（飞书式）。 */
+const rotateDragHint = computed(() => {
+  const draft = drag.value
+  if (!draft?.rotation || !rotatePointer.value) return null
+  const screen = toScreen(rotatePointer.value, scene.value.workingCoordinateSystem, camera.value)
+  const angle = Math.round(draft.rotation.angle * 100) / 100
+  return {
+    text: `${angle}°${shiftPressed.value ? ' · 15° 步进' : ''}`,
+    style: {
+      left: Math.max(8, Math.min(screen.x + 16, Math.max(8, viewport.value.width - 120))) + 'px',
+      top: Math.max(8, Math.min(screen.y + 16, Math.max(8, viewport.value.height - 40))) + 'px',
+    },
+  }
+})
+
 watch(tool, (value, previous) => {
   if (value !== 'select') clearMarqueeSelection()
   if (value === 'edit' && selected.value?.locked) {
@@ -1085,7 +1085,6 @@ function selectSpace(id: string) {
   if (isBooleanTool.value) { pickBooleanZone(id); return }
   clearMarqueeSelection()
   openAnnotationPopover.value = null
-  discardRotatePreview()
   selectedId.value = id
 }
 /** 画布拖框松手：只接受仍存在且未锁定的空间。 */
@@ -1096,7 +1095,6 @@ function onMarqueeSelect(ids: string[]) {
   const skipped = store.zones.filter(zone => zone.locked && enclosed.has(zone.id)).length
   marqueeSelectedIds.value = selected
   closeLabelEdit()
-  discardRotatePreview()
   selectedId.value = selected.length === 1 ? selected[0]! : null
   if (skipped && !readOnly.value) notify(`框选已跳过 ${skipped} 个锁定空间`, { type: 'warning' })
 }
@@ -1129,9 +1127,9 @@ function cancelBoolean() {
 function exitEditMode() {
   drag.value = null
   scalePointer.value = null
+  rotatePointer.value = null
   selectedVertex.value = null
   axisGuides.value = null
-  rotateDirty.value = false
   if (tool.value === 'edit') tool.value = 'select'
 }
 
@@ -1636,7 +1634,6 @@ function pointerDown(point: { x: number; y: number }) {
   if (drag.value && !drag.value.operation && drag.value.index >= 0 && !drag.value.start) {
     drag.value.start = { x: point.x, y: drag.value.uniformScale && calibrated.value ? -point.y : point.y }
   }
-  discardRotatePreview()
   closeLabelEdit()
   if (measuring.value) {
     // 未校准只有源像素比例未知，采点给不出真实尺寸：保留引导，不收集点。
@@ -1718,14 +1715,15 @@ function startTrace() {
   showUnderlay.value = true
   tracing.value = { zoneId: selected.value.id, points: [] }
 }
-/** 旋转选中空间：绕质心，屏幕顺时针为正；柱/门洞随轮廓同步旋转，可撤销。 */
-async function rotateSelectedSpace(angle: number) {
+/** 旋转选中空间：默认绕质心，画布手柄拖拽传入包围盒中心；屏幕顺时针为正；柱/门洞随轮廓同步旋转，可撤销。 */
+async function rotateSelectedSpace(angle: number, center?: ContourPoint) {
   if (readOnly.value || store.canvasCartBusy || geometryGuard.value) return
   const selectedZone = selected.value
   if (!selectedZone?.polygon?.length || !Number.isFinite(angle) || !angle) return
   const zone = store.zones.find(item => item.id === selectedZone.id)
   if (!zone?.polygon?.length) return
-  const rotated = rotateRing(zoneRing(zone), angle)
+  if (zone.locked) { notify('已锁定，请先解锁后再旋转空间', { type: 'warning' }); return }
+  const rotated = rotateRing(zoneRing(zone), angle, center)
   if (!rotated) { notify('旋转未应用：轮廓退化，无法旋转', { type: 'error' }); return }
   const problem = ringProblem(rotated)
   if (problem) { notify('旋转未应用：' + problem, { type: 'error' }); return }
@@ -1739,20 +1737,10 @@ async function rotateSelectedSpace(angle: number) {
   if (context !== reviewContextVersion) return
   if (decisions === null) { notify('已取消本次旋转，空间与对象保持不变'); return }
   const decision = decisions[zone.id]
-  if (decision === 'undo') { rotateDirty.value = false; notify('已撤销本次旋转，空间与对象保持不变'); return }
-  const result = await store.rotateZone(zone.id, angle, decision === 'clear' ? [zone.id] : [])
+  if (decision === 'undo') { notify('已撤销本次旋转，空间与对象保持不变'); return }
+  const result = await store.rotateZone(zone.id, angle, decision === 'clear' ? [zone.id] : [], center)
   if (result) { notify('旋转未应用：' + result, { type: 'error' }); return }
-  rotateDirty.value = false
-  notify(`已绕中心顺时针旋转 ${angle}°，尺寸标注随轮廓更新${decision === 'clear' ? '；已清空该空间的结构类对象' : ''}；可撤销`, { type: 'success' })
-}
-function applyRotate() {
-  return rotateSelectedSpace(rotateAngle.value)
-}
-
-/** 一键顺时针 90°：显式按钮动作，点击即应用（丢弃未提交的角度预览）。 */
-function rotate90() {
-  rotateDirty.value = false
-  return rotateSelectedSpace(90)
+  notify(`已绕中心顺时针旋转 ${Math.round(angle * 100) / 100}°，尺寸标注随轮廓更新${decision === 'clear' ? '；已清空该空间的结构类对象' : ''}；可撤销`, { type: 'success' })
 }
 
 function cancelTrace() {
@@ -2129,11 +2117,13 @@ function traceKey(event: KeyboardEvent) {
   if (event.key === 'Escape' && labelEditing.value) { event.preventDefault(); event.stopPropagation(); closeLabelEdit(); return }
   if (event.key === 'Escape' && drag.value) {
     event.preventDefault()
+    const isRotate = !!drag.value.rotation
     drag.value = null
     scalePointer.value = null
+    rotatePointer.value = null
     selectedVertex.value = null
     axisGuides.value = null
-    notify('已取消本次轮廓调整')
+    notify(isRotate ? '已取消本次旋转' : '已取消本次轮廓调整')
     return
   }
   if (event.key === 'Escape' && calibrating.value) { event.preventDefault(); cancelCalibration(); return }
@@ -2162,17 +2152,32 @@ function traceKey(event: KeyboardEvent) {
   }
 }
 function keyUp(event: KeyboardEvent) { shiftPressed.value = event.shiftKey; scaleModifierPressed.value = event.ctrlKey || event.metaKey }
-function cancelInteraction() { drag.value = null; selectedVertex.value = null; axisGuides.value = null; sketchDrag.value = null; pointHover.value = null; closeLabelEdit(); shiftPressed.value = false; scaleModifierPressed.value = false; scalePointer.value = null; temporaryPanning.value = false; annotationPolyPointerUp() }
+function cancelInteraction() { drag.value = null; selectedVertex.value = null; axisGuides.value = null; sketchDrag.value = null; pointHover.value = null; closeLabelEdit(); shiftPressed.value = false; scaleModifierPressed.value = false; scalePointer.value = null; rotatePointer.value = null; temporaryPanning.value = false; annotationPolyPointerUp() }
 function startTransform(zoneId: string, operation: ContourOperation, point: ContourPoint) {
   if (readOnly.value || calibrating.value || tracing.value || sketching.value) return
   selectedVertex.value = null
   axisGuides.value = null
-  discardRotatePreview()
   const zone = store.zones.find(item => item.id === zoneId)
   if (zone?.locked) { notify('已锁定，请先解锁后再编辑轮廓', { type: 'warning' }); return }
   if (!zone?.polygon) return
   const polygon = zone.polygon.map(([x, y]): [number, number] => [x, y])
   drag.value = { zoneId, index: -1, polygon, initial: polygon, operation, start: { x: point.x, y: calibrated.value ? -point.y : point.y } }
+}
+/** 飞书式拖拽旋转：以包围盒中心为固定点，默认自由角度，Shift 按 15° 步进；预览只写 drag，松手才落库。 */
+function startRotate(zoneId: string, point: ContourPoint) {
+  if (readOnly.value || store.canvasCartBusy || geometryGuard.value || calibrating.value || measuring.value || tracing.value || sketching.value) return
+  selectedVertex.value = null
+  axisGuides.value = null
+  const zone = store.zones.find(item => item.id === zoneId)
+  if (zone?.locked) { notify('已锁定，请先解锁后再旋转空间', { type: 'warning' }); return }
+  if (!zone?.polygon?.length) return
+  const center = ringBoundsCenter(zone.polygon)
+  if (!center) return
+  const polygon = zone.polygon.map(([x, y]): [number, number] => [x, y])
+  const start = { x: point.x, y: calibrated.value ? -point.y : point.y }
+  const startAngle = Math.atan2(start.y - center.y, start.x - center.x)
+  drag.value = { zoneId, index: -1, polygon, initial: polygon, start, rotation: { center, startAngle, angle: 0 } }
+  rotatePointer.value = point
 }
 function selectVertex(zoneId: string, vertexId: string, modifiers?: { uniformScale?: boolean }) {
   if (readOnly.value || calibrating.value || tool.value === 'pan') return
@@ -2211,6 +2216,18 @@ function pointerMove(point: { x: number; y: number }) {
   if (annotationPolyPointerMove(point)) return
   if (!drag.value) return
   const draft = drag.value
+  if (draft.rotation && draft.initial) {
+    rotatePointer.value = point
+    const center = draft.rotation.center
+    const current = { x: point.x, y: calibrated.value ? -point.y : point.y }
+    let deg = (Math.atan2(current.y - center.y, current.x - center.x) - draft.rotation.startAngle) * 180 / Math.PI
+    // 规范化到 (-180, 180]，存储环 Y 向下时正角即屏幕顺时针。
+    deg = ((deg + 180) % 360 + 360) % 360 - 180
+    if (shiftPressed.value) deg = Math.round(deg / 15) * 15
+    draft.rotation.angle = deg
+    draft.polygon = deg ? (rotateRing(draft.initial, deg, center) ?? draft.initial) : draft.initial.map(([x, y]): [number, number] => [x, y])
+    return
+  }
   if (!draft.uniformScale && !draft.operation && draft.index >= 0 && draft.start) {
     const distance = Math.hypot(point.x - draft.start.x, point.y - draft.start.y) * camera.value.zoom
     if (distance < CONTOUR_DRAG_THRESHOLD_PX) {
@@ -2240,7 +2257,7 @@ function pointerMove(point: { x: number; y: number }) {
   } else if (draft.operation && draft.start && draft.initial) {
     if (Math.hypot(current.x - draft.start.x, current.y - draft.start.y) * camera.value.zoom < CONTOUR_DRAG_THRESHOLD_PX) {
       draft.polygon = draft.initial.map(([x, y]) => [x, y])
-    } else draft.polygon = transformContour(draft.initial, draft.operation, draft.start, current, keepAspect.value || shiftPressed.value)
+    } else draft.polygon = transformContour(draft.initial, draft.operation, draft.start, current, shiftPressed.value)
   } else {
     const toPointerPoint = ([x, y]: [number, number]) => ({ x, y: calibrated.value ? -y : y })
     const anchors = draft.polygon.filter((_, index) => index !== draft.index).map(toPointerPoint)
@@ -2358,6 +2375,13 @@ async function pointerUp() {
   }
   const draft = drag.value
   if (!draft) return
+  if (draft.rotation) {
+    const { angle, center } = draft.rotation
+    drag.value = null
+    rotatePointer.value = null
+    if (angle) await rotateSelectedSpace(angle, center)
+    return
+  }
   const zone = store.zones.find(item => item.id === draft.zoneId)
   const before = zone?.polygon
   if (draft.uniformScale && draft.uniformScaleInvalid) {
@@ -2601,14 +2625,6 @@ onBeforeUnmount(() => {
             <button type="button" class="px-1 text-muted hover:text-ink" aria-label="关闭描摹引导" @click="traceGuideDismissed = true">×</button>
           </div>
         </div>
-          <div v-if="!readOnly && tool === 'select' && !calibrating && !measuring" class="contour-edit-bar">
-          <label><input v-model="keepAspect" type="checkbox"> 锁定比例（角点 / Shift）</label>
-          <form v-if="selected?.polygon?.length" class="rotate-form" data-testid="rotate-form" title="调整角度即时预览；仅 Enter 或点「应用」保存，点击其他位置或 Esc 放弃预览" @submit.prevent="applyRotate">
-            旋转<input v-model.number="rotateAngle" type="number" min="-360" max="360" step="5" aria-label="空间旋转角度（度，顺时针为正）" @input="onRotateInput" @keydown.enter.prevent="applyRotate" @keydown.esc.prevent="onRotateEsc" @blur="onRotateBlur"><span>°</span>
-            <button type="submit" :disabled="!Number.isFinite(rotateAngle) || !rotateAngle" data-testid="apply-rotation">应用</button>
-            <button type="button" data-testid="rotate-90" title="立即绕中心顺时针旋转 90°，可撤销" @click="rotate90">旋转 90°</button>
-          </form>
-        </div>
         <div v-if="sketching && sketchShape === 'poly'" class="contour-edit-bar" data-testid="sketch-bar">
           <span>已选 {{ sketching.points.length }} 点</span>
           <button :disabled="!sketching.points.length" @click="sketching.points.pop()">退回一点</button>
@@ -2705,17 +2721,21 @@ onBeforeUnmount(() => {
             </div>
           </div>
           <span v-if="isExample" class="example-label">界面示例 · 演示几何</span>
-          <SpatialCanvas ref="spatialCanvas" :scene="sceneForView" :camera="camera" :selected-space-id="selectedId" :selected-space-ids="marqueeSelectedIds" :selected-vertex-id="selectedVertex?.zoneId === selectedId ? selectedId + '-V-' + selectedVertex.index : null" :tool="tool" :obstacle-editing="false" :interaction-active="!!drag" :problem-space-ids="problemSpaceIds" :space-colors="structureColors.byCanvasZoneId" :trace-color="traceColor"
+          <SpatialCanvas ref="spatialCanvas" :scene="sceneForView" :camera="camera" :selected-space-id="selectedId" :selected-space-ids="marqueeSelectedIds" :selected-vertex-id="selectedVertex?.zoneId === selectedId ? selectedId + '-V-' + selectedVertex.index : null" :tool="tool" :obstacle-editing="false" :interaction-active="!!drag" :can-rotate="!readOnly && !store.canvasCartBusy && !geometryGuard && !selected?.locked" :problem-space-ids="problemSpaceIds" :space-colors="structureColors.byCanvasZoneId" :trace-color="traceColor"
             :pointer-in-source-coordinates="calibrating || !!tracing || !!sketching || columnCutting || measuring" :measure-active="measuring" :measure-points="measurePoints" :measure-hover="measureHover" :axis-guides="axisGuides" :scale-modifier-active="tool === 'edit' && (scaleModifierPressed || !!drag?.uniformScale)" :contour-original="scaleOriginalRing" :calibration-points="calibrationPoints" :trace-points="tracing?.points || sketchPreview || columnPoints" :trace-hover-active="!!tracing || columnCutting" :trace-hover="pointHover" :draft-rings="columnDrafts"
             :annotation-zones="focusedZoneId ? zones.filter(z => z.id === focusedZoneId) : zones" :annotation-draft="annotationDraftPreview" :obstacle-draft="obstacleDraftPreview" :obstacle-draft-kind="activeConstraintKind"
             :fallback-image-url="imageUrl" :show-underlay="showUnderlay" :show-outline="showOutline"
             :show-dimensions="showDimensions" :underlay-opacity="underlayOpacity" :original-geometries="originalGeometries"
-            @viewport="onViewport" @update-camera="onCameraUpdate" @zoom-at="zoom" @pan-change="temporaryPanning = $event" @select-space="selectSpace" @marquee-select="onMarqueeSelect" @space-context-menu="onSpaceContextMenu" @space-label="onSpaceLabel" @select-vertex="selectVertex" @insert-vertex="insertVertex" @transform-start="startTransform" @pointer-cancel="cancelInteraction"
+            @viewport="onViewport" @update-camera="onCameraUpdate" @zoom-at="zoom" @pan-change="temporaryPanning = $event" @select-space="selectSpace" @marquee-select="onMarqueeSelect" @space-context-menu="onSpaceContextMenu" @space-label="onSpaceLabel" @select-vertex="selectVertex" @insert-vertex="insertVertex" @transform-start="startTransform" @rotate-start="startRotate" @pointer-cancel="cancelInteraction"
             :annotation-hover-active="tool === 'region-poly'" :cursor-override="annotationPolyCursor"
             @pointer-down="pointerDown" @pointer-move="pointerMove" @pointer-up="pointerUp" @pointer-leave="pointerLeave" @blank-pointer-down="blankPointerDown" />
           <div v-if="scaleDragHint" class="pointer-events-none absolute z-30 border border-line bg-white/95 px-2 py-1.5 text-[11px] text-[#4f493f] shadow-panel" :style="scaleDragHint.style" data-testid="contour-scale-hint">
             <div>{{ scaleDragHint.text }}</div>
             <div class="mt-0.5 text-[10px] text-muted">Esc 取消本次拖拽</div>
+          </div>
+          <div v-if="rotateDragHint" class="pointer-events-none absolute z-30 border border-line bg-white/95 px-2 py-1.5 text-[11px] font-semibold text-accent-ink shadow-panel" :style="rotateDragHint.style" data-testid="rotate-drag-hint">
+            <div>{{ rotateDragHint.text }}</div>
+            <div class="mt-0.5 text-[10px] font-normal text-muted">Esc 取消本次旋转</div>
           </div>
           <NotifyHost :scope-ids="['space-review']" placement="canvas-center" />
           <div v-if="!imageReady && !sketching && !usingLocalUnderlay && (store.floorPlan || !zones.length)" class="missing-source-note">
