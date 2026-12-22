@@ -50,6 +50,7 @@ const props = defineProps<{
   underlayOpacity: number
   showOutline: boolean
   showOriginal: boolean
+  furnitureMenuEnabled?: boolean
   updatingScheme?: boolean
   readOnly?: boolean
   sizeRotationPreview?: { id: string; angle: number } | null
@@ -2264,6 +2265,46 @@ function beginFurnitureDrag(e: PointerEvent, p: { x: number; y: number }, ids: s
   moveProblem.value = ''
 }
 
+const menuTargetId = ref<string | null>(null)
+const menuAvailable = computed(() => props.furnitureMenuEnabled && tool.value === 'select' && !props.updatingScheme
+  && !props.productMatchActive && !activePreview.value && !activeReference.value && !measureLinkActive.value
+  && !placing.value && !channelPlacing.value && !obstaclePlacing.value && !store.canvasCartBusy)
+const menuAnchor = computed(() => {
+  if (!menuTargetId.value) return null
+  const item = furniture.value.find(item => item.id === menuTargetId.value)
+  if (!item) return null
+  const center = canvasWorldToScreen({ x: item.x + item.w / 2, y: item.y + item.h / 2 }, viewportSize.value, worldBounds.value, store, viewRotation.value)
+  const angle = ((item.rotation || 0) + viewRotation.value) * Math.PI / 180
+  const halfWidth = (item.w * Math.abs(Math.cos(angle)) + item.h * Math.abs(Math.sin(angle))) * store.zoom / 2
+  return { left: center.x - halfWidth, right: center.x + halfWidth, centerY: center.y }
+})
+let hold: { timer: ReturnType<typeof setTimeout>; pointerId: number; x: number; y: number } | null = null
+function cancelHold() {
+  if (hold) clearTimeout(hold.timer)
+  hold = null
+}
+function dismissFurnitureMenu() {
+  if (hold && drag.value?.mode === 'furniture') drag.value = null
+  cancelHold()
+  menuTargetId.value = null
+}
+function startFurnitureHold(event: PointerEvent, id: string) {
+  if (!menuAvailable.value || event.pointerType !== 'mouse' || event.buttons !== 1) return
+  const { pointerId, clientX: x, clientY: y } = event
+  if (props.readOnly) canvasWindow.value?.setPointerCapture(pointerId)
+  const timer = setTimeout(() => {
+    hold = null
+    if (!menuAvailable.value || !selectedFurnitureIds.value.includes(id)) return
+    if (drag.value?.mode === 'furniture') drag.value = null
+    menuTargetId.value = id
+  }, 1000)
+  hold = { timer, pointerId, x, y }
+}
+watch([menuAvailable, () => store.workspaceId, () => store.designZoneId, () => store.schemeToken], dismissFurnitureMenu)
+watch(selectedFurnitureIds, ids => {
+  if (menuTargetId.value && !ids.includes(menuTargetId.value)) dismissFurnitureMenu()
+})
+
 function snapFurniturePosition(item: FurnitureObject, others: FurnitureObject[]) {
   if (!snapEnabled.value || !designZone.value) return { item, guides: { x: null, y: null } }
   const rect = officeFurnitureFootprint(item)
@@ -2352,6 +2393,7 @@ function onModuleDrop(e: DragEvent) {
 }
 
 function onCanvasPointerDownCapture(event: PointerEvent) {
+  if ((event.target as Element).closest('.furniture-wheel')) return
   channelCopyMayOpenContextMenu = false
   const viewport = canvasWindow.value
   if (!viewport || drag.value || (event.button !== 0 && event.button !== 1)) return
@@ -2568,6 +2610,7 @@ function onPointerDown(e: PointerEvent) {
         selectedFurnitureIds.value = ids
         selectedId.value = ids.length === 1 ? id : null
         if (!props.readOnly) beginFurnitureDrag(e, p, ids, { id, ...(wholeGroupSelected ? { singleEditId: id } : {}) })
+        startFurnitureHold(e, id)
         return
       }
       if (!additive) selectedFurnitureIds.value = []
@@ -2625,6 +2668,10 @@ function updatePreview(a: { x: number; y: number }, b: { x: number; y: number })
 
 function onPointerMove(e: PointerEvent) {
   if (!canvasWindow.value) return
+  if (hold?.pointerId === e.pointerId) {
+    if (e.buttons === 1 && Math.hypot(e.clientX - hold.x, e.clientY - hold.y) < 4) return
+    cancelHold()
+  }
   const d = drag.value
   if (d?.mode === 'pan') {
     if (d.pointerId !== e.pointerId) return
@@ -2908,6 +2955,7 @@ function onPointerMove(e: PointerEvent) {
 }
 
 function onPointerUp(e: PointerEvent) {
+  cancelHold()
   if (drag.value?.mode === 'pan') {
     finishViewportPan(e.pointerId)
     return
@@ -3148,6 +3196,7 @@ function onPointerUp(e: PointerEvent) {
 }
 
 function onPointerCancel(event: PointerEvent) {
+  cancelHold()
   if (drag.value?.mode === 'pan') {
     finishViewportPan(event.pointerId)
     return
@@ -3224,11 +3273,17 @@ function onCanvasPointerLeave() {
 }
 
 function onWindowBlur() {
+  dismissFurnitureMenu()
   clearSpacePan()
   finishViewportPan()
 }
 
 function onKeydown(e: KeyboardEvent) {
+  if (e.key === 'Escape' && (menuTargetId.value || hold)) {
+    e.preventDefault()
+    dismissFurnitureMenu()
+    return
+  }
   // 弹层打开时画布不处理按键，避免监听器注册顺序影响 Esc 行为。
   if (store.canvasCartBusy || props.updatingScheme || document.querySelector('[aria-modal="true"]')) return
   const active = document.activeElement as HTMLElement
@@ -3404,6 +3459,7 @@ onMounted(() => {
   })
 })
 onUnmounted(() => {
+  cancelHold()
   cancelManualGrowth()
   cancelWheelZoom()
   store.cancelFurniturePlacement()
@@ -3506,7 +3562,7 @@ function furnitureProduct(o: FurnitureObject) {
     @drop="onModuleDrop"
     @pointerup="onPointerUp"
     @pointercancel="onPointerCancel"
-    @lostpointercapture="finishViewportPan($event.pointerId)"
+    @lostpointercapture="cancelHold(); finishViewportPan($event.pointerId)"
     @contextmenu="onCanvasContextMenu"
     @pointerenter="onCanvasEnter"
     @pointerleave="onCanvasPointerLeave"
@@ -3515,6 +3571,7 @@ function furnitureProduct(o: FurnitureObject) {
     @blur="clearSpacePan"
     @dblclick="onDoubleClick"
   >
+    <OfficeCanvasFurnitureRadialMenu v-if="menuAnchor" :anchor="menuAnchor" :viewport="viewportSize" @close="dismissFurnitureMenu" />
     <div v-if="activePropertyCard === 'constraint' && selectedConstraintArea" class="absolute bottom-12 left-3 z-20 max-h-[calc(100%-96px)] max-w-[calc(100%-24px)] select-text overflow-y-auto border border-line bg-white/95 text-[11px] text-[#5b5751]" :class="selectedConstraint?.kind === 'DOOR_CLEARANCE' ? 'w-64 rounded-md px-3 py-2.5 shadow-sm' : 'w-56 p-2.5'" data-testid="design-constraint-editor" @pointerdown.stop>
       <template v-if="selectedConstraint?.kind === 'DOOR_CLEARANCE'">
         <div class="flex items-center justify-end">
