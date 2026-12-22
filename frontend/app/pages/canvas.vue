@@ -287,7 +287,11 @@ function onCanvasViewport({ height }: { width: number; height: number }) {
   canvasViewportHeight.value = height
 }
 const canvasFeedback = computed(() => boardRef.value?.operationFeedback)
-const workflowRef = ref<{ openFurniture: (id: string, fromGroup: boolean) => void; openManualLayout: () => void; selectModule: (module: OfficeModuleTemplate, size?: [number, number]) => void } | null>(null)
+const workflowRef = ref<{ openFurniture: (id: string, fromGroup: boolean) => void; openManualLayout: () => void; selectModule: (module: OfficeModuleTemplate, size?: [number, number]) => void; prepareProductReplace: () => boolean } | null>(null)
+function onRadialReplace(id: string) {
+  if (id) selectedId.value = id
+  workflowRef.value?.prepareProductReplace()
+}
 function pickSchemeSource(source: 'project' | 'favorites' | 'style') {
   if (productMatch.value) cancelProductMatch()
   schemeSource.value = source
@@ -582,6 +586,7 @@ watch(() => store.designZoneId && store.canEnterZoneLayout(store.designZoneId), 
           :updating-scheme="schemeBusy" :read-only="canvasReadOnly" :product-match-active="!!productMatch" :product-match-targets="productMatch?.preview.targets || []" :product-match-selected-ids="productMatch?.selectedIds || []"
           @product-match-cancel="cancelProductMatch" @room-layout-paste-confirm="confirmRoomLayoutPaste" @room-layout-paste-cancel="cancelRoomLayoutPaste" @pan-change="temporaryPanning = $event" @drag-change="boardDragging = $event" @viewport="onCanvasViewport"
           @edit-furniture="onEditFurniture"
+          @replace-furniture="onRadialReplace"
           @edit-size="(id, anchor) => openSizeDialog(store.objects.find(o => o.id === id) as FurnitureObject, [id], anchor)"
           @edit-reference-size="openReferenceSizeDialog" />
         <OfficeCanvasFurnitureStrip v-if="mode === 'design' && !canvasReadOnly && !designZoneLocked && !roomLayoutPasteActive && (!isProductScheme || canEditScheme)" v-model:selected-id="selectedId" v-model:selected-furniture-ids="selectedFurnitureIds" :product-match-active="!!productMatch" :product-match-targets="productMatch?.preview.targets || []" :product-match-selected-ids="productMatch?.selectedIds || []" @edit-size="(item, ids, anchor) => openSizeDialog(item, ids, anchor)" @bulk-replace="(item, ids) => openBulkReplace(item, ids)">

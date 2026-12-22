@@ -67,6 +67,7 @@ const emit = defineEmits<{
   productMatchCancel: []
   roomLayoutPasteConfirm: []
   roomLayoutPasteCancel: []
+  replaceFurniture: [id: string]
   viewport: [viewport: { width: number; height: number }]
 }>()
 const productMatchById = computed(() => new Map((props.productMatchTargets || []).map(item => [item.moduleId, item])))
@@ -2288,6 +2289,11 @@ function dismissFurnitureMenu() {
   cancelHold()
   menuTargetId.value = null
 }
+function onRadialReplace() {
+  const id = menuTargetId.value
+  dismissFurnitureMenu()
+  if (id) emit('replaceFurniture', id)
+}
 function startFurnitureHold(event: PointerEvent, id: string) {
   if (!menuAvailable.value || event.pointerType !== 'mouse' || event.buttons !== 1) return
   const { pointerId, clientX: x, clientY: y } = event
@@ -3571,7 +3577,7 @@ function furnitureProduct(o: FurnitureObject) {
     @blur="clearSpacePan"
     @dblclick="onDoubleClick"
   >
-    <OfficeCanvasFurnitureRadialMenu v-if="menuAnchor" :anchor="menuAnchor" :viewport="viewportSize" @close="dismissFurnitureMenu" />
+    <OfficeCanvasFurnitureRadialMenu v-if="menuAnchor" :anchor="menuAnchor" :viewport="viewportSize" @close="dismissFurnitureMenu" @replace="onRadialReplace" />
     <div v-if="activePropertyCard === 'constraint' && selectedConstraintArea" class="absolute bottom-12 left-3 z-20 max-h-[calc(100%-96px)] max-w-[calc(100%-24px)] select-text overflow-y-auto border border-line bg-white/95 text-[11px] text-[#5b5751]" :class="selectedConstraint?.kind === 'DOOR_CLEARANCE' ? 'w-64 rounded-md px-3 py-2.5 shadow-sm' : 'w-56 p-2.5'" data-testid="design-constraint-editor" @pointerdown.stop>
       <template v-if="selectedConstraint?.kind === 'DOOR_CLEARANCE'">
         <div class="flex items-center justify-end">

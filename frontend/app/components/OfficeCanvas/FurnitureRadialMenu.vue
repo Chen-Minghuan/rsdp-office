@@ -3,7 +3,7 @@ const props = defineProps<{
   anchor: { left: number; right: number; centerY: number }
   viewport: { width: number; height: number }
 }>()
-const emit = defineEmits<{ close: [] }>()
+const emit = defineEmits<{ close: []; replace: [] }>()
 const menu = ref<HTMLElement | null>(null)
 
 const sectors = [
@@ -27,7 +27,8 @@ function toggleLock() {
   unlocked.value = !unlocked.value
 }
 function onIconClick(icon: string) {
-  if (icon === 'combine') toggleCombine()
+  if (icon === 'replace') emit('replace')
+  else if (icon === 'combine') toggleCombine()
   else if (icon === 'lock') toggleLock()
 }
 function labelFor(icon: string) {
@@ -91,7 +92,7 @@ function nudge(event: KeyboardEvent) {
     <div v-for="(sector, index) in sectors" :key="index" class="sector" aria-hidden="true" :style="{ '--angle': `${index * 60}deg` }">
       <span v-for="(icon, slotIndex) in sector" :key="icon" class="placeholder-icon"
         :title="labelFor(icon)" :aria-label="labelFor(icon)"
-        :class="{ clickable: icon === 'combine' || icon === 'lock' }" @click="onIconClick(icon)"
+        :class="{ clickable: icon === 'replace' || icon === 'combine' || icon === 'lock' }" @click="onIconClick(icon)"
         :style="{ '--offset': `${sector.length === 1 ? 0 : slotIndex ? 15 : -15}deg` }">
         <OfficeCanvasSpaceToolbarIcon v-if="icon === 'rotate90'" :name="icon" :size="24" />
         <AppIcon v-else :name="displayIcon(icon)" :size="5" />

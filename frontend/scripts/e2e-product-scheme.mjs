@@ -435,7 +435,7 @@ try {
   assert.ok(Math.abs(wheelBox.x - deskBox.x - deskBox.width - 14) < 2, '菜单应在家具右侧')
   assert.ok(Math.abs(wheelBox.y + wheelBox.height / 2 - deskCenter.y) < 2, '菜单与家具垂直居中')
   if (process.env.SCHEME_SCREENSHOT_DIR) await page.getByTestId('office-design-canvas').screenshot({ path: process.env.SCHEME_SCREENSHOT_DIR + '/furniture-wheel.png' })
-  for (const icon of await wheel.locator('.sector svg').all()) {
+  for (const icon of await wheel.locator('.sector:not(:first-child) svg').all()) {
     const box = await icon.boundingBox()
     await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
   }

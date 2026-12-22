@@ -127,7 +127,7 @@ function openManualLayout() {
   if (props.openSelection) schemeStep.value = 'layout'
   collapsed.value = false
 }
-defineExpose({ openFurniture, openManualLayout, selectModule })
+defineExpose({ openFurniture, openManualLayout, selectModule, prepareProductReplace: autoConfirmForReplace })
 const autoLayout = ref<AutoLayoutPanel | null>(null), actionMessage = ref('')
 const stepMessage = ref('')
 const pages = computed<Array<{ id: WorkflowPage; label: string; testId: string }>>(() => props.openSelection
@@ -227,23 +227,30 @@ function openPage(page: WorkflowPage) {
   activePage.value = page
   if (page === 'products') ensureSelectableStep()
 }
-function confirmAndRecommend() {
-  if (isReadOnly.value) return
-  if (!zone.value) return
-  if (hasPendingPreview.value) {
-    actionMessage.value = '当前预览尚未应用，请先应用当前预览，再确认排版'
-    return
+/** 自动确认当前画布排版并进入手动布局②选品 + 款式推荐；供自动确认按钮和画布产品替换菜单共用。 */
+function autoConfirmForReplace() {
+  if (isReadOnly.value || !zone.value) return false
+  const fail = (text: string) => {
+    actionMessage.value = text
+    if (activePage.value === 'products' && props.openSelection) stepMessage.value = text
+    return false
   }
+  if (hasPendingPreview.value) return fail('当前预览尚未应用，请先应用当前预览，再确认排版')
   const problem = store.layoutConfirmProblem(zone.value.id)
-  if (problem) { actionMessage.value = problem; return }
+  if (problem) return fail(problem)
   if (!layoutConfirmed.value && store.confirmLayout(zone.value.id) === false) {
-    actionMessage.value = '当前家具存在越界、重叠或约束冲突，请调整后确认'
-    return
+    return fail('当前家具存在越界、重叠或约束冲突，请调整后确认')
   }
   actionMessage.value = ''
+  stepMessage.value = ''
   // 与手动布局共用确认后跳转；按钮语义为进入款式推荐，选品步骤直接选中款式来源
   onEditorConfirmed()
   if (props.openSelection) schemeSource.value = 'style'
+  collapsed.value = false
+  return true
+}
+function confirmAndRecommend() {
+  autoConfirmForReplace()
 }
 async function clearAutomaticLayout() {
   if (isReadOnly.value) return
