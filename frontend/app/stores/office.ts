@@ -50,6 +50,7 @@ import type { LayoutRegion, SpatialFacility, SpatialObstacle } from '~/types/spa
 import { MIN_DOOR_OPENING_LENGTH_MM, doorOpeningHasMinimumLength, migrateLegacyDoorClearances, migrateLayoutExclusions, obstacleRing } from '~/utils/spatial/obstacles'
 import { layoutRegionProblem, layoutRegionRing, measureLayoutRegionWallOffsets, transformLayoutRegionGeometry } from '~/utils/spatial/layoutRegions'
 import { facilityCanvasPoints, facilityProblem, migrateLegacyPointOutlets } from '~/utils/spatial/facilities'
+import { planFurnitureArrayCopies, furnitureArrayOptionsProblem, type FurnitureArrayOptions } from '~/utils/furnitureArray'
 import { layoutSourceKey, furnitureSeatCount, confirmedLayoutProblem, confirmedLayoutWarning } from '~/utils/layoutPlanning'
 import { mixedOfficeSeats, mixedOfficeUnits, mixedPlacementProblem } from '~/utils/mixedLayout'
 import { clampChannelsToZone } from '~/utils/layoutChannels'
@@ -2352,6 +2353,48 @@ export const useOfficeStore = defineStore('office', {
       })
       return null
     },
+    /** 阵列：预览与提交共用 planFurnitureArrayCopies 的偏移公式；经 objectUpdate 进入历史栈可撤销。 */
+    arrayFurnitureGroup(ids: string[], zoneId: string, options: FurnitureArrayOptions): string | null {
+      if (!canEditFloor(this.workspaceId)) return '当前为只读查看模式'
+      if (this.zoneLockedProblem(zoneId, '阵列家具')) return '已锁定，请先解锁后再阵列家具'
+      const optionProblem = furnitureArrayOptionsProblem(options)
+      if (optionProblem) return optionProblem
+      const zone = this.zones.find(item => item.id === zoneId)
+      const selected = new Set(ids)
+      const current = this.furnitureForZone(zoneId)
+      const items = current.filter(item => selected.has(item.id))
+      if (!zone || !items.length || items.length !== selected.size) return '所选家具无效'
+      const copiesIdSet = new Set<string>()
+      const nextId = () => {
+        let id = uid('f')
+        while (this.objects.some(object => object.id === id) || copiesIdSet.has(id)) id = uid('f')
+        copiesIdSet.add(id)
+        return id
+      }
+      const { copies, sourceUpdates } = planFurnitureArrayCopies(items, options, () => nextId())
+      if (!copies.length) return '阵列至少需要生成一个新的副本'
+      const channelBlockers = savedFurnitureChannelBlockers(zone, current)
+      const accepted: FurnitureObject[] = []
+      for (let index = 0; index < copies.length; index += items.length) {
+        const batch = copies.slice(index, index + items.length)
+        const problem = officeFurnitureMoveProblem(zone, batch, [...current, ...accepted])
+          || batch.map(candidate => furnitureChannelProblem(candidate, channelBlockers)).find(Boolean)
+        if (problem) return `阵列无法放置：${problem}`
+        accepted.push(...batch)
+      }
+      this.lastManualFurnitureEdit = { zoneId, at: Date.now() }
+      this.objectUpdate(() => {
+        for (const update of sourceUpdates) {
+          const target = this.objects.find(object => object.kind === 'furniture' && object.id === update.id)
+          if (target) Object.assign(target, update.patch)
+        }
+        this.objects.push(...accepted)
+        current.forEach(entry => { entry.layoutConfirmed = false })
+      })
+      const warning = officeFurnitureMoveWarning(zone, accepted)
+      return warning ? `已阵列；提示：${warning}` : null
+    },
+
     moveObject(id: string, x: number, y: number) {
       if (!canEditFloor(this.workspaceId)) return
       const o = this.objects.find((o) => o.id === id)

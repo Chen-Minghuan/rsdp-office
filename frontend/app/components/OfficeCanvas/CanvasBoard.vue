@@ -20,6 +20,7 @@ import type { SpatialObstacle, SpatialObstacleKind, LayoutRegion, SpatialFacilit
 import type { SchemeProductTarget } from '~/types/productScheme'
 import { constrainSquareEnd, ellipseRingFromBounds, layoutRegionRing, layoutRegionControlRing, layoutRegionWorldRing, layoutRegionsForZone, layoutRegionProblem, layoutRegionEdgeMeasurements, moveLayoutRegion, moveLayoutRegionVertex, resizeLayoutRegionRect, resizeLayoutRegionShape, resizeLayoutRegionShapeEdge, resizeLayoutRegionEllipse, toggleLayoutRegionShape, changeLayoutRegionShape, replaceLayoutRegionPolygon, layoutRegionColor, layoutRegionFillOpacity, layoutRegionBorderColor, layoutRegionBorderOpacity, layoutRegionBorderStyle, layoutRegionBorderWidth, nextLayoutRegionName, setPrimaryLayoutRegion, removeLayoutRegion } from '~/utils/spatial/layoutRegions'
 import { FIRE_FACILITY_DEFAULT_CLEARANCE_MM, facilityCanvasPoints, facilityFootprintRing, facilityClearanceRing, facilityLabel, facilityShape, facilitiesForZone, isOutletKind, scaleOutletRectMm, resizeFacilityRectMm, isFixedIconFacility, fixedFacilityRingMm, facilityWallGuideInfo, pointWallGuides, snapPointToNearestZoneWall, facilityLayoutHints } from '~/utils/spatial/facilities'
+import { planFurnitureArrayPreview, furnitureArrayOptionsProblem, type FurnitureArrayOptions } from '~/utils/furnitureArray'
 import type { LayoutChannel, LayoutExclusion, LayoutPreview, LayoutReferenceEditing, LayoutReferenceMark } from '~/types/layoutPlanning'
 import type { LayoutBlocker } from '~/utils/layoutConstraints'
 import { channelRects, channelOffsetRange, channelTravelSpan, channelTravelDeltaRange, shiftChannelTravel, clampChannelTravelEndpoint, channelPlacementAt, duplicateChannelPlacement, CHANNEL_WIDTH_HINT_MM } from '~/utils/layoutChannels'
@@ -1167,6 +1168,37 @@ const selectedWholeManualGroup = computed(() => manualFurnitureWholeGroupSelecte
 const canSetManualMain = computed(() => !props.readOnly && selectedFurnitureItems.value.length === 1
   && canSetManualFurnitureMain(furniture.value, selectedFurnitureItems.value[0]!.id))
 
+const arrayPanelOpen = ref(false)
+const arrayColumns = ref(2)
+const arrayRows = ref(2)
+const arrayGapX = ref(0)
+const arrayGapY = ref(800)
+const arrayOptions = computed<FurnitureArrayOptions>(() => ({
+  columns: Number(arrayColumns.value), rows: Number(arrayRows.value),
+  gapXMm: Number(arrayGapX.value), gapYMm: Number(arrayGapY.value),
+}))
+const arrayOptionProblem = computed(() => furnitureArrayOptionsProblem(arrayOptions.value))
+const arrayPreviewItems = computed(() => arrayPanelOpen.value && selectedFurnitureItems.value.length && !arrayOptionProblem.value
+  ? planFurnitureArrayPreview(selectedFurnitureItems.value, arrayOptions.value) : [])
+function toggleArrayPanel() {
+  arrayPanelOpen.value = !arrayPanelOpen.value
+}
+function applyArrayPreview() {
+  if (props.readOnly || !arrayPanelOpen.value || !selectedFurnitureItems.value.length || !store.designZoneId) return
+  const zoneId = store.designZoneId
+  const before = new Set(store.objects.map(object => object.id))
+  const result = store.arrayFurnitureGroup([...selectedFurnitureIds.value], zoneId, { ...arrayOptions.value })
+  if (result && !result.startsWith('已阵列')) { report(result, 'error'); return }
+  const copiedIds = store.furnitureForZone(zoneId).filter(item => !before.has(item.id)).map(item => item.id)
+  if (copiedIds.length) {
+    selectedFurnitureIds.value = copiedIds
+    selectedId.value = copiedIds.length === 1 ? copiedIds[0]! : null
+  }
+  report(result || `已阵列 ${copiedIds.length} 件副本，可撤销`, 'success')
+  arrayPanelOpen.value = false
+}
+watch([mode, () => store.designZoneId], () => { arrayPanelOpen.value = false })
+
 const growthEditor = ref<{
   handle: ManualGrowthHandle
   count: number
@@ -1291,6 +1323,7 @@ watch(selectedFurnitureIds, ids => {
     selectedRegionIds.value = []
     regionEditPreview.value = null
   }
+  arrayPanelOpen.value = false
   commitRotateSelection()
 })
 const rotatePreviewAngle = computed(() => rotatePreview.value?.scope === rotateScope.value && rotatePreview.value.ids.length && typeof rotateAngle.value === 'number' && Number.isFinite(rotateAngle.value) && rotateAngle.value ? rotateAngle.value : null)
@@ -4077,6 +4110,11 @@ function furnitureProduct(o: FurnitureObject) {
           ></div>
         </div>
 
+        <!-- 阵列预览：与提交共用同一纯函数偏移公式，预览与提交结果一致。 -->
+        <div v-if="arrayPreviewItems.length" class="pointer-events-none absolute inset-0" data-testid="array-preview-layer">
+          <div v-for="item in arrayPreviewItems" :key="'array-preview-' + item.id" class="absolute border-2 border-dashed border-accent bg-accent/10" :style="furnitureStyle(item)" data-testid="array-preview" :data-array-preview-id="item.id" />
+        </div>
+
         <!-- Furniture -->
         <div
           v-for="f in displayedFurniture"
@@ -4295,6 +4333,20 @@ function furnitureProduct(o: FurnitureObject) {
             </form>
             <button v-if="canSetManualMain" type="button" class="flex-none rounded-lg px-2 py-1 text-xs text-[#4a7a46] hover:bg-[#f3efe9]" data-testid="set-manual-main" @click.stop="setSelectedManualMain">设为主桌</button>
             <button v-if="!selectedReference" class="flex-none rounded-lg px-2 py-1 text-xs text-[#5b5751] hover:bg-[#f3efe9]" title="复制选中模块；也可 Ctrl/Cmd+C 后 Ctrl/Cmd+V" data-testid="duplicate-selection" @click.stop="duplicateSelection">复制</button>
+            <div v-if="!selectedReference && selectedFurnitureItems.length" class="relative flex-none">
+              <button type="button" class="rounded-lg px-2 py-1 text-xs text-[#5b5751] hover:bg-[#f3efe9] disabled:opacity-40" :class="{ 'bg-accent-tint text-accent-ink': arrayPanelOpen }" data-testid="array-toggle" :aria-expanded="arrayPanelOpen" :disabled="!!designZone?.locked" @click.stop="toggleArrayPanel()">阵列</button>
+              <div v-if="arrayPanelOpen" class="absolute right-0 top-full z-30 mt-1 w-56 border border-line bg-white p-2.5 text-[11px] text-[#5b5751] shadow-panel select-text" data-testid="array-panel" @pointerdown.stop @click.stop>
+                <div class="font-semibold text-[#4f493f]">阵列（按选中整体复制）</div>
+                <fieldset class="mt-1 grid grid-cols-2 gap-1.5" :disabled="props.readOnly || !!designZone?.locked">
+                  <label class="text-[10px] text-muted">列数<input v-model.number="arrayColumns" type="number" min="1" max="20" step="1" data-testid="array-columns" aria-label="阵列列数" class="mt-0.5 w-full border border-line px-1 py-0.5"></label>
+                  <label class="text-[10px] text-muted">行数<input v-model.number="arrayRows" type="number" min="1" max="20" step="1" data-testid="array-rows" aria-label="阵列行数" class="mt-0.5 w-full border border-line px-1 py-0.5"></label>
+                  <label class="text-[10px] text-muted">横向间距 mm<input v-model.number="arrayGapX" type="number" min="0" step="50" data-testid="array-gap-x" aria-label="阵列横向间距（毫米）" class="mt-0.5 w-full border border-line px-1 py-0.5"></label>
+                  <label class="text-[10px] text-muted">纵向间距 mm<input v-model.number="arrayGapY" type="number" min="0" step="50" data-testid="array-gap-y" aria-label="阵列纵向间距（毫米）" class="mt-0.5 w-full border border-line px-1 py-0.5"></label>
+                </fieldset>
+                <p v-if="arrayOptionProblem" class="mt-1 text-[10px] text-amber-700" data-testid="array-option-problem">{{ arrayOptionProblem }}</p>
+                <button type="button" class="mt-1 w-full bg-accent px-2 py-1 text-[11px] font-semibold text-white disabled:opacity-40" data-testid="apply-array-preview" :disabled="!!arrayOptionProblem || props.readOnly || !!designZone?.locked" @click="applyArrayPreview()">应用阵列</button>
+              </div>
+            </div>
             <button class="flex-none rounded-lg px-2 py-1 text-xs text-red-600 hover:bg-red-50" title="Delete / Backspace" @click.stop="deleteSelection">删除选中模块</button>
           </template>
         </div>
