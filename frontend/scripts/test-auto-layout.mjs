@@ -13,7 +13,8 @@ const boundsUrl = await moduleUrl('../app/utils/floorPlan.ts', { './zoneTypes': 
 const geometryUrl = await moduleUrl('../app/utils/spatial/geometry.ts')
 const canvasViewUrl = await moduleUrl('../app/utils/officeCanvasView.ts', { '~/utils/floorPlan': boundsUrl })
 const channelsUrl = await moduleUrl('../app/utils/layoutChannels.ts', { '~/utils/officeCanvasView': canvasViewUrl, '~/utils/spatial/geometry': geometryUrl })
-const { planOfficeFurniture: plan, planMeetingFurniture: planMeeting, planStrictArrangement: planStrict, layoutRectInsideRing: inside, seatSideRect } = await import(await moduleUrl('../app/utils/officeAutoLayout.ts', { '~/utils/floorPlan': boundsUrl, '~/utils/layoutChannels': channelsUrl }))
+const fireClearanceUrl = await moduleUrl('../app/utils/spatial/fireClearance.ts')
+const { planOfficeFurniture: plan, planMeetingFurniture: planMeeting, planStrictArrangement: planStrict, layoutRectInsideRing: inside, seatSideRect } = await import(await moduleUrl('../app/utils/officeAutoLayout.ts', { '~/utils/floorPlan': boundsUrl, '~/utils/layoutChannels': channelsUrl, '~/utils/spatial/fireClearance': fireClearanceUrl }))
 const { manualRectContainedByUnion: contained } = await import(await moduleUrl('../app/utils/manualLayoutGeometry.ts'))
 const zone = (w, h, x = 0, y = 0) => ({ id: 'TEST', reviewUnit: 'mm', x, y, w, h, polygon: [[x,y],[x+w,y],[x+w,y+h],[x,y+h]] })
 const seatRect = { x: 1000, y: 1000, w: 800, h: 500 }

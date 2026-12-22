@@ -7,6 +7,8 @@ import { seatWallClearance, workstationSeatCorner, workstationSeatOverhang } fro
 import { edgeFillSlots, planAdaptiveArrangement } from '~/utils/officeAdaptiveLayout'
 import { canvasZoneBounds } from '~/utils/officeCanvasView'
 import { zoneLayoutExclusions } from '~/utils/spatial/obstacles'
+import { facilityLayoutHints } from '~/utils/spatial/facilities'
+import { fireClearanceBlockers } from '~/utils/spatial/fireClearance'
 import { channelRects } from '~/utils/layoutChannels'
 import { furnitureById } from '~/utils/manualFurniture'
 import { furnitureFootprintRects } from '~/utils/furnitureFootprint'
@@ -209,8 +211,9 @@ function blockersForPlanner(ctx: RuleLayoutContext, state: RulePlacementState): 
   const retainedBlocks = ctx.retained.flatMap(item => furnitureFootprintRects(item) as Rect[])
   const placedBlocks = state.items.flatMap(item => furnitureFootprintRects(item) as Rect[])
   const exclusions = zoneLayoutExclusions(ctx.zone).map(area => ({ x: area.x, y: area.y, w: area.w, h: area.h }))
+  const fireClearances = fireClearanceBlockers(ctx.zone).map(area => ({ x: area.x, y: area.y, w: area.w, h: area.h }))
   const channels = channelRects(ctx.zone, ctx.preferences.channels || []).map(area => ({ x: area.x, y: area.y, w: area.w, h: area.h }))
-  return [...retainedBlocks, ...placedBlocks, ...exclusions, ...channels]
+  return [...retainedBlocks, ...placedBlocks, ...exclusions, ...fireClearances, ...channels]
 }
 
 function isPrimaryDesk(item: FurnitureObject) {
@@ -1086,7 +1089,13 @@ function buildProposal(state: RulePlacementState, rule: AutoLayoutSpaceRule, inp
     shortfall: problem ? (ctx.goal || 0) : Math.max(0, ctx.goal - totalSeats),
     label: `${rule.label} · ${input.unit?.name || ''} · ${input.arrangementLabel} · ${ctx.layoutLabel}`.trim(),
     problem,
-    warnings: [...ctx.warnings],
+    warnings: [
+      ...ctx.warnings,
+      ...(problem ? [] : facilityLayoutHints(ctx.zone, state.items.map(item => {
+        const f = rotatedFurnitureFootprint(item)
+        return { id: item.id, label: item.label, role: item.layoutRole, ring: [[f.x, f.y], [f.x + f.w, f.y], [f.x + f.w, f.y + f.h], [f.x, f.y + f.h]] as Array<[number, number]> }
+      })).map(hint => hint.message)),
+    ],
     sourceKey: layoutSourceKey(ctx.zone, ctx.existing),
     ...(rule.key === 'executive' ? { officeSeats: problem ? 0 : state.officeSeats, guestSeats: problem ? 0 : state.guestSeats } : {}),
   }

@@ -52,6 +52,7 @@ import type { LayoutRegion, SpatialFacility, SpatialObstacle } from '~/types/spa
 import { MIN_DOOR_OPENING_LENGTH_MM, doorOpeningHasMinimumLength, migrateLegacyDoorClearances, migrateLayoutExclusions, obstacleRing } from '~/utils/spatial/obstacles'
 import { layoutRegionProblem, layoutRegionRing, measureLayoutRegionWallOffsets, transformLayoutRegionGeometry } from '~/utils/spatial/layoutRegions'
 import { facilityCanvasPoints, facilityProblem, migrateLegacyPointOutlets } from '~/utils/spatial/facilities'
+import { fireClearanceBindingSignature } from '~/utils/spatial/fireClearance'
 import { layoutSourceKey, furnitureSeatCount, confirmedLayoutProblem, confirmedLayoutWarning } from '~/utils/layoutPlanning'
 import { mixedOfficeSeats, mixedOfficeUnits, mixedPlacementProblem } from '~/utils/mixedLayout'
 import { clampChannelsToZone } from '~/utils/layoutChannels'
@@ -2815,6 +2816,11 @@ export const useOfficeStore = defineStore('office', {
 
     /** GEOM-016 布置区几何变化使本空间排版确认失效（不改空间复核确认，reviewConfirmation 由服务端快照管理）。 */
     _invalidateZoneLayoutForRegions(zoneId: string) {
+      this._invalidateZoneLayoutConfirmation(zoneId)
+    },
+
+    /** 使本空间排版确认失效但不退出设计页，供消防净空等规则性标注变更后复核受影响排版。 */
+    _invalidateZoneLayoutConfirmation(zoneId: string) {
       this.objects.forEach(object => {
         if (object.kind === 'furniture' && object.zoneId === zoneId) object.layoutConfirmed = false
       })
@@ -2861,7 +2867,7 @@ export const useOfficeStore = defineStore('office', {
       return null
     },
 
-    /** GEOM-018 保存/更新设施标注（校验通过才落库）；提示型对象，不使排版确认失效。 */
+    /** GEOM-018 保存/更新设施标注（校验通过才落库）；提示型对象不失效排版，唯消防净空确认/调整使受影响排版确认失效。 */
     saveZoneFacility(zoneId: string, facility: SpatialFacility): string | null {
       if (!canEditFloor(this.workspaceId)) return '当前为只读查看模式'
       if (this.annotationsLockedForZone(zoneId)) return '已锁定标注，请先开锁'
@@ -2870,19 +2876,25 @@ export const useOfficeStore = defineStore('office', {
       if (zone.locked) return '已锁定，请先解锁后再修改设施标注'
       const problem = facilityProblem(zone, facility)
       if (problem) return problem
+      const previous = zone.facilities?.find(item => item.facilityId === facility.facilityId)
+      const bindingChanged = fireClearanceBindingSignature(zone, previous) !== fireClearanceBindingSignature(zone, facility)
       const facilities = zone.facilities?.some(item => item.facilityId === facility.facilityId)
         ? zone.facilities.map(item => item.facilityId === facility.facilityId ? facility : item)
         : [...(zone.facilities || []), facility]
       this.updateObject(zoneId, { facilities } as Partial<ZoneObject>)
+      if (bindingChanged) this._invalidateZoneLayoutConfirmation(zoneId)
       return null
     },
 
     removeZoneFacility(zoneId: string, facilityId: string): boolean {
       if (!canEditFloor(this.workspaceId) || this.annotationsLockedForZone(zoneId)) return false
       const zone = this.zones.find(item => item.id === zoneId)
-      if (!zone || !zone.facilities?.some(item => item.facilityId === facilityId)) return false
+      const removed = zone?.facilities?.find(item => item.facilityId === facilityId)
+      if (!zone || !removed) return false
       if (zone.locked) return false
+      const bindingChanged = fireClearanceBindingSignature(zone, removed) !== null
       this.updateObject(zoneId, { facilities: zone.facilities.filter(item => item.facilityId !== facilityId) } as Partial<ZoneObject>)
+      if (bindingChanged) this._invalidateZoneLayoutConfirmation(zoneId)
       return true
     },
 

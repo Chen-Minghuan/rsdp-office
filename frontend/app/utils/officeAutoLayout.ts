@@ -4,6 +4,7 @@ import { polygonBoundsMm } from '~/utils/floorPlan'
 import type { OfficeArrangementPresetId, OfficeProductStyleId } from '~/types/officeArrangement'
 import type { LayoutChannel } from '~/types/layoutPlanning'
 import { axisSegments, channelRects } from '~/utils/layoutChannels'
+import { fireClearanceBlockers } from '~/utils/spatial/fireClearance'
 
 export type OfficeLayoutMode = Arrangement | 'auto' | 'faceToFace' | 'staggered' | 'centerAisle'
 /** 间距字段按几何语义拆开；旧 gapMm/pairMm 保留兼容读取。 */
@@ -156,7 +157,9 @@ export function planOfficeFurniture(zone: ZoneObject, widthMm: number, depthMm: 
   if (!bounds || !Object.values(bounds).every(Number.isFinite)) return empty('空间缺少有效轮廓')
   const spanX = bounds.maxX - bounds.minX, spanY = bounds.maxY - bounds.minY
   const fit = (length: number, item: number, gap: number) => Math.max(0, Math.floor((length + gap + EPS) / (item + gap)))
+  const fireBlockers = fireClearanceBlockers(zone)
   const valid = (slot: LayoutRect) => layoutRectInsideRing({ x: slot.x - spacing.wallMm, y: slot.y - spacing.wallMm, w: slot.w + 2 * spacing.wallMm, h: slot.h + 2 * spacing.wallMm }, zone.polygon!)
+    && !fireBlockers.some(blocker => overlaps(slot, blocker))
   // 沿边与中央通道模式没有排/列网格，通道作为硬阻挡：落子重叠即跳过，不切断网格。
   const channelBlockers = channelRects(zone, channels)
 
@@ -346,7 +349,9 @@ export function planMeetingFurniture(
   const bounds = polygonBoundsMm(zone.polygon)
   if (!bounds || !Object.values(bounds).every(Number.isFinite)) return empty('空间缺少有效轮廓')
   const spanX = bounds.maxX - bounds.minX, spanY = bounds.maxY - bounds.minY
+  const fireBlockers = fireClearanceBlockers(zone)
   const valid = (slot: LayoutRect) => layoutRectInsideRing({ x: slot.x - spacing.wallMm, y: slot.y - spacing.wallMm, w: slot.w + 2 * spacing.wallMm, h: slot.h + 2 * spacing.wallMm }, zone.polygon!)
+    && !fireBlockers.some(blocker => overlaps(slot, blocker))
   const candidates = [
     { w: widthMm, h: depthMm, rotation: 0 },
     { w: depthMm, h: widthMm, rotation: 90 },
