@@ -3247,6 +3247,17 @@ function onWindowBlur() {
   finishViewportPan()
 }
 
+function onPolygonHistoryShortcut(e: KeyboardEvent) {
+  if (!sketchActive.value || !e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || e.key.toLowerCase() !== 'z') return
+  if (e.defaultPrevented || store.canvasCartBusy || props.updatingScheme || props.readOnly || document.querySelector('[aria-modal="true"], dialog:modal, [data-testid="white-model-preview"]')) return
+  const target = e.target instanceof HTMLElement ? e.target : null
+  if (target?.isContentEditable || target?.closest('input, textarea, select, [contenteditable], [role="textbox"], [role="combobox"], [role="spinbutton"]')) return
+  // 工具栏在 window 冒泡阶段执行全局撤销；草稿 Ctrl+Z 须先拦截，只撤回上一个点。
+  e.preventDefault()
+  e.stopImmediatePropagation()
+  if (!e.repeat) undoSketchPoint()
+}
+
 function onKeydown(e: KeyboardEvent) {
   // 弹层打开时画布不处理按键，避免监听器注册顺序影响 Esc 行为。
   if (store.canvasCartBusy || props.updatingScheme || document.querySelector('[aria-modal="true"]')) return
@@ -3411,6 +3422,7 @@ onMounted(() => {
     if (mode.value === 'design') fitBoard()
   })
   if (canvasWindow.value) resizeObserver.observe(canvasWindow.value)
+  window.addEventListener('keydown', onPolygonHistoryShortcut, true)
   window.addEventListener('keydown', onKeydown)
   window.addEventListener('blur', onWindowBlur)
   nextTick(() => {
@@ -3425,6 +3437,7 @@ onUnmounted(() => {
   store.cancelChannelPlacement()
   store.cancelObstaclePlacement()
   resizeObserver?.disconnect()
+  window.removeEventListener('keydown', onPolygonHistoryShortcut, true)
   window.removeEventListener('keydown', onKeydown)
   window.removeEventListener('blur', onWindowBlur)
 })

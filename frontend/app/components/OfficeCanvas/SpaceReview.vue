@@ -2038,6 +2038,11 @@ function traceKey(event: KeyboardEvent) {
   if (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'z') {
     const target = event.target instanceof HTMLElement ? event.target : null
     if (target?.isContentEditable || target?.closest('input, textarea, select, [contenteditable], [role="textbox"], [role="combobox"], [role="spinbutton"]')) return
+    if (tool.value === 'region-poly') {
+      event.preventDefault()
+      if (!event.repeat) undoAnnotationPolyPoint()
+      return
+    }
     if (undoDisabled.value) return
     event.preventDefault()
     undoEdit()
