@@ -7,13 +7,28 @@ const emit = defineEmits<{ close: [] }>()
 const menu = ref<HTMLElement | null>(null)
 
 const sectors = [
-  ['pencil'],
+  ['replace'],
   ['rotate90', 'zone'],
   ['mirrorH', 'mirrorV'],
   ['close'],
   ['fitScreen', 'fit'],
-  ['zoomOut', 'zoomIn'],
+  ['combine'],
 ]
+const labels: Record<string, string> = {
+  replace: '产品替换',
+}
+const ungrouped = ref(false)
+function toggleCombine() {
+  ungrouped.value = !ungrouped.value
+}
+function labelFor(icon: string) {
+  if (icon === 'combine') return ungrouped.value ? '解除组合' : '产品组合'
+  return labels[icon]
+}
+function displayIcon(icon: string) {
+  if (icon === 'combine') return ungrouped.value ? 'ungroup' : 'combine'
+  return icon
+}
 
 function closeOnOutsidePress(event: PointerEvent) {
   if (!menu.value?.contains(event.target as Node)) emit('close')
@@ -64,9 +79,11 @@ function nudge(event: KeyboardEvent) {
     @pointerdown.stop @pointermove.stop @pointerup.stop @pointercancel.stop @contextmenu.prevent.stop @dblclick.stop>
     <div v-for="(sector, index) in sectors" :key="index" class="sector" aria-hidden="true" :style="{ '--angle': `${index * 60}deg` }">
       <span v-for="(icon, slotIndex) in sector" :key="icon" class="placeholder-icon"
+        :title="labelFor(icon)" :aria-label="labelFor(icon)"
+        :class="{ clickable: icon === 'combine' }" @click="icon === 'combine' && toggleCombine()"
         :style="{ '--offset': `${sector.length === 1 ? 0 : slotIndex ? 15 : -15}deg` }">
         <OfficeCanvasSpaceToolbarIcon v-if="['rotate90', 'mirrorH', 'mirrorV'].includes(icon)" :name="icon" :size="24" />
-        <AppIcon v-else :name="icon" :size="5" />
+        <AppIcon v-else :name="displayIcon(icon)" :size="5" />
       </span>
     </div>
     <button class="handle" type="button" title="拖动菜单（方向键微调）" aria-label="拖动菜单"
@@ -86,24 +103,29 @@ function nudge(event: KeyboardEvent) {
   border-radius: 50% !important;
   background: #6638bd;
   color: #fff;
-  box-shadow: 0 0 0 2px #fff, 0 5px 16px #28134b45 !important;
+  box-shadow: 0 10px 28px #28134b66, 0 3px 8px #28134b4d !important;
   cursor: default;
 }
 .sector {
   position: absolute;
   inset: 0;
   transform: rotate(var(--angle));
-  pointer-events: none;
+  clip-path: polygon(50% 50%, 25% 6.7%, 32.9% 3%, 41.3% 0.76%, 50% 0%, 58.7% 0.76%, 67.1% 3%, 75% 6.7%);
+  transition: background-color 0.12s ease;
+}
+.sector:hover {
+  background: rgba(255, 255, 255, 0.18);
 }
 .sector::before {
   content: '';
   position: absolute;
-  left: 50%;
+  right: 50%;
   height: 50%;
-  width: 1px;
-  background: #d7c6ff;
-  transform-origin: bottom;
+  width: 1.5px;
+  background: #e3d6ff;
+  transform-origin: bottom right;
   transform: rotate(30deg);
+  pointer-events: none;
 }
 .placeholder-icon, .handle {
   position: absolute;
@@ -118,12 +140,16 @@ function nudge(event: KeyboardEvent) {
   height: 36px;
   transform: rotate(var(--offset)) translateY(-73px) rotate(calc(-1 * (var(--angle) + var(--offset))));
 }
+.placeholder-icon.clickable {
+  cursor: pointer;
+}
 .handle {
   width: 76px;
   height: 76px;
   border-radius: 50% !important;
-  border: 2px solid #e8ddff;
+  border: 2px solid #3b1a78;
   background: #49218e;
+  box-shadow: 0 6px 16px #1c0a3a80, 0 0 0 3px #3b1a7833, inset 0 1px 0 #ffffff26;
   cursor: grab;
   touch-action: none;
 }
