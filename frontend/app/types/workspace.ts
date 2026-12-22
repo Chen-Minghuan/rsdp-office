@@ -125,6 +125,7 @@ export interface SpaceStructureSpace {
   name: string
   sortOrder?: number
   canvasZoneId?: string | null
+  functionalZone?: string | null
 }
 
 export interface SpaceStructureZone {

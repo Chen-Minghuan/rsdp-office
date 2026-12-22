@@ -4,6 +4,12 @@ export interface SpaceColorPair {
 }
 
 export const SPACE_CATEGORY_COLORS: Record<string, SpaceColorPair> = {
+  // 功能分区固定五类：一类一色，画布/房间信息/空间树/全案清单共用。
+  'FUNC:OFFICE': { fill: '#bdd8fa', stroke: '#4d82c4' },
+  'FUNC:MEETING': { fill: '#bce9c9', stroke: '#459661' },
+  'FUNC:RECEPTION': { fill: '#ffe1a7', stroke: '#b8862d' },
+  'FUNC:LOGISTICS': { fill: '#e3d7c6', stroke: '#8f7a5c' },
+  'FUNC:OTHER': { fill: '#dcd2f3', stroke: '#7b68ad' },
   OPEN_OFFICE: { fill: '#bdd8fa', stroke: '#4d82c4' },
   MEETING_ROOM: { fill: '#bce9c9', stroke: '#459661' },
   EXECUTIVE_OFFICE: { fill: '#f4c2d4', stroke: '#b85c7e' },

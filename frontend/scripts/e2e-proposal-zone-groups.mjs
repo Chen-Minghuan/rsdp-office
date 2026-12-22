@@ -69,15 +69,15 @@ const canvas = {
   blank: false,
   files: [],
   objects: [
-    zone('CZ-ZJYB', '总经一办', 'EXECUTIVE_OFFICE', true),
-    zone('CZ-ZJEB', '总经二办', 'EXECUTIVE_OFFICE', true),
-    zone('CZ-CG', '茶馆', 'RECEPTION', true),
-    zone('CZ-QTS', '洽谈室', 'MEETING_ROOM', false, { structureSpaceId: 'S4' }),
-    zone('CZ-SFZT', '沙发座谈', 'RECEPTION', false),
-    zone('CZ-NW', '男卫', 'RESTROOM', false),
-    zone('CZ-NV', '女卫', 'RESTROOM', false),
-    zone('CZ-GD', '过道', 'CIRCULATION', false),
-    zone('CZ-CF', '厨房', 'PANTRY', false),
+    zone('CZ-ZJYB', '总经一办', 'EXECUTIVE_OFFICE', true, { displayCategory: 'FUNC:OFFICE' }),
+    zone('CZ-ZJEB', '总经二办', 'EXECUTIVE_OFFICE', true, { displayCategory: 'FUNC:OFFICE' }),
+    zone('CZ-CG', '茶馆', 'RECEPTION', true, { displayCategory: 'FUNC:RECEPTION' }),
+    zone('CZ-QTS', '洽谈室', 'MEETING_ROOM', false, { structureSpaceId: 'S4', displayCategory: 'FUNC:RECEPTION' }),
+    zone('CZ-SFZT', '沙发座谈', 'RECEPTION', false, { displayCategory: 'FUNC:RECEPTION' }),
+    zone('CZ-NW', '男卫', 'RESTROOM', false, { displayCategory: 'FUNC:LOGISTICS' }),
+    zone('CZ-NV', '女卫', 'RESTROOM', false, { displayCategory: 'FUNC:LOGISTICS' }),
+    zone('CZ-GD', '过道', 'CIRCULATION', false, { displayCategory: 'FUNC:LOGISTICS' }),
+    zone('CZ-CF', '厨房', 'PANTRY', false, { displayCategory: 'FUNC:LOGISTICS' }),
     zone('CZ-MANUAL', '手动空间 7', 'OPEN_OFFICE', false),
     zone('CZ-U', '储物角', 'OPEN_OFFICE', false, { structureSpaceId: 'S-U' }),
   ],
@@ -127,12 +127,13 @@ try {
   const groupItems = nav.getByTestId('proposal-group')
   await groupItems.first().waitFor()
 
+  await groupItems.nth(2).getByTestId('proposal-group-item').click()
   const groupSummary = page.getByTestId('proposal-active-group')
   const confirmArea = groupSummary.getByRole('button', { name: '确认区域', exact: true })
-  assert.equal(await groupSummary.getByRole('heading').innerText(), '未分区')
-  assert.equal(await confirmArea.isDisabled(), true, '分区仍在读取时不可确认占位的未分区')
+  assert.equal(await groupSummary.getByRole('heading').innerText(), '后勤区')
+  assert.equal(await confirmArea.isDisabled(), true, '空间结构仍在读取时执行确认入口必须禁用')
   await confirmArea.dispatchEvent('click')
-  assert.equal(await groupSummary.locator('.group-status').innerText(), '待确认', '事件入口也必须保护临时分组')
+  assert.equal(await groupSummary.locator('.group-status').innerText(), '待确认', '事件入口也必须保护读取中的确认')
   firstStructureResponse.resolve()
   const retry = groupSummary.getByRole('button', { name: '重试加载空间结构', exact: true })
   await retry.waitFor()
@@ -145,8 +146,8 @@ try {
   await groupItems.nth(3).waitFor()
 
   const groupNames = await groupItems.locator('.group-copy strong').allInnerTexts()
-  assert.deepEqual(groupNames, ['办公区', '休闲区', '公共区', '未分区'],
-    '左侧按空间结构树功能分区顺序分组；空分区不显示；未绑定空间归入最后的未分区')
+  assert.deepEqual(groupNames, ['办公区', '接待区', '后勤区', '其他区'],
+    '左侧直接按各空间功能分区固定顺序分组；未设置默认其他区；空间仍按当前楼层展示')
   const firstGroupText = await groupItems.first().getByTestId('proposal-group-item').innerText()
   assert.match(firstGroupText, /1F/)
   assert.ok(!/1F办公区/.test(firstGroupText), '分组标题使用楼层小标 + 功能分区名称，不重复拼接楼层前缀')
@@ -165,12 +166,12 @@ try {
   let officeState = await groupStateInfo(0)
   assert.match(officeState.className, /confirmed/)
   assert.equal(officeState.text, '已确认', '功能分区下所有空间都确认时显示已确认')
-  assert.equal(officeState.dot, expectedGreen.dot, '已确认功能分区使用项目清单的绿色，不使用结构树分区颜色')
+  assert.equal(officeState.dot, expectedGreen.dot, '已确认功能分区使用项目清单的绿色')
   assert.equal(officeState.color, expectedGreen.color)
   let leisureState = await groupStateInfo(1)
   assert.match(leisureState.className, /pending/)
   assert.equal(leisureState.text, '待确认', '功能分区内有未确认空间时保持待确认')
-  assert.equal(leisureState.dot, expectedOrange.dot, '待确认功能分区使用项目清单的橙色，不使用结构树分区颜色')
+  assert.equal(leisureState.dot, expectedOrange.dot, '待确认功能分区使用项目清单的橙色')
   assert.equal(leisureState.color, expectedOrange.color)
   let publicState = await groupStateInfo(2)
   assert.match(publicState.className, /pending/)
@@ -183,11 +184,11 @@ try {
   await groupItems.nth(0).getByTestId('proposal-group-item').click()
   await groupItems.nth(0).getByTestId('proposal-group-spaces').waitFor()
   assert.deepEqual(await groupItems.nth(0).getByTestId('proposal-space-item').locator('.space-copy strong').allInnerTexts(),
-    ['总经一办', '总经二办'], '办公区只包含空间结构树办公区下的空间')
+    ['总经一办', '总经二办'], '办公区只包含功能分区为办公区的空间')
   await groupItems.nth(1).getByTestId('proposal-group-item').click()
   await groupItems.nth(1).getByTestId('proposal-group-spaces').waitFor()
   assert.deepEqual(await groupItems.nth(1).getByTestId('proposal-space-item').locator('.space-copy strong').allInnerTexts(),
-    ['茶馆', '洽谈室', '沙发座谈'], '休闲区通过结构绑定包含结构空间对应画布空间')
+    ['茶馆', '洽谈室', '沙发座谈'], '接待区包含功能分区为接待区的空间')
   const leisureSpaces = groupItems.nth(1).getByTestId('proposal-space-item')
   assert.equal(await leisureSpaces.filter({ hasText: '茶馆' }).locator('.space-side i').evaluate(el => getComputedStyle(el).backgroundColor), expectedGreen.dot)
   assert.equal(await leisureSpaces.filter({ hasText: '洽谈室' }).locator('.space-side i').evaluate(el => getComputedStyle(el).backgroundColor), expectedOrange.dot,
@@ -198,11 +199,11 @@ try {
   await groupItems.nth(3).getByTestId('proposal-group-item').click()
   await groupItems.nth(3).getByTestId('proposal-group-spaces').waitFor()
   assert.deepEqual(await groupItems.nth(3).getByTestId('proposal-space-item').locator('.space-copy strong').allInnerTexts(),
-    ['手动空间 7', '储物角'], '未绑定功能分区与结构未分区空间统一归入未分区')
+    ['手动空间 7', '储物角'], '未设置功能分区的空间统一归入其他区')
   await mkdir('screenshots/proposal-zone-groups', { recursive: true })
   await nav.screenshot({ path: 'screenshots/proposal-zone-groups/nav.png' })
 
-  // 休闲区剩余空间全部确认后，该功能分区才变绿
+  // 接待区剩余空间全部确认后，该功能分区才变绿
   for (const object of canvas.objects) {
     if (object.name === '洽谈室' || object.name === '沙发座谈') object.confirmed = true
   }
@@ -221,16 +222,16 @@ try {
   await nav.getByTestId('proposal-space-search-trigger').click()
   const searchGroups = nav.getByTestId('proposal-space-search-group')
   await searchGroups.first().waitFor()
-  assert.equal(await searchGroups.count(), 4, '搜索默认分组为当前楼层的功能分区 + 未分区')
+  assert.equal(await searchGroups.count(), 4, '搜索默认分组为当前楼层的四类功能分区')
   const searchText = (await searchGroups.allInnerTexts()).join('|')
-  for (const name of ['办公区', '休闲区', '公共区', '未分区']) assert.ok(searchText.includes(name), `搜索分组应使用功能分区名称：${name}`)
+  for (const name of ['办公区', '接待区', '后勤区', '其他区']) assert.ok(searchText.includes(name), `搜索分组应使用功能分区名称：${name}`)
   for (const oldName of ['办公空间', '会议空间', '管理空间', '公共空间']) {
     assert.equal(searchText.includes(oldName), false, `搜索分组不再使用旧类别名称：${oldName}`)
   }
   await nav.getByTestId('proposal-space-search-input').fill('茶')
   await nav.getByTestId('proposal-space-search-result').filter({ hasText: '茶馆' }).waitFor()
 
-  // 结构恢复后，未分区确认只修改真正未分区的空间。
+  // 结构恢复后，其他区确认只修改其他区的空间。
   await page.keyboard.press('Escape')
   await groupItems.nth(3).getByTestId('proposal-group-item').click()
   const saved = page.waitForResponse(response => response.request().method() === 'PUT'
@@ -242,7 +243,7 @@ try {
   assert.deepEqual(confirmedIds, ['CZ-ZJYB', 'CZ-ZJEB', 'CZ-CG', 'CZ-QTS', 'CZ-SFZT', 'CZ-MANUAL', 'CZ-U'])
 
   assert.deepEqual(errors, [], `不应有未捕获错误：${errors.join('; ')}`)
-  console.log('全案清单功能分区分组通过：按结构树功能分区分组、未分区兜底、空分区隐藏、橙/绿状态且全确认才绿、搜索分组同步、慢读与失败时禁止区域确认、重试后仅确认实际区域。API 全部模拟。')
+  console.log('全案清单功能分区分组通过：按各空间功能分区固定顺序分组、其他区兜底、空分区隐藏、橙/绿状态且全确认才绿、搜索分组同步、慢读与失败时禁止区域确认、重试后仅确认实际区域。API 全部模拟。')
 } finally {
   firstStructureResponse.resolve()
   await browser.close()

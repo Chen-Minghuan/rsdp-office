@@ -10,21 +10,14 @@ const clock = new Intl.DateTimeFormat('zh-CN', { timeZone: zone, hour: '2-digit'
 const date = new Intl.DateTimeFormat('zh-CN', { timeZone: zone, year: 'numeric', month: 'long', day: 'numeric' })
 const stages: Record<string, string> = { DESIGNING: '设计中', DELIVERING: '交付中', COMPLETED: '已完成' }
 
-const groups = computed(() => {
+function dateLabel(value: string) {
+  const time = new Date(value)
   const now = Date.now()
-  const today = calendar.format(now)
-  const yesterday = calendar.format(now - 86_400_000)
-  const grouped = new Map<string, ProjectActivityItem[]>()
-  for (const item of props.items) {
-    const time = new Date(item.occurredAt)
-    const day = calendar.format(time)
-    const title = day === today ? '今天' : day === yesterday ? '昨天' : props.compact ? '更早' : date.format(time)
-    const items = grouped.get(title)
-    if (items) items.push(item)
-    else grouped.set(title, [item])
-  }
-  return [...grouped]
-})
+  const day = calendar.format(time)
+  if (day === calendar.format(now)) return '今天'
+  if (day === calendar.format(now - 86_400_000)) return '昨天'
+  return date.format(time)
+}
 
 function action(item: ProjectActivityItem) {
   switch (item.type) {
@@ -51,27 +44,21 @@ function displayTime(value: string) {
 </script>
 
 <template>
-  <div :class="compact ? 'space-y-2' : 'space-y-3'">
-    <div v-for="[label, records] in groups" :key="label">
-      <p class="text-xs font-semibold text-muted" :class="compact ? 'mb-1' : 'mb-2'">{{ label }}</p>
-      <ol :class="compact ? 'space-y-2' : 'divide-y divide-line border-y border-line'">
-        <li v-for="item in records" :key="item.id" data-testid="project-activity-item"
-          :class="compact ? 'text-xs' : 'py-3 text-sm'" class="wrap-break-word">
-          <p class="leading-5">
-            <span v-if="showProject" :class="{ block: !compact }">
-              <NuxtLink v-if="projectLink(item)" :to="projectLink(item)" class="font-semibold text-accent-ink hover:underline">
-                {{ item.projectName }}
-              </NuxtLink>
-              <span v-else class="font-semibold">{{ item.projectName }}</span>
-              <span v-if="compact" class="mx-1 text-muted" aria-hidden="true">·</span>
-            </span>
-            <strong v-if="item.actorName" class="font-semibold">{{ item.actorName }} </strong>{{ action(item) }}<span v-if="item.floorName"> · {{ item.floorName }}</span>
-          </p>
-          <time :datetime="item.occurredAt" class="block text-xs text-muted">
-            {{ label === '更早' ? date.format(new Date(item.occurredAt)) + ' ' : '' }}{{ displayTime(item.occurredAt) }}
-          </time>
-        </li>
-      </ol>
-    </div>
-  </div>
+  <ol :class="compact ? 'space-y-1' : 'divide-y divide-line border-y border-line'">
+    <li v-for="item in items" :key="item.id" data-testid="project-activity-item"
+      :class="compact ? 'text-xs' : 'py-2 text-sm'" class="wrap-break-word">
+      <p class="leading-5" :class="{ truncate: compact }" :title="compact ? [dateLabel(item.occurredAt), displayTime(item.occurredAt), item.projectName, item.actorName, action(item), item.floorName].filter(Boolean).join(' · ') : undefined">
+        <time :datetime="item.occurredAt" class="tabular-nums text-muted">{{ dateLabel(item.occurredAt) }} {{ displayTime(item.occurredAt) }}</time>
+        <span class="mx-1 text-muted" aria-hidden="true">·</span>
+        <span v-if="showProject">
+          <NuxtLink v-if="projectLink(item)" :to="projectLink(item)" class="font-semibold text-accent-ink hover:underline">
+            {{ item.projectName }}
+          </NuxtLink>
+          <span v-else class="font-semibold">{{ item.projectName }}</span>
+          <span class="mx-1 text-muted" aria-hidden="true">·</span>
+        </span>
+        <strong v-if="item.actorName" class="font-semibold">{{ item.actorName }} </strong>{{ action(item) }}<span v-if="item.floorName"> · {{ item.floorName }}</span>
+      </p>
+    </li>
+  </ol>
 </template>

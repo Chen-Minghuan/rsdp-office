@@ -84,36 +84,23 @@ function onTimelineWheel(event: WheelEvent) {
       <ol v-if="recentItems.length" class="timeline-track mt-2 flex w-full min-w-0 max-w-full overflow-x-auto overscroll-x-contain"
         aria-label="最近项目动态" data-testid="project-activity-timeline-track" @wheel="onTimelineWheel">
         <li v-for="(item, index) in recentItems" :key="item.id" data-testid="project-activity-item"
-          class="relative flex h-40 w-56 max-w-56 shrink-0 flex-col justify-center pl-4 pr-5 text-sm">
+          class="relative flex h-32 w-56 max-w-56 shrink-0 flex-col justify-center pl-4 pr-5 text-sm">
           <span aria-hidden="true" class="timeline-dot absolute left-0 top-1/2 size-2.5 -translate-y-1/2 rounded-full"
             :class="index === 0 ? 'bg-accent' : 'bg-neutral-400'" />
           <span v-if="index < recentItems.length - 1" aria-hidden="true"
             class="absolute left-3.5 right-0 top-1/2 h-px bg-line" />
-          <div class="flex h-1/2 flex-col justify-end pb-4">
-            <time v-if="index % 2 === 0" :datetime="item.occurredAt"
+          <div class="flex h-1/2 flex-col justify-end pb-1">
+            <time :datetime="item.occurredAt"
               class="block whitespace-nowrap text-xs tabular-nums text-muted">
               {{ dayLabel(item.occurredAt) }} {{ displayTime(item.occurredAt) }}
             </time>
-            <div v-else>
-              <p class="line-clamp-2 wrap-break-word leading-5" :title="actionText(item)">
-                {{ actionText(item) }}
-              </p>
-              <p class="mt-1 truncate text-xs text-muted"
-                data-testid="project-activity-actor">{{ item.actorName || '—' }}</p>
-            </div>
           </div>
-          <div class="flex h-1/2 flex-col justify-start pt-4">
-            <div v-if="index % 2 === 0">
-              <p class="line-clamp-2 wrap-break-word leading-5" :title="actionText(item)">
-                {{ actionText(item) }}
-              </p>
-              <p class="mt-1 truncate text-xs text-muted"
-                data-testid="project-activity-actor">{{ item.actorName || '—' }}</p>
-            </div>
-            <time v-else :datetime="item.occurredAt"
-              class="block whitespace-nowrap text-xs tabular-nums text-muted">
-              {{ dayLabel(item.occurredAt) }} {{ displayTime(item.occurredAt) }}
-            </time>
+          <div class="flex h-1/2 flex-col justify-start pt-1">
+            <p class="line-clamp-2 wrap-break-word leading-5" :title="actionText(item)">
+              {{ actionText(item) }}
+            </p>
+            <p class="mt-0.5 truncate text-xs text-muted"
+              data-testid="project-activity-actor">{{ item.actorName || '—' }}</p>
           </div>
         </li>
       </ol>
