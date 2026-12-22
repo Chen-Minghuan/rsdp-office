@@ -3,7 +3,8 @@ import SpatialCanvas from './SpatialCanvas.vue'
 import RoomActionMenu from './RoomActionMenu.vue'
 import ReviewRoomList from './ReviewRoomList.vue'
 import { sameOriginAssetUrl } from '~/utils/apiBase'
-import { productSchemeRoute, projectDrawingRoute } from '~/utils/projectBenchRoutes'
+import { productSchemeRoute, projectOverviewRoute } from '~/utils/projectBenchRoutes'
+import SpaceTemplateDialog from './SpaceTemplateDialog.vue'
 import GeometryContentGuardDialog from './GeometryContentGuardDialog.vue'
 import { reviewScene, reviewSceneBounds, geometryForZone, zoneMeasurements, ringProblem, zoneGeometryProblem, zoneLayoutProblem, zoneOverlapNames, zoneReviewMessage, zoneRing } from '~/utils/spatial/review'
 import { formatConfirmAllReviewMessage } from '~/utils/spaceReviewMessage'
@@ -47,6 +48,8 @@ import { planSplitGeometry } from '~/utils/spatial/splitReassign'
 
 const CONTOUR_DRAG_THRESHOLD_PX = 3
 const notifyService = useNotify()
+const props = defineProps<{ localUnderlayUrl?: string }>()
+const usingLocalUnderlay = computed(() => !!props.localUnderlayUrl)
 
 /** 右侧空间列表可拖拽调宽：上限为当前页面横向宽度的一半。 */
 const columnsRef = ref<HTMLElement | null>(null)
@@ -230,7 +233,8 @@ const zones = computed(() => store.zones.map(zone => {
   if (rotatePreviewRing.value && zone.id === selectedId.value) return { ...zone, polygon: rotatePreviewRing.value }
   return zone
 }))
-const scene = computed(() => reviewScene(zones.value, store.floorPlan, pixelBounds.value))
+const scene = computed(() => reviewScene(zones.value, usingLocalUnderlay.value ? null : store.floorPlan, pixelBounds.value,
+  store.files[0] ?? null))
 const selected = computed(() => zones.value.find(zone => zone.id === selectedId.value) || null)
 const selectedSpace = computed(() => scene.value.spaces.find(space => space.spaceId === selectedId.value) || null)
 /** 空间核对展示空间轮廓与各空间标注（建筑、泡泡、设施、通道）。 */
@@ -957,7 +961,7 @@ const batchSelectionContext = computed(() => JSON.stringify([route.fullPath, wor
 const pendingCount = computed(() => store.pendingReviewZones.length)
 const manualReviewCount = computed(() => store.zones.filter(zone => reviewSource(zone) !== 'MANUAL'
   || zone.reviewUnit !== 'mm' || geometryProblems.value.get(zone.id)).length)
-const imageUrl = computed(() => sameOriginAssetUrl(store.floorPlan?.previewUrl || store.floorPlan?.referenceImageUrl || store.floorPlan?.imageUrl || ''))
+const imageUrl = computed(() => props.localUnderlayUrl || sameOriginAssetUrl(store.floorPlan?.previewUrl || store.floorPlan?.referenceImageUrl || store.floorPlan?.imageUrl || ''))
 const isExample = computed(() => store.zones.some(zone => zone.evidenceKind === 'DEMO'))
 
 
@@ -1041,9 +1045,9 @@ watch(imageUrl, (url) => {
   const image = new Image()
   image.onload = () => {
     if (url !== imageUrl.value) return
-    // Pixel fallback is only safe for an explicitly pixel-based source.
+    // Pixel fallback is only safe for an explicitly pixel-based source, or a local uploaded image without a plan.
     const unit = store.floorPlan?.unitResolution as { canonicalUnit?: string } | null
-    if (unit?.canonicalUnit === 'px') pixelBounds.value = { minX: 0, minY: 0, maxX: image.naturalWidth, maxY: image.naturalHeight }
+    if (usingLocalUnderlay.value || unit?.canonicalUnit === 'px') pixelBounds.value = { minX: 0, minY: 0, maxX: image.naturalWidth, maxY: image.naturalHeight }
     nextTick(fit)
   }
   image.src = url
@@ -1055,7 +1059,7 @@ function fit(target: 'auto' | 'selected' | 'all' = 'auto') {
   const useSelected = target === 'selected' || (target === 'auto' && !!focusedZoneId.value)
   const selectedBounds = useSelected && selectedSpace.value ? polygonBounds(selectedSpace.value.designGeometry) : null
   const padding = selectedBounds ? Math.max(600, Math.max(selectedBounds.maxX - selectedBounds.minX, selectedBounds.maxY - selectedBounds.minY) * 0.12) : 0
-  const blankManual = !store.floorPlan && !store.zones.length
+  const blankManual = !store.floorPlan && !zones.value.length && !scene.value.underlays.length
   const bounds = selectedBounds ? { minX: selectedBounds.minX - padding, minY: selectedBounds.minY - padding, maxX: selectedBounds.maxX + padding, maxY: selectedBounds.maxY + padding } : blankManual ? { minX: 0, minY: 0, maxX: 12000, maxY: 8000 } : reviewSceneBounds(scene.value)
   camera.value = fitCameraToBoundsBySystem(bounds, viewport.value.width, viewport.value.height, scene.value.workingCoordinateSystem, viewport.value.width > 800 ? 72 : 50)
   fittedZoom.value = camera.value.zoom
@@ -1538,9 +1542,11 @@ async function applyCalibration(length: number) {
     excluded.length ? `已保留 ${excluded.length} 个空间原尺寸与对象` : '',
     clearIds.length ? `已清空 ${clearIds.length} 个空间的结构类对象` : '',
   ].filter(Boolean).join('，')
-  if (!resumeMeasure && entryMode.value === 'trace') {
+  if (!resumeMeasure && entryMode.value === 'trace' && store.zones.length) {
     startSketch()
     notify(`比例已校准，现在可直接沿底图框选或逐点描摹房间${suffix ? '；' + suffix : ''}`, { type: 'success' })
+  } else if (!store.zones.length) {
+    notify('底图比例已校准，现在可沿底图描摹房间', { type: 'success' })
   } else {
     notify(`图纸比例已更新，可直接进入家具排版${suffix ? '；' + suffix : ''}`, { type: 'success' })
   }
@@ -1793,7 +1799,7 @@ function cancelSketch() {
 /** 形状模块/逐点描共用的落库：毫米场景自动取整到 100mm，源单位保留两位小数。 */
 function saveSketchRing(raw: Array<[number, number]>, snapMm: boolean) {
   if (readOnly.value) return
-  const asMm = calibrated.value || !store.floorPlan
+  const asMm = calibrated.value
   const snap = (v: number) => asMm && snapMm ? Math.round(v / 100) * 100 : Math.round(v * 100) / 100
   let ring = raw.map(([px, py]): [number, number] => [snap(px), snap(calibrated.value ? -py : py)])
   ring = ring.filter((point, index) => index === 0 || Math.hypot(point[0] - ring[index - 1]![0], point[1] - ring[index - 1]![1]) > 0.01)
@@ -2688,15 +2694,15 @@ onBeforeUnmount(() => {
             <div class="mt-0.5 text-[10px] text-muted">Esc 取消本次拖拽</div>
           </div>
           <NotifyHost :scope-ids="['space-review']" placement="canvas-center" />
-          <div v-if="!imageReady && !sketching && (store.floorPlan || !zones.length)" class="missing-source-note">
+          <div v-if="!imageReady && !sketching && !usingLocalUnderlay && (store.floorPlan || !zones.length)" class="missing-source-note">
             <template v-if="!store.floorPlan">
               <strong>空白手动画布</strong>
-              <p>无需图纸：点击「画新空间」逐点描出房间轮廓，单位为毫米；也可以返回上传图纸识别。</p>
+              <p>无需图纸：点击「新建房间」逐点描出房间轮廓，单位为毫米；也可以返回项目总览上传图纸识别。</p>
               <button v-if="!readOnly" type="button" data-testid="sketch-start-overlay" @click="startSketch">开始画空间</button>
-              <NuxtLink :to="projectDrawingRoute(workspace.currentFloorId)">返回图纸识别 →</NuxtLink>
+              <NuxtLink :to="projectOverviewRoute(workspace.currentFloorId)">返回项目总览 →</NuxtLink>
             </template>
             <template v-else>
-              <strong>{{ imageUrl ? '底图定位信息待补充' : '当前草稿未关联可对照底图' }}</strong><p>请重新应用带原图与轮廓的识别结果；原草稿保留，可撤销编辑。</p><NuxtLink :to="projectDrawingRoute(workspace.currentFloorId)">返回图纸识别 →</NuxtLink>
+              <strong>{{ imageUrl ? '底图定位信息待补充' : '当前草稿未关联可对照底图' }}</strong><p>请重新应用带原图与轮廓的识别结果；原草稿保留，可撤销编辑。</p><NuxtLink :to="projectOverviewRoute(workspace.currentFloorId)">返回项目总览 →</NuxtLink>
             </template>
           </div>
           <div v-if="measureReadout && measureLabelAnchor" class="measure-readout" data-testid="measure-readout" :style="{ left: measureLabelAnchor.x + 'px', top: measureLabelAnchor.y + 'px' }">{{ measureReadout }}</div>

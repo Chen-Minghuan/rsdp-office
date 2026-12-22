@@ -164,11 +164,19 @@ try {
   assert.equal(await cards.getByRole('button', { name: /交付中/ }).innerText(), '交付中\n0')
 
   // 场景 2：清单变化导致确认失效 → 返回工作台，进度回退；阶段仍保持人工值
-  await nav.getByRole('link', { name: '产品选型', exact: true }).click()
+  await page.evaluate(async floorId => {
+    const router = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$router
+    await router.push({ path: '/canvas', query: { floorId, mode: 'design', zoneId: 'ROOM', view: 'products' } })
+  }, floorId)
   await page.getByTestId('product-scheme').waitFor()
   page.once('dialog', dialog => dialog.accept())
+  const clearResponse = page.waitForResponse(response => response.url().endsWith('/room-scheme/clear-selection'))
   await page.getByRole('button', { name: '清空选品' }).click()
-  await page.getByText('已清空当前房间选品').waitFor()
+  assert.equal((await clearResponse).status(), 200)
+  await page.waitForFunction(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return store.cart.length === 0 && store.objects.some(item => item.kind === 'furniture' && !item.productId)
+  })
   await backToProjectList()
   await row().getByText('0/1 区域', { exact: true }).waitFor()
   assert.equal(await row().getByRole('progressbar').getAttribute('aria-valuenow'), '0', '确认失效后进度回退 0%')
@@ -185,7 +193,8 @@ try {
     const workspace = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('workspace')
     await workspace.addFloor('2F')
   })
-  await page.getByRole('heading', { name: '2F · 图纸与绘图', exact: true }).waitFor()
+  await page.getByTestId('project-bench-overview').waitFor()
+  await page.getByRole('navigation', { name: '项目总览楼层' }).getByRole('link', { name: '2F', exact: true }).waitFor()
   await page.getByTestId('app-sidebar').getByRole('link', { name: '返回项目列表', exact: true }).click()
   await row().getByText('设计中', { exact: true }).waitFor()
   assert.ok((await row().innerText()).includes('2'), '新增楼层后列表显示 2 个楼层')

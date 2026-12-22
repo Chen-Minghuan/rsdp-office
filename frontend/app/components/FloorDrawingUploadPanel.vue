@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { FloorDrawingUpload } from '~/composables/useFloorDrawingUpload'
-import { drawingFileKind, type DrawingFileKind, isRecognizableDrawing } from '~/utils/drawingUpload'
+import { drawingFileKind, type DrawingFileKind } from '~/utils/drawingUpload'
 import { mapRoomType } from '~/utils/floorPlan'
 import { ZONE_TYPES } from '~/utils/sample'
 
@@ -16,7 +16,6 @@ function onProgressChange(value: { percent: number; stageLabel: string }) {
   recognitionPercent.value = value.percent
   recognitionStageLabel.value = value.stageLabel
 }
-const auth = useAuth()
 const fileInput = ref<HTMLInputElement | null>(null)
 const stopTrackingDialog = ref<HTMLDialogElement | null>(null)
 
@@ -91,7 +90,7 @@ async function confirmStopRecognitionTracking() {
         @change="onFileChange"
       >
 
-      <div @drop.prevent="canEdit && upload.onDrop($event)" @dragover.prevent="canEdit">
+      <div @drop.prevent="canEdit && upload.onDrop($event)" @dragover.prevent>
         <slot name="trigger" :open-file-picker="openFilePicker" :busy="upload.busy" :editable="canEdit"
           :recognizing="recognitionActive" :progress-percent="recognitionPercent" :progress-stage="recognitionStageLabel" />
         <RecognitionProgress
@@ -156,9 +155,9 @@ async function confirmStopRecognitionTracking() {
           type="button"
           data-testid="recognize-drawing"
           class="flex flex-1 items-center justify-center gap-2 rounded-xl bg-accent px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-accent-ink disabled:cursor-not-allowed disabled:opacity-50"
-          :disabled="upload.busy || upload.hasPendingTask || auth.sessionChangePending.value || !upload.currentFile || !isRecognizableDrawing(upload.currentFile.name)"
+          :disabled="upload.recognizeDisabled"
           :title="upload.currentFile?.mock ? '演示文件无法识别，请重新上传真实文件' : ''"
-          @click="upload.currentFile && upload.recognizeFile(upload.currentFile)"
+          @click="upload.currentFile && upload.requestRecognition(upload.currentFile)"
         >
           <AppIcon name="fitScreen" size="4" />
           <span v-if="upload.isParsing">{{ upload.activeFile === upload.currentFile?.name ? '识别中…' : '处理中…' }}</span>
@@ -265,8 +264,8 @@ async function confirmStopRecognitionTracking() {
           页
         </label>
         <button type="button" class="rounded bg-accent px-3 py-1.5 font-semibold text-white disabled:opacity-50"
-          :disabled="upload.busy || upload.hasPendingTask || auth.sessionChangePending.value"
-          @click="upload.currentFile && upload.recognizeFile(upload.currentFile)">确认页码并识别</button>
+          :disabled="upload.recognizeDisabled"
+          @click="upload.currentFile && upload.requestRecognition(upload.currentFile)">确认页码并识别</button>
       </div>
       <div v-if="upload.uploadError" role="alert" class="rounded-xl border border-[#f5d8d8] bg-[#fff5f5] p-2.5 text-xs text-[#9e3a3a]">
         {{ upload.uploadError }}

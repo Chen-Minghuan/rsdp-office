@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { NotifyType } from '~/composables/useNotify'
-import { furnitureCatalogTemplates, furnitureCategories } from '~/utils/manualFurniture'
+import { furnitureCatalogSeatlessTemplates, furnitureCategories } from '~/utils/manualFurniture'
 import { OFFICE_LAYOUT_SPACING } from '~/utils/officeAutoLayout'
 import type { OfficeLayoutMode, OfficeLayoutSpacing } from '~/utils/officeAutoLayout'
 import type { ZoneObject } from '~/types/office'
@@ -59,7 +59,7 @@ function commitZoneName() {
 }
 const layoutConfirmed = computed(() => zone.value ? store.layoutConfirmedForZone(zone.value.id) : false)
 
-const builtInModules = furnitureCatalogTemplates
+const builtInModules = furnitureCatalogSeatlessTemplates
 const modules = computed(() => [...builtInModules, ...store.customModules])
 const selectedModule = ref<OfficeModuleTemplate>(builtInModules[0]!)
 const showModuleDialog = ref(false)
@@ -121,7 +121,7 @@ watch(() => zone.value?.id, () => {
   const settings = item?.layoutSettings
   let template = modules.value.find(template => template.id === item?.furnitureTemplateId) || builtInModules.find(template => template.id === item?.moduleSnapshot?.glyphTemplateId)
   // Migrate legacy screen choices to explicit modules; custom modules retain their source.
-  if (template && !template.seatlessOf && !('custom' in template) && ['straight-screen', 'l-screen'].includes(settings?.productStyleId || '')) template = builtInModules.find(module => module.id === (settings?.productStyleId === 'l-screen' ? 'desk-screen-l' : 'desk-screen-straight')) || template
+  if (template && !template.seatlessOf && !('custom' in template) && ['straight-screen', 'l-screen'].includes(settings?.productStyleId || '')) template = builtInModules.find(module => module.id === (settings?.productStyleId === 'l-screen' ? 'desk-screen-l-desk-only' : 'desk-screen-straight-desk-only')) || template
   if (template) {
     selectedModule.value = template
     unitW.value = item!.w
