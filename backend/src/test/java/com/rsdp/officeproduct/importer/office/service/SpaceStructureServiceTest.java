@@ -11,6 +11,7 @@ import com.rsdp.officeproduct.importer.office.entity.OfficeDesignProject;
 import com.rsdp.officeproduct.importer.office.entity.OfficeProjectSpace;
 import com.rsdp.officeproduct.importer.office.entity.OfficeProjectSpaceZone;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeCanvasMapper;
+import com.rsdp.officeproduct.importer.office.mapper.OfficeCartMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeDesignFloorMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeDesignProjectMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeProjectSpaceMapper;
@@ -51,6 +52,7 @@ class SpaceStructureServiceTest {
     private OfficeProjectSpaceZoneMapper zoneMapper;
     private OfficeProjectSpaceMapper spaceMapper;
     private OfficeCanvasMapper canvasMapper;
+    private OfficeCartMapper cartMapper;
     private OfficeProjectService projectService;
     private OfficeProjectAccessService access;
     private OfficeWorkspaceLockMapper locks;
@@ -65,6 +67,7 @@ class SpaceStructureServiceTest {
         zoneMapper = mock(OfficeProjectSpaceZoneMapper.class);
         spaceMapper = mock(OfficeProjectSpaceMapper.class);
         canvasMapper = mock(OfficeCanvasMapper.class);
+        cartMapper = mock(OfficeCartMapper.class);
         projectService = mock(OfficeProjectService.class);
         access = mock(OfficeProjectAccessService.class);
         locks = mock(OfficeWorkspaceLockMapper.class);
@@ -198,8 +201,8 @@ class SpaceStructureServiceTest {
             return null;
         }).when(projectService).deleteFloor(eq(PROJECT_ID), anyString());
 
-        synchronizer = new SpaceStructureCanvasSynchronizer(floorMapper, spaceMapper, projectMapper, canvasMapper, projectService, locks, mapper,
-            new SpaceFloorModeService(floorMapper));
+        synchronizer = new SpaceStructureCanvasSynchronizer(floorMapper, spaceMapper, projectMapper, canvasMapper, cartMapper,
+            projectService, locks, mapper, new SpaceFloorModeService(floorMapper));
         service = new SpaceStructureService(projectMapper, floorMapper, zoneMapper, spaceMapper, synchronizer,
             projectService, access, locks, new SpaceFloorModeService(floorMapper));
     }
@@ -455,7 +458,7 @@ class SpaceStructureServiceTest {
     }
 
     @Test
-    void syncFromCanvasRenamesBindsAddsAndClearsMissingBindings() throws Exception {
+    void syncFromCanvasRenamesBindsAddsAndRemovesMissingBoundSpaces() throws Exception {
         seedFloor(F1, "1F", 0);
         seedZone(Z1, PROJECT_ID, F1, "会议区", "#FACC15", 0);
         seedSpace(S1, PROJECT_ID, F1, Z1, "洽谈室", 0, "CZ-1");
@@ -476,7 +479,7 @@ class SpaceStructureServiceTest {
         OfficeProjectSpace added = spaces.stream().filter(space -> space.getName().equals("开放办公区")).findFirst().orElseThrow();
         assertEquals("CZ-2", added.getCanvasZoneId());
         assertNull(added.getZoneId());
-        assertNull(space("OSP-4").getCanvasZoneId());
+        assertTrue(spaces.stream().noneMatch(space -> "OSP-4".equals(space.getSpaceId())), "画布已不存在的绑定空间同步删除");
     }
 
     @Test

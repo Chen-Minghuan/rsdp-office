@@ -13,7 +13,7 @@ const colorsUrl = await moduleUrl('../app/utils/spatial/spaceColors.ts')
 const categories = await import(await moduleUrl('../app/utils/spatial/spaceCategories.ts', { './spaceColors.ts': colorsUrl, '../zoneTypes.ts': zoneTypes }))
 const colors = await import(colorsUrl)
 const {
-  BUILTIN_FUNCTIONAL_ZONE_NAMES, DEFAULT_FUNCTIONAL_ZONE, SPACE_DISPLAY_CATEGORIES,
+  BUILTIN_FUNCTIONAL_ZONE_NAMES, DEFAULT_FUNCTIONAL_ZONE, SPACE_DISPLAY_CATEGORIES, functionalZoneOrder,
   assignedDisplayCategory, displayCategoryLabel, displayCategoryOptions, customDisplayCategory,
   zoneDisplayCategory, zoneTypeForDisplayCategory, clearHeightOrDefault, validateFunctionalZoneName,
   zoneSpaceColor, savedCustomCategoryColor, allocateCustomCategoryColor, normalizeLegacyDisplayCategory,
@@ -76,6 +76,12 @@ assert.ok(options.some(option => option.value === customDisplayCategory('贵宾�
 assert.ok(!options.some(option => option.value === customDisplayCategory('已删除')))
 assert.equal(options.at(-1).label, '会议')
 assert.equal(displayCategoryOptions(projectCategories).length, 6, '无历史分类时不额外追加')
+const customFirstOptions = displayCategoryOptions(projectCategories, 'MEETING_ROOM', { customFirst: true })
+assert.deepEqual(customFirstOptions.map(option => option.value), [
+  customDisplayCategory('贵宾接待'), 'FUNC:OFFICE', 'FUNC:MEETING', 'FUNC:RECEPTION', 'FUNC:LOGISTICS', 'FUNC:OTHER', 'MEETING_ROOM',
+], '文档解析楼层自定义功能分区排在默认五类前面')
+assert.ok(functionalZoneOrder('CUSTOM:贵宾接待', { customFirst: true }) < functionalZoneOrder('FUNC:OFFICE', { customFirst: true }), '自定义分区排序优先于默认功能分区')
+assert.ok(functionalZoneOrder('FUNC:OFFICE', { customFirst: true }) < functionalZoneOrder('FUNC:OTHER', { customFirst: true }), '其他区仍保持最后')
 
 // 配色：内置 5 项互不相同；自定义分类复用功能分区的唯一色分配，并随分类持久化
 const builtinFills = new Set(SPACE_DISPLAY_CATEGORIES.map(option => spaceCategoryColor(option.value).fill))

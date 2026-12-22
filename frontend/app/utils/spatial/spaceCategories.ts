@@ -43,13 +43,21 @@ export const DEFAULT_FUNCTIONAL_ZONE = 'FUNC:OTHER'
 export const BUILTIN_FUNCTIONAL_ZONE_NAMES = SPACE_DISPLAY_CATEGORIES.map(option => option.label)
 const BUILTIN_FUNCTIONAL_ZONE_ORDER = ['FUNC:OFFICE', 'FUNC:MEETING', 'FUNC:RECEPTION', 'FUNC:LOGISTICS']
 
-/** 功能分区展示顺序：内置四类在前，自定义随后，历史值再后，其他区固定最后。 */
-export function functionalZoneOrder(value?: string | null): number {
+/** 功能分区展示顺序：内置四类在前，自定义随后，历史值再后，其他区固定最后；文档解析楼层可把自定义分区提前。 */
+export function functionalZoneOrder(value?: string | null, options: { customFirst?: boolean } = {}): number {
   const code = (value || '').trim() || DEFAULT_FUNCTIONAL_ZONE
+  const custom = isCustomDisplayCategory(code)
+  if (options.customFirst) {
+    if (custom) return 0
+    if (code === DEFAULT_FUNCTIONAL_ZONE) return 1000
+    const index = BUILTIN_FUNCTIONAL_ZONE_ORDER.indexOf(code)
+    if (index >= 0) return 100 + index
+    return 200
+  }
   if (code === DEFAULT_FUNCTIONAL_ZONE) return 1000
   const index = BUILTIN_FUNCTIONAL_ZONE_ORDER.indexOf(code)
   if (index >= 0) return index
-  return isCustomDisplayCategory(code) ? 100 : 200
+  return custom ? 100 : 200
 }
 
 /** 旧 9 类展示分类的兼容文案；不参与新功能分区选择，后续按映射表迁移。 */
@@ -158,26 +166,30 @@ export function validateFunctionalZoneName(raw: string, existingCustomNames: rea
 }
 
 /**
- * 下拉候选：固定 5 项内置功能分区 + 项目可用的自定义功能分区，
- * 再追加当前历史值（兼容旧 9 类/旧自定义数据，后续映射迁移前不丢显示）。
+ * 下拉候选：固定 5 项内置功能分区 + 项目可用的自定义功能分区，再追加当前历史值（兼容旧 9 类/旧自定义数据）；
+ * customFirst 用于文档解析楼层，把自定义功能分区排到默认五类前面。
  */
 export function displayCategoryOptions(
   projectCategories: ReadonlyArray<ProjectSpaceCategory> = [],
   current?: string,
+  options: { customFirst?: boolean } = {},
 ): SpaceDisplayCategoryOption[] {
-  const options = SPACE_DISPLAY_CATEGORIES.map(option => ({ ...option }))
-  const seen = new Set(options.map(option => option.value))
-  const append = (value: string, color?: string | null) => {
-    if (!value || seen.has(value)) return
-    seen.add(value)
-    options.push({ value, label: displayCategoryLabel(value), ...(color ? { color } : {}) })
-  }
+  const custom: SpaceDisplayCategoryOption[] = []
+  const seenCustom = new Set<string>()
   for (const rule of projectCategories) {
     if (!rule?.available || !rule.name?.trim()) continue
-    append(customDisplayCategory(rule.name), rule.color)
+    const value = customDisplayCategory(rule.name)
+    if (seenCustom.has(value)) continue
+    seenCustom.add(value)
+    custom.push({ value, label: displayCategoryLabel(value), ...(rule.color ? { color: rule.color } : {}) })
   }
-  if (current) append(current)
-  return options
+  const builtins = SPACE_DISPLAY_CATEGORIES.map(option => ({ ...option }))
+  const list = options.customFirst ? [...custom, ...builtins] : [...builtins, ...custom]
+  const seen = new Set(list.map(option => option.value))
+  if (current && !seen.has(current)) {
+    list.push({ value: current, label: displayCategoryLabel(current) })
+  }
+  return list
 }
 
 export function clearHeightOrDefault(zone: Pick<ZoneObject, 'clearHeightMm'>): number {

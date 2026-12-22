@@ -262,21 +262,14 @@ button.enter-product-canvas-button:disabled .enter-product-canvas-arrow { backgr
 .selected-obstacle-editor label { display:flex; align-items:center; gap:4px; }
 .selected-obstacle-editor input { width:72px; padding:4px 5px; border:1px solid #e4ded4; border-radius:4px; }
 .selected-obstacle-editor button { color:#a24f45; text-decoration:underline; }
-.review-canvas-top { position:absolute; top:18px; left:18px; right:18px; z-index:2; display:flex; align-items:center; gap:10px; pointer-events:none; }
+
 .review-alignment-status { display:flex; align-items:center; gap:10px; font-size:10px; padding:11px 12px; border:1px solid var(--color-line); background:#ffffffed; border-radius:7px; color:#7c8c7e; }
 .review-alignment-status>b { width:6px; height:6px; background:#4b997e; border-radius:50%; }
 .review-alignment-status>b.unknown { background:#bc955c; }
 .review-alignment-status>i { height:12px; width:1px; background:#e3e6dc; }
 .review-calibrate-shortcut { pointer-events:auto; padding:2px 7px; border-radius:4px; border:1px solid #e2cfa9; background:#fff7e6; color:#9a6b2f; font-size:10px; cursor:pointer; }
 .review-calibrate-shortcut:hover { background:#fdecc8; }
-.canvas-space-props { display:flex; flex-wrap:wrap; align-items:center; gap:8px; max-width:100%; padding:8px 12px; border:1px solid var(--color-line); background:#ffffffed; border-radius:7px; font-size:11px; color:#7c8c7e; }
-.canvas-space-props strong { color:#4b5548; font-weight:600; max-width:150px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.canvas-space-props label { display:flex; align-items:center; gap:6px; }
-.canvas-space-props select { border:1px solid #dedfd3; padding:3px 4px; border-radius:5px; background:#fff; font-size:11px; color:#5c6558; pointer-events:auto; }
-.canvas-space-props label { min-width:0; }
-.canvas-space-props select { min-width:0; max-width:180px; }
-.review-category-manage { pointer-events:auto; padding:4px 7px; border:1px solid var(--color-accent-line); border-radius:5px; color:var(--color-accent-ink); }
-.review-category-manage:hover { background:var(--color-accent-tint); }
+
 .example-label { position:absolute; right:18px; top:18px; z-index:1; border-radius:5px; background:#f0ece1; padding:7px 8px; color:#b09c78; font-size:9px; pointer-events:none; }
 .review-legend { position:absolute; left:20px; bottom:67px; display:flex; gap:14px; padding:11px; border:1px solid var(--color-line); background:#fffefc; border-radius:7px; pointer-events:none; font-size:9px; color:#8a9587; }
 .review-legend>span { display:flex; align-items:center; gap:6px; }
@@ -420,8 +413,7 @@ button.enter-product-canvas-button:disabled .enter-product-canvas-arrow { backgr
   .review-zoom-slider input { width:80px; }
   .review-canvas-actions { gap:4px; }
   .review-canvas-actions button { font-size:8px; padding:7px; }
-  .review-canvas-top { top:10px; left:10px; right:10px; flex-wrap:wrap; }
-  .canvas-space-props { font-size:10px; padding:6px 9px; }
+
   .review-page-footer { padding:16px; height:auto; align-items:flex-start; gap:15px; font-size:9px; }
 }
 
@@ -447,6 +439,11 @@ button.enter-product-canvas-button:disabled .enter-product-canvas-arrow { backgr
 .label-swatch { flex:0 0 12px; width:12px; height:12px; border:1px solid transparent; border-radius:3px; display:inline-block; }
 .label-options { position:absolute; z-index:6; top:calc(100% + 4px); left:0; right:0; max-height:220px; overflow:auto; background:#fff; border:1px solid #e3e0da; border-radius:8px; box-shadow:0 10px 24px rgba(60,50,40,.14); padding:4px; display:flex; flex-direction:column; gap:2px; }
 .label-option { display:flex; align-items:center; gap:8px; width:100%; text-align:left; border:none; background:transparent; padding:6px 8px; border-radius:5px; font-size:12px; color:#4a463f; cursor:pointer; }
+.label-option-row { display:flex; align-items:center; gap:2px; }
+.label-option-row .label-option { flex:1; min-width:0; }
+.label-option-delete { flex:none; display:inline-flex; align-items:center; justify-content:center; width:24px; height:24px; border:none; border-radius:5px; background:transparent; color:#9a938a; cursor:pointer; }
+.label-option-delete:hover { background:#fdecea; color:#b23a2f; }
+.label-option-delete:disabled { opacity:.45; cursor:not-allowed; }
 .label-option:hover { background:#f4f1ec; }
 .label-option[aria-selected="true"] { background:#efe7f7; color:#5b3b8c; }
 .label-custom-category { display:flex; gap:6px; border-top:1px solid #efece7; padding-top:4px; margin-top:2px; }

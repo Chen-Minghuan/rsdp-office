@@ -326,6 +326,9 @@ function statusFor(zone: ZoneObject | null, preview = false): ProposalSpace['sta
 function floorLabel() {
   return previewMode.value ? '1楼' : workspace.currentFloorName
 }
+function isDocumentManualFloor(floorId?: string | null) {
+  return workspace.currentProject?.floors.find(floor => floor.floorId === floorId)?.spaceMode === 'DOCUMENT_MANUAL'
+}
 
 function categoryFor(zone: ZoneObject | null, name: string) {
   return proposalSpaceCategory(zone, name)
@@ -655,7 +658,7 @@ const groups = computed<ProposalGroup[]>(() => {
     }
     return Array.from(map.values())
   }
-  const grouping = buildFunctionalZoneGrouping(store.zones)
+  const grouping = buildFunctionalZoneGrouping(store.zones, { customFirst: isDocumentManualFloor(workspace.currentFloorId) })
   const zonedGroups = new Map(grouping.groups.map(group => [group.id, { id: group.id, floorLabel: floor, name: group.name, spaces: [] as ProposalSpace[] }]))
   const fallbackGroup: ProposalGroup = { id: 'functional:' + DEFAULT_FUNCTIONAL_ZONE, floorLabel: floor, name: displayCategoryLabel(DEFAULT_FUNCTIONAL_ZONE), spaces: [] }
   for (const space of spaces.value) {
@@ -803,7 +806,7 @@ async function loadSpaceSearchIndex() {
         ? store.zones
         : (await catalogApi.loadCanvas(floor.floorId))?.objects || []
       const zones = objects.filter((object): object is ZoneObject => object.kind === 'zone')
-      const grouping = buildFunctionalZoneGrouping(zones)
+      const grouping = buildFunctionalZoneGrouping(zones, { customFirst: isDocumentManualFloor(floor.floorId) })
       const groupNameById = new Map(grouping.groups.map(group => [group.id, group.name]))
       return zones.map((zone, spaceOrder) => {
         const groupId = grouping.groupIdByCanvasZoneId.get(zone.id)
