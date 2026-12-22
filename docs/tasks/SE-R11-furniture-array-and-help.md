@@ -1,7 +1,7 @@
 # SE-R11 家具阵列与帮助菜单
 
 日期：2026-12-22。
-状态：阵列与帮助已实现并通过前端纯函数、构建与模拟 API UI 回归；真实后端/数据库联调与人工验收未执行。
+状态：阵列与帮助已实现并通过前端纯函数、构建与模拟 API UI 回归；已提交 [PR #136](https://github.com/Chen-Minghuan/rsdp-office/pull/136)（合并 `upstream/main` `7270b2a0`，mergeable clean）；真实后端/数据库联调与人工验收未执行。
 
 ## 需求与范围
 
