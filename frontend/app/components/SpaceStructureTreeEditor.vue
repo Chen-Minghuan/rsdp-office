@@ -1,12 +1,20 @@
 <script setup lang="ts">
 import {
-  NEUTRAL_SPACE_COLOR,
+  DEFAULT_FUNCTIONAL_ZONE,
+  customDisplayCategory,
+  displayCategoryLabel,
+  displayCategoryOptions,
+  isCustomDisplayCategory,
+  validateFunctionalZoneName,
+  type ProjectSpaceCategory,
+} from '~/utils/spatial/spaceCategories'
+import { spaceCategoryColor } from '~/utils/spatial/spaceColors'
+import {
+  groupSpacesByFunctionalZone,
   nextDraftKey,
-  nextZoneColor,
   type DraftFloor,
   type DraftSpace,
   type DraftStructure,
-  type DraftZone,
 } from '~/utils/spaceStructureDraft'
 
 const props = defineProps<{
@@ -14,6 +22,8 @@ const props = defineProps<{
   saving: boolean
 }>()
 const draft = defineModel<DraftStructure>('draft', { required: true })
+const workspace = useWorkspaceStore()
+const workspaceApi = useWorkspaceApi()
 const treeRoot = ref<HTMLElement | null>(null)
 const deleteDialog = ref<HTMLDialogElement | null>(null)
 const deletingFloor = ref<DraftFloor | null>(null)
@@ -22,12 +32,141 @@ const expandedZoneKeys = ref<Set<string>>(new Set())
 const knownZoneKeys = new Set<string>()
 let firstFloorKey = ''
 
+const categoryList = ref<ProjectSpaceCategory[]>([])
+const categoryLoading = ref(false)
+const categoryBusy = ref(false)
+const addingCategory = ref(false)
+const categoryFloorKey = ref<string | null>(null)
+const categoryErrorZoneKey = ref<string | null>(null)
+const newCategoryName = ref('')
+const categoryError = ref('')
+const categoryNotice = ref('')
+const renameFailed = ref(false)
+let pendingCategoryRename: Promise<void> | null = null
+
+const activeCustomCategories = computed(() => categoryList.value.filter(rule => rule.available))
+const categoryOptions = computed(() => displayCategoryOptions(activeCustomCategories.value))
+const categoryOptionsFor = (space: DraftSpace) => {
+  const options = categoryOptions.value
+  if (options.some(option => option.value === space.functionalZone)) return options
+  return [...options, { value: space.functionalZone, label: displayCategoryLabel(space.functionalZone) }]
+}
+
+async function loadCategories() {
+  const projectId = workspace.currentProjectId
+  if (!projectId) {
+    categoryList.value = []
+    return
+  }
+  categoryLoading.value = true
+  try {
+    categoryList.value = await workspaceApi.listSpaceCategories(projectId)
+  } catch {
+    categoryList.value = []
+  } finally {
+    categoryLoading.value = false
+  }
+}
+
+function focusCategoryInput() {
+  void nextTick(() => {
+    treeRoot.value?.querySelector<HTMLInputElement>('input[aria-label="新增功能分区名称"]')?.focus()
+  })
+}
+
+function resetCategoryFeedback() {
+  categoryError.value = ''
+  categoryErrorZoneKey.value = null
+  renameFailed.value = false
+}
+
+function openAddCategory(floor: DraftFloor) {
+  if (!props.canEdit || props.saving) return
+  categoryFloorKey.value = floor.key
+  addingCategory.value = true
+  resetCategoryFeedback()
+  categoryNotice.value = ''
+  focusCategoryInput()
+}
+
+function cancelAddCategory() {
+  addingCategory.value = false
+  categoryFloorKey.value = null
+  newCategoryName.value = ''
+  resetCategoryFeedback()
+  categoryNotice.value = ''
+}
+
+function onCategoryInputKeydown(event: KeyboardEvent) {
+  if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229) return
+  event.preventDefault()
+  event.stopPropagation()
+  void confirmAddCategory()
+}
+
+async function confirmAddCategory() {
+  if (!props.canEdit || props.saving || categoryBusy.value) return
+  const validation = validateFunctionalZoneName(newCategoryName.value, activeCustomCategories.value.map(rule => rule.name))
+  if (validation) {
+    categoryError.value = validation
+    categoryErrorZoneKey.value = null
+    categoryNotice.value = ''
+    focusCategoryInput()
+    return
+  }
+  const projectId = workspace.currentProjectId
+  if (!projectId) {
+    categoryError.value = '请先选择项目'
+    categoryErrorZoneKey.value = null
+    return
+  }
+  const name = newCategoryName.value.trim()
+  categoryBusy.value = true
+  resetCategoryFeedback()
+  categoryNotice.value = ''
+  try {
+    const rule = await workspaceApi.activateSpaceCategory(projectId, name)
+    const next = new Map(categoryList.value.map(entry => [entry.name, entry]))
+    next.set(rule.name, rule)
+    categoryList.value = [...next.values()]
+    addingCategory.value = false
+    newCategoryName.value = ''
+    categoryNotice.value = `已新增功能分区「${rule.name}」，可在空间下拉中选择`
+  } catch (error) {
+    categoryError.value = error instanceof Error ? error.message : '新增功能分区失败'
+    categoryErrorZoneKey.value = null
+  } finally {
+    categoryBusy.value = false
+  }
+}
+
+onMounted(() => { void loadCategories() })
+watch(() => workspace.currentProjectId, () => {
+  addingCategory.value = false
+  categoryFloorKey.value = null
+  newCategoryName.value = ''
+  categoryError.value = ''
+  categoryNotice.value = ''
+  void loadCategories()
+})
+
+function zoneGroupKey(floor: DraftFloor, functionalZone: string) {
+  return `${floor.key}:${functionalZone}`
+}
+
 function isFloorExpanded(floor: DraftFloor) {
   return expandedFloorKeys.value.has(floor.key)
 }
 
-function isZoneExpanded(zone: DraftZone) {
-  return expandedZoneKeys.value.has(zone.key)
+function isZoneExpanded(floor: DraftFloor, functionalZone: string) {
+  return expandedZoneKeys.value.has(zoneGroupKey(floor, functionalZone))
+}
+
+function groupsForFloor(floor: DraftFloor) {
+  return groupSpacesByFunctionalZone(
+    floor.spaces,
+    activeCustomCategories.value.map(rule => customDisplayCategory(rule.name)),
+  )
 }
 
 function toggleFloor(floor: DraftFloor) {
@@ -37,10 +176,11 @@ function toggleFloor(floor: DraftFloor) {
   expandedFloorKeys.value = next
 }
 
-function toggleZone(zone: DraftZone) {
+function toggleZone(floor: DraftFloor, functionalZone: string) {
+  const key = zoneGroupKey(floor, functionalZone)
   const next = new Set(expandedZoneKeys.value)
-  if (next.has(zone.key)) next.delete(zone.key)
-  else next.add(zone.key)
+  if (next.has(key)) next.delete(key)
+  else next.add(key)
   expandedZoneKeys.value = next
 }
 
@@ -50,28 +190,35 @@ function syncExpansionDefaults() {
   if (nextFirstFloorKey !== firstFloorKey) {
     firstFloorKey = nextFirstFloorKey
     expandedFloorKeys.value = new Set(nextFirstFloorKey ? [nextFirstFloorKey] : [])
-    expandedZoneKeys.value = new Set(floors[0]?.zones.map(zone => zone.key) ?? [])
+    expandedZoneKeys.value = new Set(floors[0]
+      ? groupsForFloor(floors[0]).map(group => zoneGroupKey(floors[0]!, group.functionalZone))
+      : [])
     knownZoneKeys.clear()
     for (const floor of floors) {
-      for (const zone of floor.zones) knownZoneKeys.add(zone.key)
+      for (const group of groupsForFloor(floor)) knownZoneKeys.add(zoneGroupKey(floor, group.functionalZone))
     }
     return
   }
-  let nextExpandedZones: Set<string> | null = null
-  for (const zone of floors[0]?.zones ?? []) {
-    if (knownZoneKeys.has(zone.key)) continue
-    if (!nextExpandedZones) nextExpandedZones = new Set(expandedZoneKeys.value)
-    nextExpandedZones.add(zone.key)
+  const nextExpandedZones = new Set(expandedZoneKeys.value)
+  let changed = false
+  for (const floor of floors) {
+    if (!expandedFloorKeys.value.has(floor.key)) continue
+    for (const group of groupsForFloor(floor)) {
+      const key = zoneGroupKey(floor, group.functionalZone)
+      if (knownZoneKeys.has(key)) continue
+      nextExpandedZones.add(key)
+      changed = true
+    }
   }
-  if (nextExpandedZones) expandedZoneKeys.value = nextExpandedZones
+  if (changed) expandedZoneKeys.value = nextExpandedZones
   knownZoneKeys.clear()
   for (const floor of floors) {
-    for (const zone of floor.zones) knownZoneKeys.add(zone.key)
+    for (const group of groupsForFloor(floor)) knownZoneKeys.add(zoneGroupKey(floor, group.functionalZone))
   }
 }
 
 watch(
-  () => draft.value.floors.map(floor => `${floor.key}:${floor.zones.map(zone => zone.key).join(',')}`).join('|'),
+  () => draft.value.floors.map(floor => `${floor.key}:${groupsForFloor(floor).map(group => group.functionalZone).join(',')}`).join('|'),
   syncExpansionDefaults,
   { immediate: true },
 )
@@ -90,8 +237,7 @@ function addFloor() {
     key: nextDraftKey('floor'),
     floorId: null,
     floorName: `新楼层 ${draft.value.floors.length + 1}`,
-    zones: [],
-    ungroupedSpaces: [],
+    spaces: [],
   }
   draft.value.floors.push(floor)
   expandedFloorKeys.value = new Set(expandedFloorKeys.value).add(floor.key)
@@ -125,73 +271,112 @@ function confirmDeleteFloor() {
   deletingFloor.value = null
 }
 
-function addZone(floor: DraftFloor) {
+function addSpace(floor: DraftFloor, functionalZone = DEFAULT_FUNCTIONAL_ZONE) {
   if (!props.canEdit || props.saving) return
-  const zone: DraftZone = {
-    key: nextDraftKey('zone'),
-    zoneId: null,
-    name: '新功能分区',
-    color: nextZoneColor(floor.zones),
-    spaces: [],
+  const space: DraftSpace = {
+    key: nextDraftKey('space'),
+    spaceId: null,
+    name: '新空间',
+    canvasZoneId: null,
+    functionalZone,
   }
-  floor.zones.push(zone)
-  expandedZoneKeys.value = new Set(expandedZoneKeys.value).add(zone.key)
-  void focusNewInput(zone.key)
-}
-
-function removeZone(floor: DraftFloor, zone: DraftZone) {
-  if (!props.canEdit || props.saving) return
-  floor.ungroupedSpaces.push(...zone.spaces)
-  const index = floor.zones.findIndex(item => item.key === zone.key)
-  if (index >= 0) floor.zones.splice(index, 1)
-}
-
-function addSpace(zone: DraftZone) {
-  if (!props.canEdit || props.saving) return
-  const space: DraftSpace = { key: nextDraftKey('space'), spaceId: null, name: '新空间', canvasZoneId: null }
-  zone.spaces.push(space)
+  floor.spaces.push(space)
+  expandedZoneKeys.value = new Set(expandedZoneKeys.value).add(zoneGroupKey(floor, functionalZone))
   void focusNewInput(space.key)
 }
 
-function addUngroupedSpace(floor: DraftFloor) {
-  if (!props.canEdit || props.saving) return
-  const space: DraftSpace = { key: nextDraftKey('space'), spaceId: null, name: '新空间', canvasZoneId: null }
-  floor.ungroupedSpaces.push(space)
-  void focusNewInput(space.key)
-}
-
-function removeSpace(list: DraftSpace[], space: DraftSpace) {
+function removeSpace(floor: DraftFloor, space: DraftSpace) {
   if (!props.canEdit || props.saving || space.canvasZoneId) return
-  const index = list.findIndex(item => item.key === space.key)
-  if (index >= 0) list.splice(index, 1)
+  const index = floor.spaces.findIndex(item => item.key === space.key)
+  if (index >= 0) floor.spaces.splice(index, 1)
 }
 
-function moveSpace(floor: DraftFloor, fromZone: DraftZone, space: DraftSpace, event: Event) {
+function changeSpaceFunctionalZone(floor: DraftFloor, space: DraftSpace, event: Event) {
   if (!props.canEdit || props.saving) return
-  const targetKey = (event.target as HTMLSelectElement).value
-  const fromIndex = fromZone.spaces.findIndex(item => item.key === space.key)
-  if (fromIndex < 0) return
-  const target = targetKey ? floor.zones.find(zone => zone.key === targetKey) : null
-  if (!targetKey) {
-    fromZone.spaces.splice(fromIndex, 1)
-    floor.ungroupedSpaces.push(space)
+  const value = (event.target as HTMLSelectElement).value
+  const functionalZone = value || DEFAULT_FUNCTIONAL_ZONE
+  space.functionalZone = functionalZone
+  expandedZoneKeys.value = new Set(expandedZoneKeys.value).add(zoneGroupKey(floor, functionalZone))
+}
+
+async function renameFunctionalZone(floor: DraftFloor, functionalZone: string, event: Event) {
+  const input = event.target as HTMLInputElement
+  if (!props.canEdit || props.saving || categoryBusy.value) return
+  const oldName = displayCategoryLabel(functionalZone)
+  const newName = input.value.trim()
+  const zoneKey = zoneGroupKey(floor, functionalZone)
+  if (newName === oldName) {
+    input.value = oldName
+    if (categoryErrorZoneKey.value === zoneKey) {
+      categoryError.value = ''
+      categoryErrorZoneKey.value = null
+      renameFailed.value = false
+    }
     return
   }
-  if (!target || target.key === fromZone.key) return
-  fromZone.spaces.splice(fromIndex, 1)
-  target.spaces.push(space)
+  const fail = (message: string) => {
+    categoryFloorKey.value = floor.key
+    categoryErrorZoneKey.value = zoneKey
+    categoryError.value = message
+    categoryNotice.value = ''
+    renameFailed.value = true
+    input.value = oldName
+  }
+  const otherNames = activeCustomCategories.value.map(rule => rule.name).filter(name => name !== oldName)
+  const validation = validateFunctionalZoneName(newName, otherNames)
+  if (validation) {
+    fail(validation)
+    return
+  }
+  const projectId = workspace.currentProjectId
+  if (!projectId) {
+    fail('请先选择项目')
+    return
+  }
+  categoryBusy.value = true
+  categoryFloorKey.value = floor.key
+  resetCategoryFeedback()
+  categoryNotice.value = ''
+  const oldCode = customDisplayCategory(oldName)
+  const newCode = customDisplayCategory(newName)
+  try {
+    const rule = await workspaceApi.renameSpaceCategory(projectId, oldName, newName)
+    const previous = categoryList.value.find(entry => entry.name === oldName)
+    const next = categoryList.value
+      .filter(entry => entry.name !== oldName && entry.name !== rule.name)
+      .concat([{ ...rule, color: rule.color || previous?.color || null }])
+    categoryList.value = next
+    for (const draftFloor of draft.value.floors) {
+      for (const space of draftFloor.spaces) {
+        if (space.functionalZone === oldCode) space.functionalZone = newCode
+      }
+    }
+    categoryNotice.value = `已修改功能分区名称为「${rule.name}」`
+  } catch (error) {
+    fail(error instanceof Error ? error.message : '修改功能分区失败')
+  } finally {
+    categoryBusy.value = false
+  }
 }
 
-function moveUngroupedSpace(floor: DraftFloor, space: DraftSpace, event: Event) {
-  if (!props.canEdit || props.saving) return
-  const targetKey = (event.target as HTMLSelectElement).value
-  if (!targetKey) return
-  const target = floor.zones.find(zone => zone.key === targetKey)
-  if (!target) return
-  const index = floor.ungroupedSpaces.findIndex(item => item.key === space.key)
-  if (index < 0) return
-  floor.ungroupedSpaces.splice(index, 1)
-  target.spaces.push(space)
+function queueRename(floor: DraftFloor, functionalZone: string, event: Event) {
+  const task = renameFunctionalZone(floor, functionalZone, event)
+  pendingCategoryRename = task
+  void task.finally(() => {
+    if (pendingCategoryRename === task) pendingCategoryRename = null
+  })
+}
+
+async function flushCategoryEdits() {
+  if (pendingCategoryRename) await pendingCategoryRename
+  return !renameFailed.value
+}
+
+defineExpose({ flushCategoryEdits, refreshCategories: loadCategories })
+
+function functionalZoneColor(value: string) {
+  const base = categoryOptions.value.find(option => option.value === value)?.color
+  return spaceCategoryColor(value, base).fill
 }
 </script>
 
@@ -221,62 +406,77 @@ function moveUngroupedSpace(floor: DraftFloor, space: DraftSpace, event: Event) 
           </button>
         </div>
         <div v-if="isFloorExpanded(floor)" class="floor-children">
-          <div v-for="(zone, zoneIndex) in floor.zones" :key="zone.key" class="zone-block" data-testid="draft-zone">
+          <div
+            v-for="group in groupsForFloor(floor)"
+            :key="group.functionalZone"
+            class="zone-block"
+            data-testid="draft-zone"
+            :data-functional-zone="group.functionalZone"
+          >
             <div class="zone-row">
               <button
                 type="button"
                 class="collapse-btn"
-                :aria-expanded="isZoneExpanded(zone)"
-                :aria-label="`${isZoneExpanded(zone) ? '收起' : '展开'}功能分区 ${zone.name}`"
-                :title="isZoneExpanded(zone) ? '收起功能分区' : '展开功能分区'"
-                @click="toggleZone(zone)"
+                :aria-expanded="isZoneExpanded(floor, group.functionalZone)"
+                :aria-label="`${isZoneExpanded(floor, group.functionalZone) ? '收起' : '展开'}功能分区 ${displayCategoryLabel(group.functionalZone)}`"
+                :title="isZoneExpanded(floor, group.functionalZone) ? '收起功能分区' : '展开功能分区'"
+                @click="toggleZone(floor, group.functionalZone)"
               >
-                <span class="chevron" :data-direction="isZoneExpanded(zone) ? 'down' : 'right'"><AppIcon :name="isZoneExpanded(zone) ? 'chevronDown' : 'chevronRight'" size="4" /></span>
+                <span class="chevron" :data-direction="isZoneExpanded(floor, group.functionalZone) ? 'down' : 'right'"><AppIcon :name="isZoneExpanded(floor, group.functionalZone) ? 'chevronDown' : 'chevronRight'" size="4" /></span>
               </button>
               <span class="row-label">功能分区</span>
-              <input v-model="zone.name" :disabled="!canEdit || saving" maxlength="200" class="row-input" :data-draft-key="zone.key" :aria-label="`编辑功能分区名称 ${floor.floorName} ${zoneIndex + 1}`">
-              <label class="color-picker" title="自定义分区颜色">
-                <input type="color" :value="zone.color" :disabled="!canEdit || saving" :aria-label="`功能分区颜色 ${zone.name}`" @input="zone.color = ($event.target as HTMLInputElement).value.toUpperCase()">
-                <span class="dot" :style="{ backgroundColor: zone.color }"></span>
-              </label>
-              <button type="button" class="icon-btn" :disabled="!canEdit || saving" :aria-label="`删除功能分区 ${zone.name}`" @click="removeZone(floor, zone)">
-                <AppIcon name="trash" size="4" />
-              </button>
+              <input
+                v-if="isCustomDisplayCategory(group.functionalZone)"
+                class="row-input zone-name-input"
+                type="text"
+                :value="displayCategoryLabel(group.functionalZone)"
+                :disabled="!canEdit || saving || categoryBusy"
+                maxlength="40"
+                :aria-label="`编辑功能分区名称 ${displayCategoryLabel(group.functionalZone)}`"
+                @change="queueRename(floor, group.functionalZone, $event)"
+              >
+              <span v-else class="zone-name" data-testid="draft-zone-name">{{ displayCategoryLabel(group.functionalZone) }}</span>
+              <span class="dot" :style="{ backgroundColor: functionalZoneColor(group.functionalZone) }" data-testid="draft-zone-dot"></span>
             </div>
-            <div v-if="isZoneExpanded(zone)" class="zone-children">
-              <div v-for="(space, spaceIndex) in zone.spaces" :key="space.key" class="space-row" data-testid="draft-space">
+            <p
+              v-if="categoryErrorZoneKey === zoneGroupKey(floor, group.functionalZone) && categoryError"
+              role="alert"
+              class="category-error zone-error"
+            >{{ categoryError }}</p>
+            <div v-if="isZoneExpanded(floor, group.functionalZone)" class="zone-children">
+              <div v-for="(space, spaceIndex) in group.spaces" :key="space.key" class="space-row" data-testid="draft-space">
                 <span class="row-label">空间</span>
-                <input v-model="space.name" :disabled="!canEdit || saving" maxlength="200" class="row-input" :data-draft-key="space.key" :aria-label="`编辑空间名称 ${zone.name} ${spaceIndex + 1}`">
-                <select class="zone-select" :value="zone.key" :disabled="!canEdit || saving" :aria-label="`所属功能分区 ${space.name}`" @change="moveSpace(floor, zone, space, $event)">
-                  <option v-for="option in floor.zones" :key="option.key" :value="option.key">{{ option.name || '未命名功能分区' }}</option>
-                  <option value="">未分区</option>
+                <input v-model="space.name" :disabled="!canEdit || saving" maxlength="200" class="row-input" :data-draft-key="space.key" :aria-label="`编辑空间名称 ${displayCategoryLabel(group.functionalZone)} ${spaceIndex + 1}`">
+                <select class="zone-select" :value="space.functionalZone" :disabled="!canEdit || saving || categoryLoading" :aria-label="`所属功能分区 ${space.name}`" @change="changeSpaceFunctionalZone(floor, space, $event)">
+                  <option v-for="option in categoryOptionsFor(space)" :key="option.value" :value="option.value">{{ option.label }}</option>
                 </select>
-                <span class="dot" :style="{ backgroundColor: zone.color }" data-testid="draft-space-dot"></span>
-                <button type="button" class="icon-btn" :disabled="!canEdit || saving || !!space.canvasZoneId" :title="space.canvasZoneId ? '请先在画布中删除该空间' : undefined" :aria-label="`删除空间 ${space.name}`" @click="removeSpace(zone.spaces, space)">
+                <span class="dot" :style="{ backgroundColor: functionalZoneColor(space.functionalZone) }" data-testid="draft-space-dot"></span>
+                <button type="button" class="icon-btn" :disabled="!canEdit || saving || !!space.canvasZoneId" :title="space.canvasZoneId ? '请先在画布中删除该空间' : undefined" :aria-label="`删除空间 ${space.name}`" @click="removeSpace(floor, space)">
                   <AppIcon name="trash" size="4" />
                 </button>
               </div>
-              <button type="button" class="add-link" :disabled="!canEdit || saving" @click="addSpace(zone)">＋ 新增空间</button>
+              <button type="button" class="add-link" :disabled="!canEdit || saving" @click="addSpace(floor, group.functionalZone)">＋ 新增空间</button>
             </div>
           </div>
 
-          <div v-for="(space, spaceIndex) in floor.ungroupedSpaces" :key="space.key" class="space-row ungrouped" data-testid="draft-space">
-            <span class="row-label">空间</span>
-            <input v-model="space.name" :disabled="!canEdit || saving" maxlength="200" class="row-input" :data-draft-key="space.key" :aria-label="`编辑未分区空间名称 ${floor.floorName} ${spaceIndex + 1}`">
-            <select class="zone-select" value="" :disabled="!canEdit || saving || !floor.zones.length" :aria-label="`所属功能分区 ${space.name}`" @change="moveUngroupedSpace(floor, space, $event)">
-              <option value="">未分区</option>
-              <option v-for="option in floor.zones" :key="option.key" :value="option.key">{{ option.name || '未命名功能分区' }}</option>
-            </select>
-            <span class="dot" :style="{ backgroundColor: NEUTRAL_SPACE_COLOR }" data-testid="draft-space-dot"></span>
-            <button type="button" class="icon-btn" :disabled="!canEdit || saving || !!space.canvasZoneId" :title="space.canvasZoneId ? '请先在画布中删除该空间' : undefined" :aria-label="`删除空间 ${space.name}`" @click="removeSpace(floor.ungroupedSpaces, space)">
-              <AppIcon name="trash" size="4" />
-            </button>
-          </div>
-
           <div class="floor-actions">
-            <button type="button" class="add-link" :disabled="!canEdit || saving" @click="addZone(floor)">＋ 新增功能分区</button>
-            <button type="button" class="add-link" :disabled="!canEdit || saving" @click="addUngroupedSpace(floor)">＋ 新增空间</button>
+            <button type="button" class="add-link" data-testid="add-functional-zone" :disabled="!canEdit || saving || categoryBusy" @click="openAddCategory(floor)">＋ 新增功能分区</button>
+            <button type="button" class="add-link" :disabled="!canEdit || saving" @click="addSpace(floor)">＋ 新增空间</button>
           </div>
+          <form v-if="addingCategory && categoryFloorKey === floor.key" class="category-add-form" @submit.prevent="confirmAddCategory" @keydown.esc.prevent="cancelAddCategory">
+            <input
+              v-model="newCategoryName"
+              :disabled="categoryBusy"
+              maxlength="40"
+              class="row-input"
+              aria-label="新增功能分区名称"
+              @keydown="onCategoryInputKeydown"
+            >
+            <button type="submit" class="category-confirm" :disabled="categoryBusy || !newCategoryName.trim()">确定</button>
+            <button type="button" class="category-cancel" :disabled="categoryBusy" @click="cancelAddCategory">取消</button>
+          </form>
+          <p v-if="categoryFloorKey === floor.key && categoryErrorZoneKey === null && categoryError" role="alert" class="category-error">{{ categoryError }}</p>
+          <p v-if="categoryFloorKey === floor.key && categoryNotice" role="status" class="category-notice">{{ categoryNotice }}</p>
         </div>
       </div>
       <p v-if="!draft.floors.length" class="tree-hint">暂无楼层，请点击「新增楼层」。</p>
@@ -303,6 +503,12 @@ function moveUngroupedSpace(floor: DraftFloor, space: DraftSpace, event: Event) 
 .tree-section { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
 .tree-head { display: flex; align-items: center; justify-content: space-between; }
 .tree-head h3 { margin: 0; font-size: 16px; font-weight: 700; }
+.category-add-form { display: flex; align-items: center; gap: 8px; }
+.category-confirm, .category-cancel { padding: 6px 12px; border: 1px solid #d9c6e7; border-radius: 6px; background: #fff; font: inherit; font-size: 12px; cursor: pointer; }
+.category-confirm { border-color: #7733a2; background: #7733a2; color: #fff; }
+.category-error { margin: 0; color: #a13427; font-size: 12px; }
+.zone-error { padding-left: 102px; }
+.category-notice { margin: 0; color: #437f66; font-size: 12px; }
 .add-btn, .add-link { border: 0; background: transparent; color: #6b3d92; font: inherit; cursor: pointer; }
 .add-btn { padding: 5px 10px; border: 1px solid #d9c6e7; border-radius: 6px; font-size: 12px; }
 .add-link { align-self: flex-start; width: fit-content; padding: 4px 6px; font-size: 12px; text-align: left; }
@@ -321,9 +527,9 @@ function moveUngroupedSpace(floor: DraftFloor, space: DraftSpace, event: Event) 
 .floor-children { display: flex; flex-direction: column; gap: 6px; margin-left: 26px; padding-left: 14px; border-left: 1px solid #e5e0e4; }
 .zone-block { display: flex; flex-direction: column; gap: 6px; }
 .zone-children { display: flex; flex-direction: column; gap: 6px; margin-left: 26px; padding-left: 14px; border-left: 1px solid #e5e0e4; }
+.zone-name { flex: 1; min-width: 0; padding: 7px 2px; font-size: 13px; font-weight: 600; color: #2f2a2f; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.zone-name-input { font-weight: 600; }
 .zone-select { flex: none; max-width: 128px; padding: 6px; border: 1px solid #e4e0e2; border-radius: 6px; background: #fff; font-size: 11px; color: #5f5765; }
-.color-picker { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; cursor: pointer; }
-.color-picker input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
 .dot { flex: none; display: inline-block; width: 12px; height: 12px; border-radius: 50%; border: 1px solid rgba(0, 0, 0, .08); }
 .icon-btn { display: inline-flex; align-items: center; justify-content: center; padding: 4px; border: 0; border-radius: 5px; background: transparent; color: #8d8a8a; cursor: pointer; }
 .icon-btn:not(:disabled):hover { background: #f3eff5; color: #5f5765; }

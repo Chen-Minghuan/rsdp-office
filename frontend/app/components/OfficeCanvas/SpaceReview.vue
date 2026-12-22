@@ -26,13 +26,12 @@ import { constrainSquareEnd, ellipseRingFromBounds, layoutRegionDraftProblem, la
 import { useAnnotationPolygonSketch } from '~/composables/useAnnotationPolygonSketch'
 import { facilityLabel, fixedFacilityRingMm, isFixedIconFacility, snapPointToNearestZoneWall } from '~/utils/spatial/facilities'
 import { uid } from '~/utils/helpers'
-import { standardZoneType, ZONE_TYPES } from '~/utils/zoneTypes'
 import { spaceCategoryColor } from '~/utils/spatial/spaceColors'
 import {
-  ADD_DISPLAY_CATEGORY, MAX_DISPLAY_CATEGORY_NAME_LENGTH, ORIGINAL_DISPLAY_CATEGORY, SPACE_DISPLAY_CATEGORIES,
+  ADD_DISPLAY_CATEGORY, DEFAULT_FUNCTIONAL_ZONE, MAX_DISPLAY_CATEGORY_NAME_LENGTH, SPACE_DISPLAY_CATEGORIES,
   allocateCustomCategoryColor, assignedDisplayCategory, clearDisplayCategory, clearHeightOrDefault,
   customDisplayCategory, displayCategoryLabel, displayCategoryOptions,
-  isCustomDisplayCategory, savedCustomCategoryColor, zoneDisplayCategory, zoneTypeForDisplayCategory,
+  isCustomDisplayCategory, savedCustomCategoryColor, validateFunctionalZoneName,
 } from '~/utils/spatial/spaceCategories'
 import type { ProjectSpaceCategory } from '~/utils/spatial/spaceCategories'
 import { spaceStructureColors } from '~/utils/spaceStructureDraft'
@@ -182,10 +181,10 @@ const sketchTarget = computed(() => {
   if (!floor || floor.spaceMode !== 'DOCUMENT_MANUAL') return null
   for (const zone of floor.zones) {
     const space = zone.spaces.find(space => space.spaceId === spaceId && !space.canvasZoneId)
-    if (space) return { spaceId, name: space.name }
+    if (space) return { spaceId, name: space.name, functionalZone: space.functionalZone || DEFAULT_FUNCTIONAL_ZONE }
   }
   const space = floor.ungroupedSpaces.find(space => space.spaceId === spaceId && !space.canvasZoneId)
-  return space ? { spaceId, name: space.name } : null
+  return space ? { spaceId, name: space.name, functionalZone: space.functionalZone || DEFAULT_FUNCTIONAL_ZONE } : null
 })
 const sketchTargetColor = computed(() => {
   const target = sketchTarget.value
@@ -487,6 +486,12 @@ const labelNameSuggestions = computed(() => {
 const categoryApi = useWorkspaceApi()
 const categoryRules = ref(new Map<string, ProjectSpaceCategory>())
 const categoryManager = ref<HTMLDialogElement | null>(null)
+const addCategoryDialog = ref<HTMLDialogElement | null>(null)
+const addCategoryInput = ref<HTMLInputElement | null>(null)
+const addCategoryName = ref('')
+const addCategoryError = ref('')
+const addCategoryBusy = ref(false)
+const addCategoryTargetZoneId = ref('')
 const categoryToRemove = ref('')
 const categoryError = ref('')
 const categoryLoading = ref(false), archivingCategory = ref(false), savingCategory = ref(false)
@@ -581,24 +586,19 @@ async function archiveCategory() {
     const rule = await categoryApi.archiveSpaceCategory(projectId, name)
     if (context !== categoryContext.value) return
     applyProjectCategoryRule(rule)
-    if (labelCategory.value === customDisplayCategory(name)) chooseLabelCategory(ORIGINAL_DISPLAY_CATEGORY)
+    if (labelCategory.value === customDisplayCategory(name)) chooseLabelCategory(DEFAULT_FUNCTIONAL_ZONE)
     categoryManager.value?.close()
-    notify(`已删除分类「${name}」`, { type: 'success' })
+    notify(`已删除功能分区「${name}」，相关空间已回到「其他区」`, { type: 'success' })
   } catch (error) {
-    if (context === categoryContext.value) categoryError.value = error instanceof Error ? error.message : '删除分类失败'
+    if (context === categoryContext.value) categoryError.value = error instanceof Error ? error.message : '删除功能分区失败'
   } finally {
     archivingCategory.value = false
   }
 }
 
-const labelCategoryOptions = computed(() => [
-  { value: ORIGINAL_DISPLAY_CATEGORY, label: `沿用原分类 · ${displayCategoryLabel(labelTargetSpace.value?.category)}` },
-  ...displayCategoryOptions([], labelCategory.value).filter(option => option.value !== ORIGINAL_DISPLAY_CATEGORY && !isCustomDisplayCategory(option.value)),
-  ...projectCategories.value.map(rule => ({ value: customDisplayCategory(rule.name), label: rule.name, color: rule.color || undefined })),
-])
+const labelCategoryOptions = computed(() => displayCategoryOptions(projectCategories.value, labelCategory.value))
 
 function displayCategoryPatch(value: string, color?: string | null): Partial<ZoneObject> {
-  if (value === ORIGINAL_DISPLAY_CATEGORY) return { displayCategory: undefined, displayCategoryColor: undefined, displayCategoryGeneration: undefined }
   const projectCategory = projectCategories.value.find(rule => customDisplayCategory(rule.name) === value)
   return {
     displayCategory: value,
@@ -611,22 +611,9 @@ function labelSwatchStyle(value: string) {
     ? (value === labelCategory.value ? labelCategoryColor.value : null) || savedCustomCategoryColor(value, store.zones)
       || projectCategories.value.find(rule => customDisplayCategory(rule.name) === value)?.color || null
     : null
-  const colors = spaceCategoryColor(value === ORIGINAL_DISPLAY_CATEGORY ? labelTargetSpace.value?.category || 'OTHER' : value, base)
+  const colors = spaceCategoryColor(value, base)
   return { background: colors.fill, borderColor: colors.stroke }
 }
-/** 已加入功能分区的房间，画布与列表按既有契约优先使用分区色，需在面板明确提示。 */
-const labelStructureZoneName = computed(() => {
-  const floor = structureFloor.value
-  const zoneId = labelZoneId.value
-  if (!floor || !zoneId) return null
-  const zone = store.zones.find(item => item.id === zoneId)
-  for (const group of floor.zones ?? []) {
-    const hit = (group.spaces ?? []).some(space => space.canvasZoneId === zoneId
-      || (!!zone?.structureSpaceId && space.spaceId === zone.structureSpaceId))
-    if (hit) return group.name || '未命名分区'
-  }
-  return null
-})
 const labelEditAnchor = computed(() => {
   if (!labelEditing.value || !labelTargetSpace.value) return null
   const center = polygonCentroid(labelTargetSpace.value.designGeometry)
@@ -1463,31 +1450,64 @@ function notify(value: string, opts?: { type?: NotifyType; duration?: number; pl
     className: 'review-toast',
   })
 }
-function category(value: string) {
-  if (readOnly.value || !selectedId.value) return
-  const zone = store.zones.find(item => item.id === selectedId.value)
-  if (!zone) return
-  if (zone.locked) { notify('已锁定，请先解锁后再修改空间用途', { type: 'warning' }); return }
-  const zoneType = standardZoneType(value)
-  if (!zoneType || zoneType === zone.zoneType) return
-  const patch: Partial<ZoneObject> = { zoneType }
-  // 自定义展示分类保留，其余随标准用途同步。
-  if (!isCustomDisplayCategory(zoneDisplayCategory(zone))) patch.displayCategory = zoneType
-  store.updateObject(zone.id, patch)
-}
-
 function changeReviewDisplayCategory(event: Event) {
   const input = event.target as HTMLSelectElement
   const zone = selected.value
   if (!zone || !canBatchEdit.value || zone.locked || store.canvasCartBusy) return
   if (input.value === ADD_DISPLAY_CATEGORY) {
     input.value = assignedDisplayCategory(zone)
-    openRoomSettings(zone)
-    labelCategoryOpen.value = true
-    labelCustomAdding.value = true
+    openAddCategoryDialog(zone)
     return
   }
-  store.updateObject(zone.id, displayCategoryPatch(input.value))
+  store.updateObject(zone.id, { ...displayCategoryPatch(input.value), displayCategoryManual: true })
+}
+function openAddCategoryDialog(zone: ZoneObject) {
+  addCategoryTargetZoneId.value = zone.id
+  addCategoryName.value = ''
+  addCategoryError.value = ''
+  void loadProjectCategories()
+  void nextTick(() => {
+    addCategoryDialog.value?.showModal()
+    addCategoryInput.value?.focus()
+  })
+}
+function resetAddCategoryDialog() {
+  if (addCategoryBusy.value) return
+  addCategoryName.value = ''
+  addCategoryError.value = ''
+  addCategoryTargetZoneId.value = ''
+}
+async function submitAddCategory() {
+  if (addCategoryBusy.value) return
+  const validation = validateFunctionalZoneName(addCategoryName.value, projectCategories.value.map(rule => rule.name))
+  if (validation) { addCategoryError.value = validation; return }
+  const projectId = workspace.currentProjectId
+  if (!projectId) { addCategoryError.value = '请先选择项目'; return }
+  const name = addCategoryName.value.trim()
+  const context = categoryContext.value
+  addCategoryBusy.value = true
+  addCategoryError.value = ''
+  try {
+    const rule = await categoryApi.activateSpaceCategory(projectId, name)
+    if (context !== categoryContext.value) return
+    applyProjectCategoryRule(rule)
+    const target = store.zones.find(zone => zone.id === addCategoryTargetZoneId.value)
+    if (target && canBatchEdit.value && !target.locked && !store.canvasCartBusy) {
+      store.updateObject(target.id, {
+        displayCategory: customDisplayCategory(rule.name),
+        displayCategoryColor: rule.color || allocateCustomCategoryColor(store.zones),
+        displayCategoryGeneration: rule.generation ?? undefined,
+        displayCategoryManual: true,
+      })
+    }
+    addCategoryBusy.value = false
+    addCategoryDialog.value?.close()
+    notify(`已新增功能分区「${rule.name}」`, { type: 'success' })
+  } catch (error) {
+    addCategoryError.value = error instanceof Error ? error.message : '新增功能分区失败'
+  } finally {
+    addCategoryBusy.value = false
+  }
 }
 function startCalibration() {
   if (readOnly.value) return
@@ -1805,7 +1825,7 @@ function saveSketchRing(raw: Array<[number, number]>, snapMm: boolean) {
   const problem = ringProblem(ring)
   if (problem) { notify(problem + '，请调整后再保存', { type: 'error' }); return }
   const target = sketchTarget.value
-  const zone = store.addDrawnZone(ring, asMm, target ? { structureSpaceId: target.spaceId, name: target.name } : undefined)
+  const zone = store.addDrawnZone(ring, asMm, target ? { structureSpaceId: target.spaceId, name: target.name, functionalZone: target.functionalZone } : undefined)
   if (!zone) { notify('空间未保存，请重新绘制', { type: 'error' }); return }
   if (target) {
     sketchTargetSpaceId.value = null
@@ -1852,6 +1872,7 @@ function openRoomSettings(zone: ZoneObject) {
   labelCustomName.value = ''
   pendingCategoryName.value = ''
   labelEditing.value = true
+  void loadProjectCategories()
 }
 function closeLabelEdit() {
   labelEditing.value = false
@@ -1878,11 +1899,9 @@ function chooseLabelCategory(value: string) {
   labelCustomName.value = ''
 }
 function confirmCustomCategory() {
+  const validation = validateFunctionalZoneName(labelCustomName.value, projectCategories.value.map(rule => rule.name))
+  if (validation) { notify(validation, { type: 'warning' }); return }
   const name = labelCustomName.value.trim()
-  if (!name) { notify('请输入自定义分类名称', { type: 'warning' }); return }
-  if (Array.from(name).length > MAX_DISPLAY_CATEGORY_NAME_LENGTH) { notify('自定义分类名称最多 40 个字符', { type: 'warning' }); return }
-  const duplicate = labelCategoryOptions.value.some(option => option.label === name)
-  if (duplicate) { notify(`分类「${name}」已存在，请直接选择`, { type: 'warning' }); return }
   labelCategory.value = customDisplayCategory(name)
   labelCategoryColor.value = allocateCustomCategoryColor(store.zones)
   pendingCategoryName.value = name
@@ -1964,7 +1983,7 @@ async function applyLabelEdit() {
       if (reviewContext !== reviewContextVersion || labelZoneId.value !== zoneId || labelCategory.value !== category) return
       pendingCategoryName.value = ''
     } catch (error) {
-      if (context === categoryContext.value) notify(error instanceof Error ? error.message : '自定义分类未保存', { type: 'error' })
+      if (context === categoryContext.value) notify(error instanceof Error ? error.message : '功能分区未保存', { type: 'error' })
       return
     } finally {
       savingCategory.value = false
@@ -1977,12 +1996,10 @@ async function applyLabelEdit() {
   if (name !== current.name) attributes.name = name
   if (assignedDisplayCategory(current) !== category) {
     if (isCustomDisplayCategory(category) && categoryRules.value.get(displayCategoryLabel(category))?.available === false) {
-      notify('此自定义分类已删除，请重新选择', { type: 'warning' })
+      notify('此功能分区已删除，请重新选择', { type: 'warning' })
       return
     }
-    Object.assign(attributes, displayCategoryPatch(category, labelCategoryColor.value))
-    const zoneType = zoneTypeForDisplayCategory(category, current.zoneType)
-    if (zoneType !== current.zoneType) attributes.zoneType = zoneType
+    Object.assign(attributes, displayCategoryPatch(category, labelCategoryColor.value), { displayCategoryManual: true })
   }
   if (labelHeight.value !== clearHeightOrDefault(current)) attributes.clearHeightMm = labelHeight.value
 
@@ -2655,14 +2672,9 @@ onBeforeUnmount(() => {
           <div class="review-canvas-top">
             <div v-if="selectedSpace && !pointCollecting" class="canvas-space-props" data-testid="canvas-space-props">
               <strong :title="selectedSpace.name">{{ selectedSpace.name }}</strong>
-              <label>用途
-                <select :value="selectedSpace.category" :disabled="readOnly" aria-label="空间用途" data-testid="canvas-space-category" @change="category(($event.target as HTMLSelectElement).value)">
-                  <option v-for="[value, text] in ZONE_TYPES" :key="value" :value="value">{{ text }}</option>
-                </select>
-              </label>
-              <label v-if="selected">自定义分类
+              <label v-if="selected">功能分区
                 <select :value="assignedDisplayCategory(selected)" :disabled="!canBatchEdit || selected.locked || store.canvasCartBusy"
-                  aria-label="自定义分类" data-testid="review-display-category" @change="changeReviewDisplayCategory">
+                  aria-label="功能分区" data-testid="review-display-category" @focus="void loadProjectCategories()" @change="changeReviewDisplayCategory">
                   <optgroup label="常用分类">
                     <option v-for="option in SPACE_DISPLAY_CATEGORIES" :key="option.value" :value="option.value">{{ option.label }}</option>
                     <option v-if="selected.displayCategory && !isCustomDisplayCategory(selected.displayCategory) && !SPACE_DISPLAY_CATEGORIES.some(option => option.value === selected?.displayCategory)"
@@ -2672,7 +2684,6 @@ onBeforeUnmount(() => {
                     <option v-for="entry in projectCategories" :key="entry.name" :value="customDisplayCategory(entry.name)">{{ entry.name }}</option>
                   </optgroup>
                   <option :value="ADD_DISPLAY_CATEGORY">＋ 新增分类</option>
-                  <option :value="ORIGINAL_DISPLAY_CATEGORY">沿用原分类 · {{ displayCategoryLabel(selected.zoneType) }}</option>
                 </select>
               </label>
               <button v-if="canBatchEdit" type="button" class="review-category-manage" @click="openCategoryManager">管理分类</button>
@@ -2728,9 +2739,9 @@ onBeforeUnmount(() => {
               </div>
             </div>
             <div class="label-field">
-              <span class="label-field-name">空间分类</span>
+              <span class="label-field-name">功能分区</span>
               <div class="label-category-select">
-                <button type="button" class="label-select-trigger" data-testid="label-category-trigger" aria-label="画布空间分类" :aria-expanded="labelCategoryOpen" @click="labelCategoryOpen = !labelCategoryOpen">
+                <button type="button" class="label-select-trigger" data-testid="label-category-trigger" aria-label="画布功能分区" :aria-expanded="labelCategoryOpen" @click="labelCategoryOpen = !labelCategoryOpen">
                   <i class="label-swatch" :style="labelSwatchStyle(labelCategory)"></i>
                   <span class="label-select-text">{{ labelCategoryOptions.find(item => item.value === labelCategory)?.label || displayCategoryLabel(labelCategory) }}</span><span class="label-caret">▾</span>
                 </button>
@@ -2740,10 +2751,10 @@ onBeforeUnmount(() => {
                   </button>
                   <div class="label-custom-category">
                     <template v-if="labelCustomAdding">
-                      <input v-model="labelCustomName" data-testid="label-custom-category-input" aria-label="自定义分类名称" :maxlength="MAX_DISPLAY_CATEGORY_NAME_LENGTH" placeholder="新分类名称" @keydown.enter.prevent="confirmCustomCategory">
+                      <input v-model="labelCustomName" data-testid="label-custom-category-input" aria-label="功能分区名称" :maxlength="MAX_DISPLAY_CATEGORY_NAME_LENGTH" placeholder="新功能分区名称" @keydown.enter.prevent="confirmCustomCategory">
                       <button type="button" data-testid="label-custom-category-confirm" @click="confirmCustomCategory">确定</button>
                     </template>
-                    <button v-else type="button" class="label-custom-add" data-testid="label-custom-category-add" aria-label="新增自定义分类" @click="labelCustomAdding = true">+</button>
+                    <button v-else type="button" class="label-custom-add" data-testid="label-custom-category-add" aria-label="新增功能分区" @click="labelCustomAdding = true">+</button>
                   </div>
                 </div>
               </div>
@@ -2781,7 +2792,6 @@ onBeforeUnmount(() => {
                 <span class="label-unit">mm</span>
               </div>
             </div>
-            <p v-if="labelStructureZoneName" class="label-inline-hint">该房间已加入功能分区「{{ labelStructureZoneName }}」，画布与列表按分区颜色展示。</p>
             <p v-if="labelDimensionHint" class="label-inline-hint">{{ labelDimensionHint }}</p>
             <div class="calibration-inline-actions label-inline-actions"><button type="submit" class="label-save" data-testid="label-save" :disabled="!labelName.trim() || savingCategory">保存</button></div>
           </form>
@@ -2797,7 +2807,6 @@ onBeforeUnmount(() => {
         </footer>
       </section>
       <aside ref="roomsRef" class="review-rooms review-panel">
-        <div class="review-requirements"><CustomerRequirementsBlock /></div>
         <ReviewRoomList :zones="zones" :selected-id="selectedId" :readonly="readOnly" :confirming-review-id="confirmingReviewId"
           :space-colors="structureColors.byCanvasZoneId" :review-action-blocked="reviewActionBlocked" :rename-blocked="!!tracing || calibrating || sketching" :suppress-warnings="suppressListWarnings"
           :delete-disabled="!!tracing || calibrating" show-sketch batch-enabled :can-batch-edit="canBatchEdit"
@@ -2836,23 +2845,36 @@ onBeforeUnmount(() => {
         </div>
       </div>
     </div>
+    <dialog ref="addCategoryDialog" data-testid="add-category-dialog" aria-labelledby="add-space-category-title" class="mx-auto my-auto w-96 max-w-[90vw] rounded-lg border border-line bg-white p-5 text-ink shadow-panel backdrop:bg-black/25" @close="resetAddCategoryDialog" @cancel="event => { if (addCategoryBusy) event.preventDefault() }">
+      <form class="grid gap-3" @submit.prevent="submitAddCategory">
+        <h3 id="add-space-category-title" class="text-sm font-semibold">新增功能分区</h3>
+        <label class="grid gap-1 text-xs">功能分区名称
+          <input ref="addCategoryInput" v-model="addCategoryName" :disabled="addCategoryBusy" maxlength="40" class="rounded border border-line px-2 py-1.5" aria-label="功能分区名称" data-testid="topbar-add-category-input" placeholder="请输入功能分区名称" autocomplete="off">
+        </label>
+        <p v-if="addCategoryError" role="alert" class="text-xs text-red-700">{{ addCategoryError }}</p>
+        <div class="flex justify-end gap-2 text-xs">
+          <button type="button" class="rounded border border-line px-3 py-1.5" :disabled="addCategoryBusy" @click="addCategoryDialog?.close()">取消</button>
+          <button type="submit" class="rounded bg-[#7733a2] px-3 py-1.5 text-white disabled:opacity-45" data-testid="topbar-add-category-confirm" :disabled="addCategoryBusy || !addCategoryName.trim()">{{ addCategoryBusy ? '保存中…' : '确定' }}</button>
+        </div>
+      </form>
+    </dialog>
     <dialog ref="categoryManager" aria-labelledby="manage-space-categories-title" class="mx-auto my-auto w-96 max-w-[90vw] rounded-lg border border-line bg-white p-5 text-ink shadow-panel backdrop:bg-black/25">
       <form class="grid gap-3" @submit.prevent="archiveCategory">
-        <h3 id="manage-space-categories-title" class="text-sm font-semibold">管理自定义分类</h3>
-        <p v-if="categoryLoading" role="status" class="text-xs text-muted">正在加载分类…</p>
+        <h3 id="manage-space-categories-title" class="text-sm font-semibold">管理自定义功能分区</h3>
+        <p v-if="categoryLoading" role="status" class="text-xs text-muted">正在加载功能分区…</p>
         <template v-else-if="projectCategories.length">
-          <label class="grid gap-1 text-xs">要删除的分类
+          <label class="grid gap-1 text-xs">要删除的功能分区
             <select v-model="categoryToRemove" class="rounded border border-line px-2 py-1.5" :disabled="archivingCategory">
               <option v-for="entry in projectCategories" :key="entry.name" :value="entry.name">{{ entry.name }}</option>
             </select>
           </label>
-          <p class="text-xs text-muted">删除后，本项目使用该分类的房间会沿用原分类。</p>
+          <p class="text-xs text-muted">删除后，本项目使用该功能分区的房间会回到「其他区」。</p>
         </template>
-        <p v-else class="text-xs text-muted">当前项目没有可删除的自定义分类。</p>
+        <p v-else class="text-xs text-muted">当前项目没有可删除的自定义功能分区。</p>
         <p v-if="categoryError" role="alert" class="text-xs text-red-700">{{ categoryError }}</p>
         <div class="flex justify-end gap-2 text-xs">
           <button type="button" class="rounded border border-line px-3 py-1.5" @click="categoryManager?.close()">关闭</button>
-          <button type="submit" class="rounded bg-red-700 px-3 py-1.5 text-white disabled:opacity-45" :disabled="!categoryToRemove || categoryLoading || archivingCategory || !canBatchEdit">{{ archivingCategory ? '正在删除…' : '删除分类' }}</button>
+          <button type="submit" class="rounded bg-red-700 px-3 py-1.5 text-white disabled:opacity-45" :disabled="!categoryToRemove || categoryLoading || archivingCategory || !canBatchEdit">{{ archivingCategory ? '正在删除…' : '删除功能分区' }}</button>
         </div>
       </form>
     </dialog>

@@ -88,6 +88,7 @@ import java.util.UUID;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
+import com.rsdp.officeproduct.importer.service.spatial.SpaceFunctionalZones;
 import static com.rsdp.officeproduct.importer.office.service.OfficeProjectAccessService.isFactorySales;
 
 @Slf4j
@@ -713,13 +714,59 @@ public class OfficeProjectService {
         accessService.requirePermission(projectId, OfficeProjectPermission.EDIT);
         String name = rawName == null ? "" : rawName.strip();
         if (name.isEmpty() || name.codePointCount(0, name.length()) > 40 || name.codePoints().anyMatch(Character::isISOControl)) {
-            throw new BusinessException("自定义分类须为 1 至 40 个字符");
+            throw new BusinessException("自定义功能分区名称须为 1 至 40 个字符");
+        }
+        if (com.rsdp.officeproduct.importer.service.spatial.SpaceFunctionalZones.isBuiltinName(name)) {
+            throw new BusinessException("功能分区名称「" + name + "」与内置分类重名，请换个名字");
         }
         workspaceLocks.lockProject(projectId);
         if (available) floorMapper.activateSpaceCategory(projectId, name);
-        else floorMapper.archiveSpaceCategory(projectId, name, UUID.randomUUID().toString());
+        else {
+            floorMapper.archiveSpaceCategory(projectId, name, UUID.randomUUID().toString());
+            floorMapper.replaceSpaceFunctionalZone(projectId,
+                com.rsdp.officeproduct.importer.service.spatial.SpaceFunctionalZones.CUSTOM_PREFIX + name,
+                com.rsdp.officeproduct.importer.service.spatial.SpaceFunctionalZones.OTHER);
+        }
         return floorMapper.listSpaceCategoryRules(projectId).stream().filter(rule -> name.equals(rule.name()))
             .findFirst().orElseThrow(() -> new BusinessException("自定义分类未保存"));
+    }
+
+    @Transactional
+    public OfficeSpaceCategory renameSpaceCategory(String projectId, String rawName, String rawNewName) {
+        accessService.requirePermission(projectId, OfficeProjectPermission.EDIT);
+        String name = rawName == null ? "" : rawName.strip();
+        String newName = rawNewName == null ? "" : rawNewName.strip();
+        if (name.isEmpty()) throw new BusinessException("功能分区名称不能为空");
+        if (SpaceFunctionalZones.isBuiltinName(name)) throw new BusinessException("内置功能分区不能改名");
+        if (newName.isEmpty() || newName.codePointCount(0, newName.length()) > 40
+            || newName.codePoints().anyMatch(Character::isISOControl)) {
+            throw new BusinessException("自定义功能分区名称须为 1 至 40 个字符");
+        }
+        if (SpaceFunctionalZones.isBuiltinName(newName)) {
+            throw new BusinessException("功能分区名称「" + newName + "」与内置分类重名，请换个名字");
+        }
+        workspaceLocks.lockProject(projectId);
+        var existing = listSpaceCategories(projectId);
+        if (existing.stream().noneMatch(rule -> name.equals(rule.name()))) {
+            throw new BusinessException("功能分区不存在");
+        }
+        if (name.equals(newName)) {
+            return existing.stream().filter(rule -> name.equals(rule.name())).findFirst()
+                .orElseThrow(() -> new BusinessException("功能分区不存在"));
+        }
+        if (existing.stream().anyMatch(rule -> newName.equals(rule.name()))) {
+            throw new BusinessException("功能分区名称「" + newName + "」已存在，请换个名字");
+        }
+        if (floorMapper.renameSpaceCategoryRule(projectId, name, newName) == 0) {
+            floorMapper.activateSpaceCategory(projectId, newName);
+        }
+        String oldCode = SpaceFunctionalZones.CUSTOM_PREFIX + name;
+        String newCode = SpaceFunctionalZones.CUSTOM_PREFIX + newName;
+        floorMapper.replaceSpaceFunctionalZone(projectId, oldCode, newCode);
+        floorMapper.renameSpaceCategoryOnLatestCanvases(projectId, oldCode, newCode);
+        floorMapper.renameFloorPlanRoomFunctionalZone(projectId, oldCode, newCode);
+        return listSpaceCategories(projectId).stream().filter(rule -> newName.equals(rule.name())).findFirst()
+            .orElseThrow(() -> new BusinessException("功能分区改名失败"));
     }
 
     /** 老草稿和方案快照保留原文，恢复到当前画布时按项目分类代次处理。 */

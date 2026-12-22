@@ -191,6 +191,37 @@ class SpaceStructurePostgresTest {
     }
 
     @Test
+    void renameProjectCategoryUpdatesRulesSpacesAndCanvases() {
+        var project = fixture("功能分区改名");
+        var other = fixture("独立改名项目");
+        String oldName = "展陈区";
+        String newName = "展陈展示区";
+        canvas.saveCanvas(categorizedRoom(project.floorId(), 1, oldName, null));
+        canvas.saveCanvas(categorizedRoom(other.floorId(), 1, oldName, null));
+
+        var renamed = projects.renameSpaceCategory(project.projectId(), oldName, newName);
+        assertEquals(newName, renamed.name());
+        assertTrue(renamed.available());
+        assertEquals("#506AC0", renamed.color());
+        assertEquals(List.of(newName), projects.listSpaceCategories(project.projectId()).stream().map(rule -> rule.name()).toList());
+        var room = firstRoom(canvas.getCanvas(project.floorId()));
+        assertEquals("CUSTOM:" + newName, room.get("displayCategory"));
+        assertEquals("#506AC0", room.get("displayCategoryColor"));
+        assertEquals("CUSTOM:" + oldName, firstRoom(canvas.getCanvas(other.floorId())).get("displayCategory"));
+        assertEquals("CUSTOM:" + newName, jdbc.queryForObject(
+            "SELECT functional_zone FROM office_project_space WHERE floor_id = ? ORDER BY sort_order LIMIT 1",
+            String.class, project.floorId()));
+
+        assertTrue(assertThrows(BusinessException.class,
+            () -> projects.renameSpaceCategory(project.projectId(), newName, "办公区")).getMessage().contains("重名"));
+        projects.setSpaceCategoryAvailable(project.projectId(), "运营区", true);
+        assertTrue(assertThrows(BusinessException.class,
+            () -> projects.renameSpaceCategory(project.projectId(), newName, "运营区")).getMessage().contains("已存在"));
+        assertEquals(newName, projects.listSpaceCategories(project.projectId()).stream()
+            .filter(rule -> rule.available() && !rule.name().equals("运营区")).findFirst().orElseThrow().name());
+    }
+
+    @Test
     void treeWaitsForCanvasBeforeReadingRevisionOrWritingRows() throws Exception {
         Fixture fixture = fixture("空间并发改名");
         CanvasDto base = canvas.saveCanvas(drawing(fixture.floorId(), 1, null, "原名"));

@@ -23,7 +23,8 @@ import { productSchemeRoute } from '~/utils/projectBenchRoutes'
 import { zoneLayoutProblem } from '~/utils/spatial/review'
 import { customerCommentMentionNumber, hasCustomerComment, normalizeCustomerComment } from '~/utils/proposalCustomerComment'
 import { proposalSpaceCategory } from '~/utils/proposalSpaceCategory'
-import { buildProposalZoneGrouping, orderProposalZoneGroupsByContent, PROPOSAL_UNZONED_GROUP_ID, PROPOSAL_UNZONED_GROUP_NAME } from '~/utils/proposalZoneGrouping'
+import { DEFAULT_FUNCTIONAL_ZONE, displayCategoryLabel } from '~/utils/spatial/spaceCategories'
+import { buildFunctionalZoneGrouping, orderProposalZoneGroupsByContent } from '~/utils/proposalZoneGrouping'
 import { isSchemeSlot, schemeSlotFurniture, schemeStateSlots } from '~/utils/schemeSlots'
 
 
@@ -654,19 +655,16 @@ const groups = computed<ProposalGroup[]>(() => {
     }
     return Array.from(map.values())
   }
-  const grouping = buildProposalZoneGrouping(
-    currentStructureFloor.value,
-    store.zones.map(zone => ({ id: zone.id, structureSpaceId: zone.structureSpaceId })),
-  )
+  const grouping = buildFunctionalZoneGrouping(store.zones)
   const zonedGroups = new Map(grouping.groups.map(group => [group.id, { id: group.id, floorLabel: floor, name: group.name, spaces: [] as ProposalSpace[] }]))
-  const unzonedGroup: ProposalGroup = { id: PROPOSAL_UNZONED_GROUP_ID, floorLabel: floor, name: PROPOSAL_UNZONED_GROUP_NAME, spaces: [] }
+  const fallbackGroup: ProposalGroup = { id: 'functional:' + DEFAULT_FUNCTIONAL_ZONE, floorLabel: floor, name: displayCategoryLabel(DEFAULT_FUNCTIONAL_ZONE), spaces: [] }
   for (const space of spaces.value) {
     const groupId = grouping.groupIdByCanvasZoneId.get(space.zoneId)
-    const group = (groupId && zonedGroups.get(groupId)) || unzonedGroup
+    const group = (groupId && zonedGroups.get(groupId)) || fallbackGroup
     group.spaces.push(space)
   }
   const result = [...zonedGroups.values()].filter(group => group.spaces.length > 0)
-  if (unzonedGroup.spaces.length) result.push(unzonedGroup)
+  if (fallbackGroup.spaces.length) result.push(fallbackGroup)
   return result
 })
 
@@ -796,7 +794,6 @@ async function loadSpaceSearchIndex() {
   const indexKey = spaceSearchIndexKey.value
   if (!project || !indexKey || spaceSearchLoading.value || spaceSearchLoadedKey === indexKey) return
   const floors = [...project.floors].sort((left, right) => left.sortOrder - right.sortOrder)
-  const structureFloors = workspace.spaceStructureProjectId === project.projectId ? workspace.spaceStructure?.floors ?? [] : []
   const loadVersion = ++spaceSearchLoadVersion
   spaceSearchLoading.value = true
   spaceSearchError.value = ''
@@ -806,9 +803,7 @@ async function loadSpaceSearchIndex() {
         ? store.zones
         : (await catalogApi.loadCanvas(floor.floorId))?.objects || []
       const zones = objects.filter((object): object is ZoneObject => object.kind === 'zone')
-      const floorStructure = structureFloors.find(item => item.floorId && item.floorId === floor.floorId)
-        || structureFloors.find(item => item.floorName === floor.floorName)
-      const grouping = buildProposalZoneGrouping(floorStructure, zones)
+      const grouping = buildFunctionalZoneGrouping(zones)
       const groupNameById = new Map(grouping.groups.map(group => [group.id, group.name]))
       return zones.map((zone, spaceOrder) => {
         const groupId = grouping.groupIdByCanvasZoneId.get(zone.id)
@@ -819,7 +814,7 @@ async function loadSpaceSearchIndex() {
           spaceOrder,
           zoneId: zone.id,
           name: zone.name,
-          groupName: (groupId && groupNameById.get(groupId)) || PROPOSAL_UNZONED_GROUP_NAME,
+          groupName: (groupId && groupNameById.get(groupId)) || displayCategoryLabel(DEFAULT_FUNCTIONAL_ZONE),
         }
       })
     }))
@@ -1302,7 +1297,7 @@ function detailTitle(detail: Detail | null) {
 
 <template>
   <div class="proposal-page">
-    <header class="proposal-heading"><div><div class="proposal-title-line"><h1>整体方案与清单</h1><span class="proposal-file">{{ store.drawingName }}</span></div><p>按楼层、空间类别和具体空间逐级核对方案，确认后进入正式交付。</p></div><span class="heading-status" :class="{ 'is-confirmed': confirmed }"><span></span>{{ confirmed ? '已确认' : '待最终确认' }}</span></header>
+    <header class="proposal-heading"><div><div class="proposal-title-line"><h1>整体方案与清单</h1><span class="proposal-file">{{ store.drawingName }}</span></div><p>按楼层、功能分区和具体空间逐级核对方案，确认后进入正式交付。</p></div><span class="heading-status" :class="{ 'is-confirmed': confirmed }"><span></span>{{ confirmed ? '已确认' : '待最终确认' }}</span></header>
     <div v-if="previewMode" class="preview-banner"><AppIcon name="info" size="3.5" /><span>界面预览数据：同一张演示户型图归入 {{ floorLabel() }}，下面按空间类别分组，不会写入项目草稿。</span></div>
     <div v-else-if="workspace.currentProject?.auditView" class="preview-banner" data-testid="proposal-audit-banner"><AppIcon name="info" size="3.5" /><span>只读查看：{{ workspace.currentProject.workspaceName || '未归属工作区' }} · 管理员巡查视图，方案确认与报价操作不可用。</span></div>
 
