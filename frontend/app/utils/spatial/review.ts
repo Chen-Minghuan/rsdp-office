@@ -258,6 +258,40 @@ export interface ReviewDrawingBasis {
   source: 'blank' | 'calibration' | 'plan' | 'pixel'
 }
 
+export interface ZoneCalibrationScale {
+  /** 本次校准是否需要换算该空间；false 时空间已是有效毫米数据，保留原几何与单位标记。 */
+  convert: boolean
+  /** 该空间原坐标到毫米的旧比例。 */
+  oldZoneScale: number
+  /** 本次几何缩放倍数。 */
+  zoneFactor: number
+}
+
+function positiveScale(value: number | undefined): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null
+}
+
+/**
+ * 逐空间判断校准换算：未校准的新底图上只换算当前底图的源坐标空间，已有毫米空间保留有效尺寸；
+ * 已校准底图再次校准时，毫米空间从自身旧比例换算到当前全局新比例。
+ */
+export function zoneCalibrationScale(
+  zone: Pick<ZoneObject, 'reviewUnit' | 'mmPerSourceUnit'>,
+  basis: ReviewDrawingBasis,
+  nextScale: number,
+): ZoneCalibrationScale {
+  if (!basis.calibrated) {
+    if (zone.reviewUnit === 'mm') {
+      return { convert: false, oldZoneScale: positiveScale(zone.mmPerSourceUnit) ?? 1, zoneFactor: 1 }
+    }
+    return { convert: true, oldZoneScale: 1, zoneFactor: nextScale }
+  }
+  const oldZoneScale = zone.reviewUnit === 'source'
+    ? 1
+    : positiveScale(zone.mmPerSourceUnit) ?? positiveScale(basis.mmPerSourceUnit) ?? 1
+  return { convert: true, oldZoneScale, zoneFactor: nextScale / oldZoneScale }
+}
+
 /**
  * 楼层的唯一坐标基准。空白画布直接是毫米；有底图时只有明确保存的校准或以当前图纸为来源的已确认识别比例才算毫米，
  * 不能从“有没有识别结果”或“已有房间是不是毫米”反推。

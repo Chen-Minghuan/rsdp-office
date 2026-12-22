@@ -1536,7 +1536,9 @@ async function applyCalibration(length: number) {
     notify('参考点不能重合，实际长度必须大于零', { type: 'error' })
     return
   }
-  const rows = store.zones
+  // 未校准新底图上已有毫米空间不参与换算，无需内容拦截；已校准底图的再次校准覆盖全部空间。
+  const calibrationTargets = calibrated.value ? store.zones : store.zones.filter(zone => zone.reviewUnit !== 'mm')
+  const rows = calibrationTargets
     .map(zone => zoneGuardRow(zone))
     .filter((row): row is GeometryGuardRow => !!row)
   const context = reviewContextVersion
@@ -1549,7 +1551,7 @@ async function applyCalibration(length: number) {
   if (decisions === null) { notify('已取消尺寸校准，空间与对象保持不变'); return }
   const excluded = guardDecisionsBy(decisions, 'undo')
   const clearIds = guardDecisionsBy(decisions, 'clear')
-  if (excluded.length && store.zones.some(zone => zone.reviewUnit !== 'mm')) {
+  if (excluded.length && store.zones.some(zone => excluded.includes(zone.id) && zone.reviewUnit !== 'mm')) {
     notify('首次校准必须统一应用到全部空间，不能仅撤销部分空间；请改选「清空」或取消本次操作', { type: 'error' })
     return
   }

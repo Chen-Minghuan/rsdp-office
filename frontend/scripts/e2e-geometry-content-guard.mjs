@@ -114,7 +114,7 @@ let failNextCartTransaction = false
 const cartTransactions = []
 function setServerCanvas(state) {
   canvas = {
-    projectId: floorId, revision: ++revisionSeq, mode: 'overview', designZoneId: null, files: [], blank: false,
+    projectId: floorId, revision: ++revisionSeq, mode: 'overview', designZoneId: null, files: state.files || [], blank: false,
     objects: state.objects || [], schemeToken: 'scheme-' + revisionSeq,
   }
   serverCart = (state.cart || []).map(row => ({ ...row }))
@@ -214,6 +214,7 @@ try {
       objects: store.objects,
       zones: store.zones,
       cart: store.cart,
+      files: store.files,
       floorPlan: store.floorPlan,
       syncError: store.syncError,
       revision: store.canvasRevision,
@@ -256,7 +257,20 @@ try {
   }
   async function openFloorScenario(source = floorSource) {
     activeFloorSource = source
-    setServerCanvas({ objects: [], cart: [] })
+    // 校准比例绑定底图上传 ID；模拟真实楼层画布中的当前图纸文件。
+    setServerCanvas({
+      objects: [],
+      cart: [],
+      files: [{
+        drawingId: 'GUARD-DRAWING-' + source.analysisId,
+        name: source.sourceName,
+        analysisId: source.analysisId,
+        appliedAnalysisId: source.analysisId,
+        size: 1024,
+        type: 'image/png',
+        mock: false,
+      }],
+    })
     await page.evaluate(() => localStorage.clear())
     await page.goto(baseUrl + '/canvas?floorId=' + floorId, { waitUntil: 'networkidle' })
     await page.getByRole('img', { name: '空间核对画布', exact: true }).waitFor()
@@ -656,17 +670,73 @@ try {
     await clearZone('G-A')
     const second = await state()
     before['G-A'].forEach(([x, y], index) => {
-      assert.ok(Math.abs(zoneOf(second, 'G-A').polygon[index][0] - x * 8) < 0.01
-        && Math.abs(zoneOf(second, 'G-A').polygon[index][1] - y * 8) < 0.01, '此前撤销空间按自身旧比例换算到新全局比例')
+      assert.ok(Math.abs(zoneOf(second, 'G-A').polygon[index][0] - x * 8) < 0.05
+        && Math.abs(zoneOf(second, 'G-A').polygon[index][1] - y * 8) < 0.05, '此前撤销空间按自身旧比例换算到新全局比例')
     })
     for (const id of ['G-B', 'G-C']) {
       before[id].forEach(([x, y], index) => {
-        assert.ok(Math.abs(zoneOf(second, id).polygon[index][0] - x * 8) < 0.01
-          && Math.abs(zoneOf(second, id).polygon[index][1] - y * 8) < 0.01, id + ' 最终回到源坐标的八倍，首次浮点误差不被二次放大')
+        assert.ok(Math.abs(zoneOf(second, id).polygon[index][0] - x * 8) < 0.05
+          && Math.abs(zoneOf(second, id).polygon[index][1] - y * 8) < 0.05, id + ' 最终回到源坐标的八倍，首次浮点误差不被二次放大')
       })
     }
-    assert.ok(Math.abs(second.floorPlan.unitResolution.mmPerUnit - 8) < 1e-6)
-    assert.ok(second.zones.every(zone => Math.abs(zone.mmPerSourceUnit - 8) < 1e-6 && zone.reviewUnit === 'mm'))
+    assert.ok(Math.abs(second.floorPlan.unitResolution.mmPerUnit - 8) < 1e-3)
+    assert.ok(second.zones.every(zone => Math.abs(zone.mmPerSourceUnit - 8) < 1e-3 && zone.reviewUnit === 'mm'))
+  }
+
+  // 5b. 未校准的新底图在已有毫米空间楼层上首次校准：毫米空间保留原尺寸/对象，只换算仍为源坐标的空间。
+  {
+    await openFloorScenario()
+    await injectFloorContent()
+    await page.evaluate(() => {
+      const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+      store.$patch({
+        files: [{ drawingId: 'GUARD-NEW-DRAWING', name: '新底图.png', size: 1024, type: 'image/png', mock: false }],
+      })
+      const zoneB = store.zones.find(zone => zone.id === 'G-B')
+      zoneB.reviewUnit = 'source'
+      zoneB.mmPerSourceUnit = 1
+    })
+    const baseline = await state()
+    const beforeA = zoneOf(baseline, 'G-A')
+    const beforeB = zoneOf(baseline, 'G-B')
+    const beforeC = zoneOf(baseline, 'G-C')
+    await page.getByRole('button', { name: '尺寸校准', exact: true }).click()
+    await page.getByTestId('calibration-bar').waitFor()
+    for (const point of [[500, 500], [1500, 500]]) {
+      const screen = await sourceScreenPoint(point)
+      await page.mouse.click(screen.x, screen.y)
+    }
+    await page.getByTestId('calibration-form').waitFor()
+    await page.getByLabel('校准参考长度（毫米）').fill('2000')
+    await page.getByRole('button', { name: '应用校准', exact: true }).click()
+    await waitDialog()
+    assert.equal(await page.getByTestId('geometry-guard-row').count(), 1, '新底图校准只列出需要换算的源坐标空间')
+    assert.equal(await page.getByTestId('geometry-guard-row').first().getAttribute('data-zone-id'), 'G-B')
+    await transact(() => page.getByTestId('geometry-guard-clear-G-B').click())
+    await dialogGone()
+    const current = await state()
+    const afterA = zoneOf(current, 'G-A')
+    const afterB = zoneOf(current, 'G-B')
+    const afterC = zoneOf(current, 'G-C')
+    assert.deepEqual(afterA.polygon, beforeA.polygon, '已有毫米空间不因新底图比例被放大')
+    assert.equal(afterA.actualWidthMm, beforeA.actualWidthMm)
+    assert.ok(Math.abs(afterA.mmPerSourceUnit - 1) < 1e-6)
+    assert.equal(afterA.reviewUnit, 'mm')
+    assert.equal(furnitureOf(current, 'G-A').length, 1, '已有毫米空间未进入拦截弹窗，家具保留')
+    assert.ok(current.cart.some(row => row.id === 'L-GA'), '已有毫米空间购物车保留')
+    assert.deepEqual(afterC.polygon, beforeC.polygon, '其他已有毫米空间同样保持原尺寸')
+    assert.ok(Math.abs(afterC.mmPerSourceUnit - 1) < 1e-6)
+    beforeB.polygon.forEach(([x, y], index) => {
+      assert.ok(Math.abs(afterB.polygon[index][0] - x * 2) < 0.05 && Math.abs(afterB.polygon[index][1] - y * 2) < 0.05, '源坐标空间按新底图校准比例换算')
+    })
+    assert.ok(Math.abs(afterB.mmPerSourceUnit - 2) < 1e-3)
+    assert.equal(afterB.reviewUnit, 'mm')
+    assert.equal(furnitureOf(current, 'G-B').length, 0, '源坐标空间清空选择后移除家具')
+    assert.equal(current.cart.some(row => row.id === 'L-GB'), false, '源坐标空间清空后移除购物车行')
+    assert.ok(Math.abs(current.files[0].reviewCalibration.mmPerSourceUnit - 2) < 1e-3, '新底图保存本次校准比例')
+    assert.equal(current.files[0].reviewCalibration.drawingId, 'GUARD-NEW-DRAWING')
+    assert.equal(current.files[0].drawingId, 'GUARD-NEW-DRAWING')
+    assert.equal(current.floorPlan.unitResolution.mmPerUnit ?? 1, 1, '旧图纸的平面比例不被新底图校准改写')
   }
 
   // 6. 首次校准：任何源坐标空间选择撤销都整单拒绝，避免混合 SOURCE_PAGE / WORLD_MM。

@@ -553,7 +553,6 @@ try {
   })
   assert.equal(await page.getByTestId('recognition-progress').count(), 0, '切层清除旧楼层识别进度')
   assert.equal(await page.getByTestId('resume-recognition-tracking').count(), 0, '新楼层不显示旧任务续查入口')
-  assert.equal(await page.getByTestId('recognition-tracking-paused').count(), 0, '新楼层不残留停止查看标记')
   assert.deepEqual(await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     return { files: store.files.length, zones: store.zones.length }

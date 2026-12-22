@@ -33,7 +33,7 @@ import { furnitureChannelProblem, identifyManualFurniture, manualOfficeFurniture
 import type { OfficeFurniturePlacement } from '~/utils/officeManualPlacement'
 import { OFFICE_LAYOUT_SPACING } from '~/utils/officeAutoLayout'
 import { normalizePolygon, polygonBoundsMm, mapRoomType } from '~/utils/floorPlan'
-import { geometryForZone, resolveReviewDrawingBasis, ringProblem, ringsOverlap, zoneRing, zoneLayoutProblem } from '~/utils/spatial/review'
+import { geometryForZone, resolveReviewDrawingBasis, ringProblem, ringsOverlap, zoneCalibrationScale, zoneRing, zoneLayoutProblem } from '~/utils/spatial/review'
 import { inferRectangleFrame, polygonCentroid, resizeRectangle, rotateRing } from '~/utils/spatial/geometry'
 import { intersectRings, planColumnCutouts, subtractRings, unionRings } from '~/utils/spatial/boolean'
 import { planSplitGeometry, planSplitReassignment, type SplitPiece } from '~/utils/spatial/splitReassign'
@@ -2921,19 +2921,24 @@ export const useOfficeStore = defineStore('office', {
       const basis = resolveReviewDrawingBasis(drawing, planMatchesDrawing ? this.floorPlan : null)
       const factor = lengthMm / referenceDistance
       const excluded = new Set(excludedZoneIds)
-      // 首次校准必须整稿从源像素进入毫米，不能留下部分源坐标空间，也不能沿用此前误当毫米保存的轮廓。
-      if (!basis.calibrated && excluded.size) return '首次校准必须统一应用到全部空间'
+      // 首次校准必须换算全部源坐标空间，不能留下部分 SOURCE_PAGE；已有毫米空间不在此列，且会保留原尺寸。
+      if (!basis.calibrated && this.zones.some(zone =>
+        excluded.has(zone.id) && zoneCalibrationScale(zone, basis, 1).convert)) {
+        return '首次校准必须统一应用到全部空间'
+      }
       const trace = drawing.trace?.id === this.floorPlan?.analysisId ? drawing.trace : undefined
       const prevScale = basis.mmPerSourceUnit
       const nextScale = prevScale * factor
       if (!Number.isFinite(nextScale) || nextScale <= 0) return '无效的校准比例'
       const affected = this.zones.filter(zone => !excluded.has(zone.id))
-      const lockedZone = affected.find(zone => zone.locked)
+      const targets = affected
+        .map(zone => ({ zone, scale: zoneCalibrationScale(zone, basis, nextScale) }))
+        .filter(entry => entry.scale.convert)
+      const lockedZone = targets.find(entry => entry.zone.locked)?.zone
       if (lockedZone) return `「${lockedZone.name}」已锁定，请先解锁后再校准`
-      const changes = affected.map(zone => {
+      const changes = targets.map(({ zone, scale }) => {
         const ring = zoneRing(zone)
-        const oldZoneScale = basis.calibrated ? prevScale : 1
-        const zoneFactor = nextScale / oldZoneScale
+        const { oldZoneScale, zoneFactor } = scale
         const polygon = ring.map(([x, y]): [number, number] => [x * zoneFactor, y * zoneFactor])
         return { id: zone.id, ring, oldZoneScale, zoneFactor, polygon, bounds: polygonBoundsMm(polygon) }
       })
@@ -2951,7 +2956,7 @@ export const useOfficeStore = defineStore('office', {
               }
             : file)
           if (tracePlan) canvas.floorPlan = tracePlan
-          else if (canvas.floorPlan) {
+          else if (canvas.floorPlan && draftDrawing && drawingMatchesPlan(draftDrawing, canvas.floorPlan)) {
             canvas.floorPlan = {
               ...canvas.floorPlan,
               unitResolution: {
