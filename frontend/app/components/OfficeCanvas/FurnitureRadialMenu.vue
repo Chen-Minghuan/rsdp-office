@@ -9,24 +9,35 @@ const menu = ref<HTMLElement | null>(null)
 const sectors = [
   ['replace'],
   ['rotate90', 'zone'],
-  ['mirrorH', 'mirrorV'],
-  ['close'],
+  ['lock'],
+  ['settings'],
   ['fitScreen', 'fit'],
   ['combine'],
 ]
 const labels: Record<string, string> = {
   replace: '产品替换',
+  settings: '设置',
 }
 const ungrouped = ref(false)
+const unlocked = ref(false)
 function toggleCombine() {
   ungrouped.value = !ungrouped.value
 }
+function toggleLock() {
+  unlocked.value = !unlocked.value
+}
+function onIconClick(icon: string) {
+  if (icon === 'combine') toggleCombine()
+  else if (icon === 'lock') toggleLock()
+}
 function labelFor(icon: string) {
   if (icon === 'combine') return ungrouped.value ? '解除组合' : '产品组合'
+  if (icon === 'lock') return unlocked.value ? '解锁' : '产品上锁'
   return labels[icon]
 }
 function displayIcon(icon: string) {
   if (icon === 'combine') return ungrouped.value ? 'ungroup' : 'combine'
+  if (icon === 'lock') return unlocked.value ? 'unlock' : 'lock'
   return icon
 }
 
@@ -80,17 +91,15 @@ function nudge(event: KeyboardEvent) {
     <div v-for="(sector, index) in sectors" :key="index" class="sector" aria-hidden="true" :style="{ '--angle': `${index * 60}deg` }">
       <span v-for="(icon, slotIndex) in sector" :key="icon" class="placeholder-icon"
         :title="labelFor(icon)" :aria-label="labelFor(icon)"
-        :class="{ clickable: icon === 'combine' }" @click="icon === 'combine' && toggleCombine()"
+        :class="{ clickable: icon === 'combine' || icon === 'lock' }" @click="onIconClick(icon)"
         :style="{ '--offset': `${sector.length === 1 ? 0 : slotIndex ? 15 : -15}deg` }">
-        <OfficeCanvasSpaceToolbarIcon v-if="['rotate90', 'mirrorH', 'mirrorV'].includes(icon)" :name="icon" :size="24" />
+        <OfficeCanvasSpaceToolbarIcon v-if="icon === 'rotate90'" :name="icon" :size="24" />
         <AppIcon v-else :name="displayIcon(icon)" :size="5" />
       </span>
     </div>
     <button class="handle" type="button" title="拖动菜单（方向键微调）" aria-label="拖动菜单"
       @pointerdown="startDrag" @pointermove="move" @lostpointercapture="grab = null" @keydown="nudge">
-      <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path d="M12 2v20M2 12h20M9 5l3-3 3 3M9 19l3 3 3-3M5 9l-3 3 3 3M19 9l3 3-3 3" />
-      </svg>
+      <AppIcon name="settings" :size="7" class="pointer-events-none" />
     </button>
   </div>
 </template>
