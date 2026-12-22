@@ -2224,6 +2224,7 @@ export const useOfficeStore = defineStore('office', {
     /** 单件家具锁定/解锁：可撤销并随画布持久化；允许查看与选中，阻止后续编辑写入。 */
     setFurnitureLocked(ids: string[], locked: boolean): string | null {
       if (!canEditFloor(this.workspaceId)) return '当前为只读查看模式'
+      if (this.canvasCartBusy) return '正在保存，请稍后重试'
       if (!Array.isArray(ids) || !ids.length) return '未选择要锁定的家具'
       const items: FurnitureObject[] = []
       for (const id of ids) {
@@ -2258,6 +2259,7 @@ export const useOfficeStore = defineStore('office', {
     /** 粘贴样式：只更新约定样式字段；款式/尺寸/侧翼/镜像变化须按目标位置校验占地，任一失败整批不改。 */
     pasteFurnitureStyle(ids: string[], zoneId: string): string | null {
       if (!canEditFloor(this.workspaceId)) return '当前为只读查看模式'
+      if (this.canvasCartBusy) return '正在保存，请稍后重试'
       const clipboard = this.furnitureStyleClipboard
       if (!clipboard || clipboard.floorId !== this.workspaceId) return '请先复制家具样式'
       const zone = this.zones.find(item => item.id === zoneId)
@@ -2273,15 +2275,18 @@ export const useOfficeStore = defineStore('office', {
       const changed: Array<{ item: FurnitureObject; candidate: FurnitureObject }> = []
       for (const target of targets) {
         if (sameFurnitureStyle(target, clipboard.style)) continue
-        const candidate = applyFurnitureStyle(target, clipboard.style)
-        if (furnitureStyleFootprintChanged(target, clipboard.style)) {
-          const problem = officeFurnitureMoveProblem(zone, [candidate], current)
-            || furnitureChannelProblem(candidate, savedFurnitureChannelBlockers(zone, current))
-          if (problem) return `无法粘贴样式：${problem}，原对象已保留`
-        }
-        changed.push({ item: target, candidate })
+        changed.push({ item: target, candidate: applyFurnitureStyle(target, clipboard.style) })
       }
       if (!changed.length) return '样式相同，无需更新'
+      const candidateById = new Map(changed.map(({ item, candidate }) => [item.id, candidate]))
+      const final = current.map(item => candidateById.get(item.id) ?? item)
+      const channelBlockers = savedFurnitureChannelBlockers(zone, final)
+      for (const { item, candidate } of changed) {
+        if (!furnitureStyleFootprintChanged(item, clipboard.style)) continue
+        const problem = officeFurnitureMoveProblem(zone, [candidate], final)
+          || furnitureChannelProblem(candidate, channelBlockers)
+        if (problem) return `无法粘贴样式：${problem}，原对象已保留`
+      }
       this.lastManualFurnitureEdit = { zoneId, at: Date.now() }
       this.objectUpdate(() => {
         for (const { item, candidate } of changed) {

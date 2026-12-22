@@ -239,8 +239,116 @@ try {
   const copied = (await state()).objects.find(item => item.kind === 'furniture' && !beforeIds.has(item.id))
   assert.equal(copied?.locked, undefined, '复制锁定家具得到未锁定副本')
 
+  // 10. 锁定桌贴边：拖动与目录放置跳过自动合并/成组，锁定桌保持不变、另一张桌独立。
+  const zoneFixture = {
+    id: 'ROOM', kind: 'zone', x: -1000, y: -1000, w: 12000, h: 7000, name: '锁定样式空间', zoneType: 'OPEN_OFFICE',
+    seats: 0, note: '', tone: 'blue', reviewUnit: 'mm', reviewConfirmation: { status: 'CONFIRMED' },
+    evidenceKind: 'MANUAL', geometrySource: 'manual_geometry',
+    polygon: [[-1000, -1000], [11000, -1000], [11000, 6000], [-1000, 6000]],
+  }
+  const resetScenario = async objects => page.evaluate(objects => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    store.objects = JSON.parse(JSON.stringify(objects))
+    store.furnitureStyleClipboard = null
+    store.furniturePlacement = null
+    store.pendingRoomLayoutPaste = null
+    store.canvasMode = 'design'
+    store.designZoneId = 'ROOM'
+    store.undoStack = []
+    store.redoStack = []
+    store.syncError = null
+  }, objects)
+  const desc = (id, extra = {}) => ({
+    id, kind: 'furniture', zoneId: 'ROOM', furnitureTemplateId: 'desk-straight-desk-only', productId: '',
+    label: '职员直线桌', x: 0, y: 0, w: 1200, h: 600, rotation: 0, heightMm: 750, wingWidthMm: 550, layoutConfirmed: true, ...extra,
+  })
+  const lockedDeskFixture = desc('E2E-LOCKED', { label: '锁定桌', x: 2000, y: 1000, locked: true })
+  const moveDeskFixture = desc('E2E-MOVE', { label: '拖动桌', x: 6000, y: 4000 })
+  await resetScenario([zoneFixture, lockedDeskFixture, moveDeskFixture])
+  const moveOutcome = await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    const result = store.moveFurnitureGroup(['E2E-MOVE'], 'ROOM', -4000, -2400)
+    return { result, furniture: JSON.parse(JSON.stringify(store.objects.filter(item => item.kind === 'furniture'))) }
+  })
+  const withoutConfirmation = ({ layoutConfirmed, ...rest }) => rest
+  assert.equal(moveOutcome.furniture.length, 2, '拖动贴边保留两张独立桌')
+  assert.deepEqual(withoutConfirmation(moveOutcome.furniture.find(item => item.id === 'E2E-LOCKED')),
+    withoutConfirmation(lockedDeskFixture), '拖动贴边不修改锁定桌')
+  const movedAfter = moveOutcome.furniture.find(item => item.id === 'E2E-MOVE')
+  assert.ok(movedAfter, '拖动桌仍独立存在')
+  assert.deepEqual([movedAfter.x, movedAfter.y], [2000, 1600], '拖动桌落到贴边位置')
+  assert.equal(movedAfter.furnitureTemplateId, 'desk-straight-desk-only', '拖动桌未合并成对桌')
+  assert.equal(movedAfter.manualGroupId, undefined, '拖动桌不自动成组')
+  assert.ok(!moveOutcome.result || moveOutcome.result.startsWith('已移动'), '拖动成功且无锁定报错')
+
+  await resetScenario([zoneFixture, lockedDeskFixture])
+  const placeOutcome = await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    const began = store.beginFurniturePlacement('ROOM', 'desk-straight-desk-only', 1200, 600, { wallMm: 0, gapMm: 0, aisleMm: 0 })
+    const result = began ? store.placeFurnitureAt(2600, 1900) : 'placement-unavailable'
+    store.cancelFurniturePlacement()
+    return { began, result, furniture: JSON.parse(JSON.stringify(store.objects.filter(item => item.kind === 'furniture'))) }
+  })
+  assert.equal(placeOutcome.began, true, '目录放置进入选中状态')
+  assert.ok(!placeOutcome.result || placeOutcome.result.startsWith('已放置'), '目录贴边放置成功')
+  assert.equal(placeOutcome.furniture.length, 2, '目录贴边放置保留两张独立桌')
+  assert.deepEqual(withoutConfirmation(placeOutcome.furniture.find(item => item.id === 'E2E-LOCKED')),
+    withoutConfirmation(lockedDeskFixture), '目录贴边放置不修改锁定桌')
+  const placedAfter = placeOutcome.furniture.find(item => item.id !== 'E2E-LOCKED')
+  assert.ok(placedAfter, '目录新放置桌独立存在')
+  assert.equal(placedAfter.furnitureTemplateId, 'desk-straight-desk-only', '目录新桌未合并成对桌')
+  assert.equal(placedAfter.manualGroupId, undefined, '目录新桌不自动成组')
+
+  // 11. 批量粘贴样式：先算整批最终占地，互相重叠时整批拒绝并保留原样。
+  const styleSource = desc('E2E-STYLE', { label: '大样式桌', x: 5000, y: 4000, w: 700, h: 500 })
+  const pasteTargetA = desc('E2E-T1', { label: '目标桌1', x: 0, y: 1000, w: 400, h: 400, rotation: 0 })
+  const pasteTargetB = desc('E2E-T2', { label: '目标桌2', x: 500, y: 500, w: 400, h: 400, rotation: 90 })
+  await resetScenario([zoneFixture, styleSource, pasteTargetA, pasteTargetB])
+  const pasteOutcome = await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    const copy = store.copyFurnitureStyle('E2E-STYLE')
+    const paste = store.pasteFurnitureStyle(['E2E-T1', 'E2E-T2'], 'ROOM')
+    return { copy, paste, objects: JSON.parse(JSON.stringify(store.objects)) }
+  })
+  assert.equal(pasteOutcome.copy, null, '复制大样式桌样式成功')
+  assert.match(String(pasteOutcome.paste), /^无法粘贴样式：/, '批量粘贴后互相重叠应整批拒绝')
+  assert.deepEqual(pasteOutcome.objects.find(item => item.id === 'E2E-T1'), pasteTargetA, '批量粘贴失败保留第一张原样')
+  assert.deepEqual(pasteOutcome.objects.find(item => item.id === 'E2E-T2'), pasteTargetB, '批量粘贴失败保留第二张原样')
+
+  // 12. 保存进行中：禁用锁定/粘贴样式按钮，写入口返回明确提示且不改变状态。
+  const busyTarget = desc('E2E-BUSY', { label: '保存期桌', x: 0, y: 0 })
+  const busySource = desc('E2E-BUSY-SRC', { label: '样式来源', x: 3000, y: 0 })
+  await resetScenario([zoneFixture, busyTarget, busySource])
+  await canvas().locator('[data-id="E2E-BUSY-SRC"]').waitFor()
+  await choose('E2E-BUSY-SRC')
+  await page.getByTestId('copy-furniture-style').click()
+  await page.waitForFunction(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return store.furnitureStyleClipboard?.style?.label === '样式来源'
+  })
+  await choose('E2E-BUSY')
+  await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    store.canvasCartBusy = true
+  })
+  await page.waitForTimeout(50)
+  assert.equal(await page.getByTestId('toggle-furniture-lock').isDisabled(), true, '保存期间锁定按钮禁用')
+  assert.equal(await page.getByTestId('paste-furniture-style').isDisabled(), true, '保存期间粘贴样式按钮禁用')
+  const busyResult = await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    const before = JSON.parse(JSON.stringify(store.objects.find(item => item.id === 'E2E-BUSY')))
+    const lockResult = store.setFurnitureLocked(['E2E-BUSY'], true)
+    const pasteResult = store.pasteFurnitureStyle(['E2E-BUSY'], 'ROOM')
+    const after = JSON.parse(JSON.stringify(store.objects.find(item => item.id === 'E2E-BUSY')))
+    store.canvasCartBusy = false
+    return { lockResult, pasteResult, before, after }
+  })
+  assert.equal(busyResult.lockResult, '正在保存，请稍后重试', '保存期间锁定写入口明确报错')
+  assert.equal(busyResult.pasteResult, '正在保存，请稍后重试', '保存期间粘贴样式写入口明确报错')
+  assert.deepEqual(busyResult.after, busyResult.before, '保存期间操作不改变家具状态')
+
   assert.deepEqual(errors, [])
-  console.log('家具锁定与样式粘贴 UI 通过：单件锁定可选中查看、拖动/删除/批量变换拦截、撤销重做与刷新一致；样式复制粘贴只改约定字段、占地失败保留原对象、锁定目标拒绝粘贴、复制件不继承锁定。全部 API 模拟。')
+  console.log('家具锁定与样式粘贴 UI 通过：单件锁定可选中查看、拖动/删除/批量变换拦截、撤销重做与刷新一致；样式复制粘贴只改约定字段、占地失败保留原对象、批量粘贴互撞整批拒绝、锁定桌贴边不自动合并/成组、保存期锁定与粘贴禁用且写入口明确报错、复制件不继承锁定。全部 API 模拟。')
 } catch (failure) {
   await debugPage?.screenshot({ path: outDir + '/failure.png' }).catch(() => {})
   throw failure

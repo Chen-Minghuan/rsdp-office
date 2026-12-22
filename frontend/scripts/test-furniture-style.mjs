@@ -20,6 +20,7 @@ async function load(path) {
 
 const { captureFurnitureStyle, applyFurnitureStyle, sameFurnitureStyle, furnitureStyleFootprintChanged } = await import(await load(new URL('../app/utils/furnitureStyle.ts', import.meta.url)))
 const { furnitureLockedProblem } = await import(await load(new URL('../app/utils/furnitureLock.ts', import.meta.url)))
+const { planManualFurniturePlacement, reconcileManualFurnitureMove } = await import(await load(new URL('../app/utils/manualFurnitureGroup.ts', import.meta.url)))
 
 const source = {
   id: 'SRC', kind: 'furniture', zoneId: 'ROOM-A', furnitureTemplateId: 'desk-straight',
@@ -99,5 +100,38 @@ assert.equal(furnitureStyleFootprintChanged(target, captureFurnitureStyle({ ...t
 assert.equal(furnitureLockedProblem([{ locked: false }, {}], '移动家具'), null)
 assert.equal(furnitureLockedProblem([{ locked: false }, { locked: true }], '移动家具'), '已锁定，请先解锁后再移动家具')
 assert.equal(furnitureLockedProblem([{ locked: true }], '删除家具'), '已锁定，请先解锁后再删除家具')
+
+let serial = 0
+const ids = prefix => `${prefix}-${++serial}`
+const desk = (id, extra = {}) => ({
+  id, kind: 'furniture', zoneId: 'ROOM-A', productId: '', furnitureTemplateId: 'desk-straight-desk-only',
+  label: '职员直线桌', x: 0, y: 0, w: 1200, h: 600, rotation: 0, ...extra,
+})
+
+// 7. 锁定桌与未锁定桌贴边：目录/拖动自动合并或成组前跳过锁定桌，两张保持独立且锁定桌不被改写。
+const lockedDesk = desk('LOCKED', { locked: true })
+const pairPlan = planManualFurniturePlacement([lockedDesk], desk('NEW-BELOW', { y: 600 }), ids)
+assert.equal(pairPlan.items.length, 2, '锁定桌上下贴边不合并为对桌')
+assert.deepEqual(pairPlan.items.find(item => item.id === 'LOCKED'), lockedDesk, '锁定桌不因贴边被改写')
+assert.equal(pairPlan.items.find(item => item.id === 'NEW-BELOW').manualGroupId, undefined, '新桌保持独立')
+assert.equal(pairPlan.updates.length, 0, '锁定桌贴边不产生更新')
+
+const sidePlan = planManualFurniturePlacement([lockedDesk], desk('NEW-RIGHT', { x: 1200 }), ids)
+assert.equal(sidePlan.items.length, 2, '锁定桌左右贴边保留两张独立桌')
+assert.deepEqual(sidePlan.items.find(item => item.id === 'LOCKED'), lockedDesk, '锁定桌不因左右贴边建立组合')
+assert.equal(sidePlan.items.find(item => item.id === 'NEW-RIGHT').manualGroupId, undefined, '新桌不加入锁定桌组合')
+assert.equal(sidePlan.updates.length, 0, '锁定桌侧接不产生更新')
+
+const movedAgainstLocked = desk('MOVED', { x: 0, y: 600 })
+const moveResult = reconcileManualFurnitureMove([lockedDesk, movedAgainstLocked], [movedAgainstLocked], ids)
+assert.deepEqual(moveResult.removedIds, [], '拖动贴边不删除另一张桌')
+assert.equal(moveResult.updates.has('LOCKED'), false, '拖动贴边不修改锁定桌')
+assert.equal(moveResult.updates.get('MOVED')?.manualGroupId, undefined, '拖动后保持独立桌')
+
+const unlockedMerge = planManualFurniturePlacement([desk('OPEN')], desk('OPEN-B', { y: 600 }), ids)
+assert.equal(unlockedMerge.items.length, 1, '未锁定直线桌上下贴边仍合并为对桌')
+assert.equal(unlockedMerge.items[0].furnitureTemplateId, 'desk-pair-desk-only')
+assert.deepEqual(unlockedMerge.items[0].w, 1200)
+assert.deepEqual(unlockedMerge.items[0].h, 1200)
 
 console.log('test-furniture-style: all assertions passed')
