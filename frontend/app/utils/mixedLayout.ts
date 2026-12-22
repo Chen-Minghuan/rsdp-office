@@ -7,6 +7,7 @@ import { layoutRectInsideRing } from './officeAutoLayout'
 import { zoneLayoutExclusions } from './spatial/obstacles'
 import { ringWithinPlacementAreas } from './spatial/layoutRegions'
 import { facilityLayoutHints } from './spatial/facilities'
+import { fireClearanceFurnitureRegion } from './officeManualPlacement'
 import { rotatedFurnitureFootprint as officeFurnitureFootprint, rectOverlapsBlocker } from './layoutConstraints'
 import { footprintsOverlap, furnitureFootprintRings, furnitureOverlapsBlocker, hasObliqueRotation } from './furnitureFootprint'
 import { channelRects } from './layoutChannels'
@@ -172,6 +173,7 @@ export function mixedPlacementProblem(zone: ZoneObject, items: FurnitureObject[]
   if (![spacing.wallMm, spacing.aisleMm, spacing.gapMm].every(value => Number.isFinite(value) && value >= 0)) return '间距必须为非负数'
   for (const [i, item] of items.entries()) {
     if (!item.mixedBundleId) continue
+    if (fireClearanceFurnitureRegion(zone, item)) return '组合家具进入了已确认消防净空禁放范围，请调整位置或净空'
     const fits = hasObliqueRotation(item)
       ? furnitureFootprintRings(item, spacing.wallMm).every(ring => ringWithinPlacementAreas([{ outer: zone.polygon || [], holes: [] }], ring))
         && ![...geometry.blockers, ...geometry.channels].some(blocker => furnitureOverlapsBlocker(item, blocker))
@@ -258,6 +260,7 @@ function placements(bundle: Bundle, strategy: StrategyId, geometry: RoomGeometry
     let accepted = 0
     for (const { x, y, cost } of points) {
       const items = bundleFurniture(bundle, x, y, angle, geometry.zone.id, spacing, key)
+      if (items.some(item => fireClearanceFurnitureRegion(geometry.zone, item))) continue
       const rects = items.map(officeFurnitureFootprint)
       if (rects.some((rect, i) => taken.some(other => rectOverlapsBlocker(rect, other, separation(spacing, other)))
         || rects.slice(0, i).some(other => rectOverlapsBlocker(rect, other)) || !canPlace(geometry, rect, wall))) continue

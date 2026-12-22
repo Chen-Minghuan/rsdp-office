@@ -5,6 +5,7 @@ import { layoutRectInsideRing, seatSideRect } from '~/utils/officeAutoLayout'
 import { furnitureById, manualFurnitureDisplayName } from '~/utils/manualFurniture'
 import { uid } from '~/utils/helpers'
 import { zoneLayoutExclusions } from './spatial/obstacles'
+import { confirmedFireClearanceRegions, isFireClearanceRestrictedFurniture, type FireClearanceRegion } from './spatial/fireClearance'
 import { ringWithinPlacementAreas } from './spatial/layoutRegions'
 import { rotatedFurnitureFootprint as officeFurnitureFootprint, type LayoutBlocker } from './layoutConstraints'
 import { channelRects } from './layoutChannels'
@@ -41,6 +42,22 @@ export function manualOfficeFurniture(draft: OfficeFurniturePlacement, xMm: numb
   }
 }
 
+/** 返回家具占用的已确认消防净空（仅受限家具；座椅允许进入）。 */
+export function fireClearanceFurnitureRegion(zone: ZoneObject, item: FurnitureObject): FireClearanceRegion | null {
+  if (!isFireClearanceRestrictedFurniture(item)) return null
+  for (const region of confirmedFireClearanceRegions(zone)) {
+    if (furnitureOverlapsBlocker(item, region)) return region
+  }
+  return null
+}
+
+export function fireClearancePlacementProblem(zone: ZoneObject, item: FurnitureObject): string | null {
+  const region = fireClearanceFurnitureRegion(zone, item)
+  return region
+    ? `此位置进入「${region.label}」的已确认消防净空 ${Math.round(region.clearanceMm)}mm 禁放范围，大型不便移动家具不可摆放`
+    : null
+}
+
 /** 返回完全落在空间内的占地多边形，供草稿提示和正式放置共用。 */
 export function officeFurnitureFootprintWithinRoom(candidate: FurnitureObject, room: Array<[number, number]>) {
   if (room.length < 3) return null
@@ -72,6 +89,9 @@ export function officePlacementHardProblem(zone: ZoneObject, candidate: Furnitur
   for (const area of zoneLayoutExclusions(zone)) {
     if (furnitureOverlapsBlocker(candidate, area)) return '此位置占用了入口或禁放区'
   }
+  // SE-R08：已人工确认的消防净空对受限家具硬阻断，可移动座椅允许；历史/无尺寸仅提示。
+  const fireProblem = fireClearancePlacementProblem(zone, candidate)
+  if (fireProblem) return fireProblem
   return null
 }
 

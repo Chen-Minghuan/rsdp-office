@@ -19,8 +19,10 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.awt.geom.Rectangle2D;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -76,7 +78,7 @@ public class OfficeRoomSchemeService {
             if (next == null) throw new BusinessException("最多只能创建 Plan A、Plan B 和 Plan C 三种方案");
             if (!next.equals(change.targetSlot())) throw new BusinessException("请先创建 Plan " + next);
         }
-        JsonNode geometry = OfficeSpaceReviewSupport.snapshot(json, room.zone());
+        JsonNode geometry = layoutConstraints(room.zone());
         Slot outgoing = new Slot(geometry, room.furniture(),
             allCart.stream().filter(line -> change.zoneId().equals(line.getZoneId())).toList());
         if (incoming == null) incoming = outgoing;
@@ -88,12 +90,12 @@ public class OfficeRoomSchemeService {
                 occupied.add(item.path("id").asText());
             }
         }
-        boolean geometryChanged = !OfficeSpaceReviewSupport.jsonEquivalent(geometry, incoming.geometry());
+        boolean constraintsChanged = !OfficeSpaceReviewSupport.jsonEquivalent(geometry, incoming.geometry());
         for (JsonNode item : incoming.furniture()) {
             if (!(item instanceof ObjectNode furniture) || !furnitureIn(furniture, change.zoneId())
                 || !occupied.add(furniture.path("id").asText())) throw new BusinessException("方案家具记录冲突");
             ObjectNode copy = furniture.deepCopy();
-            if (geometryChanged) copy.put("layoutConfirmed", false);
+            if (constraintsChanged) copy.put("layoutConfirmed", false);
             next.add(copy);
         }
         clearRoomCart(floorId, change.zoneId());
@@ -105,6 +107,18 @@ public class OfficeRoomSchemeService {
         schemes.save(floorId, change.zoneId(), change.targetSlot(), encodeSlots(nextSlots));
         return new OfficeSchemeDtos.Result(updated, office.listCart(floorId),
             new OfficeSchemeDtos.State(change.targetSlot(), true, null, createdSlots(change.targetSlot(), nextSlots)));
+    }
+
+    private ObjectNode layoutConstraints(JsonNode zone) {
+        ObjectNode snapshot = OfficeSpaceReviewSupport.snapshot(json, zone);
+        var clearances = OfficeLayoutValidationPolicy.fireClearanceBounds(zone).stream()
+            .sorted(Comparator.comparingDouble(Rectangle2D::getX).thenComparingDouble(Rectangle2D::getY)
+                .thenComparingDouble(Rectangle2D::getWidth).thenComparingDouble(Rectangle2D::getHeight))
+            .map(bounds -> List.of(bounds.x, bounds.y, bounds.width, bounds.height))
+            .distinct().toList();
+        // 无有效净空时仍与旧方案的空间快照等价。
+        if (!clearances.isEmpty()) snapshot.set("fireClearances", json.valueToTree(clearances));
+        return snapshot;
     }
 
     @Transactional

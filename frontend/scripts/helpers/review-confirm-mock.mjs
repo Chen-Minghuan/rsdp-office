@@ -1,6 +1,6 @@
 /**
  * 模拟服务端空间复核确认接口（FLOW-004）：
- * 跟踪最近一次画布保存（PUT canvas）中的空间对象，
+ * 跟踪最近一次画布保存（普通保存或联合事务）中的空间对象，
  * 为单个/一键复核确认请求签发 CONFIRMED 凭据，语义与真实服务端一致（先保存后签发）。
  *
  * 用法：在 context.route('**\/api/v1/**') 处理函数最前面调用 handle；
@@ -30,9 +30,10 @@ export function createReviewConfirmMock() {
     handle(request) {
       const path = new URL(request.url()).pathname
       const method = request.method()
-      if (method === 'PUT' && /\/api\/v1\/office\/projects\/[^/]+\/canvas$/.test(path)) {
+      if (method === 'PUT' && /\/api\/v1\/office\/projects\/[^/]+\/canvas(\/cart-transaction)?$/.test(path)) {
         let body = null
         try { body = request.postDataJSON() } catch { body = null }
+        body = body?.canvas ?? body
         if (body && Array.isArray(body.objects)) zones = body.objects.filter(item => item && item.kind === 'zone')
         if (body && Number.isFinite(body.revision)) revision = Math.max(revision, body.revision)
         return null

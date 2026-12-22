@@ -125,6 +125,7 @@ export interface SpaceStructureSpace {
   name: string
   sortOrder?: number
   canvasZoneId?: string | null
+  functionalZone?: string | null
 }
 
 export interface SpaceStructureZone {
@@ -151,6 +152,7 @@ export interface SpaceStructure {
   deletedFloorIds?: string[]
   deletedZoneIds?: string[]
   deletedSpaceIds?: string[]
+  newFunctionalZoneNames?: string[]
 }
 
 export interface SpaceStructureDraft {

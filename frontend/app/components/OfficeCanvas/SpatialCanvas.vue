@@ -49,9 +49,11 @@ const props = withDefaults(defineProps<{
   problemSpaceIds?: string[]
   annotationZones?: ZoneObject[]
   annotationDraft?: { shape: 'rect' | 'ellipse' | 'line' | 'poly'; points: Array<{ x: number; y: number }>; color: string } | null
+  annotationHoverActive?: boolean
+  cursorOverride?: 'move' | 'grabbing' | null
   spaceColors?: Map<string, SpaceColorPair>
   traceColor?: SpaceColorPair | null
-}>(), { showUnderlay: true, showOutline: true, showDimensions: true, underlayOpacity: 0.65, tool: 'select', obstacleEditing: true, problemSpaceIds: () => [], selectedSpaceIds: () => [], annotationZones: () => [], annotationDraft: null })
+}>(), { showUnderlay: true, showOutline: true, showDimensions: true, underlayOpacity: 0.65, tool: 'select', obstacleEditing: true, problemSpaceIds: () => [], selectedSpaceIds: () => [], annotationZones: () => [], annotationDraft: null, annotationHoverActive: false, cursorOverride: null })
 
 const emit = defineEmits<{
   (e: 'selectSpace', id: string): void
@@ -69,6 +71,7 @@ const emit = defineEmits<{
   (e: 'pointerDown', p: { x: number; y: number }): void
   (e: 'pointerMove', p: { x: number; y: number }): void
   (e: 'pointerUp', p: { x: number; y: number }): void
+  (e: 'zoomAt', factor: number, anchor: { x: number; y: number }): void
   (e: 'updateCamera', camera: CameraTransform): void
   (e: 'panChange', active: boolean): void
   (e: 'viewport', size: { width: number; height: number }): void
@@ -280,6 +283,13 @@ function ringPath(ring: Array<[number, number]>) {
   }).join(' ') + 'Z'
 }
 const isAnnotationDrawingTool = computed(() => props.tool.startsWith('constraints-') || props.tool.startsWith('region-') || props.tool.startsWith('facility-'))
+const canvasCursorClass = computed(() => {
+  if (drag.value?.pan) return 'cursor-grabbing'
+  if (props.tool === 'pan' || spacePanHeld.value) return 'cursor-grab'
+  if (props.cursorOverride === 'grabbing') return 'cursor-grabbing'
+  if (props.cursorOverride === 'move') return 'cursor-move'
+  return (props.pointerInSourceCoordinates || isAnnotationDrawingTool.value) ? 'cursor-crosshair' : 'cursor-default'
+})
 const facilityColors: Record<SpatialFacilityKind, string> = {
   FIRE_FACILITY: '#e5534b',
   ELECTRICAL_BOX: '#d97706',
@@ -424,7 +434,7 @@ function onPointerDown(event: PointerEvent) {
   }
 }
 function onPointerMove(event: PointerEvent) {
-  if (!drag.value && (props.traceHoverActive || props.measureActive) && svgRef.value) {
+  if (!drag.value && (props.traceHoverActive || props.measureActive || props.annotationHoverActive) && svgRef.value) {
     emit('pointerMove', svgToPoint(screenPoint(event)))
     return
   }
@@ -500,10 +510,7 @@ function onWindowBlur() {
 }
 function onWheel(event: WheelEvent) {
   if (props.interactionActive || drag.value) return
-  const anchor = screenPoint(event)
-  const zoom = Math.max(0.00001, Math.min(20, props.camera.zoom * Math.exp(-event.deltaY * 0.0015)))
-  const ratio = zoom / props.camera.zoom
-  emit('updateCamera', { zoom, panX: anchor.x - (anchor.x - props.camera.panX) * ratio, panY: anchor.y - (anchor.y - props.camera.panY) * ratio })
+  emit('zoomAt', Math.exp(-event.deltaY * 0.0015), screenPoint(event))
 }
 function labelPosition(space: SpatialSpace) {
   const center = polygonCentroid(space.designGeometry)
@@ -535,7 +542,7 @@ onBeforeUnmount(() => {
 
 <template>
   <svg ref="svgRef" role="img" aria-label="空间核对画布" tabindex="0" class="absolute inset-0 h-full w-full touch-none select-none"
-    :class="drag?.pan ? 'cursor-grabbing' : (tool === 'pan' || spacePanHeld) ? 'cursor-grab' : (pointerInSourceCoordinates || isAnnotationDrawingTool) ? 'cursor-crosshair' : 'cursor-default'"
+    :class="canvasCursorClass"
     @pointerenter="onCanvasEnter" @pointerleave="onPointerLeave" @blur="clearSpacePan"
     @keydown.space="onSpaceDown" @keyup.space="clearSpacePan"
     @pointerdown="onPointerDown" @pointermove="onPointerMove" @pointerup="onPointerUp" @pointercancel="onPointerCancel" @lostpointercapture="onPointerCancel"

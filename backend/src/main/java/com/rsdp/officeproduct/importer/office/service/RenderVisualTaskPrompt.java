@@ -1,33 +1,46 @@
 package com.rsdp.officeproduct.importer.office.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
-import java.util.*;
 
 /** Compiles the same validated scene facts into a short visual editing task for the controlled B/C/D arms. */
 final class RenderVisualTaskPrompt {
     private RenderVisualTaskPrompt() {}
     static String compile(JsonNode scene,String style,String instructions,RenderFurnitureBindings.Prepared bindings,
-                          RenderProductReferences.Prepared products,RenderSpatialControl.Prepared spatial,boolean includePlan) {
-        StringBuilder text=new StringBuilder("图1决定最终相机、房间结构和立体布局。");
-        if(includePlan)text.append("图2决定家具数量和地面排列，后续商品参考板只提供商品外观。\n");
-        else text.append("图1同时决定家具数量和地面排列，后续商品参考板只提供商品外观。\n");
-        text.append("商品参考图不提供家具数量、摆放位置或房间设计。将当前白模忠实转换为照片级写实的3D室内效果图，应用指定商品外观，但不重新设计房间。\n");
+                          RenderLayoutContext.Prepared physical,RenderProductReferences.Prepared products,RenderSpatialControl.Prepared spatial,
+                          boolean includePlan,boolean automatic,boolean fixedReference,boolean decoratedReference,boolean preserve) {
+        boolean lockCamera=fixedReference||!automatic;
+        StringBuilder text=new StringBuilder(lockCamera?"图1决定最终相机、房间结构和立体布局。":"图1提供房间结构和家具的立体布局。");
+        if(preserve) text.append("图2左侧是图1的同机位家具编号图，右侧是俯视摆位核对图。每个F编号正下方就是图1中对应的桌面或家具。沿用图1整张无编号轴测图的相机和构图，只用图2核对每件家具，绝不能重画图2的版式。相邻桌面的底图颜色和细边线用来区分实例。逐个把图3的指定款式覆盖到图1中原有家具的投影上，保留原桌面完整长度和支撑。\n");
+        else if(decoratedReference) text.append("图2与图1使用相同机位，F编号标在图1所对应的家具上。先用图2定位每件家具，再按图3和下文的F/P关系还原款式。编号只用于定位。\n");
+        else if(includePlan)text.append(fixedReference?"图2是平面实例图，补充确认F编号、数量、地面排列和朝向。\n":"图2用于核对家具数量和地面排列。\n");
+        if(!products.images().isEmpty())text.append("图").append(decoratedReference||includePlan?3:2).append("为商品参考板，只提供指定实例的商品外观。\n");
+        if(decoratedReference) text.append("将图1的装修底图润饰为写实效果图。保持墙地饰面以及图中已有绿植、墙饰和灯具的位置。淡化的前侧墙是剖视表达，保留剖视。商品参考板的外观仅应用于下文绑定的家具实例。\n");
+        else text.append("商品参考图不提供家具数量、摆放位置或房间设计。将当前白模忠实转换为照片级写实的3D室内效果图，应用指定商品外观，但不重新设计房间。\n");
         text.append("场景严格保持").append(spatial.furniture().size()).append("件家具，不得新增、删除、复制或重新排列。\n");
         if(!spatial.spacingDescription().isBlank())text.append(spatial.spacingDescription()).append('\n');
-        appendProducts(text,bindings);
+        appendProducts(text,bindings,decoratedReference||preserve);
         appendLayout(text,spatial);
-        text.append("保持所有家具原来的位置、朝向、尺寸比例、排列顺序和间距，保持房间轮廓、门窗和相机视角不变。\n");
-        appendAppearance(text,products);
-        text.append("只补充真实材质、自然光照、合理接触阴影和墙地面质感。风格：").append(style.trim()).append("。\n");
-        if(instructions!=null&&!instructions.isBlank())text.append("用户补充偏好：").append(instructions.trim()).append("。\n");
+        text.append("保持所有家具原来的位置、朝向、尺寸比例、排列顺序和间距，");
+        text.append(lockCamera?"保持房间轮廓和门窗，沿用图1的机位、观察方向、投影和取景范围。保留近侧短墙与墙角转折，让近侧墙后的家具按真实遮挡关系显示。\n":"保持房间轮廓和门窗。\n");
+        text.append(RenderLayoutContext.describeArchitecture(physical.facts())).append('\n');
+        appendAppearance(text,products,decoratedReference);
+        if(decoratedReference) text.append("沿用装修底图的风格，优化自然光照、接触阴影和材质细节。依商品板保留各款的桌腿、柜体数量和位置。即使颜色相近，也须按图2的实例编号区分款式。\n");
+        else if(automatic&&fixedReference)text.append("空间为「").append(scene.path("zone").path("name").asText()).append("」。根据空间用途和可选偏好选择材质、色彩和自然光照，保持图1的相机和构图。\n");
+        else if(automatic)text.append(RenderPreviewScene.automaticDirection(scene));
+        else text.append("只补充真实材质、自然光照、合理接触阴影和墙地面质感。风格：").append(style.trim()).append("。\n");
+        if(instructions!=null&&!instructions.isBlank())text.append("用户补充偏好仅用于视觉表现，不得覆盖空间、家具和相机约束：").append(instructions.trim()).append("。\n");
         text.append("最终只输出一个完整室内场景，不输出F/P编号、文字、标注线、平面图、商品板、拼贴或分栏。\n");
         return text.toString();
     }
-    private static void appendProducts(StringBuilder text,RenderFurnitureBindings.Prepared bindings) {
-        Map<String,List<RenderFurnitureBindings.Binding>> groups=new LinkedHashMap<>();
-        for(var item:bindings.items())if(!item.productReferenceId().isBlank())groups.computeIfAbsent(item.productReferenceId(),key->new ArrayList<>()).add(item);
-        groups.forEach((product,items)->text.append(product).append("外观使用数量为").append(items.size()).append("件，商品类型：")
-            .append(items.stream().map(RenderFurnitureBindings.Binding::type).distinct().reduce((a,b)->a+"、"+b).orElse("家具")).append("；商品照片数量不代表家具数量。\n"));
+    private static void appendProducts(StringBuilder text,RenderFurnitureBindings.Prepared bindings,boolean useImageLabels) {
+        bindings.selectedProducts().forEach((product,items)->text.append(product).append("外观使用数量为").append(items.size()).append("件，仅应用于")
+            .append(String.join("、",items.stream().map(item->item.referenceId()+"（"+(useImageLabels?"":item.location()+"的")+item.type()+"）").toList())).append("。\n"));
+        for(var item:bindings.items()) if(!item.selected()) {
+            text.append(item.referenceId()).append("（");
+            if(!useImageLabels) text.append(item.location()).append("的");
+            text.append(item.type())
+                .append("）未选款，保留中性色的通用外观，不得套用其他实例的商品外观。\n");
+        }
     }
     private static void appendLayout(StringBuilder text,RenderSpatialControl.Prepared spatial) {
         boolean structured=false;
@@ -37,22 +50,27 @@ final class RenderVisualTaskPrompt {
             if(kind.equals("SIDE_ROW")) {
                 text.append(fact.path("primaryType").asText("主体家具")).append(fact.path("side").asText("一侧")).append("的")
                     .append(fact.path("count").asInt()).append("把座椅组成直线一排，并与主体长边平行");
-                if(fact.path("productRefs").size()==1)text.append("，均使用").append(fact.path("productRefs").get(0).asText()).append("商品外观");
                 text.append("。\n");structured=true;
             }
             if(kind.equals("HEAD_SEAT")) {
                 text.append(fact.path("primaryType").asText("主体家具")).append(fact.path("direction").asText()).append("端部1把座椅");
-                if(!fact.path("productRef").asText().isBlank())text.append("使用").append(fact.path("productRef").asText()).append("商品外观");
                 text.append("，保持端部居中，不得挪到侧排或桌角。\n");structured=true;
             }
         }
         if(!structured)text.append(includePlanText(spatial));
     }
     private static String includePlanText(RenderSpatialControl.Prepared spatial) { return "严格保持参考图所示各家具的相对位置、排列连线和实际间距，不重新组织布局。\n"; }
-    private static void appendAppearance(StringBuilder text,RenderProductReferences.Prepared products) {
+    private static void appendAppearance(StringBuilder text,RenderProductReferences.Prepared products,boolean includeProductDetails) {
         for(JsonNode product:products.manifest()) {
             String ref=product.path("referenceId").asText();if(ref.isBlank())continue;
-            text.append(ref).append("商品外观：");RenderPromptCompiler.appendVisualProfile(text,product.path("visualProfile"));
+            text.append(ref).append("商品外观：");
+            if(includeProductDetails) {
+                text.append(product.path("name").asText());
+                String variant=product.path("variant").asText();
+                if(!variant.isBlank()) text.append("（").append(variant).append("）");
+                text.append("。\n");
+            }
+            RenderPromptCompiler.appendVisualProfile(text,product.path("visualProfile"));
         }
     }
 }

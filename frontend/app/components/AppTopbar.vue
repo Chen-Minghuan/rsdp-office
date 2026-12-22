@@ -1,11 +1,37 @@
 <script setup lang="ts">
 import { homepagePath } from '~/utils/projectBenchRoutes'
-const { isDataEntry } = useAuth()
-const { links, activeLink } = useWorkspaceNavigation()
+import { authEnabled } from '~/composables/useAuth'
+import { projectPermissionsFor } from '~/utils/projectPermissions'
+const { isDataEntry, user } = useAuth()
+const { links, activeLink, isProjectOverview } = useWorkspaceNavigation()
+const {
+  promptOpen: spaceEditPromptOpen,
+  openPrompt: openSpaceEditPrompt,
+  closePrompt: closeSpaceEditPrompt,
+  confirmPrompt: confirmSpaceEditPrompt,
+  reset: resetSpaceEditGuard,
+} = useSpaceEditGuard()
 const visibleLinks = computed(() => isDataEntry.value ? links.value.filter(link => link.id === 'products') : links.value)
 const workspace = useWorkspaceStore()
 const route = useRoute()
 const { notify } = useNotify()
+const shouldGuardSpaceEdit = computed(() => {
+  if (!isProjectOverview.value || !workspace.currentFloorId || !workspace.projects.length) return false
+  const project = workspace.currentProject
+  if (!project || project.auditView) return false
+  return !authEnabled || user.value?.role === 'DEALER' || projectPermissionsFor(project, user.value?.userId).includes('EDIT')
+})
+function onNavClick(event: MouseEvent) {
+  if (!shouldGuardSpaceEdit.value) return
+  const target = event.target as Element | null
+  if (!target?.closest?.('[data-nav-id="space"]')) return
+  event.preventDefault()
+  event.stopPropagation()
+  openSpaceEditPrompt()
+}
+watch([isProjectOverview, shouldGuardSpaceEdit, () => workspace.currentFloorId, () => workspace.currentProject?.projectId], ([overview, guard]) => {
+  if (!overview || !guard) resetSpaceEditGuard()
+})
 const auditProject = computed(() => {
   const quoteProject = route.path === '/workspace/quotes'
     ? workspace.projects.find(project => project.projectId === workspace.quoteProjectId)
@@ -20,7 +46,7 @@ const auditProject = computed(() => {
       <span class="text-2xl font-black tracking-tight">RSDP</span>
       <span class="text-[10px] leading-tight text-neutral-600">办公空间<br>智能设计平台</span>
     </NuxtLink>
-    <nav :class="isDataEntry ? 'grid order-3 w-full grid-cols-1 items-center gap-1 text-center md:order-2 md:w-auto' : 'grid order-3 w-full grid-cols-6 items-center gap-1 text-center md:order-2 md:w-auto md:flex-1'" aria-label="主导航">
+    <nav :class="isDataEntry ? 'grid order-3 w-full grid-cols-1 items-center gap-1 text-center md:order-2 md:w-auto' : 'grid order-3 w-full grid-cols-6 items-center gap-1 text-center md:order-2 md:w-auto md:flex-1'" aria-label="主导航" @click.capture="onNavClick">
       <template v-for="link in visibleLinks" :key="link.id">
         <button
           v-if="link.pending || !link.to"
@@ -36,6 +62,7 @@ const auditProject = computed(() => {
           v-else
           :to="link.to"
           :aria-current="activeLink === link.id ? 'page' : undefined"
+          :data-nav-id="link.id"
           class="topbar-link"
         >
           <TopbarNavIcon :name="link.id" />
@@ -49,6 +76,7 @@ const auditProject = computed(() => {
       title="系统管理员巡查视图：可查看全部工作区项目，修改和导出不可用">
       {{ auditProject.workspaceName || '未归属工作区' }} · 只读查看
     </span>
+    <SpaceEditGuardDialog v-if="spaceEditPromptOpen" @close="closeSpaceEditPrompt" @confirm="confirmSpaceEditPrompt" />
   </header>
 </template>
 

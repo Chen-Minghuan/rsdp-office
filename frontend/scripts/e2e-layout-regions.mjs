@@ -66,9 +66,13 @@ try {
     assert.ok(box, '空间轮廓应渲染')
     return box
   }
-  async function clickOnZone(fx, fy) {
+  async function pointOnZone(fx, fy) {
     const box = await zoneBox()
-    await page.mouse.click(box.x + box.width * fx, box.y + box.height * fy)
+    return { x: box.x + box.width * fx, y: box.y + box.height * fy }
+  }
+  async function clickOnZone(fx, fy) {
+    const point = await pointOnZone(fx, fy)
+    await page.mouse.click(point.x, point.y)
   }
   async function dragOnZone(left, top, right, bottom) {
     const box = await zoneBox()
@@ -346,15 +350,44 @@ try {
   await redo.click()
   assert.deepEqual(await regions(), regionsBeforeHistory, '开锁后可恢复泡泡图')
 
-  // 2. 多边形布置区：逐点绘制 + Enter 结束
+  // 2. 多边形布置区：闭合预览、最近边插点、顶点拖拽、精确撤点与非法轮廓保护
   await page.getByTestId('toolbar-regions').click()
   assert.equal(await page.getByTestId('region-tool-poly').locator('path').getAttribute('d'), 'M2 16H6V4H12V11H18', '多边形创建入口使用阶梯折线图标')
   await page.getByTestId('region-tool-poly').click()
   assert.equal(await page.getByTestId('office-design-canvas').evaluate(element => getComputedStyle(element).cursor), 'pointer', '顶部逐点绘制同样显示手指光标')
+  const polyFirst = await pointOnZone(0.68, 0.55)
+  const polyThird = await pointOnZone(0.88, 0.78)
+  const polyInserted = await pointOnZone(0.78, 0.55)
+  const polyDragged = await pointOnZone(0.78, 0.6)
   await clickOnZone(0.68, 0.55)
   await page.getByTestId('sketch-preview').waitFor()
   await clickOnZone(0.88, 0.55)
   await clickOnZone(0.88, 0.78)
+  const sketchPreview = page.getByTestId('sketch-preview')
+  assert.equal(await sketchPreview.locator('polygon').count(), 1, '达到三点后显示闭合多边形预览')
+  assert.equal(await sketchPreview.locator('polyline').count(), 0, '达到三点后不再显示开放折线')
+  assert.equal(await sketchPreview.locator('circle').count(), 3)
+  await page.mouse.move(polyFirst.x, polyFirst.y)
+  assert.equal(await page.getByTestId('office-design-canvas').evaluate(element => getComputedStyle(element).cursor), 'move', '悬停草稿顶点显示移动光标')
+  await page.mouse.click(polyInserted.x, polyInserted.y)
+  assert.equal(await sketchPreview.locator('circle').count(), 4, '三点后点击在最近边插入顶点')
+  const beforeVertexDrag = await sketchPreview.locator('polygon').getAttribute('points')
+  await page.mouse.move(polyInserted.x, polyInserted.y)
+  await page.mouse.down()
+  assert.equal(await page.getByTestId('office-design-canvas').evaluate(element => getComputedStyle(element).cursor), 'grabbing', '按住草稿顶点显示抓取光标')
+  await page.mouse.move(polyDragged.x, polyDragged.y, { steps: 4 })
+  await page.mouse.up()
+  assert.notEqual(await sketchPreview.locator('polygon').getAttribute('points'), beforeVertexDrag, '拖动实时更新合法顶点')
+  await page.getByTestId('annotation-poly-undo').click()
+  assert.equal(await sketchPreview.locator('circle').count(), 3, '中间插点拖动后仍精确撤回实际加点')
+  const beforeInvalidDrag = await sketchPreview.locator('polygon').getAttribute('points')
+  await page.mouse.move(polyThird.x, polyThird.y)
+  await page.mouse.down()
+  await page.mouse.move(polyFirst.x, polyFirst.y)
+  await page.mouse.up()
+  assert.equal(await sketchPreview.locator('polygon').getAttribute('points'), beforeInvalidDrag, '拖到重复顶点的退化位置不覆盖有效草稿')
+  await page.mouse.click(polyThird.x, polyThird.y)
+  assert.equal(await sketchPreview.locator('circle').count(), 3, '单击已有顶点不额外加点')
   await clickOnZone(0.68, 0.78)
   await page.keyboard.press('Enter')
   assert.equal((await regions()).length, 2)
@@ -384,6 +417,35 @@ try {
   await page.getByRole('button', { name: '撤销', exact: true }).click()
   assert.equal((await regions()).find(item => item.regionId === second.regionId).shape, 'polygon', '撤销原地恢复多边形')
   assert.equal((await regions()).length, 2)
+
+  // 标准形状重绘为多边形时复用相同草稿；取消恢复原图，完成后保留 regionId。
+  await page.getByTestId('region-shape-trigger').click()
+  await page.getByTestId('region-shape-roundedRect').click()
+  await page.getByTestId('region-shape-trigger').click()
+  await page.getByTestId('region-shape-polygon').click()
+  await clickOnZone(0.68, 0.55)
+  await clickOnZone(0.88, 0.55)
+  await clickOnZone(0.88, 0.78)
+  await clickOnZone(0.78, 0.55)
+  assert.equal(await sketchPreview.locator('circle').count(), 4, '重绘同样在最近边插点')
+  await page.keyboard.press('Backspace')
+  assert.equal(await sketchPreview.locator('circle').count(), 3, '重绘支持 Backspace 精确撤回中间点')
+  await page.keyboard.press('Escape')
+  assert.equal(await regionPolygon(second.regionId).getAttribute('data-shape'), 'roundedRect', '取消重绘恢复原标准形状')
+  assert.equal(await sketchPreview.count(), 0)
+  await page.getByTestId('region-shape-trigger').click()
+  await page.getByTestId('region-shape-polygon').click()
+  await clickOnZone(0.68, 0.55)
+  await clickOnZone(0.88, 0.55)
+  await clickOnZone(0.88, 0.78)
+  await page.getByTestId('annotation-poly-save').click()
+  assert.equal((await regions()).length, 2, '完成重绘不新增泡泡图')
+  assert.equal((await regions()).find(item => item.regionId === second.regionId).shape, 'polygon', '完成重绘保留原 regionId')
+  assert.equal((await regions()).find(item => item.regionId === second.regionId).polygonMm.length, 3)
+  await undo.click()
+  assert.equal((await regions()).find(item => item.regionId === second.regionId).shape, 'roundedRect', '撤销恢复重绘前形状')
+  await undo.click()
+  assert.equal((await regions()).find(item => item.regionId === second.regionId).shape, 'polygon', '再次撤销恢复标准形状转换前多边形')
 
   // 2b. 圆角矩形与正圆创建；Enter/Delete 删除，Esc 后恢复保存的虚线
   await page.getByTestId('toolbar-regions').click()

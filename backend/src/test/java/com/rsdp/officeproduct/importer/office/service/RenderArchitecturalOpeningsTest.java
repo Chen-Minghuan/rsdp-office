@@ -6,6 +6,11 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
 
+import javax.imageio.ImageIO;
+import java.awt.Color;
+import java.awt.geom.Point2D;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayInputStream;
 import java.util.Arrays;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -20,9 +25,12 @@ class RenderArchitecturalOpeningsTest {
     }
     private void point(ArrayNode ring,double x,double y) { ring.addArray().add(x).add(-y); }
     private void window(ObjectNode scene) {
+        window(scene,4000);
+    }
+    private void window(ObjectNode scene,double y) {
         ObjectNode obstacle=scene.withArray("/zone/obstacles").addObject().put("obstacleId","W1").put("kind","WINDOW");
         ArrayNode ring=obstacle.putObject("geometry").putArray("outer");
-        point(ring,1000,3999.5);point(ring,3000,3999.5);point(ring,3000,4000.5);point(ring,1000,4000.5);
+        point(ring,1000,y-.5);point(ring,3000,y-.5);point(ring,3000,y+.5);point(ring,1000,y+.5);
     }
     private void doorOpening(ObjectNode scene) {
         ObjectNode obstacle=scene.withArray("/zone/obstacles").addObject().put("obstacleId","OPENING-1").put("kind","DOOR_OPENING");
@@ -44,6 +52,7 @@ class RenderArchitecturalOpeningsTest {
         assertEquals("ESTIMATED",result.manifest().get(1).path("heightSource").asText());
         var facts=RenderLayoutContext.measure(scene);assertTrue(facts.path("openingsKnown").asBoolean());assertEquals(2,facts.path("openings").size());
         assertTrue(RenderLayoutContext.describe(facts).contains("必须保留在同一墙面"));assertFalse(RenderLayoutContext.describe(facts).contains("没有可靠依据的门窗"));
+        assertTrue(RenderLayoutContext.describe(facts).contains("成图按实体墙表现这些墙面"));
         byte[] without=RenderSceneGuide.png(this.scene(),"ISOMETRIC"),with=RenderSceneGuide.png(scene,"ISOMETRIC");assertFalse(Arrays.equals(without,with));
         String example=System.getProperty("rsdp.render.openingsExample");if(example!=null) java.nio.file.Files.write(java.nio.file.Path.of(example),with);
     }
@@ -117,5 +126,52 @@ class RenderArchitecturalOpeningsTest {
         assertFalse(result.known());assertEquals("D1",result.unresolved().get(0).asText());assertEquals(1,result.unresolved().size());
         var facts=RenderLayoutContext.measure(scene);assertFalse(facts.path("openingsKnown").asBoolean());
         assertTrue(RenderLayoutContext.describe(facts).contains("不得在任意墙面猜测补洞"));
+    }
+
+    @Test void leavesWindowUnresolvedWhenItsMarkIsAwayFromTheWalls() {
+        var scene=scene();window(scene,2000);
+        var result=RenderArchitecturalOpenings.from(scene);
+        assertTrue(result.manifest().isEmpty());
+        assertEquals("W1",result.unresolved().get(0).asText());
+    }
+
+    @Test void attachesLegacyWindowRectangleUsingTheEdgeOnTheWall() {
+        var scene=scene();
+        var obstacle=scene.withArray("/zone/obstacles").addObject().put("obstacleId","OLD-WINDOW").put("kind","WINDOW");
+        var ring=obstacle.putObject("geometry").putArray("outer");
+        point(ring,1000,0);point(ring,2200,0);point(ring,2200,300);point(ring,1000,300);
+        var result=RenderArchitecturalOpenings.from(scene);
+        assertEquals(0,result.unresolved().size());
+        assertEquals(1200,result.manifest().get(0).path("widthMm").asInt());
+        assertEquals(0,result.manifest().get(0).path("wallIndex").asInt());
+    }
+
+    @Test void showsFullHeightOnAllFourWallsAndFitsForegroundGlassIntoTheWall() throws Exception {
+        var scene=scene();
+        var bindings=RenderFurnitureBindings.from(scene);
+        var spatial=RenderSpatialControl.prepare(scene,bindings);
+        var closed=ImageIO.read(new ByteArrayInputStream(RenderSceneGuide.render(scene,"ISOMETRIC",bindings,false,spatial).image()));
+        double wallHeight=RenderArchitecturalOpenings.WALL_HEIGHT_MM;
+        for(var wall:RenderArchitecturalOpenings.from(scene).walls()) {
+            assertNotEquals(Color.WHITE, sample(closed,spatial,wall.center(),wallHeight-60));
+        }
+
+        var windowCenter=new Point2D.Double(2000,4000);
+        var farWallColor=sample(closed,spatial,new Point2D.Double(0,2000),wallHeight-60);
+        var nearWallColor=sample(closed,spatial,new Point2D.Double(5000,4000),wallHeight-60);
+        assertTrue(nearWallColor.getRed()>farWallColor.getRed());
+
+        window(scene);
+        var opened=ImageIO.read(new ByteArrayInputStream(RenderSceneGuide.render(scene,"ISOMETRIC",bindings,false).image()));
+        var glass=sample(opened,spatial,windowCenter,1500);
+        var wall=sample(closed,spatial,windowCenter,1500);
+        assertTrue(glass.getBlue()-glass.getRed()>wall.getBlue()-wall.getRed());
+        assertEquals(sample(closed,spatial,windowCenter,2400),sample(opened,spatial,windowCenter,2400));
+        assertEquals(sample(closed,spatial,windowCenter,450),sample(opened,spatial,windowCenter,450));
+    }
+
+    private Color sample(BufferedImage image,RenderSpatialControl.Prepared spatial,Point2D.Double world,double height) {
+        var point=spatial.guideFrame().pixel(RenderSpatialControl.project(world,height,spatial.tilt()));
+        return new Color(image.getRGB((int)Math.round(point.x),(int)Math.round(point.y)));
     }
 }

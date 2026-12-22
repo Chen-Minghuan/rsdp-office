@@ -73,6 +73,7 @@ try {
     if (path.endsWith('/room-scheme/slots')) return ok({ activeSlot: 'A', active: [], inactive: [] })
     if (path.endsWith('/proposal-confirmation')) return ok(confirmation)
     if (path.endsWith('/product-bundles')) return ok([])
+    if (path.endsWith('/render-previews/models')) return ok({ defaultModel: 'qwen-image-3.0', models: ['qwen-image-3.0'] })
     if (path.endsWith(`/render-previews/${auditedPreviewId}`)) {
       auditedDetailReads++
       return ok(formalHistory.find(job => job.previewId === auditedPreviewId))
@@ -109,6 +110,7 @@ try {
   await output.getByRole('button', { name: 'AI 效果图', exact: true }).click()
   const concept = page.getByRole('dialog', { name: '单空间效果预览' })
   await concept.waitFor()
+  await concept.getByRole('combobox', { name: '生成模型' }).locator('option[value="qwen-image-3.0"]').waitFor({ state: 'attached' })
   const conceptGenerate = concept.getByRole('button', { name: '生成效果预览', exact: true })
   assert.equal(await conceptGenerate.isDisabled(), false, '方案确认前概念预览应可生成')
   await conceptGenerate.click()

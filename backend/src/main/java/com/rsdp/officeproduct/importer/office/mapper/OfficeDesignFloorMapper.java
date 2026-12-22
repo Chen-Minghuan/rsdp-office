@@ -71,6 +71,39 @@ public interface OfficeDesignFloorMapper extends BaseMapper<OfficeDesignFloor> {
     int archiveSpaceCategory(@Param("projectId") String projectId, @Param("name") String name,
                              @Param("generation") String generation);
 
+    @Update("""
+        UPDATE office_project_space
+        SET functional_zone = #{replacement},
+            updated_at = now()
+        WHERE project_id = #{projectId} AND functional_zone = #{category}
+        """)
+    int replaceSpaceFunctionalZone(@Param("projectId") String projectId,
+                                   @Param("category") String category,
+                                   @Param("replacement") String replacement);
+
+    @Update("""
+        UPDATE office_space_category_rule
+        SET name = #{newName}
+        WHERE project_id = #{projectId} AND name = #{oldName}
+        """)
+    int renameSpaceCategoryRule(@Param("projectId") String projectId,
+                                @Param("oldName") String oldName,
+                                @Param("newName") String newName);
+
+    @Update("""
+        UPDATE floor_plan_room r
+        SET functional_zone = #{newCode}
+        WHERE r.functional_zone = #{oldCode}
+          AND EXISTS (
+              SELECT 1 FROM floor_plan_analysis a
+              JOIN office_design_floor f ON f.floor_id = a.project_id
+              WHERE a.analysis_id = r.analysis_id AND f.project_id = #{projectId}
+          )
+        """)
+    int renameFloorPlanRoomFunctionalZone(@Param("projectId") String projectId,
+                                         @Param("oldCode") String oldCode,
+                                         @Param("newCode") String newCode);
+
     @Select("SELECT COALESCE(MAX(sort_order), -1) + 1 FROM office_design_floor WHERE project_id = #{projectId}")
     int nextSortOrder(@Param("projectId") String projectId);
 

@@ -21,4 +21,5 @@ java_bin="${JAVA_HOME:+$JAVA_HOME/bin/}java"
 jar_bin="${JAVA_HOME:+$JAVA_HOME/bin/}jar"
 "$jar_bin" tf "$runtime_dir/office.jar" >/dev/null
 echo "Starting local backend from $runtime_dir/office.jar"
+cd "$repo_root"
 exec "$java_bin" -Djava.awt.headless=true -jar "$runtime_dir/office.jar"

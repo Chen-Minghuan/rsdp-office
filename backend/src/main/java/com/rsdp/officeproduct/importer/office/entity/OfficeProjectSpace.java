@@ -15,6 +15,7 @@ public class OfficeProjectSpace {
     private String projectId;
     private String floorId;
     private String zoneId;
+    private String functionalZone;
     private String name;
     private Integer sortOrder;
     private String canvasZoneId;

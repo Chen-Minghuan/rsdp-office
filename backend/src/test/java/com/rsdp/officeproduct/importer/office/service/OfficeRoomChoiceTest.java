@@ -1,13 +1,18 @@
 package com.rsdp.officeproduct.importer.office.service;
 
 import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.office.dto.CanvasDto;
 import com.rsdp.officeproduct.importer.office.dto.CartItemDto;
 import com.rsdp.officeproduct.importer.office.dto.OfficeSchemeDtos;
+import com.rsdp.officeproduct.importer.office.dto.SaveCanvasRequest;
 import com.rsdp.officeproduct.importer.office.mapper.*;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 
 import java.util.List;
@@ -159,6 +164,57 @@ class OfficeRoomChoiceTest {
         assertEquals(List.of("A", "B", "C"), cancelled.slots());
         verify(schemes).setConfirmedSlot("FLOOR", "Z1", null);
         verify(canvasRecords, times(2)).retireProposalConfirmations("FLOOR");
+    }
+
+    @ParameterizedTest
+    @CsvSource({"0, 0, true", "0, 200, false", "50, 200, false", "50, 0, false", "50, 50, true"})
+    void switchingBackRechecksEffectiveFireClearance(int savedMm, int currentMm, boolean staysConfirmed) throws Exception {
+        savedCanvas();
+        var canvas = office.getCanvas("FLOOR");
+        JsonNode objects = json.valueToTree(canvas.getObjects());
+        var zone = (ObjectNode) objects.get(0);
+        var facility = (ObjectNode) json.readTree("""
+            {"facilityId":"FIRE-1","spaceId":"Z1","kind":"FIRE_FACILITY","shape":"polygon","visible":true,
+             "pointsMm":[[2300,-1000],[2500,-1000],[2500,-1250],[2300,-1250]]}
+            """);
+        zone.putArray("facilities").add(facility);
+        facility.put("clearanceConfirmed", savedMm > 0).put("clearanceMm", savedMm > 0 ? savedMm : 200);
+        canvas.setObjects(json.convertValue(objects, new TypeReference<List<Object>>() {}));
+        when(office.replaceSchemeCanvas(any())).thenAnswer(invocation -> {
+            SaveCanvasRequest request = invocation.getArgument(0);
+            OfficeLayoutValidationPolicy.requireConfirmedValid(json.valueToTree(request.getObjects()));
+            canvas.setRevision(request.getRevision());
+            canvas.setObjects(request.getObjects());
+            return canvas;
+        });
+        var service = roomService();
+        service.activate("FLOOR", new OfficeSchemeDtos.Change("Z1", 4, "TOKEN-B", "B"));
+        var saved = ArgumentCaptor.forClass(String.class);
+        verify(schemes).save(eq("FLOOR"), eq("Z1"), eq("B"), saved.capture());
+        when(schemes.find("FLOOR", "Z1")).thenReturn(new OfficeRoomSchemeMapper.Row("B", saved.getValue(), null));
+
+        objects = json.valueToTree(canvas.getObjects());
+        ((ObjectNode) objects.get(0).path("facilities").get(0))
+            .put("clearanceConfirmed", currentMm > 0).put("clearanceMm", currentMm > 0 ? currentMm : 200)
+            .put("visible", false).put("name", "改名后的消防设备");
+        ((ObjectNode) objects.get(1)).put("layoutConfirmed", false);
+        canvas.setObjects(json.convertValue(objects, new TypeReference<List<Object>>() {}));
+        canvas.setRevision(6);
+
+        var restored = service.activate("FLOOR", new OfficeSchemeDtos.Change("Z1", 6, "TOKEN-B", "A"));
+        assertEquals("A", restored.scheme().activeSlot());
+        JsonNode restoredObjects = json.valueToTree(restored.canvas().getObjects());
+        var desk = (ObjectNode) restoredObjects.get(1);
+        assertEquals("F1", desk.path("id").asText());
+        assertEquals("SKU", desk.path("productId").asText());
+        assertEquals(staysConfirmed, desk.path("layoutConfirmed").asBoolean());
+        if (currentMm == 200) {
+            desk.put("layoutConfirmed", true);
+            assertTrue(assertThrows(BusinessException.class,
+                () -> OfficeLayoutValidationPolicy.requireConfirmedValid(restoredObjects)).getMessage().contains("消防净空"));
+            desk.put("x", 3000);
+            assertDoesNotThrow(() -> OfficeLayoutValidationPolicy.requireConfirmedValid(restoredObjects));
+        }
     }
 
     @Test void legacySingleInactiveSlotIsReadAsMap() throws Exception {

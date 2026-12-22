@@ -26,17 +26,20 @@ class RenderPreviewServiceTest {
     private final RenderProductReferences products=mock(RenderProductReferences.class);
     private final RenderProductAuditService productAudit=mock(RenderProductAuditService.class);
     private final RenderGeometryAuditService geometryAudit=mock(RenderGeometryAuditService.class);
+    private final RenderInstanceAuditService instanceAudit=mock(RenderInstanceAuditService.class);
     private final RenderLayoutContext physicalContext=new RenderLayoutContext(mock(FloorPlanService.class));
     private final OfficeWorkspaceLockMapper projects=mock(OfficeWorkspaceLockMapper.class);
     private final RenderPreviewMapper mapper=mock(RenderPreviewMapper.class);
     private final QwenImageClient provider=mock(QwenImageClient.class);
+    private final MiniMaxImageClient miniMax=mock(MiniMaxImageClient.class);
+    private final TtapiImageClient ttapi=mock(TtapiImageClient.class);
     private final RenderPreviewFiles files=mock(RenderPreviewFiles.class);
     private final RenderProperties properties=new RenderProperties();
     private final Map<String,RenderPreview> records=new HashMap<>();
     private final OfficeProposalConfirmationService confirmations=mock(OfficeProposalConfirmationService.class);
     private final OfficeProjectAccessService access=mock(OfficeProjectAccessService.class);
     private final TransactionOperations transactions=mock(TransactionOperations.class);
-    private final RenderPreviewService service=new RenderPreviewService(office,products,productAudit,geometryAudit,physicalContext,projects,mapper,provider,files,properties,json,
+    private final RenderPreviewService service=new RenderPreviewService(office,products,productAudit,geometryAudit,instanceAudit,physicalContext,projects,mapper,provider,miniMax,ttapi,files,properties,json,
         confirmations,access,transactions);
     private CanvasDto canvas;
     private ArrayNode objects;
@@ -53,11 +56,11 @@ class RenderPreviewServiceTest {
         when(office.getCanvas("PROJECT")).thenAnswer(call->canvas);
         when(projects.lockWorkspace("PROJECT")).thenReturn(1);
         when(provider.base()).thenReturn(properties.getBaseUrl());
-        when(provider.submit(anyList(),anyString(),any())).thenReturn(json.readTree("{\"output\":{\"task_id\":\"task-1\"},\"request_id\":\"req-1\"}"));
+        when(provider.submit(eq("qwen-image-3.0"),anyList(),anyString(),any())).thenReturn(json.readTree("{\"output\":{\"task_id\":\"task-1\"},\"request_id\":\"req-1\"}"));
         when(files.reference(anyString(),any())).thenReturn("/uploads/render-previews/reference.png");
         when(files.download(anyString(),anyString())).thenReturn("/uploads/render-previews/result.png");
         when(files.read(anyString())).thenReturn(new byte[]{1,2,3});
-        when(productAudit.audit(any(),any(),anyList(),any(),any(),any())).thenReturn(json.createObjectNode().put("status","PASS"));
+        when(productAudit.audit(any(),any(),anyList(),any(),any(),any(),anyBoolean())).thenReturn(json.createObjectNode().put("status","PASS"));
         when(productAudit.unavailable()).thenReturn(json.createObjectNode().put("status","UNAVAILABLE"));
         when(geometryAudit.audit(any(),any(),any(),any())).thenReturn(json.createObjectNode().put("status","PASS"));
         when(geometryAudit.unavailable()).thenReturn(json.createObjectNode().put("status","UNAVAILABLE"));
@@ -94,7 +97,7 @@ class RenderPreviewServiceTest {
         verify(access).requireFloorAccess("PROJECT");
         verify(mapper).findByFloorAndId("PROJECT", "PREVIEW");
         verifyNoMoreInteractions(mapper);
-        verifyNoInteractions(transactions, provider, files, productAudit, geometryAudit);
+        verifyNoInteractions(transactions, provider, miniMax, ttapi, files, productAudit, geometryAudit);
     }
     private RenderPreviewRequest request() {
         RenderPreviewRequest r=new RenderPreviewRequest(); r.setClientChangeId("CHANGE-1"); r.setZoneId("ROOM"); r.setCanvasRevision(3);
@@ -107,8 +110,316 @@ class RenderPreviewServiceTest {
         assertEquals(first.path("previewId"),repeated.path("previewId")); assertEquals("CONCEPT_PREVIEW",first.path("purpose").asText());
         assertFalse(first.path("stale").asBoolean()); assertFalse(first.has("snapshotJson")); assertFalse(first.has("prompt"));
         assertEquals(6,first.path("snapshot").path("zone").path("polygon").size());
-        verify(provider,times(1)).submit(anyList(),argThat(prompt->!prompt.contains("图3为带P编号")),any());
+        verify(provider,times(1)).submit(eq("qwen-image-3.0"),anyList(),argThat(prompt->!prompt.contains("图3为带P编号")),any());
         var changed=request(); changed.setStyle("工业风"); assertThrows(BusinessException.class,()->service.create("PROJECT",changed));
+    }
+
+    @Test void automaticCompositionKeepsSceneConstraintsAndSkipsFixedProjectionAudit() throws Exception {
+        var automatic=request();
+        automatic.setView("AUTO");automatic.setStyle(null);automatic.setInstructions("柔和自然光");
+        var created=service.create("PROJECT",automatic);
+        String id=created.path("previewId").asText();
+        assertEquals("AUTO",created.path("view").asText());
+        assertEquals("自动风格",created.path("style").asText());
+        assertEquals(id,service.create("PROJECT",automatic).path("previewId").asText());
+        verify(provider).submit(eq("qwen-image-3.0"),argThat(images->images.size()==2),argThat(prompt->
+            prompt.contains("自行选择装修风格")&&prompt.contains("室内摄影机位")&&prompt.contains("柔和自然光")
+                &&prompt.contains("家具数量")&&prompt.contains("worldGroundPolygon")
+                &&!prompt.contains("决定最终相机")&&!prompt.contains("guidePolygon1000")),any());
+
+        when(provider.poll(anyString(),anyString())).thenReturn(json.readTree("""
+            {"output":{"task_status":"SUCCEEDED","choices":[{"message":{"content":[{"image":"https://result.oss-cn-beijing.aliyuncs.com/image.png"}]}}]}}
+            """));
+        var done=service.get("PROJECT",id);
+        assertEquals("SUCCEEDED",done.path("status").asText());
+        assertEquals("PASS",done.path("qualityAudit").path("status").asText());
+        assertFalse(done.has("geometryAudit"));
+        verify(productAudit).audit(any(),any(),anyList(),any(),any(),any(),eq(true));
+        verifyNoInteractions(geometryAudit);
+    }
+
+    @Test void miniMaxUsesSameSnapshotAndSavesTheImageFromExactlyOneBackgroundCall() {
+        properties.setModel("MiniMax-H3-Image");
+        when(miniMax.base()).thenReturn("https://api.minimax.cn/v1");
+        byte[] png={1,2,3};
+        when(miniMax.generate(eq("MiniMax-H3-Image"),anyList(),anyString()))
+            .thenReturn(new MiniMaxImageClient.GeneratedImage("h3-request",png));
+        when(files.savePngResult(anyString(),same(png))).thenReturn("/uploads/render-previews/h3.png");
+        var task=org.mockito.ArgumentCaptor.forClass(Runnable.class);
+
+        var created=service.create("PROJECT",request());
+        String id=created.path("previewId").textValue();
+        assertEquals("SUBMITTING",created.path("status").textValue());
+        assertEquals("MiniMax-H3-Image",created.path("model").textValue());
+        assertEquals("automatic",created.path("generationExperiment").path("promptExtendMode").textValue());
+        assertEquals(id,service.create("PROJECT",request()).path("previewId").textValue());
+        assertEquals("SUBMITTING",service.get("PROJECT",id).path("status").textValue());
+        verify(miniMax).execute(task.capture());
+        verify(miniMax,never()).generate(anyString(),anyList(),anyString());
+
+        task.getValue().run();
+        var saved=service.get("PROJECT",id);
+        assertEquals("SUCCEEDED",saved.path("status").textValue());
+        assertEquals("h3-request",saved.path("providerRequestId").textValue());
+        assertEquals("/uploads/render-previews/h3.png",saved.path("imageUrl").textValue());
+        assertEquals(created.path("snapshot"),saved.path("snapshot"));
+        assertEquals("PASS",saved.path("geometryAudit").path("status").textValue());
+        verify(miniMax).generate(eq("MiniMax-H3-Image"),argThat(images->images.size()==2),anyString());
+        verifyNoInteractions(provider);
+    }
+
+    @Test void qwenPreserveLayoutUsesCapturedGeometryAndStoresTheIndependentAudit() throws Exception {
+        var request=request();request.setView("AUTO");request.setPreserveLayout(true);
+        assertThrows(BusinessException.class,()->service.create("PROJECT",request));
+        var scene=request.getExpectedSnapshot();
+        var frame=RenderSpatialControl.prepare(scene,RenderFurnitureBindings.from(scene)).guideFrame();
+        byte[] png=RenderSceneGuide.png(scene,"ISOMETRIC");
+        request.setSceneReference(new RenderPreviewRequest.SceneReference("data:image/png;base64,"+Base64.getEncoder().encodeToString(png),
+            new RenderPreviewRequest.Frame(RenderSpatialControl.IMAGE_WIDTH-frame.tx(),frame.ty(),frame.scale())));
+        when(provider.poll(anyString(),anyString())).thenReturn(json.readTree("""
+            {"output":{"task_status":"SUCCEEDED","choices":[{"message":{"content":[{"image":"https://result.oss-cn-beijing.aliyuncs.com/image.png"}]}}]}}
+            """));
+        when(instanceAudit.audit(any(),any(),eq(true))).thenReturn(json.createObjectNode().put("status","FAIL"));
+
+        var created=service.create("PROJECT",request);
+        assertTrue(created.path("preserveLayout").asBoolean());
+        assertEquals("INSTANCE_LAYOUT_GUIDE",created.at("/productReferences/generationImages/1/role").asText());
+        verify(provider).submit(eq("qwen-image-3.0"),argThat(images->Arrays.equals(png,images.getFirst())),
+            argThat(prompt->prompt.contains("各自的桌腿")&&prompt.contains("沿用图1的机位")),argThat(options->!options.promptExtend()));
+        var done=service.get("PROJECT",created.path("previewId").asText());
+        assertEquals("SUCCEEDED",done.path("status").asText());
+        assertEquals("FAIL",done.at("/instanceAudit/status").asText());
+        assertEquals("/uploads/render-previews/reference.png",done.path("layoutSafeImageUrl").asText());
+        verify(productAudit).audit(any(),any(),anyList(),any(),any(),any(),eq(false));
+        verify(instanceAudit).audit(any(),any(),eq(true));
+    }
+
+    @Test void miniMaxRejectsUnsupportedSeedAndReportsBusyWithoutCallingTheVendor() {
+        properties.setModel("MiniMax-H3-Image");
+        var seeded=request();seeded.setSeed(123L);
+        assertThrows(BusinessException.class,()->service.create("PROJECT",seeded));
+        assertTrue(records.isEmpty());
+
+        doThrow(new java.util.concurrent.RejectedExecutionException()).when(miniMax).execute(any());
+        var failed=service.create("PROJECT",request());
+        assertEquals("FAILED",failed.path("status").textValue());
+        assertTrue(failed.path("errorMessage").asText().contains("稍后重新生成"));
+        verify(miniMax,never()).generate(anyString(),anyList(),anyString());
+    }
+
+    @Test void miniMaxUsesTheSharedWhiteModelImageAndBindsItToTheRequest() {
+        properties.setModel("MiniMax-H3-Image");
+        var request=request();request.setView("AUTO");
+        var scene=request.getExpectedSnapshot();
+        var spatial=RenderSpatialControl.prepare(scene,RenderFurnitureBindings.from(scene));
+        var frame=spatial.guideFrame();
+        var projection=new RenderPreviewRequest.Frame(RenderSpatialControl.IMAGE_WIDTH-frame.tx(),frame.ty(),frame.scale());
+        byte[] png=RenderSceneGuide.png(scene,"ISOMETRIC");
+        request.setSceneReference(new RenderPreviewRequest.SceneReference("data:image/png;base64,"+Base64.getEncoder().encodeToString(png),projection));
+        var task=org.mockito.ArgumentCaptor.forClass(Runnable.class);
+        when(miniMax.generate(anyString(),anyList(),anyString())).thenReturn(new MiniMaxImageClient.GeneratedImage("req-three",png));
+        when(files.savePngResult(anyString(),any())).thenReturn("/uploads/render-previews/three.png");
+
+        var created=service.create("PROJECT",request);
+        assertEquals("sharedThreeScene",created.path("sourceType").asText());
+        var references=created.path("productReferences");
+        assertEquals("THREE_SCENE",references.path("generationImages").get(0).path("role").asText());
+        assertTrue(references.path("spatialControl").path("frames").path("guide").path("flipX").asBoolean());
+        assertEquals(created.path("previewId"),service.create("PROJECT",request).path("previewId"));
+        request.setSceneReference(null);
+        assertThrows(BusinessException.class,()->service.create("PROJECT",request));
+        verify(miniMax).execute(task.capture());task.getValue().run();
+        verify(miniMax).generate(eq("MiniMax-H3-Image"),argThat(images->images.size()==2&&Arrays.equals(png,images.getFirst())),anyString());
+    }
+
+    @Test void switchingTheModelStillLetsAnIdenticalRequestRecoverAnExistingQwenTask() {
+        var first=service.create("PROJECT",request());
+        properties.setModel("MiniMax-H3-Image");
+        assertEquals(first.path("previewId"),service.create("PROJECT",request()).path("previewId"));
+        verify(provider).submit(eq("qwen-image-3.0"),anyList(),anyString(),any());
+        verifyNoInteractions(miniMax);
+    }
+
+    @Test void selectedModelOverridesTheDefaultAndCannotChangeOnTheSameRequestId() {
+        properties.setModel("MiniMax-H3-Image");
+        var selected=request();selected.setModel("qwen-image-3.0");
+        var qwen=service.create("PROJECT",selected);
+        assertEquals("qwen-image-3.0",qwen.path("model").textValue());
+        assertEquals(qwen.path("previewId"),service.create("PROJECT",selected).path("previewId"));
+        verify(provider).submit(eq("qwen-image-3.0"),anyList(),anyString(),any());
+        selected.setModel("MiniMax-H3-Image");
+        assertThrows(BusinessException.class,()->service.create("PROJECT",selected));
+        verifyNoInteractions(miniMax);
+
+        selected.setClientChangeId("CHANGE-H3");
+        var h3=service.create("PROJECT",selected);
+        assertEquals("MiniMax-H3-Image",h3.path("model").textValue());
+        verify(miniMax).execute(any());
+    }
+
+    @Test void modelListOnlyOffersConfiguredProvidersAndFallsBackFromAnUnavailableDefault() {
+        properties.setModel("MiniMax-H3-Image");
+        when(provider.available()).thenReturn(true);
+        assertEquals(new RenderPreviewService.ModelOptions("qwen-image-3.0",List.of("qwen-image-3.0")),service.modelOptions());
+        when(miniMax.available()).thenReturn(true);
+        assertEquals(new RenderPreviewService.ModelOptions("MiniMax-H3-Image",List.of("qwen-image-3.0","MiniMax-H3-Image")),service.modelOptions());
+        when(ttapi.available()).thenReturn(true);
+        properties.setModel(TtapiImageClient.MODEL);
+        assertEquals(new RenderPreviewService.ModelOptions(TtapiImageClient.MODEL,
+            List.of("qwen-image-3.0","MiniMax-H3-Image",TtapiImageClient.MODEL)),service.modelOptions());
+    }
+
+    @Test void nanoBananaPollsItsOwnJobAndRetriesDownloadWithoutResubmitting() {
+        var request=request();request.setModel(TtapiImageClient.MODEL);request.setView("AUTO");
+        String imageUrl="https://cloudflarer2.ttapi.io/render.jpg";
+        when(ttapi.submit(anyList(),anyString())).thenReturn(new TtapiImageClient.Submission("banana-job","banana-request"));
+        when(ttapi.poll("banana-job")).thenReturn(new TtapiImageClient.Result("PENDING",null),new TtapiImageClient.Result("SUCCEEDED",imageUrl));
+        when(files.downloadTtapi(anyString(),eq(imageUrl))).thenThrow(new BusinessException("下载异常"))
+            .thenReturn("/uploads/render-previews/banana.png");
+
+        var created=service.create("PROJECT",request);
+        String id=created.path("previewId").asText();
+        assertEquals("PENDING",created.path("status").asText());
+        assertEquals(TtapiImageClient.BASE_URL,records.get(id).getProviderBaseUrl());
+        assertEquals("PENDING",service.get("PROJECT",id).path("status").asText());
+        assertThrows(BusinessException.class,()->service.get("PROJECT",id));
+        assertEquals("PENDING",records.get(id).getStatus());
+        assertEquals(id,service.create("PROJECT",request).path("previewId").asText());
+        var finished=service.get("PROJECT",id);
+        assertEquals("SUCCEEDED",finished.path("status").asText());
+        assertEquals("/uploads/render-previews/banana.png",finished.path("imageUrl").asText());
+        assertEquals("banana-request",records.get(id).getProviderRequestId());
+        verify(ttapi).submit(argThat(images->images.size()==2),anyString());
+        verifyNoInteractions(provider,miniMax);
+    }
+
+    @Test void decorationUsesOnlyTheCapturedImageAndRemainsBoundToTheConfirmedScheme() {
+        var request=decorationRequest();
+        request.setConfirmationId("PROP-A");
+        request.setInstructions("柔和自然光");
+        when(confirmations.requireRenderScene("PROJECT","ROOM","PROP-A")).thenThrow(new BusinessException("方案已过期"));
+        assertThrows(BusinessException.class,()->service.create("PROJECT",request));
+        verifyNoInteractions(ttapi,files);
+        doReturn(request.getExpectedSnapshot()).when(confirmations).requireRenderScene("PROJECT","ROOM","PROP-A");
+        var now=LocalDateTime.now();
+        when(confirmations.latest("PROJECT")).thenReturn(new OfficeProposalConfirmationService.Status("PROP-A",3,now,true));
+        when(ttapi.submit(anyList(),anyString())).thenReturn(new TtapiImageClient.Submission("decor-job","decor-request"));
+        String imageUrl="https://cloudflarer2.ttapi.io/decor.jpg";
+        when(ttapi.poll("decor-job")).thenReturn(new TtapiImageClient.Result("SUCCEEDED",imageUrl));
+        when(files.downloadTtapi(anyString(),eq(imageUrl))).thenReturn("/uploads/render-previews/decor.png");
+
+        var created=service.create("PROJECT",request);
+        String id=created.path("previewId").asText();
+        assertEquals("PROP-A",created.path("confirmationId").asText());
+        assertFalse(created.path("stale").asBoolean());
+        assertEquals("decoratedThreeScene",created.path("sourceType").asText());
+        assertEquals("oak",created.path("decoration").path("theme").asText());
+        assertFalse(created.path("productImagesUsed").asBoolean());
+        assertFalse(created.has("planGuideUrl"));
+        var references=created.path("productReferences");
+        assertEquals("DECORATED_THREE_SCENE",references.path("generationImages").get(0).path("role").asText());
+        assertEquals(1,references.path("generationImages").size());
+        byte[] png=RenderSceneReference.decode(request.getSceneReference()).png();
+        verify(ttapi).submit(argThat(images->images.size()==1 && Arrays.equals(png,images.getFirst())),
+            argThat(prompt->prompt.contains("保持图中 1 件家具") && prompt.contains("柔和自然光") && prompt.length()<210));
+
+        assertEquals(id,service.create("PROJECT",request).path("previewId").asText());
+        request.setDecoration(new RenderPreviewRequest.Decoration("oak",false,true,false));
+        assertThrows(BusinessException.class,()->service.create("PROJECT",request));
+        when(confirmations.latest("PROJECT")).thenReturn(new OfficeProposalConfirmationService.Status("PROP-A",3,now,false));
+        var result=service.get("PROJECT",id);
+        assertEquals("SUCCEEDED",result.path("status").asText());
+        assertTrue(result.path("stale").asBoolean());
+        assertTrue(result.path("decoration").path("plant").asBoolean());
+        when(confirmations.latest("PROJECT")).thenReturn(new OfficeProposalConfirmationService.Status("PROP-A",3,now,true));
+        assertFalse(service.get("PROJECT",id).path("stale").asBoolean());
+        ArrayNode polygon=((ObjectNode)objects.get(0)).putArray("layoutRegions").addObject().put("enabled",true).putArray("polygonMm");
+        polygon.addArray().add(-500).add(500);
+        polygon.addArray().add(0).add(500);
+        polygon.addArray().add(0).add(0);
+        sync();
+        assertTrue(service.get("PROJECT",id).path("stale").asBoolean());
+        verify(ttapi,times(1)).submit(anyList(),anyString());
+        verifyNoInteractions(products,productAudit,geometryAudit);
+    }
+
+    @Test void miniMaxDecorationRendersOnlyTheCapturedImage() {
+        var request=decorationRequest();
+        request.setModel("MiniMax-H3-Image");
+        var task=org.mockito.ArgumentCaptor.forClass(Runnable.class);
+        byte[] png=RenderSceneReference.decode(request.getSceneReference()).png();
+        when(miniMax.generate(eq(request.getModel()),anyList(),anyString()))
+            .thenReturn(new MiniMaxImageClient.GeneratedImage("decor-h3",png));
+        when(files.savePngResult(anyString(),same(png))).thenReturn("/uploads/render-previews/decor-h3.png");
+
+        var created=service.create("PROJECT",request);
+        assertEquals("SUBMITTING",created.path("status").asText());
+        verify(miniMax).execute(task.capture());
+        task.getValue().run();
+        verify(miniMax).generate(eq(request.getModel()),
+            argThat(images->images.size()==1 && Arrays.equals(png,images.getFirst())),contains("保持图中 1 件家具"));
+        var result=service.get("PROJECT",created.path("previewId").asText());
+        assertEquals("SUCCEEDED",result.path("status").asText());
+        assertEquals("/uploads/render-previews/decor-h3.png",result.path("imageUrl").asText());
+        verifyNoInteractions(ttapi,products,productAudit,geometryAudit);
+    }
+
+    @Test void decorationWithProductsSendsTheDecoratedBaseAnAlignedBindingGuideAndTheSelectedProductBoard() {
+        ((ObjectNode)objects.get(1)).put("productId","SKU-1");
+        sync();
+        var request=decorationRequest();
+        request.setModel("MiniMax-H3-Image");
+        request.setPromptMode("CONCISE_V11");
+        request.setReferenceMode("GUIDE_PRODUCT");
+        byte[] base=RenderSceneReference.decode(request.getSceneReference()).png();
+        byte[] board={9,8,7};
+        ArrayNode productsManifest=json.createArrayNode();
+        productsManifest.addObject().put("productId","SKU-1").put("referenceId","P1")
+            .put("name","浅橡木职员桌").put("variant","白色侧柜");
+        when(products.prepare(any(),any(RenderFurnitureBindings.Prepared.class)))
+            .thenReturn(new RenderProductReferences.Prepared(List.of(board),productsManifest,""));
+        when(miniMax.generate(eq(request.getModel()),anyList(),anyString()))
+            .thenReturn(new MiniMaxImageClient.GeneratedImage("decor-products",base));
+        when(files.savePngResult(anyString(),same(base))).thenReturn("/uploads/render-previews/decor-products.png");
+        var task=org.mockito.ArgumentCaptor.forClass(Runnable.class);
+
+        var created=service.create("PROJECT",request);
+        assertTrue(created.path("productImagesUsed").asBoolean());
+        assertEquals("oak",created.path("decoration").path("theme").asText());
+        var inputs=created.path("productReferences").path("generationImages");
+        assertEquals(List.of("DECORATED_THREE_SCENE","FURNITURE_BINDING_GUIDE","PRODUCT_BOARD"),inputs.findValuesAsText("role"));
+        verify(miniMax).execute(task.capture());
+        task.getValue().run();
+        verify(miniMax).generate(eq(request.getModel()),
+            argThat(images->images.size()==3 && Arrays.equals(base,images.getFirst())
+                && !Arrays.equals(base,images.get(1)) && Arrays.equals(board,images.get(2))),
+            argThat(prompt->prompt.contains("图2与图1使用相同机位") && prompt.contains("图3为商品参考板")
+                && prompt.contains("浅橡木职员桌（白色侧柜）") && prompt.contains("P1外观使用数量为1件")
+                && !prompt.contains("空间左侧后侧的")));
+        verify(productAudit).audit(any(),any(),anyList(),any(),any(),any(),eq(false));
+    }
+
+    @Test void decorationRequiresASupportedModelAndFixedCameraCapture() {
+        var request=decorationRequest();
+        request.setModel("qwen-image-3.0");
+        assertThrows(BusinessException.class,()->service.create("PROJECT",request));
+        request.setModel(TtapiImageClient.MODEL);
+        request.setSceneReference(null);
+        assertThrows(BusinessException.class,()->service.create("PROJECT",request));
+        verifyNoInteractions(ttapi,provider,files);
+    }
+
+    private RenderPreviewRequest decorationRequest() {
+        var request=request();
+        request.setModel(TtapiImageClient.MODEL);
+        request.setView("AUTO");
+        request.setDecoration(new RenderPreviewRequest.Decoration("oak",true,true,false));
+        var scene=request.getExpectedSnapshot();
+        var frame=RenderSpatialControl.prepare(scene,RenderFurnitureBindings.from(scene)).guideFrame();
+        var projection=new RenderPreviewRequest.Frame(RenderSpatialControl.IMAGE_WIDTH-frame.tx(),frame.ty(),frame.scale());
+        byte[] png=RenderSceneGuide.png(scene,"ISOMETRIC");
+        request.setSceneReference(new RenderPreviewRequest.SceneReference("data:image/png;base64,"+Base64.getEncoder().encodeToString(png),projection));
+        return request;
     }
 
     @Test void legacyHashRetryRecoversOriginalTaskWithoutSubmittingAgain() throws Exception {
@@ -119,11 +430,11 @@ class RenderPreviewServiceTest {
 
         var recovered=service.create("PROJECT",request());
         assertEquals(first.path("previewId"),recovered.path("previewId"));
-        verify(provider,never()).submit(anyList(),anyString(),any());
+        verify(provider,never()).submit(eq("qwen-image-3.0"),anyList(),anyString(),any());
 
         var changed=request();changed.setStyle("工业风");
         assertThrows(BusinessException.class,()->service.create("PROJECT",changed));
-        verify(provider,never()).submit(anyList(),anyString(),any());
+        verify(provider,never()).submit(eq("qwen-image-3.0"),anyList(),anyString(),any());
     }
 
     @Test void legacyWhiteModelHashRetryRecoversWithoutReopeningScreenshotGeneration() throws Exception {
@@ -135,7 +446,7 @@ class RenderPreviewServiceTest {
 
         var recovered=service.create("PROJECT",guided);
         assertEquals(first.path("previewId"),recovered.path("previewId"));
-        verify(provider,never()).submit(anyList(),anyString(),any());
+        verify(provider,never()).submit(eq("qwen-image-3.0"),anyList(),anyString(),any());
         var fresh=guidedRequest(viewPng(800,600));fresh.setClientChangeId("CHANGE-NEW");
         assertThrows(BusinessException.class,()->service.create("PROJECT",fresh));
     }
@@ -166,10 +477,10 @@ class RenderPreviewServiceTest {
 
         when(confirmations.latest("PROJECT")).thenReturn(new OfficeProposalConfirmationService.Status("PROP-A", 3, now, false));
         assertTrue(service.create("PROJECT", request).path("stale").asBoolean());
-        verify(provider, times(1)).submit(anyList(), anyString(), any());
+        verify(provider, times(1)).submit(eq("qwen-image-3.0"),anyList(), anyString(), any());
         request.setConfirmationId("PROP-B");
         assertThrows(BusinessException.class, () -> service.create("PROJECT", request));
-        verify(provider, times(1)).submit(anyList(), anyString(), any());
+        verify(provider, times(1)).submit(eq("qwen-image-3.0"),anyList(), anyString(), any());
     }
     @Test void sendsSelectedProductPhotosAndKeepsReferencesSeparateFromLayoutSnapshot() throws Exception {
         var furniture = (ObjectNode) objects.get(1);
@@ -186,7 +497,7 @@ class RenderPreviewServiceTest {
         assertEquals("SKU-1",result.path("productReferences").path("items").get(0).path("productId").asText());
         assertEquals(request().getExpectedSnapshot(),result.path("snapshot"));
         assertFalse(result.path("stale").asBoolean());
-        verify(provider).submit(argThat((List<byte[]> refs) -> refs.size()==3 && Arrays.equals(refs.get(2),new byte[]{9,8,7})),contains("P1 对应家具1"),any());
+        verify(provider).submit(eq("qwen-image-3.0"),argThat((List<byte[]> refs) -> refs.size()==3 && Arrays.equals(refs.get(2),new byte[]{9,8,7})),contains("P1 对应家具1"),any());
         String stored=records.values().iterator().next().getSnapshotJson();
         assertTrue(stored.contains("renderProductReferences"));
         assertTrue(stored.contains("guideUrl"));
@@ -195,7 +506,7 @@ class RenderPreviewServiceTest {
     @Test void missingSelectedProductPhotoStopsBeforeBilling() {
         when(products.prepare(any(),any(RenderFurnitureBindings.Prepared.class))).thenThrow(new BusinessException("所选商品图片缺失"));
         assertThrows(BusinessException.class,()->service.create("PROJECT",request()));
-        verify(provider).requireConfigured(); verify(provider,never()).submit(anyList(),anyString(),any()); verify(mapper,never()).insert(any());
+        verify(provider).requireConfigured("qwen-image-3.0"); verify(provider,never()).submit(eq("qwen-image-3.0"),anyList(),anyString(),any()); verify(mapper,never()).insert(any());
     }
     @Test void rejectsOutdatedOrForgedSnapshotsAndUncalibratedGeometryBeforeCallingProvider() {
         var old=request(); old.setCanvasRevision(2); assertThrows(BusinessException.class,()->service.create("PROJECT",old));
@@ -221,7 +532,7 @@ class RenderPreviewServiceTest {
             assertFalse(done.has("qualityAudit"));assertFalse(done.has("geometryAudit"));assertFalse(done.has("generationTiming"));
         }
         verify(files,times(2)).download(anyString(),anyString());
-        verify(productAudit,never()).audit(any(),any(),anyList(),any(),any(),any());
+        verify(productAudit,never()).audit(any(),any(),anyList(),any(),any(),any(),anyBoolean());
         verify(geometryAudit,never()).audit(any(),any(),any(),any());
     }
 
@@ -241,21 +552,21 @@ class RenderPreviewServiceTest {
         assertTrue(done.path("generationTiming").path("providerCompletedAt").asLong()>0);assertTrue(done.path("generationTiming").path("readyAt").asLong()>=done.path("generationTiming").path("providerCompletedAt").asLong());
         assertTrue(done.path("generationTiming").path("totalMs").asLong()>=0);assertTrue(done.path("generationTiming").path("providerMs").asLong()>=0);
         assertTrue(records.get(id).getSnapshotJson().contains("qualityAudit")); verify(mapper).updateSnapshot(records.get(id));
-        service.get("PROJECT",id); verify(productAudit,times(1)).audit(any(),any(),anyList(),any(),any(),any());
+        service.get("PROJECT",id); verify(productAudit,times(1)).audit(any(),any(),anyList(),any(),any(),any(),anyBoolean());
         verify(geometryAudit,times(1)).audit(any(),any(),any(),any());
     }
     @Test void transientPollOrDownloadFailuresDoNotSubmitAnotherBilledTask() {
         String id=service.create("PROJECT",request()).path("previewId").asText();
         when(provider.poll(anyString(),anyString())).thenThrow(new BusinessException("暂时失败"));
         assertThrows(BusinessException.class,()->service.get("PROJECT",id));
-        assertEquals("PENDING",records.get(id).getStatus()); verify(provider,times(1)).submit(anyList(),anyString(),any());
+        assertEquals("PENDING",records.get(id).getStatus()); verify(provider,times(1)).submit(eq("qwen-image-3.0"),anyList(),anyString(),any());
     }
     @Test void providerSubmissionFailureIsPersistedAndDoesNotFallBackToDemo() {
-        when(provider.submit(anyList(),anyString(),any())).thenThrow(new BusinessException("模型权限不足"));
+        when(provider.submit(eq("qwen-image-3.0"),anyList(),anyString(),any())).thenThrow(new BusinessException("模型权限不足"));
         var failed=service.create("PROJECT",request());
         assertEquals("FAILED",failed.path("status").asText()); assertEquals("模型权限不足",failed.path("errorMessage").asText());
         assertTrue(failed.path("imageUrl").isNull());
-        service.create("PROJECT",request()); verify(provider,times(1)).submit(anyList(),anyString(),any());
+        service.create("PROJECT",request()); verify(provider,times(1)).submit(eq("qwen-image-3.0"),anyList(),anyString(),any());
     }
     @Test void referencePreservesConcaveRoomNegativeCoordinatesAndRotationAndRejectsBadPlacement() throws Exception {
         var scene=RenderPreviewScene.snapshot(objects,"ROOM"); RenderPreviewScene.validate(scene);
@@ -303,19 +614,19 @@ class RenderPreviewServiceTest {
         assertEquals("PARTIAL",result.path("agentStatus").asText());
         assertEquals("qwen3-vl-max",result.path("productUnderstanding").path("agentModel").asText());
         assertEquals("PARTIAL",result.path("productReferences").path("productUnderstanding").path("status").asText());
-        verify(provider).submit(anyList(),argThat(prompt->prompt.contains("商品视觉描述") && prompt.contains("始终遵守程序给定的空间轮廓")),any());
+        verify(provider).submit(eq("qwen-image-3.0"),anyList(),argThat(prompt->prompt.contains("商品视觉描述") && prompt.contains("始终遵守程序给定的空间轮廓")),any());
     }
     @Test void semanticGuideAndPromptShareFurnitureBindings() {
         var result=service.create("PROJECT",request());
         assertEquals("spaceGuide",result.path("sourceType").asText());
         assertEquals("ISOMETRIC",result.path("view").asText());
-        assertEquals("furniture-product-v1",result.path("productReferences").path("bindingVersion").asText());
+        assertEquals("furniture-product-v2",result.path("productReferences").path("bindingVersion").asText());
         assertEquals("F1",result.path("productReferences").path("furnitureBindings").get(0).path("referenceId").asText());
         assertEquals("F1",result.path("productReferences").path("guideLabels").get(0).path("referenceId").asText());
         assertFalse(result.path("productReferences").path("bindingGuideUrl").asText().isBlank());
         var scene=request().getExpectedSnapshot();var bindings=RenderFurnitureBindings.from(scene);var spatial=RenderSpatialControl.prepare(scene,bindings);
         var clean=RenderSceneGuide.render(scene,"ISOMETRIC",bindings,false,spatial);var labelled=RenderSceneGuide.render(scene,"ISOMETRIC",bindings,true,spatial);var plan=RenderPlanGuide.render(spatial,false);
-        var references=org.mockito.ArgumentCaptor.forClass(List.class);verify(provider).submit(references.capture(),contains("位于空间左侧后侧的办公桌"),any());
+        var references=org.mockito.ArgumentCaptor.forClass(List.class);verify(provider).submit(eq("qwen-image-3.0"),references.capture(),contains("位于空间左侧后侧的办公桌"),any());
         List<byte[]> actual=references.getValue();assertEquals(2,actual.size());assertArrayEquals(clean.image(),actual.get(0));assertArrayEquals(plan.image(),actual.get(1));
         assertFalse(Arrays.equals(clean.image(),labelled.image()));assertEquals(1,labelled.labels().size());assertTrue(clean.labels().isEmpty());
     }
@@ -324,7 +635,7 @@ class RenderPreviewServiceTest {
         var result=service.create("PROJECT",experiment);assertEquals("C",result.path("generationExperiment").path("sampleGroup").asText());
         assertEquals("selected-products-multiview-v11-prompt-ab",result.path("productReferences").path("version").asText());assertFalse(result.path("planGuideUrl").asText().isBlank());
         assertEquals(1,result.path("productReferences").path("generationImages").size());assertEquals("CLEAN_GUIDE",result.path("productReferences").path("generationImages").get(0).path("role").asText());
-        var images=org.mockito.ArgumentCaptor.forClass(List.class);verify(provider).submit(images.capture(),argThat(prompt->!prompt.contains("SPATIAL_CONTROL_V1")&&prompt.contains("场景严格保持1件家具")),any());
+        var images=org.mockito.ArgumentCaptor.forClass(List.class);verify(provider).submit(eq("qwen-image-3.0"),images.capture(),argThat(prompt->!prompt.contains("SPATIAL_CONTROL_V1")&&prompt.contains("场景严格保持1件家具")),any());
         assertEquals(1,images.getValue().size());
         var collision=request();collision.setPromptMode("CONCISE_V11");assertThrows(BusinessException.class,()->service.create("PROJECT",collision));
     }    @Test void legacyScreenshotsAndInteriorRequestsAreRejectedBeforeBilling() throws Exception {
@@ -339,9 +650,9 @@ class RenderPreviewServiceTest {
         verifyNoInteractions(provider);verify(mapper,never()).insert(any());
     }
     @Test void invalidGenerationConfigurationStopsBeforeProductUnderstanding() {
-        doThrow(new BusinessException("生图配置无效")).when(provider).requireConfigured();
+        doThrow(new BusinessException("生图配置无效")).when(provider).requireConfigured("qwen-image-3.0");
         assertThrows(BusinessException.class,()->service.create("PROJECT",request()));
-        verifyNoInteractions(products);verify(provider,never()).submit(anyList(),anyString(),any());verify(mapper,never()).insert(any());
+        verifyNoInteractions(products);verify(provider,never()).submit(eq("qwen-image-3.0"),anyList(),anyString(),any());verify(mapper,never()).insert(any());
     }
 
     @Test void productUnderstandingRechecksRevisionBeforeReservationAndBilling() {
@@ -350,7 +661,7 @@ class RenderPreviewServiceTest {
             return RenderProductReferences.Prepared.empty();
         });
         assertThrows(BusinessException.class,()->service.create("PROJECT",request()));
-        verify(provider).requireConfigured();verify(provider,never()).submit(anyList(),anyString(),any());verify(mapper,never()).insert(any());
+        verify(provider).requireConfigured("qwen-image-3.0");verify(provider,never()).submit(eq("qwen-image-3.0"),anyList(),anyString(),any());verify(mapper,never()).insert(any());
     }
 
     @Test void reservedSubmissionWithoutProviderTaskIsNotFailedOrSubmittedAgain() {
@@ -358,7 +669,7 @@ class RenderPreviewServiceTest {
         RenderPreview reserved=records.get(id);reserved.setStatus("SUBMITTING");reserved.setProviderTaskId(null);
         var recovered=service.get("PROJECT",id);
         assertEquals("SUBMITTING",recovered.path("status").asText());
-        verify(provider,never()).poll(anyString(),anyString());verify(provider,times(1)).submit(anyList(),anyString(),any());
+        verify(provider,never()).poll(anyString(),anyString());verify(provider,times(1)).submit(eq("qwen-image-3.0"),anyList(),anyString(),any());
     }
 
     @Test void expiredReservedSubmissionFailsUnknownWithoutRetryingBilling() {
@@ -369,10 +680,10 @@ class RenderPreviewServiceTest {
         assertEquals("FAILED",recovered.path("status").asText());
         assertEquals("提交结果未知，请核对百炼请求记录后重试",recovered.path("errorMessage").asText());
         assertTrue(recovered.path("generationTiming").path("failedAt").asLong()>0);
-        verify(provider,never()).poll(anyString(),anyString());verify(provider,times(1)).submit(anyList(),anyString(),any());
+        verify(provider,never()).poll(anyString(),anyString());verify(provider,times(1)).submit(eq("qwen-image-3.0"),anyList(),anyString(),any());
         var retry=service.create("PROJECT",request());
         assertEquals(id,retry.path("previewId").asText());assertEquals("FAILED",retry.path("status").asText());
-        verify(provider,times(1)).submit(anyList(),anyString(),any());
+        verify(provider,times(1)).submit(eq("qwen-image-3.0"),anyList(),anyString(),any());
     }
     @Test void remoteGenerationPollingDownloadAndAuditsRunOutsideTransactions() throws Exception {
         boolean[] inTransaction={false};
@@ -384,7 +695,7 @@ class RenderPreviewServiceTest {
         doAnswer(call->{assertFalse(inTransaction[0],"商品理解不能持有工作区事务锁");return RenderProductReferences.Prepared.empty();})
             .when(products).prepare(any(),any(RenderFurnitureBindings.Prepared.class));
         doAnswer(call->{assertFalse(inTransaction[0],"生图提交不能持有数据库事务锁");return json.readTree("{\"output\":{\"task_id\":\"task-1\"},\"request_id\":\"req-1\"}");})
-            .when(provider).submit(anyList(),anyString(),any());
+            .when(provider).submit(eq("qwen-image-3.0"),anyList(),anyString(),any());
         String id=service.create("PROJECT",request()).path("previewId").asText();
         doAnswer(call->{assertFalse(inTransaction[0],"轮询不能持有预览行锁");return json.readTree("{\"output\":{\"task_status\":\"SUCCEEDED\",\"choices\":[{\"message\":{\"content\":[{\"image\":\"https://example.com/result.png\"}]}}]}}");})
             .when(provider).poll(anyString(),anyString());
@@ -394,10 +705,10 @@ class RenderPreviewServiceTest {
             assertFalse(inTransaction[0],"商品审核不能持有预览行锁");
             assertEquals("SUCCEEDED",records.get(id).getStatus(),"成功图片必须先保存再审核");
             assertNotNull(records.get(id).getImageUrl());return json.createObjectNode().put("status","PASS");
-        }).when(productAudit).audit(any(),any(),anyList(),any(),any(),any());
+        }).when(productAudit).audit(any(),any(),anyList(),any(),any(),any(),anyBoolean());
         doAnswer(call->{assertFalse(inTransaction[0],"几何审核不能持有预览行锁");return json.createObjectNode().put("status","PASS");})
             .when(geometryAudit).audit(any(),any(),any(),any());
         assertEquals("SUCCEEDED",service.get("PROJECT",id).path("status").asText());
-        verify(productAudit).audit(any(),any(),anyList(),any(),any(),any());verify(geometryAudit).audit(any(),any(),any(),any());
+        verify(productAudit).audit(any(),any(),anyList(),any(),any(),any(),anyBoolean());verify(geometryAudit).audit(any(),any(),any(),any());
     }
 }

@@ -8,6 +8,7 @@ import { furnitureById, furnitureTemplateShowsSeat } from '~/utils/manualFurnitu
 import { uid } from '~/utils/helpers'
 import type { OfficeModuleTemplate } from '~/types/officeModule'
 import type { OfficeLayoutSettingsMeta } from '~/types/officeArrangement'
+import type { FireClearanceFurnitureLike } from '~/utils/spatial/fireClearance'
 
 /** Local SVG coordinates; the canvas applies the instance position and rotation. */
 export function furnitureGlyphItem(template: FurnitureTemplate, widthMm = template.widthMm, depthMm = template.depthMm): ManualFurnitureItem {
@@ -39,14 +40,14 @@ export function officeFurnitureShowsSeat(item: FurnitureObject): boolean {
   return furnitureTemplateShowsSeat(template)
 }
 
-export function furnitureTemplateArrangement(zone: ZoneObject, widthMm: number, depthMm: number, arrangement: OfficeLayoutMode, spacing?: OfficeLayoutSpacing, context: 'meeting' | 'workstation' | 'other' = 'workstation', productStyleId?: OfficeLayoutSettingsMeta['productStyleId'], arrangementPresetId?: OfficeLayoutSettingsMeta['arrangementPresetId'], seatClearanceMm?: number) {
+export function furnitureTemplateArrangement(zone: ZoneObject, widthMm: number, depthMm: number, arrangement: OfficeLayoutMode, spacing?: OfficeLayoutSpacing, context: 'meeting' | 'workstation' | 'other' = 'workstation', productStyleId?: OfficeLayoutSettingsMeta['productStyleId'], arrangementPresetId?: OfficeLayoutSettingsMeta['arrangementPresetId'], seatClearanceMm?: number, furniture?: FireClearanceFurnitureLike) {
   const plan = context === 'meeting'
-    ? planMeetingFurniture(zone, widthMm, depthMm, spacing)
+    ? planMeetingFurniture(zone, widthMm, depthMm, spacing, furniture)
     : productStyleId === 'general'
-      ? arrangementPresetId === 'general-center' ? planMeetingFurniture(zone, widthMm, depthMm, spacing) : planOfficeFurniture(zone, widthMm, depthMm, 'auto', spacing, [], seatClearanceMm ?? 400)
+      ? arrangementPresetId === 'general-center' ? planMeetingFurniture(zone, widthMm, depthMm, spacing, furniture) : planOfficeFurniture(zone, widthMm, depthMm, 'auto', spacing, [], seatClearanceMm ?? 400, furniture)
     : productStyleId && arrangementPresetId
       ? planAdaptiveArrangement(zone, widthMm, depthMm, productStyleId, arrangementPresetId, spacing)
-      : planOfficeFurniture(zone, widthMm, depthMm, arrangement, spacing, [], seatClearanceMm ?? 400)
+      : planOfficeFurniture(zone, widthMm, depthMm, arrangement, spacing, [], seatClearanceMm ?? 400, furniture)
   return plan.slots
 }
 
@@ -75,13 +76,16 @@ export function createTemplateFurniture(
   seatClearanceMm?: number,
 ): FurnitureObject[] {
   const context: 'meeting' | 'workstation' = meta?.layoutContext === 'meeting' || template.category === '会议与洽谈' ? 'meeting' : 'workstation'
-  return furnitureTemplateArrangement(zone, widthMm, depthMm, arrangement, spacing, context, meta?.productStyleId, meta?.arrangementPresetId, seatClearanceMm).map((slot, index) => {
+  const furniture = {
+    furnitureTemplateId: template.id,
+    ...('custom' in template ? { moduleSnapshot: { ...template } } : {}),
+  }
+  return furnitureTemplateArrangement(zone, widthMm, depthMm, arrangement, spacing, context, meta?.productStyleId, meta?.arrangementPresetId, seatClearanceMm, furniture).map((slot, index) => {
     // Slots describe the rotated footprint; stored width/depth describe the actual object.
     const turned = slot.rotation === 90 || slot.rotation === 270
     const w = turned ? slot.h : slot.w, h = turned ? slot.w : slot.h
     return {
-      id: uid('f'), kind: 'furniture', furnitureTemplateId: template.id,
-      ...('custom' in template ? { moduleSnapshot: { ...template } } : {}),
+      id: uid('f'), kind: 'furniture', ...furniture,
       x: slot.x + (slot.w - w) / 2, y: slot.y + (slot.h - h) / 2,
       w, h, rotation: slot.rotation, ...(slot.mirrorX ? { mirrorX: true } : {}), ...(slot.mirrorY ? { mirrorY: true } : {}), productId: '', zoneId: zone.id,
       label: `${template.name} ${index + 1}`, wingWidthMm: 550, heightMm: template.heightMm,

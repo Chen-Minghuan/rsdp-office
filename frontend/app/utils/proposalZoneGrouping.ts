@@ -1,7 +1,9 @@
 import { orderProposalGroupsByContent, type ProposalPriorityGroup } from './proposalGroupNavigation.ts'
+import { DEFAULT_FUNCTIONAL_ZONE, displayCategoryLabel, functionalZoneOrder } from './spatial/spaceCategories.ts'
 
 export const PROPOSAL_UNZONED_GROUP_ID = 'unzoned'
 export const PROPOSAL_UNZONED_GROUP_NAME = '未分区'
+export const PROPOSAL_FUNCTIONAL_GROUP_PREFIX = 'functional:'
 
 export interface ProposalZoneStructureSpace {
   spaceId?: string | null
@@ -82,6 +84,42 @@ export function buildProposalZoneGrouping(
     })
   }
   return { groups, groupIdByCanvasZoneId, unzonedCanvasZoneIds }
+}
+
+export interface ProposalFunctionalZoneRef {
+  id: string
+  displayCategory?: string | null
+}
+
+function functionalZoneForGrouping(zone: ProposalFunctionalZoneRef): string {
+  const raw = (zone.displayCategory || '').trim()
+  return raw || DEFAULT_FUNCTIONAL_ZONE
+}
+
+/** 全案清单按空间自身功能分区分组：内置四类在前、自定义居中、其他区最后，空分组不显示。 */
+export function buildFunctionalZoneGrouping(canvasZones: ReadonlyArray<ProposalFunctionalZoneRef>): ProposalZoneGrouping {
+  const order: string[] = []
+  const byCategory = new Map<string, string[]>()
+  for (const zone of canvasZones) {
+    const category = functionalZoneForGrouping(zone)
+    if (!byCategory.has(category)) {
+      order.push(category)
+      byCategory.set(category, [])
+    }
+    byCategory.get(category)!.push(zone.id)
+  }
+  order.sort((left, right) => functionalZoneOrder(left) - functionalZoneOrder(right)
+    || displayCategoryLabel(left).localeCompare(displayCategoryLabel(right), 'zh-CN'))
+  const groups: ProposalZoneGroupInfo[] = []
+  const groupIdByCanvasZoneId = new Map<string, string>()
+  for (const category of order) {
+    const canvasZoneIds = byCategory.get(category) || []
+    if (!canvasZoneIds.length) continue
+    const id = PROPOSAL_FUNCTIONAL_GROUP_PREFIX + category
+    groups.push({ id, name: displayCategoryLabel(category), canvasZoneIds })
+    for (const zoneId of canvasZoneIds) groupIdByCanvasZoneId.set(zoneId, id)
+  }
+  return { groups, groupIdByCanvasZoneId, unzonedCanvasZoneIds: [] }
 }
 
 export function orderProposalZoneGroupsByContent<T extends ProposalPriorityGroup>(

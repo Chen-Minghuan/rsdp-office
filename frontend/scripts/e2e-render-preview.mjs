@@ -14,6 +14,7 @@ const app = spawn(process.execPath, ['.output/server/index.mjs'], { cwd, env: { 
 const picture = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aV1sAAAAASUVORK5CYII=', 'base64')
 const floorId = 'OFLR-RENDER'
 const projectId = 'OPRJ-RENDER'
+const bananaModel = 'gemini-nano-banana-3'
 const storageKey = 'rsdp-office-v01:MOCK-USER:' + floorId
 const zone = { id: 'ROOM-X', kind: 'zone', x: -6000, y: -4000, w: 6000, h: 4000, name: '效果预览办公室', zoneType: 'OPEN_OFFICE', seats: 4, note: '', tone: 'sand', reviewUnit: 'mm', reviewConfirmation: { status: 'CONFIRMED' }, evidenceKind: 'MANUAL', polygon: [[-6000, -4000], [0, -4000], [0, -2000], [-2000, -2000], [-2000, 0], [-6000, 0]] }
 const furniture = { id: 'F1', kind: 'furniture', zoneId: zone.id, x: -5500, y: -3500, w: 1200, h: 600, rotation: 90, productId: '', label: '职员直线桌', furnitureTemplateId: 'desk-straight', layoutConfirmed: false }
@@ -29,7 +30,7 @@ try {
     if (attempt >= 75 || app.exitCode !== null) throw new Error('请先 pnpm build；预览服务未就绪')
     await new Promise(resolve => setTimeout(resolve, 100))
   }
-  browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH || undefined })
+  browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH || undefined, args: ['--enable-unsafe-swiftshader'] })
   const context = await browser.newContext({ viewport: { width: 1600, height: 1000 }, acceptDownloads: true })
   await context.addInitScript(() => Object.defineProperty(Crypto.prototype, 'randomUUID', { value: undefined, configurable: true }))
   await context.route('**/api/auth/me', route => route.fulfill({ json: { code: 200, data: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'USER' } } }))
@@ -41,6 +42,7 @@ try {
       if (req.method() === 'PUT') saved = req.postDataJSON()
       return respond(saved)
     }
+    if (path.endsWith('/render-previews/models')) return respond({ defaultModel: 'qwen-image-3.0', models: ['qwen-image-3.0', 'MiniMax-H3-Image', bananaModel] })
     if (path.endsWith('/render-previews/layout-spacing')) {
       assert.equal(req.method(), 'GET')
       assert.equal(url.searchParams.get('zoneId'), zone.id)
@@ -70,10 +72,11 @@ try {
       }
       assert.equal(body.expectedSnapshot.furniture[0].layoutConfirmed, undefined)
       assert.deepEqual(body.expectedSnapshot.furniture[0].x, saved.objects[1].x)
-      assert.equal(body.viewImage, undefined, '所有入口均使用后端45°家具定位结构图')
-      assert.equal(body.view, 'ISOMETRIC')
+      assert.equal(body.viewImage, undefined, '所有入口均使用已保存排版作为引用')
+      assert.equal(body.view, 'AUTO')
+      assert.equal(body.style, undefined, '生成请求不应指定装修风格')
       const job = { previewId: 'RPRE-' + submissions.length, zoneId: zone.id, zoneName: zone.name, canvasRevision: body.canvasRevision, purpose: 'CONCEPT_PREVIEW',
-        model: 'qwen-image-3.0', style: body.style, view: body.view, instructions: body.instructions, snapshot: body.expectedSnapshot,
+        model: body.model, style: '自动风格', view: body.view, instructions: body.instructions, snapshot: body.expectedSnapshot,
         generationTiming: {requestStartedAt:Date.now()-65000,submittedAt:Date.now()-60000,providerCompletedAt:Date.now()-5000,readyAt:Date.now(),totalMs:65000,preparationMs:1000,submitMs:4000,providerMs:55000,downloadMs:5000},
         generationExperiment: body.promptMode ? {promptMode:body.promptMode,promptVersion:body.promptMode==='CONCISE_V11'?'visual-task-v1':'technical-v10',referenceMode:body.referenceMode,promptExtend:body.promptExtend,promptExtendMode:body.promptExtend?'direct':null,seed:body.seed,sampleGroup:body.promptMode==='TECHNICAL_V10'?(body.promptExtend?'E':'A'):body.referenceMode==='GUIDE_PRODUCT'?'C':body.promptExtend?'D':'B',sampleIndex:body.sampleIndex} : undefined,
         status: failedSubmission ? 'FAILED' : 'PENDING', errorMessage: failedSubmission ? '生图鉴权失败，请核对模型调用权限' : null, stale: false,
@@ -87,10 +90,35 @@ try {
           items:[{referenceId:'P1',productId:'SKU-SELECTED',name:'所选红色桌',variant:'1200×600',imageUrl:'/uploads/images/product.png',imageSha256:'hash',usedImageCount:1,availableImageCount:3,candidateImageCount:3,quantity:1,agentStatus:'GENERATED',images:[{viewId:'IMG-abc'}],candidateImages:[{viewId:'IMG-abc'}],visualProfile:{schemaVersion:'product-visual-profile-v2',agentModel:'qwen3-vl-max',cacheKey:'abcdef1234567890',appearancePrompt:'保持单侧柜体',uncertainties:[],views:[{imageId:'IMG-abc',imageSha256:'hash',view:'FRONT_3Q',imageComposition:'SINGLE_PRODUCT',target:{status:'IDENTIFIED',category:'办公桌',description:'红色单侧柜桌',bbox:[],confidence:0.95},containsNonTargetProducts:false,requiresSubjectIsolation:false,originalImageSuitableForDirectGeneration:true,confidence:0.95,wholeProductVisible:true,suitableAsPrimary:true,warnings:[]}]},furnitureNumbers:[1],furnitureReferenceIds:['F1']}],bindingGuideUrl:'/uploads/render-previews/space-guide-labelled.png',sheetUrls:['/uploads/render-previews/product-board.png']
         } : undefined,
         qualityAudit: { status: 'PASS', furnitureCount: { expected: 1, observed: 1, status: 'PASS' }, layout: { status: 'PASS' }, items: [] },
-        geometryAudit: boundProduct ? {version:'geometry-audit-v1',status:'PASS',composition:{status:'PASS',cameraMatchesGuide:true},room:{status:'PASS',iou:1},furnitureCount:{expected:1,observed:1,status:'PASS'},items:[{referenceId:'F1',productReferenceId:'P1',detectionId:'D1',status:'PASS',centerErrorRatio:.01,groundPolygonIou:.9,confidence:.95}]} : undefined,
         referenceUrl: '/uploads/render-previews/reference.png', createdAt: new Date().toISOString() }
+      if(body.model==='MiniMax-H3-Image')job.generationExperiment={ ...job.generationExperiment, planHasInstanceLabels:true, sampleGroup:'H3', promptVersion:'visual-task-v2-instance-scene' }
+      if(body.sceneReference)job.sourceType='sharedThreeScene'
+      if(body.preserveLayout) {
+        job.preserveLayout = true
+        job.instanceAudit = {status:'FAIL', expectedDesks:1, completeDesks:0, items:[{referenceId:'F1',status:'FAIL',reason:'只有柜体'}]}
+        job.layoutSafeImageUrl = '/uploads/render-previews/layout-safe.png'
+        job.layoutSafeTone = true
+      }
+      if (body.decoration) {
+        job.decoration = body.decoration
+        job.sourceType = 'decoratedThreeScene'
+        if (body.referenceMode !== 'GUIDE_PRODUCT') {
+          job.productImagesUsed = false
+          for (const key of ['planGuideUrl', 'referenceUrl', 'productUnderstanding', 'productReferences', 'qualityAudit', 'layoutContext']) delete job[key]
+        } else if (job.productReferences) {
+          job.productReferences.generationImages = [
+            { role: 'FURNITURE_BINDING_GUIDE', url: job.productReferences.bindingGuideUrl, sha256: 'mock-guide' },
+          ]
+        }
+      }
       jobs.unshift(job); byChange.set(body.clientChangeId, job)
       if (loseFirstResponse) { loseFirstResponse = false; return route.abort('failed') }
+      return respond(job)
+    }
+    if (path.endsWith('/instance-audit')) {
+      assert.equal(req.method(),'POST')
+      const job = jobs.find(item => path.endsWith('/'+item.previewId+'/instance-audit'))
+      job.instanceAudit = {status:'FAIL', expectedDesks:1, completeDesks:0, reason:'桌面缺失'}
       return respond(job)
     }
     if (path.includes('/render-previews/RPRE-')) {
@@ -122,7 +150,8 @@ try {
   await page.getByRole('button', { name: '测量已保存的家具间距' }).click()
   await page.getByTestId('render-current-spacing').getByText('1 个模块 · 0 对相贴模块').waitFor()
   assert.equal(submissions.length, 0, '测量净距不会提交生图')
-  await page.getByLabel('效果图风格', { exact: true }).fill('浅木色现代办公室')
+  assert.equal(await page.getByLabel('效果图风格', { exact: true }).count(), 0)
+  assert.equal(await page.getByText(/观察视角/).count(), 0)
   await page.getByLabel('效果图补充偏好').fill('灰色地毯，柔和自然光')
   await page.getByRole('button', { name: '生成效果预览', exact: true }).click()
   await page.getByRole('alert').waitFor()
@@ -130,6 +159,8 @@ try {
   await page.getByRole('button', { name: '生成效果预览', exact: true }).click()
   await page.getByRole('button', { name: '当前布局正在生成…', exact: true }).waitFor()
   assert.equal(submissions.length, 1)
+  assert.equal(submissions[0].model, 'qwen-image-3.0')
+  assert.equal(submissions[0].instructions, '灰色地毯，柔和自然光')
   assert.equal(submissions[0].promptMode, 'TECHNICAL_V10')
   assert.equal(submissions[0].referenceMode, 'GUIDE_PLAN_PRODUCT')
   assert.equal(submissions[0].promptExtend, true)
@@ -160,14 +191,14 @@ try {
   const download = page.waitForEvent('download')
   await page.getByRole('button', { name: '下载图片', exact: true }).click()
   assert.match((await download).suggestedFilename(), /概念效果图.*\.png$/)
-  await page.getByText('查看实际参与生图的图2 · 无编号平面图', { exact: true }).click()
-  await page.getByAltText('实际参与生图的无编号平面控制图').waitFor()
+  await page.getByText('查看图2 · 平面布局', { exact: true }).click()
+  await page.getByAltText('平面布局参考').waitFor()
 
   failedSubmission = true
 
   await page.getByRole('button', { name: '生成效果预览', exact: true }).click()
   await page.getByText('生图鉴权失败，请核对模型调用权限', { exact: true }).waitFor()
-  assert.equal(submissions[1].view, 'ISOMETRIC')
+  assert.equal(submissions[1].view, 'AUTO')
   failedSubmission = false; mode = 'ERROR'
   await page.getByRole('button', { name: '按当前布局重试生成', exact: true }).click()
   await page.getByText('暂时无法查询，请稍后重试', { exact: false }).waitFor()
@@ -215,21 +246,110 @@ try {
   assert.ok((await page.getByTestId('render-product-agent-details').innerText()).includes('实际使用 1 张'))
   assert.ok((await page.getByTestId('render-product-agent-details').innerText()).includes('保持单侧柜体'))
   assert.ok((await page.getByTestId('render-product-agent-details').innerText()).includes('单品参考'))
-  await page.getByText('查看生成时使用的图3 · 商品图片',{exact:true}).click()
+  await page.getByText('查看生成时使用的商品参考板',{exact:true}).click()
   await page.getByAltText('生成时所选商品外观参考板').waitFor()
   assert.equal(jobs[0].productReferences.version, 'selected-products-multiview-v10-clean-spatial-observer')
   await page.getByTestId('render-plan-guide').click()
-  await page.getByAltText('实际参与生图的无编号平面控制图').waitFor()
+  await page.getByAltText('平面布局参考').waitFor()
   await page.getByTestId('render-binding-guide').click()
   await page.getByAltText('仅供商品审核和人工追溯的带F编号空间参考').waitFor()
   await page.getByTestId('render-layout-semantics').click()
   assert.ok((await page.getByTestId('render-layout-semantics').innerText()).includes('排列连线'))
-  assert.ok((await page.getByTestId('render-geometry-audit').innerText()).includes('中心偏移 1.0%'))
+  assert.equal(await page.getByTestId('render-geometry-audit').count(), 0)
+  assert.match(await page.getByTestId('render-quality-audit').innerText(), /实际位置和间距请对照平面图/)
   assert.equal(jobs[0].productReferences.sheetUrls.length, 1)
   assert.ok(jobs[0].layoutGuideUrl)
   jobs[0].productImagesUsed = false; jobs[0].productReferences = undefined
   await page.getByRole('button',{name:'刷新记录',exact:true}).click()
   await page.getByText('此任务未使用所选商品图片，请重新生成以参考商品外观。',{exact:true}).waitFor()
+
+  const renderModel = page.getByLabel('生成模型', { exact: true })
+  await renderModel.selectOption('MiniMax-H3-Image')
+  assert.equal(await page.getByTestId('render-experiment-panel').count(), 0)
+  assert.match(await page.getByTestId('render-preview-dialog').locator('header').innerText(), /MiniMax-H3-Image/)
+  await page.getByRole('button', { name: '生成效果预览', exact: true }).click()
+  await page.getByText('AI 生成 · 概念预览 · MiniMax-H3-Image', { exact: true }).waitFor()
+  assert.equal(submissions.at(-1).model, 'MiniMax-H3-Image')
+  assert.equal(submissions.at(-1).seed, undefined)
+  const capture = submissions.at(-1).sceneReference
+  assert.ok(capture?.png.startsWith('data:image/png;base64,'), 'MiniMax receives the exported Three.js PNG')
+  const captureBytes = Buffer.from(capture.png.split(',')[1], 'base64')
+  assert.deepEqual([captureBytes.readUInt32BE(16), captureBytes.readUInt32BE(20)], [1536, 1024])
+  assert.ok(capture.frame.scale > 0)
+  await page.getByText('查看图1 · 固定机位 Three.js 白模', { exact: true }).waitFor()
+  await page.getByTestId('render-plan-guide').getByText('查看图2 · 平面实例图',{exact:true}).waitFor()
+  await page.locator('.render-history-item').filter({ hasText: 'Qwen-Image-3.0' }).first().click()
+  await page.getByText('AI 生成 · 概念预览 · qwen-image-3.0', { exact: true }).waitFor()
+  assert.equal(await renderModel.inputValue(), 'MiniMax-H3-Image')
+
+  await renderModel.selectOption({ label: 'Nano Banana 3（TTAPI）' })
+  assert.equal(await page.getByTestId('render-experiment-panel').count(), 0)
+  await page.getByRole('button', { name: '生成效果预览', exact: true }).click()
+  await page.getByText(`AI 生成 · 概念预览 · ${bananaModel}`, { exact: true }).waitFor()
+  assert.equal(submissions.at(-1).model, bananaModel)
+  assert.ok(submissions.at(-1).sceneReference?.png.startsWith('data:image/png;base64,'))
+  assert.equal(submissions.at(-1).seed, undefined)
+  const standardCapture = submissions.at(-1).sceneReference
+  const renderMethod = page.getByLabel('出图方式')
+  assert.equal(await renderMethod.locator('option:checked').innerText(), '标准多图')
+  await renderMethod.selectOption({ label: '单图软装预览（试验）' })
+  await page.getByLabel('装修风格').selectOption('oak')
+  await page.getByRole('checkbox', { name: '绿植' }).check()
+  await page.getByRole('checkbox', { name: '墙饰' }).check()
+  await page.getByRole('checkbox', { name: '线性灯' }).check()
+  await page.getByRole('button', { name: '生成软装预览', exact: true }).click()
+  await page.getByText(`AI 生成 · 软装概念图 · ${bananaModel}`, { exact: true }).waitFor()
+  const decorated = submissions.at(-1)
+  assert.deepEqual(decorated.decoration, { theme: 'oak', plant: true, wallAccent: true, linearLights: true })
+  assert.deepEqual(decorated.sceneReference.frame, standardCapture.frame, '两种方式共用固定机位')
+  assert.notEqual(decorated.sceneReference.png, standardCapture.png, '软装进入实际 WebGL 底图')
+  await page.getByText('查看本次装修底图', { exact: true }).waitFor()
+  assert.equal(await page.getByTestId('render-plan-guide').count(), 0)
+  assert.equal(await page.getByTestId('render-product-images-used').count(), 0)
+
+  jobs[0].status = 'FAILED'
+  jobs[0].errorMessage = 'TTAPI 生图额度不足，请检查平台余额'
+  await page.getByRole('button', { name: '刷新记录', exact: true }).click()
+  await page.getByAltText('本次已保存的装修底图').waitFor()
+  await page.getByRole('button', { name: '改用 MiniMax H3 生成', exact: true }).click()
+  await page.getByText('AI 生成 · 软装概念图 · MiniMax-H3-Image', { exact: true }).waitFor()
+  const alternate = submissions.at(-1)
+  assert.equal(alternate.model, 'MiniMax-H3-Image')
+  assert.deepEqual(alternate.decoration, decorated.decoration)
+  assert.deepEqual(alternate.sceneReference.frame, standardCapture.frame)
+  await page.getByRole('button', { name: '切换到装修底图＋已选商品', exact: true }).click()
+  assert.equal(await renderMethod.inputValue(), 'decor-products')
+  await page.getByRole('button', { name: '生成软装预览', exact: true }).click()
+  await page.getByTestId('render-product-images-used').waitFor()
+  const withProducts = submissions.at(-1)
+  assert.equal(withProducts.model, 'MiniMax-H3-Image')
+  assert.equal(withProducts.referenceMode, 'GUIDE_PRODUCT')
+  assert.deepEqual(withProducts.decoration, decorated.decoration)
+  assert.deepEqual(withProducts.sceneReference.frame, standardCapture.frame)
+  await page.getByRole('link', { name: '查看实际提交的装修底图' }).waitFor()
+  await page.getByText('查看图2 · 同机位家具编号图', { exact: true }).waitFor()
+  await page.getByText('查看平面核对图', { exact: true }).waitFor()
+
+  jobs.push({ ...jobs[0], previewId: 'RPRE-FIXED-LEGACY', view: 'ISOMETRIC', style: '历史固定视角', createdAt: '2025-01-01T00:00:00Z',
+    geometryAudit: {version:'geometry-audit-v1',status:'PASS',items:[{referenceId:'F1',productReferenceId:'P1',detectionId:'D1',status:'PASS',centerErrorRatio:.01,groundPolygonIou:.9,confidence:.95}]} })
+  await page.getByRole('button', { name: '刷新记录', exact: true }).click()
+  await page.locator('.render-history-item').filter({ hasText: '历史固定视角' }).click()
+  assert.match(await page.getByTestId('render-geometry-audit').innerText(), /中心偏移 1.0%/)
+
+  await page.locator('.render-history-item').filter({ hasText: 'Qwen-Image-3.0' }).first().click()
+  await page.getByRole('button', { name:'逐件复核',exact:true }).click()
+  await page.getByTestId('render-instance-audit').getByText('桌面缺失').waitFor()
+  await renderModel.selectOption('qwen-image-3.0')
+  await page.getByLabel('Qwen 出图方式').selectOption('preserve')
+  assert.equal(await page.getByTestId('render-experiment-panel').count(),0)
+  await page.getByRole('button', { name:'生成效果预览',exact:true }).click()
+  await page.getByTestId('render-instance-audit').getByText('F1：只有柜体').waitFor()
+  assert.equal(submissions.at(-1).preserveLayout,true)
+  assert.ok(submissions.at(-1).sceneReference?.png.startsWith('data:image/png;base64,'))
+  assert.equal(await page.getByTestId('render-quality-audit').getByText('布局或商品还原未通过').count(),1)
+  assert.match(await page.getByRole('img', {name: zone.name+'保留排版预览'}).getAttribute('src'), /layout-safe\.png$/)
+  await page.getByText('查看逐件审核有问题的 Qwen 原图',{exact:true}).click()
+  await page.getByRole('img',{name:'逐件审核有问题的 Qwen 原图'}).waitFor()
 
   assert.deepEqual(pageErrors, [])
   await page.keyboard.press('Escape')

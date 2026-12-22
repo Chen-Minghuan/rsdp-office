@@ -58,6 +58,7 @@
 | 前端构建 | 在 `frontend/` 执行 `pnpm build` | 已安装依赖；不代替独立类型检查或业务验收 |
 | UI 工作流 | 在 `frontend/` 执行 `pnpm e2e:workflows` | 前端服务运行、浏览器可用；拦截 API，验证已有 UI 用例 |
 | UI 冒烟 | 在 `frontend/` 执行 `MOCK_API=1 pnpm e2e:smoke` | 前端运行；接口隔离模式，不代表真实服务结果 |
+| 多边形泡泡图草稿回归 | 在 `frontend/` 执行 `pnpm e2e:annotation-polygon` | 先 `pnpm build`；脚本自起独立生产预览并拦截 API，验证空间核对与产品选型共用草稿交互 |
 | 项目列表刷新回归 | 在 `frontend/` 执行 `pnpm e2e:project-refresh` | 先 `pnpm build`；脚本自起 `.output` 服务并拦截 API，验证确认/失效/新增楼层后阶段与进度刷新 |
 | 家具选品角标全量回归 | 在 `frontend/` 执行 `pnpm e2e:furniture-selection-badges` | 先 `pnpm build`。直接读取家具注册表，检查选品勾、不透明主题浅紫底、18px 角标高度、动态组号、逐件选品、旋转、镜像、画布视角、缩放和图例。50% 缩放时核对密集排布的组号字形与相邻角标底色是否相交 |
 | Java 测试 | `mvn -f backend/pom.xml test` | Java/Maven 和测试依赖可用 |

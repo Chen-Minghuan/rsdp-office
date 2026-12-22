@@ -45,6 +45,9 @@ try {
   let activeAnalysisId = ''
   const analysisRequests = []
   const cartTransactions = []
+  const canvases = new Map()
+  const carts = new Map()
+  let canvasSequence = 0
   const analysisSources = new Map()
   const recognitionReadIds = []
   const analysisFloors = new Map()
@@ -144,18 +147,26 @@ try {
       }
       return respond(result)
     }
-    if (path.endsWith('/canvas/cart-transaction') && request.method() === 'PUT') {
-      const body = request.postDataJSON()
-      cartTransactions.push(body)
-      return respond({
-        canvas: {
-          projectId: 'OFFICE-PROJECT-001', revision: body.canvas.revision, schemeToken: `revision-${body.canvas.revision}`,
-          files: body.canvas.files, mode: body.canvas.mode, designZoneId: body.canvas.designZoneId,
-          blank: body.canvas.blank, objects: body.canvas.objects,
-        },
-        cart: body.cart,
-      })
+    const canvasMatch = path.match(/^\/api\/v1\/office\/projects\/([^/]+)\/canvas(\/cart-transaction)?$/)
+    if (canvasMatch) {
+      const floorId = canvasMatch[1]
+      if (request.method() === 'GET') return respond(canvases.get(floorId) ?? null)
+      if (canvasMatch[2]) {
+        const body = request.postDataJSON()
+        cartTransactions.push(body)
+        assert.equal(body.canvas.expectedCanvasVersion, canvases.get(floorId).canvasVersion)
+        const canvas = { ...body.canvas, projectId: floorId, canvasVersion: String(++canvasSequence), schemeToken: `revision-${body.canvas.revision}` }
+        canvases.set(floorId, canvas)
+        carts.set(floorId, body.cart)
+        return respond({ canvas, cart: body.cart })
+      }
+      const payload = request.postDataJSON()
+      const canvas = { ...payload, projectId: floorId, canvasVersion: String(++canvasSequence) }
+      canvases.set(floorId, canvas)
+      return respond(canvas)
     }
+    const cartMatch = path.match(/^\/api\/v1\/office\/projects\/([^/]+)\/cart$/)
+    if (cartMatch && request.method() === 'GET') return respond(carts.get(cartMatch[1]) ?? [])
     return respond(path.includes('/canvas') || path.endsWith('/OFFICE-PROJECT-001') ? null : [])
   })
   const page = await context.newPage()
@@ -466,17 +477,6 @@ try {
   await page.goto(overviewUrl, { waitUntil: 'domcontentloaded' })
   await page.getByTestId('project-bench-overview').waitFor()
   await page.getByTestId('recognition-progress').waitFor()
-  await page.evaluate(() => {
-    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
-    const zone = store.zones[0]
-    zone.layoutRegions = [{ regionId: 'REGION-1', spaceId: zone.id, name: '泡泡一', shape: 'rect' }]
-    zone.facilities = [{ facilityId: 'FACILITY-1', spaceId: zone.id, kind: 'OUTLET' }]
-    store.objects.push({
-      id: 'FURNITURE-1', kind: 'furniture', zoneId: zone.id, x: 0, y: 0, w: 1200, h: 600,
-      rotation: 0, productId: 'PRODUCT-1', label: '旧家具',
-    })
-    store.cart.push({ id: 'CART-1', productId: 'PRODUCT-1', zoneId: zone.id, zoneName: zone.name, qty: 1 })
-  })
   const overwriteResponse = page.waitForResponse(result => new URL(result.url()).pathname.endsWith('/canvas/cart-transaction'))
   complete = true
   await overwriteResponse
@@ -485,8 +485,9 @@ try {
     return store.zones.length === 2 && store.zones.every(zone => zone.sourceAnalysisId === id)
   }, pdfAnalysisId)
   assert.equal(await overwriteDialog.count(), 0, '已确认覆盖后识别完成直接应用，不再重复弹窗')
-  assert.equal(cartTransactions.length, 1, '清空覆盖只提交一次画布与选品事务')
-  const clearedRequest = cartTransactions[0]
+  const pdfTransactions = cartTransactions.filter(request => request.canvas.files[0].analysisId === pdfAnalysisId)
+  assert.equal(pdfTransactions.length, 1, '清空覆盖只提交一次画布与选品事务')
+  const clearedRequest = pdfTransactions[0]
   assert.equal(clearedRequest.canvas.mode, 'overview')
   assert.deepEqual(clearedRequest.cart, [], '清空覆盖需同时删除购物车内容')
   assert.equal(clearedRequest.canvas.objects.filter(object => object.kind !== 'zone').length, 0,

@@ -31,6 +31,9 @@ public class FloorPlanRoom {
     /** 空间类型（引用 room_type 字典，如 OPEN_OFFICE / MEETING_ROOM）。 */
     private String roomType;
 
+    /** 功能分区编码（FUNC:* 或 CUSTOM:名称）。 */
+    private String functionalZone;
+
     /** 空间名称（未命名时预填“未命名空间 N”）。 */
     private String label;
 

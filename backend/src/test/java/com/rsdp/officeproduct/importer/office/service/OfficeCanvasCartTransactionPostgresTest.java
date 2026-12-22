@@ -104,6 +104,38 @@ class OfficeCanvasCartTransactionPostgresTest {
     }
 
     @Test
+    void recognitionSnapshotRejectsAnotherSaveAtTheSameRevision() throws Exception {
+        withDatabase((jdbc, service, catalog, proposals) -> {
+            var first = zone("A", 0);
+            jdbc.update("""
+                insert into office_canvas(project_id, revision, scheme_token, objects_json)
+                values (?, 8, 'initial', cast(? as jsonb))
+                """, FLOOR, json.writeValueAsString(List.of(first)));
+            var original = service.getCanvas(FLOOR);
+            var replacement = change(original, List.of(zone("RECOGNIZED", 0)), List.of(), List.of());
+            replacement.canvas().setExpectedCanvasVersion(original.getCanvasVersion());
+
+            var lockedRoom = zone("COLLEAGUE", 6000).put("locked", true);
+            var note = json.createObjectNode().put("id", "FLOOR-NOTE").put("kind", "note");
+            var ordinarySave = change(original, List.of(first, lockedRoom, note), List.of(), List.of()).canvas();
+            ordinarySave.setProjectId(FLOOR);
+            ordinarySave.setExpectedCanvasRevision(null);
+            ordinarySave.setRevision(original.getRevision());
+            var latest = service.saveCanvas(ordinarySave);
+            assertEquals(original.getRevision(), latest.getRevision());
+            assertEquals(original.getSchemeToken(), latest.getSchemeToken());
+            assertNotEquals(original.getCanvasVersion(), latest.getCanvasVersion());
+
+            assertEquals(409, assertThrows(BusinessException.class,
+                () -> service.saveCanvasAndCart(FLOOR, replacement)).getCode());
+            var untouched = service.getCanvas(FLOOR);
+            assertEquals(latest.getCanvasVersion(), untouched.getCanvasVersion());
+            assertTrue(savedObject(untouched, "COLLEAGUE").path("locked").asBoolean());
+            assertEquals("note", savedObject(untouched, "FLOOR-NOTE").path("kind").asText());
+        });
+    }
+
+    @Test
     void undoSplitRestoresOverlappingFurnitureWithSeparateCartRows() throws Exception {
         withDatabase((jdbc, service, catalog, proposals) -> {
             var a = zone("A", 0);

@@ -31,7 +31,6 @@
 .review-panel { background:#fff; border:1px solid var(--color-line); border-radius:15px; min-height:0; overflow:hidden; }
 .review-project { display:flex; flex-direction:column; }
 .review-rooms { display:flex; flex-direction:column; }
-.review-requirements { padding:14px 14px 12px; border-bottom:1px solid #ece9e2; flex:none; }
 .project-section { padding:20px 16px 16px; border-bottom:1px solid #ece9e2; }
 .space-review h2 { font-size:15px; font-weight:650; margin:0; }
 .space-review h3 { font-weight:650; }

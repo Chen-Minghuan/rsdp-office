@@ -7,11 +7,12 @@ import { layoutRectInsideRing, seatSideRect } from '~/utils/officeAutoLayout'
 import { canvasZoneBounds } from '~/utils/officeCanvasView'
 import { channelRects } from '~/utils/layoutChannels'
 import { zoneLayoutExclusions } from '~/utils/spatial/obstacles'
+import { fireClearanceBlockers } from '~/utils/spatial/fireClearance'
 import { rotatedFurnitureFootprint } from '~/utils/layoutConstraints'
 import { furnitureIntersects } from './meetingFurnitureCollision'
 import { furnitureById } from '~/utils/manualFurniture'
 import { furnitureOverlapsBlocker } from '~/utils/furnitureFootprint'
-import { officeFurnitureFootprintWithinRoom } from '~/utils/officeManualPlacement'
+import { fireClearanceFurnitureRegion, officeFurnitureFootprintWithinRoom } from '~/utils/officeManualPlacement'
 import { OFFICE_ARRANGEMENT_RULE_VERSION } from '~/utils/officeArrangementPresets'
 import { replaceableLayoutIds } from '~/utils/layoutPlanning'
 
@@ -117,6 +118,7 @@ export function createRuleContext(
   const retained = existing.filter(item => item.zoneId === zone.id && !replaceIds.includes(item.id))
   const warnings = [
     zoneLayoutExclusions(zone).length ? '已按已记录的柱、门洞净空和禁放区避障；请复核现场通道' : '门窗、柱及真实通道尚未自动核验；请在空间核对中补充',
+    ...(fireClearanceBlockers(zone).length ? ['已按已确认消防净空避让大型不便移动家具（可移动座椅允许）'] : []),
   ]
   if (preferences.objective === 'max-capacity') warnings.push('最大容量为当前硬约束下的可容纳上限探索值，不等于施工或法规核准容量')
   return {
@@ -267,6 +269,8 @@ export function canPlaceItem(state: RulePlacementState, item: FurnitureObject, o
     return rect.x < blocker.x + blocker.w + blockerGap - EPS && blocker.x < rect.x + rect.w + blockerGap - EPS
       && rect.y < blocker.y + blocker.h + blockerGap - EPS && blocker.y < rect.y + rect.h + blockerGap - EPS
   }))) return false
+  // SE-R08：已确认消防净空只拦截受限家具（大型不便移动家具），座椅仍可进入。
+  if (fireClearanceFurnitureRegion(ctx.zone, item)) return false
   if (ctx.retained.some(other => furnitureIntersects(item, other, gap))) return false
   if (state.items.some(other => furnitureIntersects(item, other, gap))) return false
   if (opts.extraCheck && !opts.extraCheck(item)) return false

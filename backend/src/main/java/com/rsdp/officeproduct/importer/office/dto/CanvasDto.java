@@ -8,6 +8,7 @@ import java.util.List;
 public class CanvasDto {
 
     private Long canvasId;
+    private String canvasVersion;
     private String projectId;
     private Integer revision;
     private String schemeToken;

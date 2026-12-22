@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import {
+  buildFunctionalZoneGrouping,
   buildProposalZoneGrouping,
   orderProposalZoneGroupsByContent,
+  PROPOSAL_FUNCTIONAL_GROUP_PREFIX,
   PROPOSAL_UNZONED_GROUP_ID,
 } from '../app/utils/proposalZoneGrouping.ts'
 
@@ -80,5 +82,26 @@ assert.deepEqual(prioritized.map(group => group.id), ['zone:Z-LEISURE', 'zone:Z-
 assert.deepEqual(prioritized[0].spaces.map(space => space.zoneId), ['l1', 'l2'], '组内有内容空间稳定前置')
 assert.deepEqual(prioritized[2].spaces.map(space => space.zoneId), ['u1', 'u2'], '未分区组内也有内容空间优先')
 assert.deepEqual(prioritized.map(group => group.id), ['zone:Z-LEISURE', 'zone:Z-OFFICE', PROPOSAL_UNZONED_GROUP_ID])
+
+const functional = buildFunctionalZoneGrouping([
+  { id: 'CZ1', displayCategory: 'FUNC:OTHER' },
+  { id: 'CZ2' },
+  { id: 'CZ3', displayCategory: 'CUSTOM:展陈区' },
+  { id: 'CZ4', displayCategory: 'FUNC:OFFICE' },
+  { id: 'CZ5', displayCategory: 'FUNC:LOGISTICS' },
+  { id: 'CZ6', displayCategory: 'FUNC:MEETING' },
+  { id: 'CZ7', displayCategory: 'FUNC:RECEPTION' },
+])
+assert.deepEqual(functional.groups.map(group => [group.name, group.canvasZoneIds]), [
+  ['办公区', ['CZ4']],
+  ['会议区', ['CZ6']],
+  ['接待区', ['CZ7']],
+  ['后勤区', ['CZ5']],
+  ['展陈区', ['CZ3']],
+  ['其他区', ['CZ1', 'CZ2']],
+], '全案清单按功能分区固定顺序分组：前四类、自定义、其他区；未设置默认其他区')
+assert.equal(functional.groups[0].id, PROPOSAL_FUNCTIONAL_GROUP_PREFIX + 'FUNC:OFFICE')
+assert.equal(functional.groupIdByCanvasZoneId.get('CZ2'), PROPOSAL_FUNCTIONAL_GROUP_PREFIX + 'FUNC:OTHER')
+assert.deepEqual(functional.unzonedCanvasZoneIds, [])
 
 console.log('Proposal zone grouping tests passed')
