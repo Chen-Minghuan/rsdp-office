@@ -21,6 +21,7 @@ const props = defineProps<{
   canEdit: boolean
   saving: boolean
 }>()
+const emit = defineEmits<{ categoryRenamed: [oldCode: string, newCode: string] }>()
 const draft = defineModel<DraftStructure>('draft', { required: true })
 const workspace = useWorkspaceStore()
 const workspaceApi = useWorkspaceApi()
@@ -44,7 +45,13 @@ const categoryNotice = ref('')
 const renameFailed = ref(false)
 let pendingCategoryRename: Promise<void> | null = null
 
-const activeCustomCategories = computed(() => categoryList.value.filter(rule => rule.available))
+const activeCustomCategories = computed(() => {
+  const categories = new Map(categoryList.value.filter(rule => rule.available).map(rule => [rule.name, rule]))
+  for (const name of draft.value.pendingFunctionalZones ?? []) {
+    if (!categories.has(name)) categories.set(name, { name, available: true })
+  }
+  return [...categories.values()]
+})
 const categoryOptions = computed(() => displayCategoryOptions(activeCustomCategories.value))
 const categoryOptionsFor = (space: DraftSpace) => {
   const options = categoryOptions.value
@@ -340,22 +347,35 @@ async function renameFunctionalZone(floor: DraftFloor, functionalZone: string, e
   const oldCode = customDisplayCategory(oldName)
   const newCode = customDisplayCategory(newName)
   try {
+    if (draft.value.pendingFunctionalZones?.includes(oldName) && !categoryList.value.some(rule => rule.name === oldName && rule.available)) {
+      draft.value.pendingFunctionalZones = draft.value.pendingFunctionalZones.map(name => name === oldName ? newName : name)
+      renameDraftCategory(oldCode, newCode)
+      return
+    }
     const rule = await workspaceApi.renameSpaceCategory(projectId, oldName, newName)
     const previous = categoryList.value.find(entry => entry.name === oldName)
     const next = categoryList.value
       .filter(entry => entry.name !== oldName && entry.name !== rule.name)
       .concat([{ ...rule, color: rule.color || previous?.color || null }])
     categoryList.value = next
-    for (const draftFloor of draft.value.floors) {
-      for (const space of draftFloor.spaces) {
-        if (space.functionalZone === oldCode) space.functionalZone = newCode
-      }
+    if (draft.value.pendingFunctionalZones) {
+      draft.value.pendingFunctionalZones = draft.value.pendingFunctionalZones.filter(name => name !== oldName)
     }
+    renameDraftCategory(oldCode, newCode)
+    emit('categoryRenamed', oldCode, newCode)
     categoryNotice.value = `已修改功能分区名称为「${rule.name}」`
   } catch (error) {
     fail(error instanceof Error ? error.message : '修改功能分区失败')
   } finally {
     categoryBusy.value = false
+  }
+}
+
+function renameDraftCategory(oldCode: string, newCode: string) {
+  for (const floor of draft.value.floors) {
+    for (const space of floor.spaces) {
+      if (space.functionalZone === oldCode) space.functionalZone = newCode
+    }
   }
 }
 
@@ -372,7 +392,7 @@ async function flushCategoryEdits() {
   return !renameFailed.value
 }
 
-defineExpose({ flushCategoryEdits, refreshCategories: loadCategories })
+defineExpose({ flushCategoryEdits })
 
 function functionalZoneColor(value: string) {
   const base = categoryOptions.value.find(option => option.value === value)?.color

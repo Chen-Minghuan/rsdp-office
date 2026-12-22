@@ -3,7 +3,12 @@ package com.rsdp.officeproduct.importer.office.dto;
 import java.util.List;
 
 public record SpaceStructureDto(String projectId, Integer revision, List<Floor> floors,
-                                List<String> deletedFloorIds, List<String> deletedZoneIds, List<String> deletedSpaceIds) {
+                                List<String> deletedFloorIds, List<String> deletedZoneIds, List<String> deletedSpaceIds,
+                                List<String> newFunctionalZoneNames) {
+    public SpaceStructureDto(String projectId, Integer revision, List<Floor> floors,
+                             List<String> deletedFloorIds, List<String> deletedZoneIds, List<String> deletedSpaceIds) {
+        this(projectId, revision, floors, deletedFloorIds, deletedZoneIds, deletedSpaceIds, List.of());
+    }
     public SpaceStructureDto(String projectId, List<Floor> floors) {
         this(projectId, 0, floors, List.of(), List.of(), List.of());
     }

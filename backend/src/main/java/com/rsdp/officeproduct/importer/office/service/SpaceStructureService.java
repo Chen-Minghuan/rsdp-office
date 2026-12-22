@@ -14,6 +14,7 @@ import com.rsdp.officeproduct.importer.office.mapper.OfficeDesignProjectMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeProjectSpaceMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeProjectSpaceZoneMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeWorkspaceLockMapper;
+import com.rsdp.officeproduct.importer.service.spatial.SpaceFunctionalZones;
 import com.rsdp.officeproduct.importer.util.IdGenerator;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
@@ -132,6 +133,13 @@ public class SpaceStructureService {
             }
         }
         try {
+            if (request.newFunctionalZoneNames() != null) {
+                for (String name : request.newFunctionalZoneNames().stream().distinct().toList()) {
+                    String code = SpaceFunctionalZones.customCode(name);
+                    if (code == null) throw new BusinessException("自定义功能分区名称无效");
+                    floorMapper.activateSpaceCategory(projectId, code.substring(SpaceFunctionalZones.CUSTOM_PREFIX.length()));
+                }
+            }
             applyChanges(projectId, normalizedFloors, floorById, zoneById, spaceById, deleteFloorIds, deleteZoneIds, deleteSpaceIds);
         } catch (DuplicateKeyException error) {
             throw new BusinessException("楼层、功能分区或空间名称与保留节点重复，请刷新后检查名称", error);
@@ -232,9 +240,17 @@ public class SpaceStructureService {
                         canvasRenamesByFloor, canvasCategoriesByFloor);
                 }
             }
-            List<SpaceStructureDto.Space> ungrouped = floor.ungroupedSpaces();
-            for (SpaceStructureDto.Space space : ungrouped) {
-                upsertSpace(projectId, floorId, null, space, spaceSort++, now, spaceById,
+            Set<String> submittedZoneIds = new HashSet<>();
+            for (SpaceStructureDto.Zone zone : zones) {
+                if (zone.zoneId() != null) submittedZoneIds.add(zone.zoneId());
+            }
+            for (SpaceStructureDto.Space space : floor.ungroupedSpaces()) {
+                OfficeProjectSpace existing = spaceById.get(space.spaceId());
+                String legacyZoneId = existing == null ? null : existing.getZoneId();
+                // 平铺客户端没有提交旧分区时，保留历史归属。显式提交或删除该分区仍按旧树协议处理。
+                String preservedZoneId = legacyZoneId != null && !submittedZoneIds.contains(legacyZoneId)
+                    && !deleteZoneIds.contains(legacyZoneId) ? legacyZoneId : null;
+                upsertSpace(projectId, floorId, preservedZoneId, space, spaceSort++, now, spaceById,
                     canvasRenamesByFloor, canvasCategoriesByFloor);
             }
         }
@@ -288,6 +304,7 @@ public class SpaceStructureService {
             ? null : space.functionalZone();
         if (space.spaceId() != null) {
             OfficeProjectSpace existing = spaceById.get(space.spaceId());
+            if (functionalZone == null) functionalZone = existing.getFunctionalZone();
             if (StringUtils.hasText(existing.getCanvasZoneId()) && !existing.getName().equals(space.name())) {
                 canvasRenamesByFloor.computeIfAbsent(floorId, ignored -> new LinkedHashMap<>())
                     .put(existing.getCanvasZoneId(), space.name());

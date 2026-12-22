@@ -1,5 +1,7 @@
 package com.rsdp.officeproduct.importer.service.spatial;
 
+import com.fasterxml.jackson.databind.node.ObjectNode;
+
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -47,13 +49,13 @@ public final class SpaceFunctionalZones {
         if (BUILTIN_CODES.contains(value)) return value;
         String mapped = LABEL_CODES.get(value);
         if (mapped != null) return mapped;
-        if (value.startsWith(CUSTOM_PREFIX)) {
-            String name = value.substring(CUSTOM_PREFIX.length()).strip();
-            if (name.isEmpty() || name.codePointCount(0, name.length()) > 40
-                || name.codePoints().anyMatch(Character::isISOControl) || isBuiltinName(name)) return null;
-            return CUSTOM_PREFIX + name;
-        }
-        return null;
+        return value.startsWith(CUSTOM_PREFIX) ? customCode(value.substring(CUSTOM_PREFIX.length())) : null;
+    }
+
+    public static void applyToCanvas(ObjectNode zone, String code, String generation) {
+        zone.put("displayCategory", code);
+        if (generation == null) zone.remove("displayCategoryGeneration");
+        else zone.put("displayCategoryGeneration", generation);
     }
 
     public static String customCode(String rawName) {

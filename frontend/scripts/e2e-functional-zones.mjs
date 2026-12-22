@@ -12,7 +12,7 @@ try {
 
   const previewUrl = 'data:image/svg+xml;base64,' + Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="1000" viewBox="0 0 10000 10000"><rect width="10000" height="10000" fill="white"/></svg>').toString('base64')
   const plan = {
-    analysisId: 'FZ-ANALYSIS', status: 'awaiting_confirm', inputMode: 'image', geometrySource: 'ai_vision', sourceName: '功能分区.png',
+    analysisId: 'FZ-ANALYSIS', status: 'awaiting_confirm', inputMode: 'image', geometrySource: 'ai_vision', sourceName: '功能分区.png', imageSha256: 'same-floor-plan',
     unitResolution: { canonicalUnit: 'mm', confirmed: true },
     previewBounds: { minX: 0, minY: 0, maxX: 10000, maxY: 10000 }, previewUrl,
     rooms: [
@@ -62,8 +62,17 @@ try {
       }
       const old = rules.get(body.name)
       const rule = { name: body.newName, available: old?.available ?? true, generation: old?.generation ?? null, color: old?.color || '#3D6E86' }
-      rules.delete(body.name)
+      rules.set(body.name, { ...old, available: false, generation: 'gen-' + ++generation })
       rules.set(body.newName, rule)
+      let changed = false
+      for (const floor of structure.floors) {
+        for (const space of [...floor.ungroupedSpaces, ...floor.zones.flatMap(zone => zone.spaces)]) {
+          if (space.functionalZone !== 'CUSTOM:' + body.name) continue
+          space.functionalZone = 'CUSTOM:' + body.newName
+          changed = true
+        }
+      }
+      if (changed) structure.revision++
       return ok(rule)
     }
     if (path === `/api/v1/office/projects/${projectId}/space-categories` || path === `/api/v1/office/projects/${projectId}/space-categories/remove`) {
@@ -82,12 +91,14 @@ try {
       if (method === 'GET') return ok(structure)
       const body = request.postDataJSON()
       structurePut = body
+      const previousById = new Map(structure.floors.flatMap(floor =>
+        [...floor.ungroupedSpaces, ...floor.zones.flatMap(zone => zone.spaces)].map(space => [space.spaceId, space])))
       const saved = {
         projectId, revision: (structure.revision ?? 0) + 1,
         floors: body.floors.map(floor => ({
           ...floor,
-          zones: [],
           ungroupedSpaces: floor.ungroupedSpaces.map((space, index) => ({
+            ...previousById.get(space.spaceId),
             ...space,
             spaceId: space.spaceId || `S-NEW-${index}`,
           })),
@@ -189,7 +200,7 @@ try {
   assert.equal(await dialog.locator('[aria-label^="删除功能分区"]').count(), 0, '图三不提供删除功能分区')
   const floorActions = dialog.locator('.floor-actions').first()
   const addFunctionalZone = floorActions.getByTestId('add-functional-zone')
-  assert.equal(await addFunctionalZone.count(), 1, '保留新增功能分区按钮')
+  await addFunctionalZone.waitFor()
   assert.equal(await floorActions.getByRole('button', { name: '＋ 新增空间', exact: true }).count(), 1, '新增功能分区按钮与新增空间并排')
   assert.equal(await dialog.locator('.tree-head').getByTestId('add-functional-zone').count(), 0, '新增功能分区不在楼层标题区')
   await addFunctionalZone.click()
@@ -268,11 +279,11 @@ try {
   assert.ok(structurePut, '结构已保存')
   const spaces = structurePut.floors[0].ungroupedSpaces
   assert.equal(spaces.find(space => space.name === '总经办').functionalZone, 'CUSTOM:贵宾接待')
-  assert.equal(spaces.find(space => space.name === '临时空间').functionalZone, 'CUSTOM:展陈展示区')
+  assert.equal(spaces.find(space => space.name === '临时空间').functionalZone, undefined, '项目改名已更新存量分区，保存时无需重发')
   assert.equal(spaces.find(space => space.name === '贵宾前台').functionalZone, 'CUSTOM:贵宾接待')
   assert.equal(spaces.find(space => space.name === '新空间').functionalZone, 'FUNC:OTHER')
   assert.equal(spaces.length, 4, '保存不丢失空间')
-  assert.deepEqual(structurePut.floors.map(floor => floor.zones), [[]], '图三保存不创建楼层分区')
+  assert.deepEqual(structurePut.floors[0].zones.map(zone => zone.zoneId), ['OLD-ZONE'], '保存保留旧楼层分区')
 
   assert.deepEqual(errors, [], `页面无运行错误：${errors.join('; ')}`)
   console.log('功能分区端到端通过：识别自动写入/未识别默认其他区、图一五类与移除沿用原分类、图二显示功能分区、手动值不被自动识别覆盖、图一新增与重名提示、图三新增功能分区空分组展示/分区下新增空间/自定义功能分区改名与重名提示/下拉移动/新建空间默认其他区。使用模拟 API。')

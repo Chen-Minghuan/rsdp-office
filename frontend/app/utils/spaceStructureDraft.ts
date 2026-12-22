@@ -23,6 +23,7 @@ export interface DraftFloor {
 
 export interface DraftStructure {
   floors: DraftFloor[]
+  pendingFunctionalZones?: string[]
 }
 
 export interface DraftFunctionalZoneGroup {
@@ -218,7 +219,10 @@ export function mergeParsedDraft(current: DraftStructure, parsed: SpaceStructure
     }
     for (const raw of parsedFloor.ungroupedSpaces ?? []) append(raw, DEFAULT_FUNCTIONAL_ZONE)
   }
-  return { floors }
+  const pendingFunctionalZones = [...new Set([
+    ...(current.pendingFunctionalZones ?? []), ...customFunctionalZoneNamesFromParsed(parsed),
+  ])]
+  return { floors, pendingFunctionalZones }
 }
 
 function checkFunctionalZone(value: string) {
@@ -281,19 +285,32 @@ function removedIds(before: Set<string>, after: Set<string>) {
 export function toSpaceStructurePayload(structure: DraftStructure, projectId?: string, options: SpaceStructureSaveOptions = {}): SpaceStructure {
   const payload: SpaceStructure = {
     projectId,
-    floors: structure.floors.map((floor, floorIndex) => ({
-      floorId: floor.floorId,
-      floorName: floor.floorName.trim(),
-      sortOrder: floorIndex,
-      zones: [],
-      ungroupedSpaces: floor.spaces.map((space, spaceIndex) => ({
-        spaceId: space.spaceId,
-        name: space.name.trim(),
-        sortOrder: spaceIndex,
-        functionalZone: normalizeFunctionalZone(space.functionalZone),
-      })),
-    })),
+    floors: structure.floors.map((floor, floorIndex) => {
+      const originalFloor = floor.floorId ? options.original?.floors.find(item => item.floorId === floor.floorId) : undefined
+      const originalSpaces = new Map((originalFloor ? flattenFloorSpaces(originalFloor) : [])
+        .map(space => [space.spaceId, space]))
+      const legacyZoneIds = new Map<string, string>()
+      const zones = (originalFloor?.zones ?? []).filter(zone => zone.zoneId).map(zone => {
+        for (const space of zone.spaces) {
+          if (space.spaceId) legacyZoneIds.set(space.spaceId, zone.zoneId!)
+        }
+        return { ...zone, spaces: [] as SpaceStructureSpace[] }
+      })
+      const zonesById = new Map(zones.map(zone => [zone.zoneId, zone]))
+      const ungroupedSpaces: SpaceStructureSpace[] = []
+      floor.spaces.forEach((space, sortOrder) => {
+        const original = space.spaceId ? originalSpaces.get(space.spaceId) : undefined
+        const functionalZone = normalizeFunctionalZone(space.functionalZone)
+        const next: SpaceStructureSpace = { spaceId: space.spaceId, name: space.name.trim(), sortOrder }
+        if (!original || functionalZone !== normalizeFunctionalZone(original.functionalZone)) next.functionalZone = functionalZone
+        const legacyZone = space.spaceId ? zonesById.get(legacyZoneIds.get(space.spaceId) ?? '') : undefined
+        const target = legacyZone?.spaces ?? ungroupedSpaces
+        target.push(next)
+      })
+      return { floorId: floor.floorId, floorName: floor.floorName.trim(), sortOrder: floorIndex, zones, ungroupedSpaces }
+    }),
   }
+  if (structure.pendingFunctionalZones?.length) payload.newFunctionalZoneNames = structure.pendingFunctionalZones
   if (options.revision !== undefined) payload.revision = options.revision
   if (options.original) {
     const originalFloors = options.original.floors?.map(floor => ({

@@ -39,13 +39,18 @@ let spaceSeq = 0
 const putBodies = []
 
 function applyStructureSave(body) {
+  const previousById = new Map(structure.floors.flatMap(floor =>
+    [...floor.ungroupedSpaces, ...floor.zones.flatMap(zone => zone.spaces)].map(space => [space.spaceId, space])))
+  const restoreSpace = space => ({
+    ...previousById.get(space.spaceId), ...space, spaceId: space.spaceId || `OSP-NEW-${++spaceSeq}`,
+  })
   for (const floor of body.floors) {
     if (!floor.floorId) floor.floorId = `OFLR-NEW-${++floorSeq}`
     for (const zone of floor.zones) {
       if (!zone.zoneId) zone.zoneId = `OSZ-NEW-${++zoneSeq}`
-      for (const space of zone.spaces) if (!space.spaceId) space.spaceId = `OSP-NEW-${++spaceSeq}`
+      zone.spaces = zone.spaces.map(restoreSpace)
     }
-    for (const space of floor.ungroupedSpaces) if (!space.spaceId) space.spaceId = `OSP-NEW-${++spaceSeq}`
+    floor.ungroupedSpaces = floor.ungroupedSpaces.map(restoreSpace)
   }
   project.floors = body.floors.map((floor, index) => ({
     projectId,
@@ -128,10 +133,11 @@ try {
   await dialog.waitFor({ state: 'detached' })
   assert.equal(putBodies.length, putsBeforeFirstEnter + 1, '第二次 Enter 保存整个弹窗')
   const savedFirst = putBodies.at(-1).floors.find(floor => floor.floorId === 'OFLR-1')
-  assert.deepEqual(savedFirst.zones, [], '图三保存不写楼层分区')
+  assert.deepEqual(savedFirst.zones.map(zone => zone.zoneId), ['OSZ-1'], '图三保存保留旧楼层分区')
   const savedFirstSpaces = savedFirst.ungroupedSpaces
   assert.ok(savedFirstSpaces.some(space => space.name === '洽谈室2' && space.functionalZone === 'FUNC:OTHER'), '新空间保存到其他区')
-  assert.ok(savedFirstSpaces.some(space => space.name === '洽谈室' && space.functionalZone === 'FUNC:MEETING'), '原空间保留功能分区')
+  assert.equal(savedFirst.zones[0].spaces[0].name, '洽谈室', '原空间保留旧分区绑定')
+  assert.equal(savedFirst.zones[0].spaces[0].functionalZone, undefined, '原空间不重新提交功能分区')
 
   // 再次进入：新增楼层同样自动聚焦并全选，第一次 Enter 确认当前行，第二次 Enter 保存整个弹窗。
   await sidebar.getByRole('button', { name: '编辑项目设置', exact: true }).click()

@@ -520,6 +520,7 @@ async function loadProjectCategories() {
     const rules = await categoryApi.listSpaceCategories(projectId)
     if (request !== categoryRequest || context !== categoryContext.value) return
     categoryRules.value = new Map(rules.map(rule => [rule.name, rule]))
+    categoryError.value = ''
     discardArchivedCategories()
   } catch (error) {
     if (request === categoryRequest) categoryError.value = error instanceof Error ? error.message : '分类列表加载失败'
@@ -1809,7 +1810,21 @@ function saveSketchRing(raw: Array<[number, number]>, snapMm: boolean) {
   const problem = ringProblem(ring)
   if (problem) { notify(problem + '，请调整后再保存', { type: 'error' }); return }
   const target = sketchTarget.value
-  const zone = store.addDrawnZone(ring, asMm, target ? { structureSpaceId: target.spaceId, name: target.name, functionalZone: target.functionalZone } : undefined)
+  const category = target?.functionalZone || DEFAULT_FUNCTIONAL_ZONE
+  if (target && isCustomDisplayCategory(category)) {
+    if (categoryLoading.value || categoryError.value) {
+      notify('请等待功能分区加载后再保存空间', { type: 'warning' })
+      if (!categoryLoading.value) void loadProjectCategories()
+      return
+    }
+    if (categoryRules.value.get(displayCategoryLabel(category))?.available === false) {
+      notify('该功能分区已停用，请刷新空间结构后再绘制', { type: 'warning' })
+      return
+    }
+  }
+  const zone = store.addDrawnZone(ring, asMm, target ? {
+    structureSpaceId: target.spaceId, name: target.name, category: displayCategoryPatch(category),
+  } : undefined)
   if (!zone) { notify('空间未保存，请重新绘制', { type: 'error' }); return }
   if (target) {
     sketchTargetSpaceId.value = null

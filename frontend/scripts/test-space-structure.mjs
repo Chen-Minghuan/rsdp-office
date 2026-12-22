@@ -181,6 +181,16 @@ assert.equal(unchangedPayload.revision, 4)
 assert.deepEqual(unchangedPayload.deletedFloorIds, [])
 assert.deepEqual(unchangedPayload.deletedZoneIds, [], '旧楼层分区数据暂不删除，等待映射迁移')
 assert.deepEqual(unchangedPayload.deletedSpaceIds, [])
+assert.deepEqual(unchangedPayload.floors[0].zones.map(zone => [zone.zoneId, zone.spaces.map(space => space.spaceId)]),
+  [['OSZ-1', ['OSP-1', 'OSP-2']]], '扁平编辑保留旧分区 ID 和全部空间绑定')
+assert.deepEqual(unchangedPayload.floors[0].ungroupedSpaces.map(space => space.spaceId), ['OSP-3'])
+const renameOnlyDraft = toDraftStructure(originalStructure)
+renameOnlyDraft.floors[0].spaces[0].name = '洽谈室'
+const renameOnlyPayload = toSpaceStructurePayload(renameOnlyDraft, 'OPRJ-1', { original: originalStructure })
+assert.deepEqual(renameOnlyPayload.floors[0].zones[0].spaces[0], { spaceId: 'OSP-1', name: '洽谈室', sortOrder: 0 },
+  '仅改名时不以默认功能分区覆盖旧资料')
+assert.deepEqual(toSpaceStructurePayload(parsedByDocZones).newFunctionalZoneNames,
+  parsedByDocZones.pendingFunctionalZones, 'AI 解析的分类只随空间结构一起提交')
 const editedDraft = {
   floors: [{
     ...loadedDraft.floors[0],

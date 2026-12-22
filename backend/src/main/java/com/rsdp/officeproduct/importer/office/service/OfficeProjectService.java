@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.rsdp.officeproduct.importer.service.spatial.SpaceCategoryCompatibility;
@@ -746,27 +747,57 @@ public class OfficeProjectService {
             throw new BusinessException("功能分区名称「" + newName + "」与内置分类重名，请换个名字");
         }
         workspaceLocks.lockProject(projectId);
+        List<String> floorIds = floors(projectId).stream().map(OfficeDesignFloor::getFloorId).sorted().toList();
+        floorIds.forEach(workspaceLocks::lockWorkspace);
         var existing = listSpaceCategories(projectId);
-        if (existing.stream().noneMatch(rule -> name.equals(rule.name()))) {
-            throw new BusinessException("功能分区不存在");
-        }
-        if (name.equals(newName)) {
-            return existing.stream().filter(rule -> name.equals(rule.name())).findFirst()
-                .orElseThrow(() -> new BusinessException("功能分区不存在"));
-        }
-        if (existing.stream().anyMatch(rule -> newName.equals(rule.name()))) {
+        OfficeSpaceCategory current = existing.stream().filter(rule -> name.equals(rule.name()) && rule.available())
+            .findFirst().orElseThrow(() -> new BusinessException("功能分区不存在"));
+        if (name.equals(newName)) return current;
+        OfficeSpaceCategory target = existing.stream().filter(rule -> newName.equals(rule.name())).findFirst().orElse(null);
+        if (target != null && target.available()) {
             throw new BusinessException("功能分区名称「" + newName + "」已存在，请换个名字");
         }
-        if (floorMapper.renameSpaceCategoryRule(projectId, name, newName) == 0) {
+        boolean hasCurrentRule = floorMapper.listSpaceCategoryRules(projectId).stream().anyMatch(rule -> name.equals(rule.name()));
+        if (target != null || floorMapper.renameSpaceCategoryRule(projectId, name, newName) == 0) {
             floorMapper.activateSpaceCategory(projectId, newName);
         }
+        String newGeneration = target == null ? current.generation() : target.generation();
+        // 旧快照仍保留旧名，恢复它们时需按停用分类处理。
+        floorMapper.archiveSpaceCategory(projectId, name, UUID.randomUUID().toString());
         String oldCode = SpaceFunctionalZones.CUSTOM_PREFIX + name;
         String newCode = SpaceFunctionalZones.CUSTOM_PREFIX + newName;
-        floorMapper.replaceSpaceFunctionalZone(projectId, oldCode, newCode);
-        floorMapper.renameSpaceCategoryOnLatestCanvases(projectId, oldCode, newCode);
+        LocalDateTime now = LocalDateTime.now();
+        int changedSpaces = floorMapper.replaceSpaceFunctionalZone(projectId, oldCode, newCode);
+        for (String floorId : floorIds) {
+            renameCanvasFunctionalZone(floorId, oldCode, newCode, hasCurrentRule ? current : null, newGeneration, now);
+        }
         floorMapper.renameFloorPlanRoomFunctionalZone(projectId, oldCode, newCode);
+        if (changedSpaces > 0) projectMapper.bumpSpaceStructureRevision(projectId, now);
         return listSpaceCategories(projectId).stream().filter(rule -> newName.equals(rule.name())).findFirst()
             .orElseThrow(() -> new BusinessException("功能分区改名失败"));
+    }
+
+    private void renameCanvasFunctionalZone(String floorId, String oldCode, String newCode, OfficeSpaceCategory previousRule,
+                                            String newGeneration, LocalDateTime now) {
+        OfficeCanvas latest = canvasMapper.selectLatestFullByFloor(floorId);
+        if (latest == null || !StringUtils.hasText(latest.getObjectsJson())) return;
+        try {
+            JsonNode objects = objectMapper.readTree(latest.getObjectsJson());
+            if (objects == null || !objects.isArray()) return;
+            boolean changed = false;
+            for (JsonNode object : objects) {
+                if (!(object instanceof ObjectNode zone) || !"zone".equals(zone.path("kind").asText())) continue;
+                SpaceCategoryCompatibility.normalize(zone);
+                if (!oldCode.equals(zone.path("displayCategory").asText(null))) continue;
+                if (previousRule != null
+                    && !Objects.equals(previousRule.generation(), zone.path("displayCategoryGeneration").asText(null))) continue;
+                SpaceFunctionalZones.applyToCanvas(zone, newCode, newGeneration);
+                changed = true;
+            }
+            if (changed) SpaceStructureCanvasSynchronizer.appendCanvasRevision(canvasMapper, objectMapper, latest, objects, now);
+        } catch (JsonProcessingException cause) {
+            throw new BusinessException("功能分区改名同步到画布失败", cause);
+        }
     }
 
     /** 老草稿和方案快照保留原文，恢复到当前画布时按项目分类代次处理。 */

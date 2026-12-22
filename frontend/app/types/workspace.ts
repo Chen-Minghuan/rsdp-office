@@ -152,6 +152,7 @@ export interface SpaceStructure {
   deletedFloorIds?: string[]
   deletedZoneIds?: string[]
   deletedSpaceIds?: string[]
+  newFunctionalZoneNames?: string[]
 }
 
 export interface SpaceStructureDraft {

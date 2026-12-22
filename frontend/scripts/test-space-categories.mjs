@@ -111,3 +111,28 @@ assert.equal(clearHeightOrDefault({ clearHeightMm: 0 }), 2800)
 assert.equal(clearHeightOrDefault({ clearHeightMm: Number.NaN }), 2800)
 
 console.log('PASS: 功能分区五类/默认其他区/新增校验/配色稳定性/净高度回退')
+
+const { preserveManualFunctionalZones } = await import(await moduleUrl('../app/utils/spatial/recognitionFunctionalZones.ts'))
+const north = [[0, 0], [4000, 0], [4000, 3000], [0, 3000]]
+const south = [[0, 5000], [4000, 5000], [4000, 8000], [0, 8000]]
+const source = { analysisId: 'next-analysis', imageSha256: 'same-image' }
+const identifiedRoom = (id, sourcePolygon) => ({ id, name: '会议室', sourcePolygon, displayCategory: 'FUNC:MEETING' })
+const manualRoom = {
+  ...identifiedRoom('old-north', north), sourceAnalysisId: 'previous-analysis', sourceImageSha256: 'same-image',
+  displayCategory: 'CUSTOM:展陈区', displayCategoryGeneration: 'current-generation', displayCategoryManual: true,
+}
+const northReversed = [north[2], north[1], north[0], north[3], north[2]]
+const nextRooms = [identifiedRoom('new-south', south), identifiedRoom('new-north', northReversed)]
+const [nextSouth, nextNorth] = preserveManualFunctionalZones(nextRooms, [manualRoom], source, null)
+assert.equal(nextSouth, nextRooms[0], '同名的不同位置空间沿用自己的识别结果')
+assert.equal(nextNorth.displayCategory, 'CUSTOM:展陈区', '同一图纸原始轮廓唯一匹配可继承')
+assert.equal(nextNorth.displayCategoryGeneration, 'current-generation')
+assert.deepEqual(preserveManualFunctionalZones(nextRooms, [manualRoom, {
+  ...identifiedRoom('another-old-north', north), sourceImageSha256: 'same-image',
+}], source, null), nextRooms, '旧轮廓不唯一时保留识别结果')
+const duplicateNew = [...nextRooms, identifiedRoom('other-new-north', north)]
+assert.deepEqual(preserveManualFunctionalZones(duplicateNew, [manualRoom], source, null), duplicateNew, '新轮廓不唯一时保留识别结果')
+const stableId = [identifiedRoom('old-north', south)]
+assert.equal(preserveManualFunctionalZones(stableId, [manualRoom], source, null)[0].displayCategoryManual, true, '同图纸可按唯一稳定 ID 继承')
+assert.deepEqual(preserveManualFunctionalZones(stableId, [manualRoom], { ...source, imageSha256: 'another-image' }, null), stableId,
+  '不同图纸中相同 ID 不继承')

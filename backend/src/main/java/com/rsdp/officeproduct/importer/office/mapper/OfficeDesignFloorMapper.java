@@ -104,36 +104,6 @@ public interface OfficeDesignFloorMapper extends BaseMapper<OfficeDesignFloor> {
                                          @Param("oldCode") String oldCode,
                                          @Param("newCode") String newCode);
 
-    @Update("""
-        UPDATE office_canvas c
-        SET objects_json = (
-            SELECT jsonb_agg(
-                CASE WHEN elem->>'kind' = 'zone' AND elem->>'displayCategory' = #{oldCode}
-                     THEN jsonb_set(elem, '{displayCategory}', to_jsonb(cast(#{newCode} as text)))
-                     ELSE elem END
-                ORDER BY ord)
-            FROM jsonb_array_elements(
-                CASE WHEN jsonb_typeof(c.objects_json) = 'array' THEN c.objects_json ELSE '[]'::jsonb END
-            ) WITH ORDINALITY AS t(elem, ord)
-        )
-        WHERE c.canvas_id IN (
-            SELECT DISTINCT ON (f.floor_id) oc.canvas_id
-            FROM office_design_floor f
-            JOIN office_canvas oc ON oc.project_id = f.floor_id
-            WHERE f.project_id = #{projectId}
-            ORDER BY f.floor_id, oc.created_at DESC, oc.canvas_id DESC
-        )
-          AND EXISTS (
-              SELECT 1 FROM jsonb_array_elements(
-                  CASE WHEN jsonb_typeof(c.objects_json) = 'array' THEN c.objects_json ELSE '[]'::jsonb END
-              ) z
-              WHERE z->>'kind' = 'zone' AND z->>'displayCategory' = #{oldCode}
-          )
-        """)
-    int renameSpaceCategoryOnLatestCanvases(@Param("projectId") String projectId,
-                                            @Param("oldCode") String oldCode,
-                                            @Param("newCode") String newCode);
-
     @Select("SELECT COALESCE(MAX(sort_order), -1) + 1 FROM office_design_floor WHERE project_id = #{projectId}")
     int nextSortOrder(@Param("projectId") String projectId);
 

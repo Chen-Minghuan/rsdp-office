@@ -59,6 +59,7 @@ try {
   const putBodies = []
   const canvasPutBodies = []
   const categoryPosts = []
+  const savedCategories = []
   let currentCanvas = null
   let parsePages = null
   let inspectCount = 0
@@ -81,6 +82,11 @@ try {
       currentCanvas.revision++
       currentCanvas.schemeToken = 'TREE-RENAME'
     }
+    const previousById = new Map(structure.floors.flatMap(floor =>
+      [...floor.ungroupedSpaces, ...floor.zones.flatMap(zone => zone.spaces)].map(space => [space.spaceId, space])))
+    const restoreSpace = space => ({
+      ...previousById.get(space.spaceId), ...space, spaceId: space.spaceId || `OSP-NEW-${++spaceSeq}`,
+    })
     for (const floor of body.floors) {
       let target = floor.floorId ? project.floors.find(item => item.floorId === floor.floorId) : null
       if (!target) {
@@ -97,9 +103,9 @@ try {
       }
       for (const zone of floor.zones) {
         if (!zone.zoneId) zone.zoneId = `OSZ-NEW-${++zoneSeq}`
-        for (const space of zone.spaces) if (!space.spaceId) space.spaceId = `OSP-NEW-${++spaceSeq}`
+        zone.spaces = zone.spaces.map(restoreSpace)
       }
-      for (const space of floor.ungroupedSpaces) if (!space.spaceId) space.spaceId = `OSP-NEW-${++spaceSeq}`
+      floor.ungroupedSpaces = floor.ungroupedSpaces.map(restoreSpace)
     }
     project.floors = project.floors.filter(floor => body.floors.some(item => item.floorId === floor.floorId)
       || !(body.deletedFloorIds ?? []).includes(floor.floorId))
@@ -131,6 +137,7 @@ try {
         return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 409, message: '空间结构已更新，请刷新后重试', data: null }) })
       }
       putBodies.push(JSON.parse(JSON.stringify(body)))
+      savedCategories.push(...(body.newFunctionalZoneNames ?? []))
       return respond(applyStructureSave(body))
     }
     if (path === `/api/v1/office/projects/${projectId}/space-structure/inspect` && method === 'POST') {
@@ -154,7 +161,10 @@ try {
       })
     }
     if (path === `/api/v1/office/projects/${projectId}/space-categories` && method === 'GET') {
-      return respond(categoryPosts.map(item => ({ name: item.name, generation: null, available: true, color: '#3D6E86' })))
+      return respond([
+        { name: '研发办公区', generation: 'RECREATED-GENERATION', available: savedCategories.includes('研发办公区'), color: '#3D6E86' },
+        ...categoryPosts.map(item => ({ name: item.name, generation: null, available: true, color: '#3D6E86' })),
+      ])
     }
     if (path === `/api/v1/office/projects/${projectId}/space-categories` && method === 'POST') {
       const body = request.postDataJSON()
@@ -307,13 +317,25 @@ try {
   assert.equal(inspectCount, 1, '选择 PDF 后读取页数')
   await dialog.getByLabel('起始页码').fill('2')
   await dialog.getByLabel('结束页码').fill('3')
-  const parsedCategoryCreate = page.waitForResponse(response =>
-    response.url().endsWith(`/api/v1/office/projects/${projectId}/space-categories`) && response.request().method() === 'POST')
+  const parsedMessage = dialog.getByText('AI 解析完成，请检查并调整楼层、功能分区和空间后点击保存', { exact: true })
   await dialog.getByTestId('space-parse-button').click()
-  await dialog.getByText('AI 解析完成，请检查并调整楼层、功能分区和空间后点击保存', { exact: true }).waitFor()
-  await parsedCategoryCreate
-  assert.deepEqual(categoryPosts.map(item => item.name), ['研发办公区'], 'AI 解析出的新功能分区自动创建为项目自定义功能分区')
+  await parsedMessage.waitFor()
   assert.equal(parsePages, '2-3', '超过 3 页的 PDF 按所选页码范围解析')
+  assert.equal(await dialog.getByTestId('draft-floor').count(), 3, '取消前可看到解析草稿')
+  await dialog.getByRole('button', { name: '关闭', exact: true }).click()
+  await dialog.waitFor({ state: 'detached' })
+  assert.deepEqual(categoryPosts, [], '关闭预览没有创建项目分区')
+  assert.deepEqual(putBodies, [], '关闭预览没有提交空间结构')
+
+  await pencil.click()
+  await floorBlock(0).getByLabel('编辑空间名称 会议区 1').waitFor()
+  assert.equal(await dialog.getByTestId('draft-floor').count(), 2, '重新打开时未保留解析草稿')
+  await dialog.getByLabel('上传空间结构文档').setInputFiles({ name: '空间需求.pdf', mimeType: 'application/pdf', buffer: pdf })
+  await dialog.getByLabel('起始页码').waitFor()
+  await dialog.getByLabel('起始页码').fill('2')
+  await dialog.getByLabel('结束页码').fill('3')
+  await dialog.getByTestId('space-parse-button').click()
+  await parsedMessage.waitFor()
 
   // 预览合并：同名保留原节点，新名新增，未解析到的旧楼层保持不动
   assert.equal(await dialog.locator('[data-testid="draft-floor"]').count(), 3, '解析出的新楼层追加到预览')
@@ -321,6 +343,8 @@ try {
   assert.equal(await floorBlock(0).getByLabel('编辑空间名称 会议区 2').inputValue(), '大会议室')
   assert.equal(await floorBlock(0).getByLabel('编辑空间名称 接待区 1').inputValue(), '前台')
   assert.equal(await floorBlock(0).getByLabel('编辑空间名称 其他区 1').inputValue(), '储物间', '解析的一楼合并进原 1F 楼层并替换名称')
+  await floorBlock(1).getByRole('button', { name: '展开楼层 2F', exact: true }).click()
+  await floorBlock(1).getByRole('button', { name: '展开功能分区 办公区', exact: true }).click()
   assert.equal(await floorBlock(1).getByLabel('编辑空间名称 办公区 1').inputValue(), '办公室1')
   assert.equal(await floorBlock(2).getByTestId('draft-zone').count(), 0, '解析新增的非首层默认折叠')
   await dialog.getByRole('button', { name: '展开楼层 3F', exact: true }).click()
@@ -348,8 +372,11 @@ try {
   assert.deepEqual(saved.deletedSpaceIds, [], '无删除时不提交空间删除列表')
   assert.equal(saved.floors.length, 3)
   assert.equal(saved.floors[0].floorId, 'OFLR-1')
-  assert.deepEqual(saved.floors[0].zones, [], '图三保存不再写楼层分区')
-  const savedFirstFloorSpaces = saved.floors[0].ungroupedSpaces
+  assert.deepEqual(saved.newFunctionalZoneNames, ['研发办公区'], '解析的新功能分区随结构同时提交')
+  assert.deepEqual(categoryPosts, [], '预览和保存均未单独调用创建分区接口')
+  assert.deepEqual(saved.floors[0].zones.map(zone => zone.zoneId), ['OSZ-1'], '保留旧楼层分区 ID')
+  assert.equal(saved.floors[0].zones[0].spaces[0].spaceId, 'OSP-1', '保留原空间所属的旧分区')
+  const savedFirstFloorSpaces = [...saved.floors[0].ungroupedSpaces, ...saved.floors[0].zones.flatMap(zone => zone.spaces)]
   assert.equal(savedFirstFloorSpaces.find(space => space.name === '洽谈室A').spaceId, 'OSP-1', '同名空间保留原 ID')
   assert.equal(savedFirstFloorSpaces.find(space => space.name === '储物间').functionalZone, 'FUNC:MEETING', '移入分区的空间保存新功能分区')
   assert.equal(savedFirstFloorSpaces.find(space => space.name === '前台').functionalZone, 'FUNC:RECEPTION')
@@ -454,6 +481,26 @@ try {
   await page.locator('.review-rooms').getByRole('button', { name: '选择空间 树内新画布名称', exact: true }).waitFor()
   const activeToken = await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').schemeToken)
   assert.equal(activeToken, 'TREE-RENAME')
+
+  // 将原未绘制的空间改到同名重建的分区，手画后提交当前代次。
+  await pencil.click()
+  await dialog.getByLabel('所属功能分区 大会议室').selectOption({ label: '研发办公区' })
+  await dialog.getByRole('button', { name: '保存', exact: true }).click()
+  await dialog.waitFor({ state: 'detached' })
+  const customRoom = rows.filter({ hasText: '大会议室' })
+  await customRoom.click()
+  await page.locator('[data-testid="tool-sketch"].active').waitFor()
+  const customSketch = await sketchCanvas.boundingBox()
+  await page.mouse.move(customSketch.x + customSketch.width * 0.6, customSketch.y + customSketch.height * 0.58)
+  await page.mouse.down()
+  await page.mouse.move(customSketch.x + customSketch.width * 0.84, customSketch.y + customSketch.height * 0.77, { steps: 5 })
+  const customDrawSaved = page.waitForResponse(response =>
+    response.url().endsWith('/api/v1/office/projects/OFLR-1/canvas') && response.request().method() === 'PUT')
+  await page.mouse.up()
+  await customDrawSaved
+  const customRoomZone = canvasPutBodies.at(-1).objects.find(object => object.name === '大会议室')
+  assert.equal(customRoomZone.displayCategory, 'CUSTOM:研发办公区')
+  assert.equal(customRoomZone.displayCategoryGeneration, 'RECREATED-GENERATION')
 
   // 只读成员：仍可打开弹窗查看，但不可编辑/上传/保存
   Object.assign(project, { canAddMembers: false, canRemoveMembers: false, canGrantPermissions: false })
