@@ -74,6 +74,7 @@ export function useWorkspaceApi() {
   return {
     listSpaceCategories: (projectId: string) => request<ProjectSpaceCategory[]>('GET', spaceCategoriesPath(projectId)),
     activateSpaceCategory: (projectId: string, name: string) => request<ProjectSpaceCategory>('POST', spaceCategoriesPath(projectId), { name }),
+    renameSpaceCategory: (projectId: string, name: string, newName: string) => request<ProjectSpaceCategory>('POST', spaceCategoriesPath(projectId) + '/rename', { name, newName }),
     archiveSpaceCategory: (projectId: string, name: string) => request<ProjectSpaceCategory>('POST', spaceCategoriesPath(projectId) + '/remove', { name }),
     readSpacePlan: (projectId: string) => requestOfficeApi<FloorSpacePlan[]>('GET', spacePlanPath(projectId)),
     saveSpacePlan: (projectId: string, floors: FloorSpacePlanChange[]) =>

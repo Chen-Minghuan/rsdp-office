@@ -158,6 +158,18 @@ await context.route('**/api/v1/**', async route => {
   if (/^\/api\/v1\/office\/projects\/[^/]+\/reference-image$/.test(url.pathname) && request.method() === 'GET') {
     return route.fulfill({ status: 404, body: '' })
   }
+  const decisionCard = '/api/v1/office/projects/OFFICE-PROJECT-001/requirements/decision-card'
+  if (url.pathname === `${decisionCard}/extract` && request.method() === 'POST') {
+    return respond({ sourceRevision: defaultProject.requirementsRevision, answers: {} })
+  }
+  if (url.pathname === `${decisionCard}/answers` && request.method() === 'PUT') {
+    assert.equal(request.postDataJSON().requirementsRevision, defaultProject.requirementsRevision)
+    defaultProject.requirementsRevision++
+    return respond({
+      requirementsRevision: defaultProject.requirementsRevision,
+      customerRequirements: defaultProject.customerRequirements,
+    })
+  }
   const adminCatalog = '/api/v1/office/admin/local-products'
   if (url.pathname === '/api/v1/office/admin/workspaces') return respond([
     { workspaceId: 'WS-A', name: '甲工作区' }, { workspaceId: 'WS-B', name: '乙工作区' },
@@ -1204,7 +1216,13 @@ try {
   assert.equal(await page.getByRole('button', { name: '恢复演示示例', exact: true }).count(), 0, '不再提供恢复演示入口')
   assert.deepEqual(await mainNav.getByRole('link').allTextContents(), ['产品库', '项目工作台', '空间编辑', '产品画布', '提案册', '全案清单'])
   const spaceLink = mainNav.getByRole('link', { name: '空间编辑', exact: true })
-  await spaceLink.click()
+  const openSpaceFromOverview = async () => {
+    await spaceLink.click()
+    await page.getByTestId('space-edit-guard-confirm').click()
+    await page.getByTestId('overview-open-canvas-edit').click()
+    await page.getByTestId('decision-skip').click()
+  }
+  await openSpaceFromOverview()
   await page.getByRole('img', { name: '空间核对画布', exact: true }).waitFor()
   assert.equal(await spaceLink.getAttribute('aria-current'), 'page')
   const topbar = page.getByTestId('workspace-topbar')
@@ -1259,7 +1277,7 @@ try {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     return store.zones.length === 2
   })
-  await spaceLink.click()
+  await openSpaceFromOverview()
   await page.getByRole('img', { name: '空间核对画布', exact: true }).waitFor()
   await page.locator('[data-review-space-id]').first().waitFor()
   const enterLayout = page.getByTestId('enter-room')
@@ -1282,8 +1300,9 @@ try {
   await enterLayout.waitFor()
   await enterLayout.click()
   await page.waitForURL(url => url.pathname === '/canvas' && url.searchParams.get('view') === 'products')
-  await page.getByTestId('tab-product-selection').waitFor()
-  assert.equal(await page.getByTestId('tab-product-selection').getAttribute('aria-selected'), 'true')
+  const manualLayoutTab = page.getByTestId('tab-product-selection')
+  await manualLayoutTab.click()
+  assert.equal(await manualLayoutTab.getAttribute('aria-selected'), 'true')
   assert.equal(await spaceLink.getAttribute('aria-current'), 'page')
 
   staffCanEditLocalProducts = true

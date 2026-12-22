@@ -58,7 +58,8 @@ import { mixedOfficeSeats, mixedOfficeUnits, mixedPlacementProblem } from '~/uti
 import { clampChannelsToZone } from '~/utils/layoutChannels'
 import { detectTranslation, shiftZoneOwnedObjects, translateZonePatch } from '~/utils/spatial/zoneTranslation'
 import { MAX_SPACE_NAME_LENGTH, planZoneRenames } from '~/utils/spatial/spaceBatchRename'
-import { clearDisplayCategory, isCustomDisplayCategory, normalizeLegacyDisplayCategory } from '~/utils/spatial/spaceCategories'
+import { preserveManualFunctionalZones } from '~/utils/spatial/recognitionFunctionalZones'
+import { DEFAULT_FUNCTIONAL_ZONE, clearDisplayCategory, isCustomDisplayCategory, normalizeLegacyDisplayCategory } from '~/utils/spatial/spaceCategories'
 import { proposalFurnitureCartMismatches, type ProposalFurnitureCartMismatch } from '~/utils/proposalFurnitureGate'
 import { normalizeCustomerComment } from '~/utils/proposalCustomerComment'
 import { planCartLineReduction, planZoneCartRestore, planZoneContentClear, planZoneDeletion } from '~/utils/cartLineReduction'
@@ -589,6 +590,7 @@ function recognizedZones(plan: FloorPlanAnalysisResponse): ZoneObject[] {
       h: bounds ? bounds.maxY - bounds.minY : 0,
       name: room.label || '未命名空间',
       zoneType: mapRoomType(room.roomType),
+      displayCategory: room.functionalZone || DEFAULT_FUNCTIONAL_ZONE,
       seats: 0,
       note: '',
       tone,
@@ -1184,7 +1186,7 @@ export const useOfficeStore = defineStore('office', {
     },
 
     /** 空间总览手动画区。空白画布（无图纸）或已校准底图直接按毫米建空间；未校准底图上以源单位记录，随两点校准统一换算。 */
-    addDrawnZone(polygon: Array<[number, number]>, asMm: boolean, target?: { structureSpaceId: string, name: string }) {
+    addDrawnZone(polygon: Array<[number, number]>, asMm: boolean, target?: { structureSpaceId: string, name: string, category?: Pick<ZoneObject, 'displayCategory' | 'displayCategoryColor' | 'displayCategoryGeneration'> }) {
       const bounds = polygonBoundsMm(polygon)
       if (!bounds || ringProblem(polygon)) return null
       const count = this.zones.length
@@ -1194,7 +1196,7 @@ export const useOfficeStore = defineStore('office', {
       const zone: ZoneObject = {
         id: uid('zone'), kind: 'zone',
         x: bounds.minX, y: bounds.minY, w: bounds.maxX - bounds.minX, h: bounds.maxY - bounds.minY,
-        name: target?.name ?? `手动空间 ${count + 1}`, structureSpaceId: target?.structureSpaceId, zoneType: 'OPEN_OFFICE', seats: 0, note: '', tone,
+        name: target?.name ?? `手动空间 ${count + 1}`, structureSpaceId: target?.structureSpaceId, zoneType: 'OPEN_OFFICE', displayCategory: DEFAULT_FUNCTIONAL_ZONE, ...target?.category, seats: 0, note: '', tone,
         polygon, sourcePolygon: polygon.map(([x, y]) => [x / inheritedScale, y / inheritedScale] as [number, number]),
         reviewUnit: asMm ? 'mm' : 'source', mmPerSourceUnit: inheritedScale,
         pixelToMeter: asMm ? 0.001 : undefined,
@@ -1386,8 +1388,9 @@ export const useOfficeStore = defineStore('office', {
         floorPlan: previousPlan?.projectId && previousPlan.projectId !== floorId ? null : previousPlan,
         spaceTemplate: this.spaceTemplateCurrent ? this.spaceTemplate : null, spaceTemplateDirty: true,
       })
-      const existingZoneIds = new Set(remote.objects.filter(object => object.kind === 'zone').map(zone => zone.id))
-      const newZones = recognizedZones(plan)
+      const previousZones = remote.objects.filter((object): object is ZoneObject => object.kind === 'zone')
+      const existingZoneIds = new Set(previousZones.map(zone => zone.id))
+      const newZones = preserveManualFunctionalZones(recognizedZones(plan), previousZones, plan, snapshot.floorPlan)
       let commitError: unknown
       let changedLocally = false
       const applied = await this.commitCanvasCart(() => {
@@ -3109,7 +3112,7 @@ export const useOfficeStore = defineStore('office', {
         } else this.floorPlanError = '来源识别版本已变化，已保留当前编辑；请核对新版本后重新导入，不自动替换底图'
         return
       }
-      const newZones = recognizedZones(plan)
+      const newZones = preserveManualFunctionalZones(recognizedZones(plan), this.zones, plan, this.floorPlan)
       this.objectUpdate(() => {
         this.floorPlan = plan
         this.floorPlanError = null

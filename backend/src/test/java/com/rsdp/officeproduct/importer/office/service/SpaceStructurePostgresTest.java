@@ -191,6 +191,107 @@ class SpaceStructurePostgresTest {
     }
 
     @Test
+    void renameProjectCategoryUpdatesRulesSpacesAndCanvases() {
+        var project = fixture("功能分区改名");
+        var other = fixture("独立改名项目");
+        String oldName = "展陈区";
+        String newName = "展陈展示区";
+        var before = canvas.saveCanvas(categorizedRoom(project.floorId(), 1, oldName, "legacy-generation"));
+        canvas.saveCanvas(categorizedRoom(other.floorId(), 1, oldName, null));
+        var oldStructure = structure.get(project.projectId());
+
+        var renamed = projects.renameSpaceCategory(project.projectId(), oldName, newName);
+        assertEquals(newName, renamed.name());
+        assertTrue(renamed.available());
+        assertEquals("#506AC0", renamed.color());
+        var rules = projects.listSpaceCategories(project.projectId());
+        assertEquals(List.of(newName), rules.stream().filter(rule -> rule.available()).map(rule -> rule.name()).toList());
+        assertTrue(rules.stream().anyMatch(rule -> rule.name().equals(oldName) && !rule.available()));
+        var after = canvas.getCanvas(project.floorId());
+        assertEquals(before.getRevision() + 1, after.getRevision());
+        assertNotEquals(before.getSchemeToken(), after.getSchemeToken());
+        assertEquals(oldStructure.revision() + 1, structure.get(project.projectId()).revision());
+        var stale = categorizedRoom(project.floorId(), before.getRevision() + 1, oldName, "legacy-generation");
+        stale.setSchemeToken(before.getSchemeToken());
+        assertEquals(409, assertThrows(BusinessException.class, () -> canvas.saveCanvas(stale)).getCode());
+        var room = firstRoom(after);
+        assertEquals("CUSTOM:" + newName, room.get("displayCategory"));
+        assertEquals("#506AC0", room.get("displayCategoryColor"));
+        assertEquals("CUSTOM:" + oldName, firstRoom(canvas.getCanvas(other.floorId())).get("displayCategory"));
+        assertEquals("CUSTOM:" + newName, jdbc.queryForObject(
+            "SELECT functional_zone FROM office_project_space WHERE floor_id = ? ORDER BY sort_order LIMIT 1",
+            String.class, project.floorId()));
+
+        assertTrue(assertThrows(BusinessException.class,
+            () -> projects.renameSpaceCategory(project.projectId(), newName, "办公区")).getMessage().contains("重名"));
+        projects.setSpaceCategoryAvailable(project.projectId(), "运营区", true);
+        assertTrue(assertThrows(BusinessException.class,
+            () -> projects.renameSpaceCategory(project.projectId(), newName, "运营区")).getMessage().contains("已存在"));
+        assertEquals(newName, projects.listSpaceCategories(project.projectId()).stream()
+            .filter(rule -> rule.available() && !rule.name().equals("运营区")).findFirst().orElseThrow().name());
+    }
+
+    @Test
+    void flatLegacyRequestRenamesSpaceWithoutDroppingGroupBindings() {
+        var project = fixture("旧楼层分区");
+        var initial = structure.get(project.projectId());
+        var first = new SpaceStructureDto.Space(null, "旧会议室", 0, null, "FUNC:MEETING");
+        var second = new SpaceStructureDto.Space(null, "旧前台", 1, null);
+        var group = new SpaceStructureDto.Zone(null, "旧分区", "#506AC0", 0, List.of(first, second));
+        var grouped = structure.save(project.projectId(), new SpaceStructureDto(project.projectId(), initial.revision(),
+            List.of(new SpaceStructureDto.Floor(project.floorId(), "1F", 0, List.of(group), List.of())), List.of(), List.of(), List.of()));
+        var originalGroup = grouped.floors().getFirst().zones().getFirst();
+        var editedRoom = originalGroup.spaces().getFirst();
+        var renamedRoom = new SpaceStructureDto.Space(editedRoom.spaceId(), "新会议室", 0, null);
+        var result = structure.save(project.projectId(), draft(grouped, List.of(renamedRoom, originalGroup.spaces().get(1)), List.of()));
+        var retained = result.floors().getFirst().zones().getFirst();
+        assertTrue(result.floors().getFirst().ungroupedSpaces().isEmpty());
+        assertEquals(originalGroup.zoneId(), retained.zoneId());
+        assertEquals(List.of("新会议室", "旧前台"), retained.spaces().stream().map(SpaceStructureDto.Space::name).toList());
+        assertEquals("FUNC:MEETING", retained.spaces().getFirst().functionalZone());
+    }
+
+    @Test
+    void treeAssignmentUsesRecreatedCategoryGenerationOnCanvas() {
+        var project = fixture("重新创建功能分区");
+        String category = "展陈区";
+        projects.setSpaceCategoryAvailable(project.projectId(), category, true);
+        canvas.saveCanvas(categorizedRoom(project.floorId(), 1, category, null));
+        projects.setSpaceCategoryAvailable(project.projectId(), category, false);
+        var recreated = projects.setSpaceCategoryAvailable(project.projectId(), category, true);
+        var before = structure.get(project.projectId());
+        var room = onlySpace(before);
+        var edited = new SpaceStructureDto.Space(room.spaceId(), room.name(), room.sortOrder(), room.canvasZoneId(), "CUSTOM:" + category);
+        var saved = structure.save(project.projectId(), draft(before, List.of(edited), List.of()));
+
+        assertEquals("CUSTOM:" + category, onlySpace(saved).functionalZone());
+        var savedRoom = firstRoom(canvas.getCanvas(project.floorId()));
+        assertEquals("CUSTOM:" + category, savedRoom.get("displayCategory"));
+        assertNotNull(recreated.generation());
+        assertEquals(recreated.generation(), savedRoom.get("displayCategoryGeneration"));
+        assertEquals(true, savedRoom.get("displayCategoryManual"));
+    }
+
+    @Test
+    void parsedCategoriesAndStructureCommitOrRollbackTogether() {
+        var project = fixture("解析功能分区");
+        var before = structure.get(project.projectId());
+        String category = "研发办公区";
+        var room = new SpaceStructureDto.Space(null, "实验室", 0, null, "CUSTOM:" + category);
+        var floors = draft(before, List.of(room), List.of()).floors();
+        var invalid = new SpaceStructureDto(project.projectId(), before.revision(), floors, List.of(), List.of(), List.of(),
+            List.of(category, "会议区"));
+        assertThrows(BusinessException.class, () -> structure.save(project.projectId(), invalid));
+        assertTrue(projects.listSpaceCategories(project.projectId()).isEmpty());
+        assertEquals(before, structure.get(project.projectId()));
+
+        var valid = new SpaceStructureDto(project.projectId(), before.revision(), floors, List.of(), List.of(), List.of(), List.of(category));
+        var saved = structure.save(project.projectId(), valid);
+        assertEquals("CUSTOM:" + category, onlySpace(saved).functionalZone());
+        assertTrue(projects.listSpaceCategories(project.projectId()).stream().anyMatch(rule -> rule.name().equals(category) && rule.available()));
+    }
+
+    @Test
     void treeWaitsForCanvasBeforeReadingRevisionOrWritingRows() throws Exception {
         Fixture fixture = fixture("空间并发改名");
         CanvasDto base = canvas.saveCanvas(drawing(fixture.floorId(), 1, null, "原名"));
