@@ -18,13 +18,14 @@ import { MIN_DOOR_OPENING_LENGTH_MM, validDoorOpeningLength, rectangleObstacle, 
 import { snapAxisPoint } from '~/utils/spatial/reviewMeasure'
 import type { SpatialObstacle, SpatialObstacleKind, LayoutRegion, SpatialFacility, SpatialFacilityKind } from '~/types/spatial'
 import type { SchemeProductTarget } from '~/types/productScheme'
-import { constrainSquareEnd, ellipseRingFromBounds, layoutRegionRing, layoutRegionControlRing, layoutRegionWorldRing, layoutRegionsForZone, layoutRegionProblem, layoutRegionEdgeMeasurements, moveLayoutRegion, moveLayoutRegionVertex, resizeLayoutRegionRect, resizeLayoutRegionShape, resizeLayoutRegionShapeEdge, resizeLayoutRegionEllipse, toggleLayoutRegionShape, changeLayoutRegionShape, replaceLayoutRegionPolygon, layoutRegionColor, layoutRegionFillOpacity, layoutRegionBorderColor, layoutRegionBorderOpacity, layoutRegionBorderStyle, layoutRegionBorderWidth, nextLayoutRegionName, setPrimaryLayoutRegion, removeLayoutRegion } from '~/utils/spatial/layoutRegions'
+import { constrainSquareEnd, ellipseRingFromBounds, layoutRegionRing, layoutRegionControlRing, layoutRegionWorldRing, layoutRegionsForZone, layoutRegionDraftProblem, layoutRegionProblem, layoutRegionEdgeMeasurements, moveLayoutRegion, moveLayoutRegionVertex, resizeLayoutRegionRect, resizeLayoutRegionShape, resizeLayoutRegionShapeEdge, resizeLayoutRegionEllipse, toggleLayoutRegionShape, changeLayoutRegionShape, replaceLayoutRegionPolygon, layoutRegionColor, layoutRegionFillOpacity, layoutRegionBorderColor, layoutRegionBorderOpacity, layoutRegionBorderStyle, layoutRegionBorderWidth, nextLayoutRegionName, setPrimaryLayoutRegion, removeLayoutRegion } from '~/utils/spatial/layoutRegions'
 import { FIRE_FACILITY_DEFAULT_CLEARANCE_MM, facilityCanvasPoints, facilityFootprintRing, facilityClearanceRing, facilityLabel, facilityShape, facilitiesForZone, isOutletKind, scaleOutletRectMm, resizeFacilityRectMm, isFixedIconFacility, fixedFacilityRingMm, facilityWallGuideInfo, pointWallGuides, snapPointToNearestZoneWall, facilityLayoutHints, fireClearanceState, fireClearanceStatusText, isConfirmedFireClearance } from '~/utils/spatial/facilities'
 import { fireClearanceBindingSignature } from '~/utils/spatial/fireClearance'
 import type { LayoutChannel, LayoutExclusion, LayoutPreview, LayoutReferenceEditing, LayoutReferenceMark } from '~/types/layoutPlanning'
 import type { LayoutBlocker } from '~/utils/layoutConstraints'
 import { channelRects, channelOffsetRange, channelTravelSpan, channelTravelDeltaRange, shiftChannelTravel, clampChannelTravelEndpoint, channelPlacementAt, duplicateChannelPlacement, CHANNEL_WIDTH_HINT_MM } from '~/utils/layoutChannels'
 import { useCanvasSpacePan } from '~/composables/useCanvasSpacePan'
+import { useAnnotationPolygonSketch } from '~/composables/useAnnotationPolygonSketch'
 import type { NotifyType } from '~/composables/useNotify'
 import LayoutRegionToolbar from './LayoutRegionToolbar.vue'
 import FacilityGlyph from './FacilityGlyph.vue'
@@ -221,8 +222,26 @@ const regionPanel = ref<'shape' | 'fill' | 'border' | null>(null)
 const selectedFacilityIds = ref<string[]>([])
 const selectedFacilityId = computed(() => selectedFacilityIds.value.at(-1) ?? null)
 const facilityEditPreview = ref<SpatialFacility | null>(null)
-const sketchPoints = ref<Array<[number, number]>>([])
-const sketchHover = ref<[number, number] | null>(null)
+const {
+  points: sketchPoints,
+  cursor: sketchCursor,
+  reset: resetSketch,
+  undoPoint: undoSketchPoint,
+  pointerDown: sketchPointerDown,
+  pointerMove: sketchPointerMove,
+  pointerUp: sketchPointerUp,
+  pointerLeave: sketchPointerLeave,
+} = useAnnotationPolygonSketch({
+  active: computed(() => sketchActive.value && !annotationLocked.value),
+  zoom: () => store.zoom,
+  dragProblem: candidate => {
+    const zone = designZone.value
+    if (!zone) return null
+    const ring = candidate.map((point): [number, number] => [point.x, point.y])
+    return layoutRegionDraftProblem(zone, layoutRegionWorldRing(zone, ring))
+  },
+  onProblem: message => report(message, 'error'),
+})
 
 const designRegions = computed(() => designZone.value ? layoutRegionsForZone(designZone.value) : [])
 const hiddenRegions = computed(() => designRegions.value.filter(region => !region.visible))
@@ -776,8 +795,7 @@ watch(tool, value => {
   if (value !== 'region-poly' && regionPolygonRedrawId.value) {
     const restoreId = regionPolygonRedrawId.value
     regionPolygonRedrawId.value = null
-    sketchPoints.value = []
-    sketchHover.value = null
+    resetSketch()
     if (value === 'select') selectedRegionIds.value = [restoreId]
   }
   selectedFurnitureIds.value = []
@@ -786,8 +804,7 @@ watch(tool, value => {
     selectedConstraintIds.value = []
     selectedRegionIds.value = []
     selectedFacilityIds.value = []
-    sketchPoints.value = []
-    sketchHover.value = null
+    resetSketch()
   }
   constraintEditPreview.value = null
   constraintEditProblem.value = ''
@@ -1048,6 +1065,11 @@ watch(annotationLocked, locked => {
   regionEditPreview.value = null
   selectedFacilityIds.value = []
   facilityEditPreview.value = null
+  resetSketch()
+  if (regionPolygonRedrawId.value) {
+    regionPolygonRedrawId.value = null
+    if (tool.value === 'region-poly') tool.value = 'select'
+  }
 })
 /** 一次性测距：端点自动识别——点对象为对象端点，点底图空白为坐标点；完成后再点开始新一次，Esc 或再点工具按钮退出。 */
 const measureLinkActive = defineModel<boolean>('measureLinkActive', { default: false })
@@ -1807,15 +1829,15 @@ function regionDrawEndpoint(a: { x: number; y: number }, b: { x: number; y: numb
 }
 
 /** GEOM-016 新建泡泡图：标准形状保存实际点集与四点控制框，多边形保存逐点轮廓。 */
-function commitNewLayoutRegion(ring: Array<[number, number]>, shape: 'rect' | 'ellipse' | 'roundedRect' | 'circle' | 'polygon') {
+function commitNewLayoutRegion(ring: Array<[number, number]>, shape: 'rect' | 'ellipse' | 'roundedRect' | 'circle' | 'polygon'): boolean {
   const zone = designZone.value
-  if (!zone) return
+  if (!zone) return false
   const worldRing = layoutRegionWorldRing(zone, ring)
   let polygonMm = worldRing
   let ellipseBoundsMm: Array<[number, number]> | undefined
   if (shape === 'ellipse') {
     const sampled = ellipseRingFromBounds(worldRing)
-    if (!sampled) { report('请拖出清晰的圆形范围', 'warning'); return }
+    if (!sampled) { report('请拖出清晰的圆形范围', 'warning'); return false }
     polygonMm = sampled
     ellipseBoundsMm = worldRing
   }
@@ -1833,12 +1855,13 @@ function commitNewLayoutRegion(ring: Array<[number, number]>, shape: 'rect' | 'e
     enabled: true,
   }
   const region = shape === 'roundedRect' || shape === 'circle' ? changeLayoutRegionShape(base, shape) : base
-  if (!region) { report('无法生成该泡泡图，请重新拖出有效范围', 'warning'); return }
+  if (!region) { report('无法生成该泡泡图，请重新拖出有效范围', 'warning'); return false }
   const problem = store.saveZoneLayoutRegion(zone.id, region)
-  if (problem) { report(problem, 'error'); return }
+  if (problem) { report(problem, 'error'); return false }
   selectedRegionIds.value = [region.regionId]
   tool.value = 'select'
   report(region.isPrimary ? '泡泡图已保存（当前唯一区域，自动设为主泡泡图）' : '泡泡图已保存，可拖动或编辑顶点', 'success')
+  return true
 }
 
 /** GEOM-018 新建占用型设施（拖绘矩形占地）。 */
@@ -1865,8 +1888,8 @@ function commitNewPolygonFacility(ring: Array<[number, number]>) {
 /** 逐点绘制结束（Enter 或双击）：多边形布置区 ≥3 点。 */
 function finishSketch() {
   const zone = designZone.value
-  const points = sketchPoints.value
-  if (!zone || !sketchActive.value) { sketchPoints.value = []; sketchHover.value = null; return }
+  const points = sketchPoints.value.map((point): [number, number] => [point.x, point.y])
+  if (!zone || !sketchActive.value) { resetSketch(); return }
   if (points.length < 3) { report('多边形泡泡图至少需要 3 个点', 'warning'); return }
   const redrawId = regionPolygonRedrawId.value
   if (redrawId) {
@@ -1877,16 +1900,13 @@ function finishSketch() {
     const problem = store.saveZoneLayoutRegion(zone.id, replacement)
     if (problem) { report(problem + '，按 Backspace 撤回最后一点，或按 Esc 恢复原图', 'error'); return }
     regionPolygonRedrawId.value = null
-    sketchPoints.value = []
-    sketchHover.value = null
+    resetSketch()
     selectedRegionIds.value = [redrawId]
     tool.value = 'select'
     report('已重新绘制为多边形泡泡图', 'success')
     return
   }
-  commitNewLayoutRegion(points, 'polygon')
-  sketchPoints.value = []
-  sketchHover.value = null
+  if (commitNewLayoutRegion(points, 'polygon')) resetSketch()
 }
 
 /** 画布与列表共用的布置区选中初始化；列表入口只选中，不启动拖动。 */
@@ -1989,8 +2009,7 @@ function redrawSelectedRegionPolygon(regionId: string) {
   regionPolygonRedrawId.value = regionId
   regionPanel.value = null
   regionEditPreview.value = null
-  sketchPoints.value = []
-  sketchHover.value = null
+  resetSketch()
   tool.value = 'region-poly'
   canvasWindow.value?.focus({ preventScroll: true })
 }
@@ -1999,10 +2018,16 @@ function cancelRegionPolygonRedraw() {
   const restoreId = regionPolygonRedrawId.value
   if (!restoreId) return
   regionPolygonRedrawId.value = null
-  sketchPoints.value = []
-  sketchHover.value = null
+  resetSketch()
   tool.value = 'select'
   selectedRegionIds.value = [restoreId]
+  canvasWindow.value?.focus({ preventScroll: true })
+}
+
+function cancelPolygonSketch() {
+  if (regionPolygonRedrawId.value) { cancelRegionPolygonRedraw(); return }
+  resetSketch()
+  if (tool.value === 'region-poly') tool.value = 'select'
   canvasWindow.value?.focus({ preventScroll: true })
 }
 
@@ -2524,10 +2549,9 @@ function onPointerDown(e: PointerEvent) {
     return
   }
 
-  // GEOM-016 多边形布置区：逐点取点，Enter 或双击结束（与上一点 ≤3mm 视为重复不加，双击同点不会产生多余点）。
+  // GEOM-016 多边形布置区：共用空间核对页的最近边加点与草稿顶点拖拽。
   if (!props.readOnly && !annotationLocked.value && sketchActive.value && designZone.value) {
-    const last = sketchPoints.value[sketchPoints.value.length - 1]
-    if (!last || Math.hypot(p.x - last[0], p.y - last[1]) > 3) sketchPoints.value = [...sketchPoints.value, [p.x, p.y]]
+    if (sketchPointerDown(p) === 'vertex') canvasWindow.value.setPointerCapture(e.pointerId)
     e.preventDefault()
     return
   }
@@ -2655,13 +2679,10 @@ function onPointerMove(e: PointerEvent) {
     placeBoard()
     return
   }
+  if (sketchPointerMove(point(e))) return
   if (obstaclePlacing.value) { placementPointer.value = point(e) }
   if (channelPlacing.value) { placementPointer.value = point(e) }
   if (placing.value) { placementPointer.value = point(e) }
-  if (sketchActive.value && sketchPoints.value.length) {
-    const hover = point(e)
-    sketchHover.value = [hover.x, hover.y]
-  }
   const pendingMeasure = linkPending.value
   if (measureLinkActive.value && pendingMeasure && !d) {
     const hover = point(e)
@@ -2935,6 +2956,7 @@ function onPointerUp(e: PointerEvent) {
     return
   }
   dragSnapGuides.value = { x: null, y: null }
+  if (sketchActive.value) { sketchPointerUp(); return }
   if (!drag.value || !drawPreview.value) {
     drag.value = null
     return
@@ -3179,6 +3201,7 @@ function onPointerCancel(event: PointerEvent) {
     return
   }
   dragSnapGuides.value = { x: null, y: null }
+  sketchPointerUp()
   const d = drag.value
   if (d?.mode === 'move' && d.id) {
     const object = store.objects.find(item => item.id === d.id)
@@ -3244,6 +3267,7 @@ function onCanvasSpaceUp() {
 
 function onCanvasPointerLeave() {
   onCanvasLeave()
+  sketchPointerLeave()
   placementPointer.value = null
   facilityHoverPoint.value = null
   measureHover.value = null
@@ -3252,6 +3276,18 @@ function onCanvasPointerLeave() {
 function onWindowBlur() {
   clearSpacePan()
   finishViewportPan()
+  sketchPointerUp()
+}
+
+function onPolygonHistoryShortcut(e: KeyboardEvent) {
+  if (!sketchActive.value || annotationLocked.value || !e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || e.key.toLowerCase() !== 'z') return
+  if (e.defaultPrevented || store.canvasCartBusy || props.updatingScheme || props.readOnly || document.querySelector('[aria-modal="true"], dialog:modal, [data-testid="white-model-preview"]')) return
+  const target = e.target instanceof HTMLElement ? e.target : null
+  if (target?.isContentEditable || target?.closest('input, textarea, select, [contenteditable], [role="textbox"], [role="combobox"], [role="spinbutton"]')) return
+  // 工具栏在 window 冒泡阶段执行全局撤销；草稿 Ctrl+Z 须先拦截，只撤回上一个点。
+  e.preventDefault()
+  e.stopImmediatePropagation()
+  if (!e.repeat) undoSketchPoint()
 }
 
 function onKeydown(e: KeyboardEvent) {
@@ -3302,8 +3338,7 @@ function onKeydown(e: KeyboardEvent) {
     if (regionPanel.value) { regionPanel.value = null; e.preventDefault(); return }
     store.cancelFurniturePlacement()
     discardRotatePreview()
-    if (regionPolygonRedrawId.value) { cancelRegionPolygonRedraw(); e.preventDefault(); return }
-    if (sketchPoints.value.length) { sketchPoints.value = []; sketchHover.value = null; return }
+    if (sketchActive.value) { cancelPolygonSketch(); e.preventDefault(); return }
     selectedId.value = null
     selectedFurnitureIds.value = []
     selectedChannelIds.value = []
@@ -3324,10 +3359,7 @@ function onKeydown(e: KeyboardEvent) {
   }
   if (sketchActive.value && e.key === 'Backspace') {
     e.preventDefault()
-    if (!e.repeat) {
-      sketchPoints.value.pop()
-      sketchHover.value = null
-    }
+    if (!e.repeat) undoSketchPoint()
     return
   }
   if ((e.ctrlKey || e.metaKey) && !e.altKey && designZone.value) {
@@ -3422,6 +3454,7 @@ onMounted(() => {
     if (mode.value === 'design') fitBoard()
   })
   if (canvasWindow.value) resizeObserver.observe(canvasWindow.value)
+  window.addEventListener('keydown', onPolygonHistoryShortcut, true)
   window.addEventListener('keydown', onKeydown)
   window.addEventListener('blur', onWindowBlur)
   nextTick(() => {
@@ -3436,6 +3469,7 @@ onUnmounted(() => {
   store.cancelChannelPlacement()
   store.cancelObstaclePlacement()
   resizeObserver?.disconnect()
+  window.removeEventListener('keydown', onPolygonHistoryShortcut, true)
   window.removeEventListener('keydown', onKeydown)
   window.removeEventListener('blur', onWindowBlur)
 })
@@ -3465,8 +3499,7 @@ watch([mode, () => store.workspaceId, () => {
   regionEditPreview.value = null
   selectedFacilityIds.value = []
   facilityEditPreview.value = null
-  sketchPoints.value = []
-  sketchHover.value = null
+  resetSketch()
   moveProblem.value = ''
   nextTick(() => fitBoard())
 }, { immediate: true })
@@ -3522,7 +3555,7 @@ function furnitureProduct(o: FurnitureObject) {
     tabindex="-1"
     data-testid="office-design-canvas"
     class="relative min-h-0 flex-1 overflow-hidden bg-[#7B8088FF] touch-none select-none"
-    :class="drag?.mode === 'pan' ? 'cursor-grabbing' : tool === 'pan' || spacePanHeld ? 'cursor-grab' : tool === 'region-poly' ? 'cursor-pointer' : 'cursor-crosshair'"
+    :class="drag?.mode === 'pan' || sketchCursor === 'grabbing' ? 'cursor-grabbing' : tool === 'pan' || spacePanHeld ? 'cursor-grab' : sketchCursor === 'move' ? 'cursor-move' : tool === 'region-poly' ? 'cursor-pointer' : 'cursor-crosshair'"
     style="background-image: radial-gradient(var(--workspace-grid-dot) 1px, transparent 1px); background-size: 18px 18px; contain: layout paint style; isolation: isolate;"
     @wheel.prevent="onWheel"
     @pointerdown.capture="onCanvasPointerDownCapture"
@@ -3541,6 +3574,15 @@ function furnitureProduct(o: FurnitureObject) {
     @blur="clearSpacePan"
     @dblclick="onDoubleClick"
   >
+    <div v-if="sketchActive" class="contour-edit-bar absolute inset-x-0 top-0 z-30 shadow-sm" data-testid="annotation-bar" @pointerdown.stop>
+      <span>{{ regionPolygonRedrawId ? `正在重新绘制当前泡泡图 · 已选 ${sketchPoints.length} 点` : `已选 ${sketchPoints.length} 点` }}</span>
+      <button type="button" data-testid="annotation-poly-undo" :disabled="!sketchPoints.length" @click="undoSketchPoint">退回一点</button>
+      <button type="button" data-testid="annotation-poly-save" :disabled="sketchPoints.length < 3" @click="finishSketch">完成</button>
+      <div class="review-tool-exit">
+        <small>按 Esc 或</small>
+        <button type="button" class="review-cancel-x" title="取消当前标注" aria-label="取消当前标注" data-testid="cancel-annotation" @click="cancelPolygonSketch">×</button>
+      </div>
+    </div>
     <div v-if="activePropertyCard === 'constraint' && selectedConstraintArea" class="absolute bottom-12 left-3 z-20 max-h-[calc(100%-96px)] max-w-[calc(100%-24px)] select-text overflow-y-auto border border-line bg-white/95 text-[11px] text-[#5b5751]" :class="selectedConstraint?.kind === 'DOOR_CLEARANCE' ? 'w-64 rounded-md px-3 py-2.5 shadow-sm' : 'w-56 p-2.5'" data-testid="design-constraint-editor" @pointerdown.stop>
       <template v-if="selectedConstraint?.kind === 'DOOR_CLEARANCE'">
         <div class="flex items-center justify-end">
@@ -4181,8 +4223,9 @@ function furnitureProduct(o: FurnitureObject) {
       </template>
       <!-- 逐点绘制预览（GEOM-016 多边形布置区） -->
       <svg v-if="sketchPoints.length" :width="worldBounds.width" :height="worldBounds.height" class="absolute inset-0 pointer-events-none overflow-visible" data-testid="sketch-preview">
-        <polyline :points="[...sketchPoints, ...(sketchHover ? [sketchHover] : [])].map(pt => pt.join(',')).join(' ')" fill="none" :stroke="sketchColor" :stroke-width="1.5 / store.zoom" :stroke-dasharray="`${6 / store.zoom} ${4 / store.zoom}`" />
-        <circle v-for="(pt, index) in sketchPoints" :key="index" :cx="pt[0]" :cy="pt[1]" :r="3.5 / store.zoom" :fill="sketchColor" />
+        <polygon v-if="sketchPoints.length >= 3" :points="sketchPoints.map(pt => `${pt.x},${pt.y}`).join(' ')" :fill="sketchColor" fill-opacity="0.18" :stroke="sketchColor" :stroke-width="2 / store.zoom" :stroke-dasharray="`${5 / store.zoom} ${3 / store.zoom}`" />
+        <polyline v-else :points="sketchPoints.map(pt => `${pt.x},${pt.y}`).join(' ')" fill="none" :stroke="sketchColor" :stroke-width="2 / store.zoom" :stroke-dasharray="`${5 / store.zoom} ${3 / store.zoom}`" />
+        <circle v-for="(pt, index) in sketchPoints" :key="index" :cx="pt.x" :cy="pt.y" :r="4 / store.zoom" fill="#fff" :stroke="sketchColor" :stroke-width="2 / store.zoom" />
       </svg>
       <!-- 踢脚线沿墙拖绘预览（GEOM-018，与画窗共用贴墙投影） -->
       <svg v-if="skirtingCreateLine" :width="worldBounds.width" :height="worldBounds.height" class="absolute inset-0 pointer-events-none overflow-visible" data-testid="skirting-draft">

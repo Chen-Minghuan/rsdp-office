@@ -22,7 +22,8 @@ import type { AxisGuides, ContourOperation, ContourPoint } from '~/utils/spatial
 import { polygonBounds, polygonCentroid, rotateRing, sketchShapePolygon } from '~/utils/spatial/geometry'
 import { measureText, snapAxisPoint } from '~/utils/spatial/reviewMeasure'
 import { doorClearanceObstacle, lineOnZoneWall, obstacleLabel, rectangleObstacle, windowOnWall } from '~/utils/spatial/obstacles'
-import { constrainSquareEnd, ellipseRingFromBounds, layoutRegionsForZone, nextLayoutRegionName } from '~/utils/spatial/layoutRegions'
+import { constrainSquareEnd, ellipseRingFromBounds, layoutRegionDraftProblem, layoutRegionsForZone, nextLayoutRegionName } from '~/utils/spatial/layoutRegions'
+import { useAnnotationPolygonSketch } from '~/composables/useAnnotationPolygonSketch'
 import { facilityLabel, fixedFacilityRingMm, isFixedIconFacility, snapPointToNearestZoneWall } from '~/utils/spatial/facilities'
 import { uid } from '~/utils/helpers'
 import { standardZoneType, ZONE_TYPES } from '~/utils/zoneTypes'
@@ -269,7 +270,24 @@ const openSketchPopover = ref(false)
 const toolbarRoot = ref<HTMLElement | null>(null)
 const openAnnotationPopover = ref<AnnotationPopoverKind | null>(null)
 const annotationDrag = ref<{ zoneId: string; start: { x: number; y: number }; current: { x: number; y: number } } | null>(null)
-const annotationPolyPoints = ref<Array<{ x: number; y: number }>>([])
+const {
+  points: annotationPolyPoints,
+  cursor: annotationPolyCursor,
+  reset: resetAnnotationPolyPoints,
+  undoPoint: undoAnnotationPolyPoint,
+  pointerDown: annotationPolyPointerDown,
+  pointerMove: annotationPolyPointerMove,
+  pointerUp: annotationPolyPointerUp,
+  pointerLeave: annotationPolyPointerLeave,
+} = useAnnotationPolygonSketch({
+  active: computed(() => tool.value === 'region-poly'),
+  zoom: computed(() => camera.value.zoom),
+  dragProblem: candidate => {
+    const zone = selected.value
+    return zone ? layoutRegionDraftProblem(zone, candidate.map(point => [point.x, point.y])) : null
+  },
+  onProblem: message => notify(message, { type: 'error' }),
+})
 const isAnnotationTool = computed(() => tool.value.startsWith('constraints-') || tool.value.startsWith('region-') || tool.value.startsWith('facility-'))
 const activeConstraintKind = computed<SpatialObstacleKind>(() => tool.value.startsWith('constraints-') ? tool.value.slice('constraints-'.length) as SpatialObstacleKind : 'NO_PLACEMENT')
 const activeFacilityKind = computed<SpatialFacilityKind>(() => {
@@ -335,7 +353,7 @@ watch(selectedId, () => {
   openSketchPopover.value = false
   openAnnotationPopover.value = null
   annotationDrag.value = null
-  annotationPolyPoints.value = []
+  resetAnnotationPolyPoints()
   if (isAnnotationTool.value) tool.value = 'select'
 })
 function toggleSketchPopover() {
@@ -351,7 +369,7 @@ function startSketchWithShape(shape: 'rect' | 'poly') {
 }
 function cancelAnnotationTool() {
   annotationDrag.value = null
-  annotationPolyPoints.value = []
+  resetAnnotationPolyPoints()
   openAnnotationPopover.value = null
   if (isAnnotationTool.value) tool.value = 'select'
 }
@@ -366,7 +384,7 @@ function toggleAnnotationPopover(kind: AnnotationPopoverKind) {
 function startAnnotationConstraint(kind: 'COLUMN' | 'DOOR_OPENING' | 'DOOR_CLEARANCE' | 'WINDOW' | 'NO_PLACEMENT') {
   if (readOnly.value || !selected.value || !calibrated.value) return
   cancelCalibration(); cancelTrace(); if (sketching.value) cancelSketch()
-  drag.value = null; annotationDrag.value = null; annotationPolyPoints.value = []
+  drag.value = null; annotationDrag.value = null; resetAnnotationPolyPoints()
   openSketchPopover.value = false
   openAnnotationPopover.value = null
   tool.value = 'constraints-' + kind
@@ -374,7 +392,7 @@ function startAnnotationConstraint(kind: 'COLUMN' | 'DOOR_OPENING' | 'DOOR_CLEAR
 function startAnnotationRegion(shape: 'rect' | 'ellipse' | 'poly') {
   if (readOnly.value || !selected.value || !calibrated.value) return
   cancelCalibration(); cancelTrace(); if (sketching.value) cancelSketch()
-  drag.value = null; annotationDrag.value = null; annotationPolyPoints.value = []
+  drag.value = null; annotationDrag.value = null; resetAnnotationPolyPoints()
   openSketchPopover.value = false
   openAnnotationPopover.value = null
   tool.value = 'region-' + shape
@@ -388,7 +406,7 @@ function openCeilingHeight() {
 function startAnnotationFacility(kind: SpatialFacilityKind, subKind?: 'floor' | 'wall') {
   if (readOnly.value || !selected.value || !calibrated.value) return
   cancelCalibration(); cancelTrace(); if (sketching.value) cancelSketch()
-  drag.value = null; annotationDrag.value = null; annotationPolyPoints.value = []
+  drag.value = null; annotationDrag.value = null; resetAnnotationPolyPoints()
   openSketchPopover.value = false
   openAnnotationPopover.value = null
   tool.value = subKind ? `facility-${kind}:${subKind}` : `facility-${kind}`
@@ -430,6 +448,7 @@ watch(readOnly, value => {
   cancelSketch()
   cancelBoolean()
   cancelInteraction()
+  resetAnnotationPolyPoints()
   tool.value = 'select'
 })
 watch(pointCollecting, collecting => {
@@ -1618,8 +1637,7 @@ function pointerDown(point: { x: number; y: number }) {
   }
   if (isAnnotationTool.value && selected.value) {
     if (tool.value === 'region-poly') {
-      const prev = annotationPolyPoints.value.at(-1)
-      if (!prev || Math.hypot(point.x - prev.x, point.y - prev.y) * camera.value.zoom > 3) annotationPolyPoints.value.push(point)
+      annotationPolyPointerDown(point)
     } else if (tool.value.startsWith('facility-') && isFixedIconFacility(activeFacilityKind.value)) {
       const zone = selected.value
       const kind = activeFacilityKind.value
@@ -2025,6 +2043,11 @@ function traceKey(event: KeyboardEvent) {
   if (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'z') {
     const target = event.target instanceof HTMLElement ? event.target : null
     if (target?.isContentEditable || target?.closest('input, textarea, select, [contenteditable], [role="textbox"], [role="combobox"], [role="spinbutton"]')) return
+    if (tool.value === 'region-poly') {
+      event.preventDefault()
+      if (!event.repeat) undoAnnotationPolyPoint()
+      return
+    }
     if (undoDisabled.value) return
     event.preventDefault()
     undoEdit()
@@ -2107,7 +2130,7 @@ function traceKey(event: KeyboardEvent) {
   }
 }
 function keyUp(event: KeyboardEvent) { shiftPressed.value = event.shiftKey; scaleModifierPressed.value = event.ctrlKey || event.metaKey }
-function cancelInteraction() { drag.value = null; selectedVertex.value = null; axisGuides.value = null; sketchDrag.value = null; pointHover.value = null; closeLabelEdit(); shiftPressed.value = false; scaleModifierPressed.value = false; scalePointer.value = null; temporaryPanning.value = false }
+function cancelInteraction() { drag.value = null; selectedVertex.value = null; axisGuides.value = null; sketchDrag.value = null; pointHover.value = null; closeLabelEdit(); shiftPressed.value = false; scaleModifierPressed.value = false; scalePointer.value = null; temporaryPanning.value = false; annotationPolyPointerUp() }
 function startTransform(zoneId: string, operation: ContourOperation, point: ContourPoint) {
   if (readOnly.value || calibrating.value || tracing.value || sketching.value) return
   selectedVertex.value = null
@@ -2153,6 +2176,7 @@ function pointerMove(point: { x: number; y: number }) {
   }
   if (annotationDrag.value) { annotationDrag.value.current = point; return }
   if (sketchDrag.value) { sketchDrag.value.current = point; return }
+  if (annotationPolyPointerMove(point)) return
   if (!drag.value) return
   const draft = drag.value
   if (!draft.uniformScale && !draft.operation && draft.index >= 0 && draft.start) {
@@ -2196,9 +2220,15 @@ function pointerMove(point: { x: number; y: number }) {
     draft.polygon[draft.index] = [current.x, current.y]
   }
 }
+function pointerLeave() {
+  pointHover.value = null
+  measureHover.value = null
+  annotationPolyPointerLeave()
+}
 async function pointerUp() {
   scalePointer.value = null
   axisGuides.value = null
+  annotationPolyPointerUp()
   if (annotationDrag.value) {
     const draft = annotationDrag.value
     annotationDrag.value = null
@@ -2595,7 +2625,7 @@ onBeforeUnmount(() => {
         <div v-if="isAnnotationTool && tool !== 'region-rect' && tool !== 'region-ellipse'" class="contour-edit-bar" data-testid="annotation-bar">
           <span>{{ annotationBarHint }}</span>
           <template v-if="tool === 'region-poly'">
-            <button type="button" :disabled="!annotationPolyPoints.length" @click="annotationPolyPoints.pop()">退回一点</button>
+            <button type="button" :disabled="!annotationPolyPoints.length" @click="undoAnnotationPolyPoint">退回一点</button>
             <button type="button" :disabled="annotationPolyPoints.length < 3" data-testid="annotation-poly-save" @click="commitAnnotationPolyRegion">完成</button>
           </template>
           <div class="review-tool-exit">
@@ -2655,7 +2685,8 @@ onBeforeUnmount(() => {
             :fallback-image-url="imageUrl" :show-underlay="showUnderlay" :show-outline="showOutline"
             :show-dimensions="showDimensions" :underlay-opacity="underlayOpacity" :original-geometries="originalGeometries"
             @viewport="onViewport" @update-camera="onCameraUpdate" @zoom-at="zoom" @pan-change="temporaryPanning = $event" @select-space="selectSpace" @marquee-select="onMarqueeSelect" @space-context-menu="onSpaceContextMenu" @space-label="onSpaceLabel" @select-vertex="selectVertex" @insert-vertex="insertVertex" @transform-start="startTransform" @pointer-cancel="cancelInteraction"
-            @pointer-down="pointerDown" @pointer-move="pointerMove" @pointer-up="pointerUp" @pointer-leave="pointHover = null; measureHover = null" @blank-pointer-down="blankPointerDown" />
+            :annotation-hover-active="tool === 'region-poly'" :cursor-override="annotationPolyCursor"
+            @pointer-down="pointerDown" @pointer-move="pointerMove" @pointer-up="pointerUp" @pointer-leave="pointerLeave" @blank-pointer-down="blankPointerDown" />
           <div v-if="scaleDragHint" class="pointer-events-none absolute z-30 border border-line bg-white/95 px-2 py-1.5 text-[11px] text-[#4f493f] shadow-panel" :style="scaleDragHint.style" data-testid="contour-scale-hint">
             <div>{{ scaleDragHint.text }}</div>
             <div class="mt-0.5 text-[10px] text-muted">Esc 取消本次拖拽</div>

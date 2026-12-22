@@ -12,6 +12,10 @@ async function load(path) {
       source = source.replaceAll(`'${spec}'`, `'${new URL('../node_modules/polygon-clipping/dist/polygon-clipping.esm.js', import.meta.url).href}'`)
       continue
     }
+    if (spec === 'vue') {
+      source = source.replaceAll(`'${spec}'`, `'${new URL('../node_modules/vue/index.mjs', import.meta.url).href}'`)
+      continue
+    }
     if (!spec.startsWith('.') && !spec.startsWith('~/')) continue
     const resolved = new URL((spec.startsWith('~/') ? '../app/' + spec.slice(2) : spec) + (spec.endsWith('.ts') ? '' : '.ts'), spec.startsWith('~/') ? import.meta.url : path)
     source = source.replaceAll(`'${spec}'`, `'${await load(resolved)}'`)
@@ -22,12 +26,14 @@ async function load(path) {
 }
 const regions = await import(await load(new URL('../app/utils/spatial/layoutRegions.ts', import.meta.url)))
 const {
-  layoutRegionRing, layoutRegionWorldRing, ringWithinPlacementAreas, layoutRegionProblem, layoutRegionEdgeMeasurements,
+  layoutRegionRing, layoutRegionWorldRing, ringWithinPlacementAreas, layoutRegionProblem, layoutRegionDraftProblem, layoutRegionEdgeMeasurements,
   sanitizeLayoutRegions, setPrimaryLayoutRegion, removeLayoutRegion,
   moveLayoutRegion, moveLayoutRegionVertex, resizeLayoutRegionRect, resizeLayoutRegionEllipse, toggleLayoutRegionShape,
   transformLayoutRegionGeometry, layoutRegionControlRing, layoutRegionColor, LAYOUT_REGION_ELLIPSE_SEGMENTS, nextLayoutRegionName, pointInRing,
+  insertPointIntoNearestPolygonEdge,
 } = regions
 const { officePlacementHardProblem } = await import(await load(new URL('../app/utils/officeManualPlacement.ts', import.meta.url)))
+const { useAnnotationPolygonSketch } = await import(await load(new URL('../app/composables/useAnnotationPolygonSketch.ts', import.meta.url)))
 
 // 画布坐标（毫米场景 Y 向下）矩形环。
 const rect = (x, y, w, h) => [[x, y], [x + w, y], [x + w, y + h], [x, y + h]]
@@ -339,4 +345,187 @@ const room = rect(0, 0, 9000, 6000)
   assert.equal(toggleLayoutRegionShape(openBeyondTolerance), null, '闭合误差超过毫米阈值时拒绝')
 }
 
-console.log('layout-regions: 24 groups of assertions passed')
+// 25. 描点画图泡泡闭合后点击：按点到线段距离找最近边并在该边中间插入点击点。
+{
+  const square = [{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 100 }, { x: 0, y: 100 }]
+  const snapshot = structuredClone(square)
+
+  // 靠近右边 BC（非收尾边）：插入 B 与 C 之间，点坐标就是点击位置。
+  const onRight = { x: 120, y: 50 }
+  const rightInserted = insertPointIntoNearestPolygonEdge(square, onRight)
+  assert.equal(rightInserted.index, 2)
+  assert.deepEqual(rightInserted.points, [square[0], square[1], onRight, square[2], square[3]])
+  assert.equal(rightInserted.points[2], onRight, '新点保留点击坐标引用')
+
+  // 靠近左边 DA（收尾边 D→A）：追加到末尾，保持旧行为。
+  const onLeft = { x: -10, y: 50 }
+  const leftInserted = insertPointIntoNearestPolygonEdge(square, onLeft)
+  assert.equal(leftInserted.index, 4)
+  assert.deepEqual(leftInserted.points, [...square, onLeft])
+
+  // 靠近底边 AB（最先创建的边）：仍插入到最近边，不追加到收尾边。
+  const onBottom = { x: 50, y: -15 }
+  const bottomInserted = insertPointIntoNearestPolygonEdge(square, onBottom)
+  assert.equal(bottomInserted.index, 1)
+  assert.deepEqual(bottomInserted.points, [square[0], onBottom, square[1], square[2], square[3]])
+
+  // 三角形同理按闭合环三条边比较垂直距离。
+  const triangle = [{ x: 0, y: 0 }, { x: 200, y: 0 }, { x: 100, y: 150 }]
+  const onDiagonal = { x: 160, y: 70 }
+  const triangleInserted = insertPointIntoNearestPolygonEdge(triangle, onDiagonal)
+  assert.equal(triangleInserted.index, 2, '靠近第二、三点之间的边，插入中间')
+  assert.deepEqual(triangleInserted.points, [triangle[0], triangle[1], onDiagonal, triangle[2]])
+
+  // 不足三点仍为开放折线，直接追加。
+  const openAppended = insertPointIntoNearestPolygonEdge(triangle.slice(0, 2), onDiagonal)
+  assert.equal(openAppended.index, 2)
+  assert.deepEqual(openAppended.points, [triangle[0], triangle[1], onDiagonal])
+
+  assert.deepEqual(square, snapshot, '插入不修改输入数组')
+}
+
+// 26. 两个画布共用草稿：最近边加点、非法插入拒绝、拖动后仍精确撤回实际加点。
+{
+  const sketch = useAnnotationPolygonSketch({ active: true, zoom: 1 })
+  const square = [{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 100 }, { x: 0, y: 100 }]
+  square.forEach(point => sketch.pointerDown(point))
+  assert.deepEqual(sketch.points.value, square)
+
+  sketch.pointerDown({ x: 120, y: 50 })
+  assert.equal(sketch.points.value.length, 5)
+  assert.deepEqual(sketch.points.value[2], { x: 120, y: 50 }, '闭合后插入右边而非追加末尾')
+  assert.equal(sketch.pointerDown({ x: 122, y: 52 }), 'vertex')
+  sketch.pointerMove({ x: 140, y: 60 })
+  sketch.pointerUp()
+  assert.deepEqual(sketch.points.value[2], { x: 140, y: 60 }, '新插入顶点可拖动')
+  sketch.undoPoint()
+  assert.deepEqual(sketch.points.value.map(point => ({ ...point })), square, '撤回移除移动后的实际加点，不误删末尾顶点')
+
+  const concave = [{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 100 }, { x: 50, y: 50 }, { x: 0, y: 100 }]
+  let rejectedInsertion = null
+  for (let x = -200; x <= 200 && !rejectedInsertion; x += 20) {
+    for (let y = -200; y <= 200 && !rejectedInsertion; y += 20) {
+      if (concave.some(point => Math.hypot(point.x - x, point.y - y) <= 3)) continue
+      sketch.points.value = concave.map(point => ({ ...point }))
+      if (sketch.addPoint({ x, y })) continue
+      rejectedInsertion = { x, y }
+    }
+  }
+  assert.ok(rejectedInsertion, '测试夹具覆盖一个会导致自交的最近边插入位置')
+  assert.deepEqual(sketch.points.value, concave, '插入导致自交时保留最后有效草稿')
+}
+
+// 27. 共用草稿：8px 命中、3px 拖拽阈值、光标与单击已有顶点。
+{
+  const sketch = useAnnotationPolygonSketch({ active: true, zoom: 1 })
+  const square = [{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 100 }, { x: 0, y: 100 }]
+  square.forEach(point => sketch.pointerDown(point))
+  sketch.pointerUp()
+
+  assert.equal(sketch.pointerDown({ x: 1, y: 1 }), 'vertex', '8px 内命中已有顶点')
+  assert.equal(sketch.cursor.value, 'grabbing')
+  sketch.pointerMove({ x: 2, y: 2 })
+  assert.deepEqual(sketch.points.value[0], square[0], '不足 3px 不移动顶点')
+  sketch.pointerMove({ x: -10, y: -10 })
+  assert.deepEqual(sketch.points.value[0], { x: -10, y: -10 }, '达到阈值后拖动顶点')
+  sketch.pointerUp()
+  assert.equal(sketch.cursor.value, null)
+  assert.equal(sketch.points.value.length, 4, '点击已有顶点不新增点')
+
+  sketch.pointerMove({ x: -9, y: -9 })
+  assert.equal(sketch.hoverIndex.value, 0)
+  assert.equal(sketch.cursor.value, 'move')
+  sketch.pointerLeave()
+  assert.equal(sketch.hoverIndex.value, null)
+
+  sketch.pointerDown({ x: -10, y: -10 })
+  sketch.pointerMove({ x: 0, y: 0 })
+  sketch.pointerUp()
+  sketch.pointerMove({ x: 10, y: 10 })
+  assert.deepEqual(sketch.points.value[0], square[0], 'pointerUp 结束拖动后移动不再改变顶点')
+}
+
+// 28. 共用草稿：非法拖动保留最后有效位置并提示一次原因，重置清理所有状态。
+{
+  let active = true
+  const messages = []
+  const sketch = useAnnotationPolygonSketch({ active: () => active, zoom: 1, onProblem: message => messages.push(message) })
+  const square = [{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 100 }, { x: 0, y: 100 }]
+  square.forEach(point => sketch.pointerDown(point))
+  sketch.pointerDown({ x: 0, y: 0 })
+  sketch.pointerMove({ x: 100, y: 100 })
+  assert.deepEqual(sketch.points.value.map(point => ({ ...point })), square, '拖到自交/重复顶点位置时保持原有效轮廓')
+  assert.deepEqual(messages, ['轮廓存在自交，请修正顶点'], '非法拖动提示几何失败原因')
+  sketch.pointerMove({ x: 100, y: 90 })
+  assert.equal(messages.length, 1, '同一次拖动停留在非法位置不重复提示')
+  sketch.pointerMove({ x: -20, y: -20 })
+  assert.deepEqual(sketch.points.value[0], { x: -20, y: -20 }, '后续合法位置仍可拖动')
+  sketch.pointerMove({ x: 100, y: 100 })
+  assert.equal(messages.length, 2, '回到合法位置后再次非法拖动重新提示')
+  assert.deepEqual(sketch.points.value[0], { x: -20, y: -20 }, '再次非法拖动保留最后一次有效位置')
+
+  sketch.reset()
+  assert.equal(sketch.points.value.length, 0)
+  assert.equal(sketch.dragIndex.value, null)
+  assert.equal(sketch.hoverIndex.value, null)
+  assert.equal(sketch.cursor.value, null)
+  active = false
+  assert.equal(sketch.pointerDown({ x: 50, y: 50 }), null)
+  assert.equal(sketch.pointerMove({ x: 50, y: 50 }), false)
+  assert.equal(sketch.points.value.length, 0, '非激活工具不收集点')
+}
+
+// 29. 顶点越出空间时撤回整次拖动，复用正式越界提示并保留草稿继续编辑。
+{
+  const zone = makeZone(rect(0, 0, 100, 100))
+  const messages = []
+  const sketch = useAnnotationPolygonSketch({
+    active: true,
+    zoom: 1,
+    dragProblem: candidate => layoutRegionDraftProblem(zone, candidate.map(point => [point.x, -point.y])),
+    onProblem: message => messages.push(message),
+  })
+  const square = [{ x: 20, y: 20 }, { x: 80, y: 20 }, { x: 80, y: 80 }, { x: 20, y: 80 }]
+  const original = square.map(point => ({ ...point }))
+  square.forEach(point => sketch.pointerDown(point))
+  sketch.pointerUp()
+  sketch.pointerDown({ x: 20, y: 20 })
+  sketch.pointerMove({ x: 10, y: 10 })
+  assert.deepEqual(sketch.points.value[0], { x: 10, y: 10 }, '界内拖动正常预览')
+  sketch.pointerMove({ x: -20, y: 20 })
+  assert.deepEqual(sketch.points.value.map(point => ({ ...point })), original, '越界后恢复本次拖动前的顶点，而非最后中间位置')
+  assert.equal(sketch.dragIndex.value, null, '越界立即结束本次拖动')
+  assert.deepEqual(messages, ['布置区超出空间净轮廓，请调整边界'], '复用正式布置区越界提示且只提示一次')
+  sketch.pointerMove({ x: 130, y: 20 })
+  assert.equal(messages.length, 1, '越界取消拖动后的移动不重复提示')
+
+  sketch.pointerDown({ x: 20, y: 20 })
+  sketch.pointerMove({ x: 30, y: 30 })
+  sketch.pointerUp()
+  assert.deepEqual(sketch.points.value[0], { x: 30, y: 30 }, '回退后仍可使用现有点位再次拖动')
+}
+
+// 30. 新增点同样经 ringProblem 校验并提示拒绝原因；重复顶点不新增也不提示。
+{
+  const messages = []
+  const sketch = useAnnotationPolygonSketch({ active: true, zoom: 1, onProblem: message => messages.push(message) })
+  assert.equal(sketch.pointerDown({ x: 0, y: 0 }), 'point')
+  assert.equal(sketch.pointerDown({ x: 100, y: 0 }), 'point')
+  assert.equal(sketch.pointerDown({ x: 50, y: 0 }), null, '第三点退化为共线零面积时拒绝新增')
+  assert.equal(sketch.points.value.length, 2)
+  assert.deepEqual(messages, ['轮廓面积过小'], '新增被几何规则拒绝时提示原因')
+  assert.equal(sketch.pointerDown({ x: 0, y: 0 }), 'vertex', '8px 内命中已有顶点，不重复新增')
+  sketch.pointerUp()
+  assert.equal(sketch.pointerDown({ x: 0, y: 100 }), 'point')
+  assert.equal(sketch.points.value.length, 3)
+  assert.equal(sketch.addPoint({ x: 0, y: 100 }), false, '重复顶点不新增')
+  assert.equal(messages.length, 1, '重复点击去重不提示几何错误')
+  assert.equal(sketch.addPoint({ x: -10, y: 50 }), true)
+  assert.deepEqual(sketch.points.value.map(point => ({ ...point })), [{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 0, y: 100 }, { x: -10, y: 50 }], '闭合后新增按最近边插入')
+  sketch.reset()
+  assert.equal(sketch.points.value.length, 0, '重置清空新增点记录')
+  assert.equal(sketch.undoPoint(), undefined)
+  assert.equal(sketch.points.value.length, 0, '重置后撤回不会恢复旧点')
+}
+
+console.log('layout-regions: 30 groups of assertions passed')

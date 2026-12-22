@@ -114,6 +114,7 @@
     "e2e:project-refresh": "node scripts/e2e-project-refresh.mjs",
     "e2e:workspace-isolation": "node scripts/e2e-workspace-isolation.mjs",
     "e2e:layout-regions": "node scripts/e2e-layout-regions.mjs",
+    "e2e:annotation-polygon": "node scripts/e2e-annotation-polygon-sketch.mjs",
     "test:white-model": "node scripts/test-white-model.mjs",
     "test:space-categories": "node scripts/test-space-categories.mjs",
     "e2e:space-settings": "node scripts/e2e-space-settings.mjs",

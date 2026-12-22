@@ -277,6 +277,14 @@ export function layoutRegionProblem(zone: ZoneObject, region: LayoutRegion): str
   return null
 }
 
+/** 未保存的多边形草稿复用正式布置区校验，不触发保存或修订。 */
+export function layoutRegionDraftProblem(zone: ZoneObject, polygonMm: Array<[number, number]>): string | null {
+  return layoutRegionProblem(zone, {
+    regionId: 'draft', spaceId: zone.id, name: '草稿', polygonMm,
+    isPrimary: false, visible: true, enabled: true,
+  })
+}
+
 /** 点到线段距离。 */
 function pointSegmentDistance(px: number, py: number, ax: number, ay: number, bx: number, by: number): number {
   const dx = bx - ax, dy = by - ay
@@ -597,6 +605,29 @@ export function pointInRing(ring: Ring, x: number, y: number): boolean {
     if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside
   }
   return inside
+}
+
+/** 闭合多边形（≥3 点）点击加点：按点到线段距离找最近边，在该边两端之间插入点击点；<3 点按开放折线追加。 */
+export function insertPointIntoNearestPolygonEdge<T extends { x: number; y: number }>(
+  points: readonly T[],
+  point: T,
+): { points: T[]; index: number } {
+  const index = points.length < 3 ? points.length : nearestPolygonEdgeIndex(points, point) + 1
+  return { points: [...points.slice(0, index), point, ...points.slice(index)], index }
+}
+
+function nearestPolygonEdgeIndex(points: readonly { x: number; y: number }[], point: { x: number; y: number }): number {
+  let bestIndex = 0
+  let bestDistance = Infinity
+  for (let i = 0; i < points.length; i++) {
+    const a = points[i]!, b = points[(i + 1) % points.length]!
+    const dx = b.x - a.x, dy = b.y - a.y
+    const lengthSq = dx * dx + dy * dy
+    const t = lengthSq ? Math.max(0, Math.min(1, ((point.x - a.x) * dx + (point.y - a.y) * dy) / lengthSq)) : 0
+    const distance = Math.hypot(point.x - (a.x + t * dx), point.y - (a.y + t * dy))
+    if (distance < bestDistance) { bestDistance = distance; bestIndex = i }
+  }
+  return bestIndex
 }
 
 /** 拖绘矩形/椭圆时，按住 Shift 锁定正方形包围盒（正圆）。 */
