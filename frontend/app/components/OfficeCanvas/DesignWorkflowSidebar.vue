@@ -2,6 +2,7 @@
 import type { LayoutPreview, LayoutReferenceEditing } from '~/types/layoutPlanning'
 import type { OfficeModuleTemplate } from '~/types/officeModule'
 import { furnitureById } from '~/utils/manualFurniture'
+import { isCanvasSyncUnsaved, productCanvasEntryBlocker, productCanvasRouteQuery } from '~/utils/productCanvas'
 
 const store = useOfficeStore()
 const guard = useRecognitionGuard()
@@ -9,8 +10,21 @@ const router = useRouter()
 const workspace = useWorkspaceStore()
 
 function enterProductCanvas() {
-  const floorId = workspace.currentFloorId
-  router.push({ path: '/product-canvas', query: floorId ? { floorId } : {} })
+  const floorId = workspace.currentFloorId || store.workspaceId
+  const zoneId = store.designZoneId || ''
+  if (!floorId || !zoneId) { stepMessage.value = '请先进入有效的空间后再进入产品画布'; return }
+  const blocker = productCanvasEntryBlocker({
+    zone: store.zones.find(zone => zone.id === zoneId),
+    furniture: store.furnitureForZone(zoneId),
+    unsaved: isCanvasSyncUnsaved(store),
+  })
+  if (blocker) { stepMessage.value = blocker.message; return }
+  stepMessage.value = ''
+  void router.push({ path: '/product-canvas', query: productCanvasRouteQuery({
+    projectId: workspace.currentProjectId || undefined,
+    floorId,
+    zoneId,
+  }) })
 }
 
 /** 侧边栏可横向拖动调宽：上限为当前页面横向宽度的一半。 */

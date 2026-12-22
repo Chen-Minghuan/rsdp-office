@@ -8,6 +8,7 @@ import type { ProposalCsvTable } from '~/utils/proposalCsv'
 import type { FavoriteFolder, ProjectFavoriteState } from '~/types/favorites'
 import type { WorkspaceType } from '~/utils/workspaceType'
 import type { BundleItem, ProductBundle, ProposalConfirmation, RoomProductPreview, RoomSchemeResult, RoomSchemeSlots, RoomSchemeState, SchemeProductTargetPreview, SchemeSlot, SchemeVersion } from '~/types/productScheme'
+import type { ProductCanvasContext } from '~/types/productCanvas'
 import type {
   LocalProductInput, LocalProductCatalogItem, LocalProductDetail, LocalProductWorkbookPreview,
   AdminLocalProductImportDetail, LocalProductImportDetail, LocalProductImportRecord,
@@ -306,6 +307,12 @@ export function useOfficeApi() {
 
   function loadRoomScheme(floorId: string, zoneId: string) {
     return request<RoomSchemeState>('GET', `${schemePath(floorId)}?zoneId=${encodeURIComponent(zoneId)}`)
+  }
+
+  function loadProductCanvas(floorId: string, zoneId: string, revision?: number) {
+    const query = new URLSearchParams({ zoneId })
+    if (typeof revision === 'number' && Number.isFinite(revision)) query.set('revision', String(revision))
+    return request<ProductCanvasContext>('GET', `/api/v1/office/floors/${encodeURIComponent(floorId)}/product-canvas?${query.toString()}`)
   }
 
   async function changeRoomScheme(floorId: string, action: 'activate' | 'clear-selection' | 'apply-products',
@@ -857,6 +864,7 @@ export function useOfficeApi() {
     saveCanvasAndCart,
     saveCustomerComment,
     loadRoomScheme,
+    loadProductCanvas,
     changeRoomScheme,
     previewRoomProducts,
     previewProductTargets,

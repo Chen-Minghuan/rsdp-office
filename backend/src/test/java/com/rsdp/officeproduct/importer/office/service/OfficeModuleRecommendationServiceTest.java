@@ -29,7 +29,8 @@ class OfficeModuleRecommendationServiceTest {
         service = new OfficeModuleRecommendationService(office, mock(OfficeWorkspaceLockMapper.class), carts, json, styles);
         canvas = new CanvasDto(); canvas.setRevision(7); canvas.setMode("design"); canvas.setDesignZoneId("Z"); canvas.setFiles(List.of());
         canvas.setObjects(json.readValue("""
-            [{"id":"Z","kind":"zone","reviewUnit":"mm","name":"办公区","polygon":[[0,0],[6000,0],[6000,4000],[0,4000]]},
+            [{"id":"Z","kind":"zone","reviewUnit":"mm","name":"办公区","polygon":[[0,0],[6000,0],[6000,4000],[0,4000]],
+              "reviewConfirmation":{"status":"CONFIRMED"}},
              {"id":"A","kind":"furniture","zoneId":"Z","w":1200,"h":600,"x":300,"y":300,"rotation":0,"furnitureTemplateId":"desk-straight","layoutConfirmed":true},
              {"id":"B","kind":"furniture","zoneId":"Z","w":1200,"h":600,"x":2000,"y":300,"rotation":90,"furnitureTemplateId":"desk-straight","layoutConfirmed":true},
              {"id":"OTHER","kind":"furniture","zoneId":"OTHER-ZONE","w":1200,"h":600,"productId":"KEEP","layoutConfirmed":true}]
@@ -43,6 +44,27 @@ class OfficeModuleRecommendationServiceTest {
     private ModuleRecommendationRequest request() {
         var request = new ModuleRecommendationRequest(); request.setZoneId("Z"); request.setModuleId("A"); request.setCanvasRevision(7); request.setRspuId("MASTER"); request.setProductId("FIT"); return request;
     }
+    @Test void formalSelectionIndependentlyRequiresConfirmedReviewAndLayout() {
+        canvas.setProjectId("P");
+        canvas.setSchemeToken("CURRENT");
+        ((Map<String, Object>) canvas.getObjects().getFirst()).put("reviewConfirmation", Map.of("status", "STALE"));
+        var item = new OfficeProductBundleDtos.Item("MASTER", "FIT", 1);
+        var apply = new OfficeProductBundleDtos.Apply("Z", 7, "CURRENT", false, List.of(item));
+        var reviewError = assertThrows(BusinessException.class, () -> service.select("P", request()));
+        assertTrue(reviewError.getMessage().contains("尚未完成复核确认"));
+        assertThrows(BusinessException.class, () -> service.applyRoomProducts("P", apply));
+        verify(office, never()).saveCanvas(any());
+        verify(office, never()).replaceSchemeCanvas(any());
+
+        ((Map<String, Object>) canvas.getObjects().getFirst()).put("reviewConfirmation", Map.of("status", "CONFIRMED"));
+        ((Map<String, Object>) canvas.getObjects().get(1)).put("layoutConfirmed", false);
+        var layoutError = assertThrows(BusinessException.class, () -> service.select("P", request()));
+        assertTrue(layoutError.getMessage().contains("全部排版"));
+        assertThrows(BusinessException.class, () -> service.applyRoomProducts("P", apply));
+        verify(office, never()).saveCanvas(any());
+        verify(office, never()).replaceSchemeCanvas(any());
+    }
+
     @Test void returnsRealSkuMatchesInFitOrderAndReportsMissingDimensions() {
         var result = service.recommend("P", request());
         assertEquals(List.of("FIT", "SMALL"), result.getCandidates().stream().map(item -> item.getProduct().getId()).toList());

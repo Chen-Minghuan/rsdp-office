@@ -44,6 +44,7 @@ import { hasStructuralContent, zoneStructuralContent } from '~/utils/spatial/zon
 import type { GeometryGuardDecision, GeometryGuardRow, GeometryGuardVariant } from '~/utils/spatial/zoneContent'
 import { intersectRings, planColumnCutouts, unionRings } from '~/utils/spatial/boolean'
 import { planSplitGeometry } from '~/utils/spatial/splitReassign'
+import { isCanvasSyncUnsaved, productCanvasEntryBlocker, productCanvasRouteQuery } from '~/utils/productCanvas'
 
 const CONTOUR_DRAG_THRESHOLD_PX = 3
 const notifyService = useNotify()
@@ -808,9 +809,28 @@ function closeOverlapEnterDialog() {
   overlapEnterDialog.value = null
   store.cancelRoomLayoutPaste()
 }
-function onEnterProductCanvas() {
-  const floorId = workspace.currentFloorId
-  router.push({ path: '/product-canvas', query: floorId ? { floorId } : {} })
+const productCanvasTargetZoneId = computed(() => selectedId.value || store.activeZoneId || store.zones[0]?.id || '')
+const productCanvasTargetBlocker = computed(() => {
+  const zoneId = productCanvasTargetZoneId.value
+  if (!zoneId) return null
+  return productCanvasEntryBlocker({
+    zone: store.zones.find(zone => zone.id === zoneId),
+    furniture: store.furnitureForZone(zoneId),
+    unsaved: isCanvasSyncUnsaved(store),
+  })
+})
+async function onEnterProductCanvas() {
+  const floorId = workspace.currentFloorId || store.workspaceId
+  if (!floorId) { notify('请先创建或选择项目与楼层', { type: 'warning' }); return }
+  const zoneId = productCanvasTargetZoneId.value
+  if (!zoneId) { notify('请先识别或新建空间后再进入产品画布', { type: 'warning' }); return }
+  const blocker = productCanvasTargetBlocker.value
+  if (blocker) { notify(blocker.message, { type: 'warning' }); return }
+  await router.push({ path: '/product-canvas', query: productCanvasRouteQuery({
+    projectId: workspace.currentProjectId || undefined,
+    floorId,
+    zoneId,
+  }) })
 }
 
 async function onAdvanceLayout() {
@@ -2777,11 +2797,11 @@ onBeforeUnmount(() => {
         <div class="review-room-actions">
           <button v-if="!readOnly && manualReviewCount" class="review-all-button" type="button" :disabled="reviewActionBlocked" title="确认已人工核对全层空间；无法确认的空间会列出原因" data-testid="confirm-all-review" @click="confirmAllReviews">{{ confirmingAll ? '复核确认中…' : '一键复核（' + manualReviewCount + '）' }}</button>
           <button
-            v-else
             class="enter-product-canvas-button"
             type="button"
             :disabled="!zones.length"
-            :title="!zones.length ? '请先识别或新建空间' : undefined"
+            :aria-disabled="productCanvasTargetBlocker ? 'true' : undefined"
+            :title="!zones.length ? '请先识别或新建空间' : productCanvasTargetBlocker?.message || '进入产品画布'"
             data-testid="enter-product-canvas"
             @click="onEnterProductCanvas"
           >

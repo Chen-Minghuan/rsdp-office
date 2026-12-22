@@ -490,3 +490,5 @@ RenderGenerationOptions 显式定义 A/B/C/D/E；缺省使用正式 E（完整�
 2026-12-17 空间结构并发与楼层重置。结构保存持有项目锁，并按 ID 顺序取得已有楼层的画布事务锁，再读取版本和写入节点。`office_design_project.space_structure_revision` 随楼层增删改、结构保存、画布同步引起的树节点或楼层模式变化递增。结构 PUT 仅删除显式标记的节点。单个已绑定空间须先用画布删除流程处理关联几何与选品。结构改名追加完整画布修订并轮换 `schemeToken`，保留几何、复核凭据、模式和图纸引用。提交旧结构版本或旧画布令牌返回业务码 409。清空楼层解除画布绑定并恢复 `UNDECIDED`，只有首次添加 `space_mode` 列时才执行历史回填。详见 [WORKSPACE-009](tasks/WORKSPACE-009-space-structure-tree.md#2026-12-17-pr-107-合并后修复)。
 
 楼层参考图两个入口共享按楼层串行保存队列，基于最新列表合入新增和删除。需求要点按原始行局部更新并区分小数点与列表编号。
+
+2026-12-21 产品画布（SE-R10）由占位页替换为真实内容页 `/product-canvas`，URL 携带 `projectId / floorId / zoneId / slot` 并与当前楼层、房间、有效方案（`room-scheme` 激活槽与确认状态）同步。新增 `GET /api/v1/office/floors/{floorId}/product-canvas?zoneId=…&revision=…`（READ 权限），由服务端权威画布独立判定客户端修订是否未保存、目标空间复核确认与家具排版确认，返回只读标记、阻断原因与正式选品可用状态；推荐/选品入口补充 `requireZoneReviewConfirmed` 复核校验。前端整层/选品步骤入口与页面共用 `productCanvas.ts` 门禁口径，只读账号可查看并显示只读提示（后端仍拒绝其正式选品写入），未复核、待确认排版与未保存均返回一致提示。见 [SE-R10](tasks/SE-R10-product-canvas-context.md)。

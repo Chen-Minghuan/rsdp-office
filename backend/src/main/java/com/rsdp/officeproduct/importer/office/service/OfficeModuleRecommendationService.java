@@ -41,6 +41,7 @@ public class OfficeModuleRecommendationService {
         CanvasDto canvas = office.getCanvas(projectId);
         if (canvas == null || !Objects.equals(canvas.getRevision(), request.getCanvasRevision())) throw new BusinessException("排版版本已变化，请重新读取推荐");
         JsonNode array = json.valueToTree(canvas.getObjects());
+        OfficeCanvasReviewPolicy.requireZoneReviewConfirmed(array, request.getZoneId());
         OfficeCanvasReviewPolicy.requireZoneLayoutReady(array, request.getZoneId());
         List<JsonNode> objects = new ArrayList<>(); array.forEach(objects::add);
         List<JsonNode> modules = confirmedModules(objects, request.getZoneId());

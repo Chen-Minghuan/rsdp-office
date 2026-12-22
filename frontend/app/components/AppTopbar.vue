@@ -26,8 +26,8 @@ const auditProject = computed(() => {
           v-if="link.pending || !link.to"
           type="button"
           class="topbar-link"
-          title="产品画布功能待开发"
-          @click="notify({ message: '产品画布功能即将上线，敬请期待', type: 'info', scopeId: 'product-canvas' })"
+          :title="`${link.label}功能待开发`"
+          @click="notify({ message: `${link.label}功能即将上线，敬请期待`, type: 'info', scopeId: 'product-canvas' })"
         >
           <TopbarNavIcon :name="link.id" />
           <span>{{ link.label }}</span>

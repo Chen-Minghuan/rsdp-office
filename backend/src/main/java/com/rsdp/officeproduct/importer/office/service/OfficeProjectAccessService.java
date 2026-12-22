@@ -211,6 +211,15 @@ public class OfficeProjectAccessService {
         else requirePermission(floor.getProjectId(), permission);
     }
 
+    /** 与 requireFloorPermission 同一口径的布尔查询，供只读状态展示使用。 */
+    public boolean canFloor(String floorId, OfficeProjectPermission permission) {
+        if (!StringUtils.hasText(floorId)) return false;
+        if (!enforcementEnabled()) return true;
+        OfficeDesignFloor floor = floorMapper.selectById(floorId);
+        if (floor == null) return false;
+        return can(currentUserOrNull(), requireProject(floor.getProjectId()), permission);
+    }
+
     /** 当前用户可访问的项目 ID 集合；认证关闭返回 null 表示不过滤。 */
     public Set<String> accessibleProjectIds() {
         if (!enforcementEnabled()) {
