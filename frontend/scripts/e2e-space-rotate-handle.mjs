@@ -135,14 +135,17 @@ try {
   const cornerCursor = await corner.evaluate(el => getComputedStyle(el).cursor)
   assert.match(cornerCursor, /resize/, '角点默认显示双箭头缩放光标')
 
-  // 默认拖角自由缩放：固定对角，宽深可独立变化。
+  // 默认拖角自由缩放：固定对角，宽深可独立变化；拖动中途按 Alt 不切换手势（pointerdown 锁定）。
   const edgeLength = (ring, first, second) => Math.hypot(ring[second][0] - ring[first][0], ring[second][1] - ring[first][1])
   let vertex = await midpoint(corner)
   await page.mouse.move(vertex.x, vertex.y)
   await page.mouse.down()
+  await page.keyboard.down('Alt')
   await page.mouse.move(vertex.x + 60, vertex.y + 10, { steps: 5 })
   await page.getByTestId('contour-scale-hint').waitFor()
+  assert.doesNotMatch(await page.getByTestId('contour-scale-hint').innerText(), /等比缩放/, '拖动途中按下 Alt 不切换为等比缩放')
   await page.mouse.up()
+  await page.keyboard.up('Alt')
   const freeScaled = await snapshot()
   const freeOrig = beforeFreeScale.polygons.A
   const freeRes = freeScaled.polygons.A
