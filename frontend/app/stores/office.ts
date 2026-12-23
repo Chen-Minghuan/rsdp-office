@@ -1381,7 +1381,7 @@ export const useOfficeStore = defineStore('office', {
           files: [],
           objects: plan.next.objects,
           cart: plan.next.cart,
-          blank: false,
+          blank: true,
           floorPlan: null,
           spaceTemplate: null,
           spaceTemplateDirty: true,

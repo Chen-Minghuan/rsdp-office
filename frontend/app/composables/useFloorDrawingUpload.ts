@@ -398,8 +398,11 @@ export function useFloorDrawingUpload(options: {
       resetRecognitionView()
       for (const name of Object.keys(state.pdfPages)) delete state.pdfPages[name]
       const raw = fileMap.get(fileKey(drawing)) ?? (drawing.mock ? null : await loadFloorFile(drawing.name, scope, floorId, drawing.drawingId))
-      fileMap.clear()
-      revokeLocalPreview()
+      // 读取 IndexedDB 期间可能切层或切账号，只清理仍属于当前上下文的内存映射与预览。
+      if (!disposed && api.projectId === floorId && auth.storageScope.value === scope) {
+        fileMap.clear()
+        revokeLocalPreview()
+      }
       // 原图移入覆盖撤销备份表，当前文件表立即清空；撤销恢复 files 后仍可回读原图。
       if (raw && drawing.drawingId) {
         try { await backupFloorFile(raw, scope, floorId, drawing.drawingId) } catch { /* 备份失败不影响已提交的删除 */ }

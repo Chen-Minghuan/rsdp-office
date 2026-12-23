@@ -340,8 +340,11 @@ function closeDrawingDeleteDialog() {
 }
 async function confirmDeleteDrawing() {
   if (!canEditProject.value || !hasFloorDrawing.value || upload.isDeletingDrawing || hasLockedDrawingSpace.value) return
+  const contextFloorId = props.floorId
+  const contextScope = storageScope.value
   drawingDeleteError.value = ''
   const result = await upload.deleteDrawingAndSpaces()
+  if (props.floorId !== contextFloorId || storageScope.value !== contextScope || !canEditProject.value) return
   if (result.ok) {
     drawingDeleteDialogOpen.value = false
     drawingDeleteError.value = ''

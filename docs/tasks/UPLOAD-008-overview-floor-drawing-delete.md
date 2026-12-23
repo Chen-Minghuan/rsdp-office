@@ -1,9 +1,9 @@
 # UPLOAD-008 项目总览删除楼层平面图并清空空间
 
-状态：已实现，待真实联调与人工业务验收（模拟 API 验证通过）
+状态：已编码待验证
 更新日期：2026-12-23
 负责人：张伟旭
-基线/交付版本：分支 `zwx/feat-Space-Clearance`（HEAD `2f788bcb`）上的未提交工作区改动；工作区开始前已有总览上传背景图面板及相关 e2e 的未提交改动，本次完整保留
+基线/交付版本：分支 `zwx/feat-Space-Clearance` 工作区（基于 `main` `2f788bcb`，已提交 `a3721672` 及后续两个 SPACE-003 提交 `e93443c8`、`6e0b9631`；评审后的补充修复与测试扩展为未提交工作区改动）
 关联：[UPLOAD-007](UPLOAD-007-overwrite-zones-on-recognition.md)、[UPLOAD-004](UPLOAD-004-canvas-entry-guard.md)、[PROJECT-008](PROJECT-008-overview-space-batch-actions.md)、[产品需求](../product-requirements.md#3-cadpdfpng-空间识别)、[架构](../architecture.md)、[开发规范](../development.md)
 
 ## 目标与验收
@@ -31,7 +31,7 @@
 
 - [x] `frontend/app/stores/office.ts` 新增 `clearFloorDrawingAndSpaces`：等待并落盘未保存草稿、拉取最新远端画布与购物车核对图纸身份与锁定空间，基于远端快照执行 `planZoneDeletion` 与 `commitCanvasCart`，记录 `atomicCart` 撤销快照（含 `files` 与匹配的 `floorPlan`），失败不改动本地设计。
 - [x] `frontend/app/composables/useFloorDrawingUpload.ts` 新增 `isDeletingDrawing`（并入 `busy`）与 `deleteDrawingAndSpaces`：成功后清理识别轮询/任务 sessionStorage、识别结果视图、`pdfPages`、`fileMap`、本地预览 URL，并把原图备份到 `floorFileBackups` 后从 `floorFiles` 删除。
-- [x] `frontend/app/components/ProjectBenchOverview.vue` 在 `#result-actions` 内识别按钮正下方新增 `overview-delete-drawing` 与 Teleport 确认弹窗（锁定提示、错误提示、Esc/取消关闭、`overviewModalOpen` 联动、楼层/账号/权限变化重置）；未触碰同文件未提交的按钮背景图改动逻辑。
+- [x] `frontend/app/components/ProjectBenchOverview.vue` 在 `#result-actions` 内识别按钮正下方新增 `overview-delete-drawing` 与 Teleport 确认弹窗（锁定提示、错误提示、Esc/取消/关闭/遮罩关闭、`overviewModalOpen` 联动、楼层/账号/权限变化重置，异步返回复核楼层/作用域/权限上下文）。说明：提交 `a3721672` 同时把工作区原有的未提交改动（上传按钮背景图、移除「当前楼层图纸」卡片与放大弹层及对应 e2e 断言调整）一并提交，详见下方「交付与下一步」。
 - [x] 扩展 `frontend/scripts/e2e-overview-upload.mjs` 模拟回归并同步文档。
 
 ## 决策与过程
@@ -55,19 +55,22 @@
 | 2026-12-23 | 临时本地预览 `PORT=39281 / 39282 node .output/server/index.mjs`，`BASE_URL` 指向该预览 | `pnpm e2e:workflows`（2026-12-23 将未上传图纸断言改为识别按钮隐藏后复跑） | 通过（exit 0） | 拦截 API 模拟 |
 | 2026-12-23 | 同上 | `MOCK_API=1 pnpm e2e:smoke` | 未通过（exit 1），停在 `scripts/e2e-smoke.mjs:103` 选择工具提示文案断言（`/点击选择空间.*滚轮/` 与实际「拖动房间可移动…」不符），为 `docs/status.md` 多处记录的既有基线失败，非本次引入 | 该脚本其余后续段未在本次执行中到达 |
 | 2026-12-23 | 仓库根目录 | `git diff --check` | 通过（无输出） | 无 |
+| 2026-12-23 | 评审复测：Windows / Node 24 / pnpm，重新 `pnpm build`（基于 `6e0b9631` + 评审补充修改） | `cd frontend && pnpm build`、`pnpm e2e:overview-upload`（扩展后）、`pnpm e2e:overwrite-recognition`、`pnpm e2e:canvas-entry-guard`、`pnpm e2e:vision`、`pnpm e2e:admin-audit`、本地预览 `BASE_URL` 下 `pnpm e2e:workflows` 与 `MOCK_API=1 pnpm e2e:smoke`、`node scripts/test-cart-line-reduction.mjs`、`node scripts/test-zone-content-clear.mjs`、`git diff --check` | 构建、上述 5 个定向模拟 e2e、`e2e:workflows`、两个单元脚本与 `git diff --check` 均通过；`e2e:overview-upload` 新增覆盖：关闭按钮与遮罩点击取消、远端图纸被替换拒绝且不发送事务、仅远端锁定空间拒绝且不发送事务、无 `zoneId` 的 `DEL-NOTE` 保留与 `blank: true`、删除后原图写入 `floorFileBackups`、`undo()` 一次事务恢复图纸/空间/选品且跨刷新保持、再次删除刷新保持空态与 `floorPlan: null`；`MOCK_API=1 e2e:smoke` 仍停在 `e2e-smoke.mjs:103` 既有提示文案基线断言 | 均为模拟 API；独立 lint/typecheck 未配置；本地准备期间毫秒级版本竞态未做时序模拟；未执行 Java/CAD、真实后端/PostgreSQL 联调、真实识别与人工业务验收 |
 | 2026-12-23 | 未执行 | Java `mvn test`、CAD `dotnet test`、真实后端/PostgreSQL 联调、真实图纸识别、人工业务验收 | 未执行（无 Java/CAD 代码改动，无新接口） | 合并前或交付前仍需真实环境验收 |
 
 ## 交付与下一步
 
-变更文件：
-- `frontend/app/stores/office.ts`
-- `frontend/app/composables/useFloorDrawingUpload.ts`
-- `frontend/app/components/ProjectBenchOverview.vue`
-- `frontend/scripts/e2e-overview-upload.mjs`
+变更文件（含 `a3721672` 一并提交的工作区原有背景图改动相关文件）：
+- `frontend/app/stores/office.ts`（`clearFloorDrawingAndSpaces`，评审后目标快照 `blank` 改为 `true`）
+- `frontend/app/composables/useFloorDrawingUpload.ts`（`isDeletingDrawing`、`deleteDrawingAndSpaces`，评审后补充跨 `await` 上下文复查）
+- `frontend/app/components/ProjectBenchOverview.vue`（删除入口与弹窗，以及一并提交的上传背景图、移除 `project-overview-drawing` 卡片/`ImageLightbox`）
+- `frontend/scripts/e2e-overview-upload.mjs`（本任务主回归）
+- `frontend/scripts/e2e-admin-audit.mjs`、`e2e-vision.mjs`、`e2e-workflows.mjs`、`e2e-canvas-entry-guard.mjs`、`e2e-overwrite-recognition.mjs`（均因上述一并提交的总览卡片移除/背景图改动而调整断言）
 - 文档：`docs/tasks/UPLOAD-008-overview-floor-drawing-delete.md`、`docs/README.md`、`docs/status.md`、`docs/product-requirements.md`、`docs/architecture.md`
 
 行为变化与限制：
-- 总览「识别图纸」下方新增「删除楼层平面图」入口，二次确认后一次原子事务删除当前楼层图纸与全部空间内容/空间选品，不动项目与楼层参考图、不删后端历史识别记录。
-- 删除写入撤销栈（`atomicCart`），可在画布 Ctrl+Z 恢复删除前的空间、选品与图纸绑定（依赖同账号同浏览器 IndexedDB 原图备份回读原图底图）。
-- 后端 `floor_plan_analysis` 原始识别历史仍保留，符合「原始识别与设计副本分开」约束；不随删除操作硬删审计/识别记录。
-- 下一步：在真实后端/PostgreSQL 环境联调验证 `saveCanvasAndCart` 落库与刷新回读、撤销恢复，并进行人工业务验收。
+- 总览「识别图纸」下方新增「删除楼层平面图」入口，二次确认后一次原子事务删除当前楼层图纸与全部空间内容/空间选品，不动项目与楼层参考图、无 `zoneId` 的楼层级公共对象和后端历史识别记录（`blank: true`）。
+- 删除写入撤销栈（`atomicCart`），可在画布撤销恢复删除前的空间、选品与图纸记录（依赖同账号同浏览器 IndexedDB `floorFileBackups` 原图备份回读原图底图）。
+- 总览布局连带变化（随 `a3721672` 提交的工作区原有改动）：不再显示「当前楼层图纸」卡片及放大预览；只读巡查账号因无上传卡片入口，在总览不再展示图纸预览图；上传按钮在有图片/识别预览时显示图纸背景图。该改动已脱离独立提交基线，如需恢复只读图纸预览需另开任务。
+- 锁定空间拒绝由前端本地/远端预检完成，后端 `cart-transaction` 沿用既有 `deleteZones` 权限、CAS 与选品一致性校验，未新增后端 `locked` 专项拦截；本地准备窗口内的版本变化由 `localRevisionAtPrepare` 代码守卫拒绝（该毫秒级竞态未单独做 UI 时序测试）。
+- 下一步：在真实后端/PostgreSQL 环境联调验证 `saveCanvasAndCart` 落库与刷新回读、撤销恢复，并进行人工业务验收；确认只读总览不显示图纸预览是否符合产品预期。

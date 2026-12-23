@@ -234,6 +234,10 @@ try {
 
   // 一键清除空间：先撤销恢复全部空间作为干净基线，不影响上方原批删断言。
   await transact(undo)
+  await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    store.objects.push({ id: 'FLOOR-NOTE-1', kind: 'note', x: 12000, y: 0, w: 1200, h: 600, text: '楼层公共便签' })
+  })
   const beforeClearAll = await state()
   const canvasBeforeClearAll = structuredClone(savedCanvas)
   const cartBeforeClearAll = previousCart()
@@ -259,8 +263,16 @@ try {
   await clearDialog.waitFor()
   await page.keyboard.press('Escape')
   await clearDialog.waitFor({ state: 'hidden' })
-  assert.equal(transactionCount, txBeforeCancel, '取消与 Esc 关闭不提交事务')
-  assert.deepEqual(await state(), beforeClearAll, '取消与 Esc 后画布、选品不变')
+  await clearAllBtn.click()
+  await clearDialog.waitFor()
+  await clearDialog.getByRole('button', { name: '关闭' }).click()
+  await clearDialog.waitFor({ state: 'hidden' })
+  await clearAllBtn.click()
+  await clearDialog.waitFor()
+  await page.locator('.clear-spaces-backdrop').click({ position: { x: 4, y: 4 } })
+  await clearDialog.waitFor({ state: 'hidden' })
+  assert.equal(transactionCount, txBeforeCancel, '取消、关闭按钮、遮罩点击与 Esc 关闭均不提交事务')
+  assert.deepEqual(await state(), beforeClearAll, '取消、关闭按钮、遮罩点击与 Esc 后画布、选品不变')
 
   // 存在锁定空间时提示先解锁并禁用确认，不发送事务；解锁后恢复可确认。
   await page.evaluate(() => {
@@ -300,12 +312,13 @@ try {
   await clearDialog.waitFor({ state: 'hidden' })
   assert.equal(transactionCount, txBeforeClear + 1, '一键清除仅提交一次原子事务')
   const afterClear = await state()
-  assert.deepEqual(afterClear.objects, [], '一键清除删除所有空间及家具、便签等空间内容')
+  assert.deepEqual(afterClear.objects.map(item => item.id), ['FLOOR-NOTE-1'], '一键清除删除所有空间及空间内容，保留无 zoneId 的楼层级便签')
   assert.deepEqual(afterClear.cart, [], '一键清除删除空间绑定的购物车选品')
   assert.equal(serverCart.size, 0)
   assert.deepEqual(afterClear.files, beforeClearAll.files, '一键清除保留楼层平面图底图')
   assert.equal(savedCanvas.blank, true)
   assert.equal(savedCanvas.mode, 'overview')
+  assert.equal(savedCanvas.designZoneId, null)
   assert.equal(afterClear.undo, beforeClearAll.undo + 1)
   assert.equal(afterClear.revision, beforeClearAll.revision + 1)
   assert.equal(await clearAllBtn.isDisabled(), true, '无空间时一键清除按钮禁用')
@@ -324,11 +337,11 @@ try {
   await clearDialog.waitFor({ state: 'hidden' })
   await page.reload({ waitUntil: 'networkidle' })
   await page.getByRole('img', { name: '空间核对画布', exact: true }).waitFor()
-  assert.equal((await state()).objects.length, 0, '刷新不重新导入已删除空间')
+  assert.equal((await state()).objects.length, 1, '再次清除刷新后保持空态，不重新导入已删除空间且保留楼层便签')
   assert.equal((await state()).cart.length, 0, '刷新不读回已删除选品')
   assert.deepEqual((await state()).files, initialCanvas.files, '刷新后楼层平面图底图仍保留')
   assert.deepEqual(errors, [])
-  console.log('空间批量删除与一键清除 UI 模拟通过，覆盖版本冲突、选品写入失败、锁定拦截、图纸保留、共享行归属与拆分、选品校验、撤销重做和刷新。')
+  console.log('空间批量删除与一键清除 UI 模拟通过，覆盖版本冲突、选品写入失败、锁定拦截、图纸与楼层级便签保留、关闭/遮罩取消、共享行归属与拆分、选品校验、撤销重做和刷新。')
 } finally {
   if (browser) await browser.close()
   if (app.exitCode === null) {

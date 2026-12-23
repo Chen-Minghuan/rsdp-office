@@ -159,7 +159,13 @@ try {
           failNextCartTransaction = false
           return route.fulfill({ status: 409, json: { code: 409, message: '模拟删除事务冲突', data: null } })
         }
-        assert.equal(body.canvas.expectedCanvasVersion, canvases.get(floorId).canvasVersion)
+        const serverCanvas = canvases.get(floorId)
+        if (body.canvas.expectedCanvasVersion !== undefined) {
+          assert.equal(body.canvas.expectedCanvasVersion, serverCanvas.canvasVersion)
+        } else {
+          assert.equal(body.canvas.schemeToken, serverCanvas.schemeToken, '历史撤销事务须携带当前 schemeToken')
+        }
+        assert.equal(body.canvas.expectedCanvasRevision, serverCanvas.revision)
         const canvas = { ...body.canvas, projectId: floorId, canvasVersion: String(++canvasSequence), schemeToken: `revision-${body.canvas.revision}` }
         canvases.set(floorId, canvas)
         carts.set(floorId, body.cart)
@@ -625,7 +631,15 @@ try {
   assert.equal(await page.getByTestId('overview-open-canvas-edit').isDisabled(), true, '删除弹窗打开时禁用固定空间编辑入口')
   await page.getByTestId('delete-drawing-cancel').click()
   await page.getByTestId('delete-drawing-dialog').waitFor({ state: 'hidden' })
-  assert.equal(cartTransactions.length, txBeforeCancel, '取消删除不提交画布事务')
+  await page.getByTestId('overview-delete-drawing').click()
+  await page.getByTestId('delete-drawing-dialog').waitFor()
+  await page.getByTestId('delete-drawing-dialog').getByRole('button', { name: '关闭' }).click()
+  await page.getByTestId('delete-drawing-dialog').waitFor({ state: 'hidden' })
+  await page.getByTestId('overview-delete-drawing').click()
+  await page.getByTestId('delete-drawing-dialog').waitFor()
+  await page.getByTestId('delete-drawing-dialog').click({ position: { x: 8, y: 8 } })
+  await page.getByTestId('delete-drawing-dialog').waitFor({ state: 'hidden' })
+  assert.equal(cartTransactions.length, txBeforeCancel, '取消、关闭、遮罩点击删除均不提交画布事务')
   assert.equal(await page.getByTestId('overview-delete-drawing').count(), 1, '取消后保留删除按钮与图纸')
 
   await page.evaluate(async () => {
@@ -647,6 +661,35 @@ try {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     return !store.zones.some(zone => zone.locked) && store.syncState === 'saved'
   })
+
+  // 远端图纸已被替换或远端存在锁定空间（本地未锁定）时拒绝误删，且不发送事务。
+  const originalRemoteFiles = structuredClone(canvases.get(secondFloorId).files)
+  const originalRemoteObjects = structuredClone(canvases.get(secondFloorId).objects)
+  const txBeforeGuards = cartTransactions.length
+  canvases.get(secondFloorId).files = [{ ...originalRemoteFiles[0], name: 'replaced-remote.png', drawingId: 'DRAW-REPLACED' }]
+  await page.getByTestId('overview-delete-drawing').click()
+  await page.getByTestId('delete-drawing-dialog').waitFor()
+  await page.getByTestId('delete-drawing-confirm').click()
+  await page.getByTestId('delete-drawing-error').filter({ hasText: '当前图纸已变更或已被删除' }).waitFor()
+  assert.equal(cartTransactions.length, txBeforeGuards, '远端图纸变更时不发送删除事务')
+  await page.getByTestId('delete-drawing-cancel').click()
+  await page.getByTestId('delete-drawing-dialog').waitFor({ state: 'hidden' })
+  canvases.get(secondFloorId).files = originalRemoteFiles
+
+  canvases.set(secondFloorId, {
+    ...canvases.get(secondFloorId),
+    objects: originalRemoteObjects.map(object => object.id === 'DEL-Z2' ? { ...object, locked: true } : object),
+  })
+  await page.getByTestId('overview-delete-drawing').click()
+  await page.getByTestId('delete-drawing-dialog').waitFor()
+  assert.equal(await page.getByTestId('delete-drawing-confirm').isEnabled(), true, '仅远端锁定空间时弹窗本地预检不拦截')
+  await page.getByTestId('delete-drawing-confirm').click()
+  await page.getByTestId('delete-drawing-error').filter({ hasText: '存在已锁定空间' }).waitFor()
+  assert.equal(cartTransactions.length, txBeforeGuards, '远端锁定空间拒绝时不发送删除事务')
+  assert.equal(await page.getByTestId('overview-delete-drawing').count(), 1)
+  await page.getByTestId('delete-drawing-cancel').click()
+  await page.getByTestId('delete-drawing-dialog').waitFor({ state: 'hidden' })
+  canvases.set(secondFloorId, { ...canvases.get(secondFloorId), objects: originalRemoteObjects })
 
   failNextCartTransaction = true
   await page.getByTestId('overview-delete-drawing').click()
@@ -674,16 +717,18 @@ try {
   assert.deepEqual(deleteRequest.canvas.files, [], '删除事务清空图纸文件')
   assert.equal(deleteRequest.canvas.mode, 'overview')
   assert.equal(deleteRequest.canvas.designZoneId, null)
+  assert.equal(deleteRequest.canvas.blank, true, '删除清空后画布标记为空白态')
   assert.ok(deleteRequest.canvas.objects.every(object => object.kind !== 'zone' && object.kind !== 'furniture'
     && object.zoneId !== 'DEL-Z1' && object.zoneId !== 'DEL-Z2'), '删除事务移除全部空间及空间内容')
+  assert.ok(deleteRequest.canvas.objects.some(object => object.id === 'DEL-NOTE'), '删除事务保留无 zoneId 的楼层级公共备注')
   assert.ok(deleteRequest.cart.every(row => row.zoneId !== 'DEL-Z1' && row.zoneId !== 'DEL-Z2'), '删除事务移除空间对应购物车商品')
   assert.deepEqual(await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     return {
       zones: store.zones.length, files: store.files.length, cartZoneRows: store.cart.filter(row => row.zoneId).length,
-      floorPlan: store.floorPlan, mode: store.canvasMode,
+      floorPlan: store.floorPlan, mode: store.canvasMode, objectIds: store.objects.map(object => object.id), blank: store.blank,
     }
-  }), { zones: 0, files: 0, cartZoneRows: 0, floorPlan: null, mode: 'overview' })
+  }), { zones: 0, files: 0, cartZoneRows: 0, floorPlan: null, mode: 'overview', objectIds: ['DEL-NOTE'], blank: true })
   assert.equal(await page.getByTestId('floor-drawing-upload-background').count(), 0, '删除后上传卡片不残留旧图纸背景')
   assert.equal(await page.locator('p.preview-message').filter({ hasText: '当前楼层暂无空间。' }).count(), 1, '删除后空间区域显示空状态')
   const remainingRawFiles = await page.evaluate(() => new Promise(resolve => {
@@ -701,13 +746,62 @@ try {
   }))
   assert.equal(remainingRawFiles, 0, '当前楼层原图缓存已删除')
 
+  // 撤销一次恢复空间、选品与图纸绑定，并验证原图已写入备份表及撤销跨刷新持久化。
+  const backupBlobs = await page.evaluate(() => new Promise(resolve => {
+    const request = indexedDB.open('rsdp-office-files')
+    request.onerror = () => resolve([])
+    request.onsuccess = () => {
+      const db = request.result
+      const tx = db.transaction('floorFileBackups', 'readonly')
+      const all = tx.objectStore('floorFileBackups').getAll()
+      all.onsuccess = () => {
+        db.close()
+        resolve(all.result.filter(record => record.floorId === 'OFFICE-PROJECT-002' && record.name === 'to-delete.png')
+          .map(record => record.blob?.size ?? 0))
+      }
+    }
+  }))
+  assert.ok(backupBlobs.some(size => size > 0), '删除后原图已备份到 floorFileBackups 供撤销回读')
+  const undoTxResponse = page.waitForResponse(result => new URL(result.url()).pathname.endsWith('/canvas/cart-transaction'))
+  await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return store.undo()
+  })
+  assert.equal((await undoTxResponse).status(), 200, '撤销删除提交一次原子事务恢复')
+  await page.waitForFunction(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return store.files.length === 1 && store.zones.length === 2 && store.canvasCartBusy === false
+  })
+  assert.equal(canvases.get(secondFloorId).files[0]?.name, 'to-delete.png', '撤销事务恢复远端图纸文件记录')
+  const afterUndoDelete = await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return { fileName: store.files[0]?.name, zones: store.zones.length, qty: store.cart.reduce((sum, row) => sum + row.qty, 0) }
+  })
+  assert.deepEqual(afterUndoDelete, { fileName: 'to-delete.png', zones: 2, qty: 4 }, '撤销恢复图纸、全部空间与空间选品数量')
+  await page.getByTestId('overview-delete-drawing').waitFor()
+
+  await page.reload({ waitUntil: 'networkidle' })
+  await page.getByTestId('project-bench-overview').waitFor()
+  assert.deepEqual(await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return { files: store.files.length, zones: store.zones.length, noteKept: store.objects.some(object => object.id === 'DEL-NOTE') }
+  }), { files: 1, zones: 2, noteKept: true }, '撤销后刷新仍保持恢复的图纸与空间')
+
+  // 再次删除后验证刷新跨会话保持空态。
+  await page.getByTestId('overview-delete-drawing').click()
+  await page.getByTestId('delete-drawing-dialog').waitFor()
+  const secondDeleteTx = page.waitForResponse(result => new URL(result.url()).pathname.endsWith('/canvas/cart-transaction'))
+  await page.getByTestId('delete-drawing-confirm').click()
+  assert.equal((await secondDeleteTx).status(), 200)
+  await page.getByTestId('overview-delete-drawing').waitFor({ state: 'detached' })
+
   await page.reload({ waitUntil: 'networkidle' })
   await page.getByTestId('project-bench-overview').waitFor()
   assert.equal(await page.getByTestId('overview-delete-drawing').count(), 0, '刷新后仍保持无图纸且隐藏删除按钮')
   assert.deepEqual(await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
-    return { files: store.files.length, zones: store.zones.length }
-  }), { files: 0, zones: 0 }, '刷新后远端与本地均无旧图纸和空间')
+    return { files: store.files.length, zones: store.zones.length, floorPlan: store.floorPlan }
+  }), { files: 0, zones: 0, floorPlan: null }, '刷新后远端与本地均无旧图纸和空间')
 
   await floorNavigation.getByRole('link', { name: '主楼层', exact: true }).click()
   await page.waitForURL(url => url.searchParams.get('floorId') === 'OFFICE-PROJECT-001')
@@ -722,7 +816,7 @@ try {
   await page.getByTestId('project-bench-overview').waitFor()
   assert.equal(await page.getByTestId('drawing-workbench-floor').count(), 0, '旧图纸识别页已下线')
   assert.deepEqual(errors, [])
-  console.log('项目总览上传 UI 通过：时间线横向翻阅与隐藏恢复；项目参考图上传/回读/失败；页面空白处与按钮拖放上传且不重复创建任务；图片上传后手动点击识别、PDF 确认页码与失败续查；已有空间识别前确认覆盖、取消不开始识别；识别中进入画布页只显示识别状态；清空覆盖删除旧内容并应用最新结果；删除楼层平面图按钮显隐/权限/位置、取消/锁定拦截/失败保留/确认清空空间选品与图纸并跨刷新保持；空间表格筛选与整层跳转；总览新增/改名楼层；识别中切层清理并返回续查；旧图纸地址重定向到总览。API 全部模拟。')
+  console.log('项目总览上传 UI 通过：时间线横向翻阅与隐藏恢复；项目参考图上传/回读/失败；页面空白处与按钮拖放上传且不重复创建任务；图片上传后手动点击识别、PDF 确认页码与失败续查；已有空间识别前确认覆盖、取消不开始识别；识别中进入画布页只显示识别状态；清空覆盖删除旧内容并应用最新结果；删除楼层平面图按钮显隐/权限/位置、取消/关闭/遮罩/Esc、本地与远端锁定拦截、远端图纸变更拒绝、409 失败保留、确认清空并保留楼层备注、撤销恢复与跨刷新持久化；空间表格筛选与整层跳转；总览新增/改名楼层；识别中切层清理并返回续查；旧图纸地址重定向到总览。API 全部模拟。')
 } finally {
   await browser?.close()
   if (app.exitCode === null) {

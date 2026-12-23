@@ -1,9 +1,9 @@
 # SPACE-003 空间核对页工具栏一键清除空间
 
-状态：已实现，待真实联调与人工业务验收（模拟 API 验证通过）
+状态：已编码待验证
 更新日期：2026-12-23
 负责人：张伟旭
-基线/交付版本：分支 `zwx/feat-Space-Clearance`（HEAD `a3721672`）上的未提交工作区改动
+基线/交付版本：分支 `zwx/feat-Space-Clearance` 工作区（基于 `main` `2f788bcb`，已提交 `e93443c8`、`6e0b9631`；评审补充的测试扩展与死样式清理为未提交工作区改动）
 关联：[UPLOAD-008](UPLOAD-008-overview-floor-drawing-delete.md)、[UPLOAD-007](UPLOAD-007-overwrite-zones-on-recognition.md)、[PROJECT-008](PROJECT-008-overview-space-batch-actions.md)、[GEOM-021](GEOM-021-space-geometry-content-guard.md)、[产品需求](../product-requirements.md#4-识别结果与无限画布对应)、[架构](../architecture.md)
 
 ## 目标与验收
@@ -30,7 +30,7 @@
 ## 实施步骤
 
 - [x] `SpaceToolbar.vue` 增加 `clearSpaces` prop 与 `clearSpaces` 事件，在最右侧渲染红色警示按钮（`trash` 图标，仅显示图标）。
-- [x] `frontend/app/assets/css/space-review.css` 新增 `.review-clear-spaces` 及弹窗危险确认按钮样式 `.review-overlap-confirm-danger`、`.review-overlap-error`。
+- [x] `frontend/app/assets/css/space-review.css` 新增工具栏 `.review-clear-spaces` 样式与弹窗独立 `.clear-spaces-*` 样式（初版的 `.review-overlap-confirm-danger`/`.review-overlap-error` 在弹窗独立化后已无引用，评审时移除）。
 - [x] `SpaceReview.vue` 接入按钮状态与 `confirmClearAllSpaces` 确认弹窗：上下文版本 `reviewContextVersion` 校验防跨楼层/账号误写，成功清理选中态与标签编辑态并提示可撤销，失败保留弹窗显示原因，路由/楼层/账号/权限变化自动关闭重置弹窗；使用 `window.addEventListener('keydown', onClearAllSpacesKeydown, true)` 处理 Esc 关闭与焦点落在取消按钮。
 - [x] 扩展 `frontend/scripts/e2e-batch-delete.mjs` 模拟回归并同步文档。
 - [x] 增强确认弹窗摘要信息与视觉收口：`SpaceReview.vue` 新增 `clearAllSpacesItems` computed，弹窗使用独立的 `.clear-spaces-*` 类（不再复用 `.review-overlap-dialog` 避免改动重叠提示弹窗），包含图标标题栏（楼层副标题 + 关闭按钮）、14px 影响说明 + 13px 底图/撤销保留说明、标题与数量徽标同行 + 分隔线行式家具数量列表、琥珀/红色提示块及顶部分隔线操作栏（38px 高按钮、红色危险主按钮）；按用户要求不设置任何 `border-radius`（沿用 `main.css` 全局直角），仅阴影加 `!important` 覆盖全局重置；`e2e-batch-delete.mjs` 保留并通过楼层「一层」、数量「2 个空间」及「空间 A · 2 件家具」「空间 B · 1 件家具」断言，并用 Playwright 截图核对桌面、锁定与窄屏状态。
@@ -57,3 +57,17 @@
 | 2026-12-23 | Windows，Nuxt 生产构建 + Chromium headless（拦截全部 API，脚本自起 `.output/server/index.mjs`） | `cd frontend && pnpm build`、`cd frontend && pnpm e2e:batch-delete`、根目录 `git diff --check` | 均通过（exit 0）。`pnpm build` 构建完成（含既有重复自动导入警告）；`pnpm e2e:batch-delete` 输出「空间批量删除与一键清除 UI 模拟通过，覆盖版本冲突、选品写入失败、锁定拦截、图纸保留、共享行归属与拆分、选品校验、撤销重做和刷新。」，新增断言确认弹窗楼层「一层」、影响数量「2 个空间」、列表「空间 A / 2 件家具」与「空间 B / 1 件家具」；`git diff --check` 无空白错误（仅有既存 LF→CRLF 提示） | 项目未配置独立 lint/typecheck 未执行；仅模拟 API，未跑 `e2e:workflows` 及真实联调/人工验收 |
 | 2026-12-23 | 同上（弹窗视觉重构后重新构建），另用本地预览 `PORT=39295 node .output/server/index.mjs` 跑工作流 | `cd frontend && pnpm build`、`pnpm e2e:batch-delete`、`BASE_URL=http://127.0.0.1:39295 pnpm e2e:workflows`、根目录 `git diff --check`，以及临时 Playwright 脚本截取桌面默认、桌面锁定与 375px 窄屏三种弹窗状态（检查后已删除脚本） | 均通过（exit 0）；截图确认 14px 主说明、38px 按钮、列表分隔线行、锁定琥珀块及移动端排版正常；`git diff --check` 无空白错误 | 模拟 API；独立 lint/typecheck、真实后端/数据库联调与人工业务验收未执行 |
 | 2026-12-23 | 用户要求去除全部圆角后，移除 `.clear-spaces-*` 内所有 `border-radius` 声明并重新 `pnpm build` | `cd frontend && pnpm build`、`pnpm e2e:batch-delete`、根目录 `git diff --check`，以及临时 Playwright 脚本检查弹窗内全部元素计算样式并截图（脚本已删除） | 均通过（exit 0）：弹窗及内部所有子元素 `border-radius` 计算值均为 `0px`（non-zero 数量 0），锁定态截图目视确认直角；`git diff --check` 无空白错误 | 模拟 API；独立 lint/typecheck、真实后端/数据库联调与人工业务验收未执行 |
+| 2026-12-23 | 评审复测：Windows / Node 24 / pnpm，重新 `pnpm build`（基于 `6e0b9631` + 评审补充修改） | `cd frontend && pnpm build`、`pnpm e2e:batch-delete`（扩展后）、`pnpm e2e:overview-upload`、`pnpm e2e:overwrite-recognition`、`pnpm e2e:canvas-entry-guard`、`pnpm e2e:vision`、`pnpm e2e:admin-audit`、本地预览 `BASE_URL` 下 `pnpm e2e:workflows` 与 `MOCK_API=1 pnpm e2e:smoke`、`node scripts/test-cart-line-reduction.mjs`、`node scripts/test-zone-content-clear.mjs`、`git diff --check` | 构建、上述 5 个定向模拟 e2e、`e2e:workflows`、两个单元脚本与 `git diff --check` 均通过；`e2e:batch-delete` 新增断言：右上角关闭按钮与遮罩点击取消不发事务、无 `zoneId` 的楼层级便签 `FLOOR-NOTE-1` 在清除及撤销后保留、服务端 `designZoneId: null`；`MOCK_API=1 e2e:smoke` 仍停在 `e2e-smoke.mjs:103` 既有提示文案基线断言 | 模拟 API；单房间 `CanvasToolbar` 不显示按钮由不传 `clearSpaces` prop 保证（未单独在排版页做 UI 导航断言）；共享行独立行恢复沿用前序批删段验证；未执行真实后端/PostgreSQL 联调与人工验收 |
+
+## 交付与下一步
+
+变更文件：
+- `frontend/app/components/OfficeCanvas/SpaceToolbar.vue`、`SpaceReview.vue`
+- `frontend/app/assets/css/space-review.css`（评审时清理了无引用的 `.review-overlap-confirm-danger`、`.review-overlap-error` 与 `.review-overlap-*:disabled`）
+- `frontend/scripts/e2e-batch-delete.mjs`
+- 文档：`docs/tasks/SPACE-003-toolbar-clear-all-spaces.md`、`docs/README.md`、`docs/status.md`、`docs/product-requirements.md`、`docs/architecture.md`
+
+行为变化与限制：
+- 空间核对页工具栏最右侧新增仅图标的「一键清除空间」按钮，二次确认后复用 `store.deleteZones` 一次原子事务清空全部空间、空间归属对象与空间选品，保留 `files` 底图、参考图及无 `zoneId` 的楼层级公共对象，支持一次撤销恢复。
+- 锁定空间拒绝依赖前端弹窗/确认预检与 store 锁定守卫，服务端沿用既有 `deleteZones` 权限与 CAS 校验（未新增后端接口与后端 `locked` 专项校验）。
+- 下一步：在真实后端/PostgreSQL 环境验证清空落库、选品解绑与撤销恢复，并进行人工业务验收；`e2e-smoke.mjs:103` 与 `e2e-space-marquee` 的既有基线失败另行处理，不在本任务顺带修复。
