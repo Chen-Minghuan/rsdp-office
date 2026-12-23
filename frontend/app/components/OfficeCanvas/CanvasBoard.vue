@@ -33,6 +33,7 @@ import { zoneRing, zoneLayoutProblem } from '~/utils/spatial/review'
 import { cloneReferenceEditing } from '~/utils/layoutReference'
 import { canSetManualFurnitureMain, manualFurnitureGroupIds, manualFurnitureWholeGroupSelected, rotateManualFurnitureItems } from '~/utils/manualFurnitureGroup'
 import { combineProductGroups, expandProductGroupSelection, normalizeProductGroups, productGroupForSelection, productGroupIdsFor as findProductGroupIds, readFurnitureProductGroups, ungroupProductGroups, writeFurnitureProductGroups, type FurnitureProductGroup, type FurnitureProductGroupMap } from '~/utils/furnitureProductGroups'
+import { allProductLocked, lockProductIds, normalizeProductLocks, readFurnitureProductLocks, unlockProductIds, writeFurnitureProductLocks, type FurnitureProductLockMap } from '~/utils/furnitureProductLocks'
 import { manualFurnitureGrowthHandles, manualFurnitureHasCombinationOptions, type ManualGrowthCombination, type ManualGrowthHandle, type ManualGrowthType } from '~/utils/manualFurnitureGrowth'
 
 const notifyService = useNotify()
@@ -1310,6 +1311,35 @@ function ungroupSelectedFurniture() {
   if (props.readOnly || !store.designZoneId) return
   if (!selectedProductGroup.value) return
   saveZoneProductGroups(ungroupProductGroups(zoneProductGroups.value, selectedFurnitureIds.value))
+}
+const productLocks = ref<FurnitureProductLockMap>({})
+function reloadProductLocks() {
+  productLocks.value = readFurnitureProductLocks(storageScope.value, store.workspaceId)
+}
+watch([storageScope, () => store.workspaceId], reloadProductLocks, { immediate: true })
+const zoneLockedIds = computed(() => normalizeProductLocks(
+  store.designZoneId ? productLocks.value[store.designZoneId] : undefined,
+  furniture.value.map(item => item.id),
+))
+const selectedAllLocked = computed(() => allProductLocked(zoneLockedIds.value, selectedFurnitureIds.value))
+function saveZoneProductLocks(ids: string[]) {
+  const zoneId = store.designZoneId
+  if (!zoneId) return
+  const next = { ...productLocks.value, [zoneId]: normalizeProductLocks(ids, furniture.value.map(item => item.id)) }
+  productLocks.value = next
+  writeFurnitureProductLocks(storageScope.value, store.workspaceId, next)
+}
+function lockSelectedFurniture() {
+  if (props.readOnly || !store.designZoneId || !selectedFurnitureIds.value.length) return
+  saveZoneProductLocks(lockProductIds(zoneLockedIds.value, selectedFurnitureIds.value))
+}
+function unlockSelectedFurniture() {
+  if (props.readOnly || !store.designZoneId || !selectedFurnitureIds.value.length) return
+  saveZoneProductLocks(unlockProductIds(zoneLockedIds.value, selectedFurnitureIds.value))
+}
+const lockedMoveMessage = '已上锁，请先解锁后再移动家具'
+function dragLockedProblem(ids: string[] | undefined) {
+  return ids?.some(id => zoneLockedIds.value.includes(id)) ? lockedMoveMessage : ''
 }
 const rotateScope = computed(() => JSON.stringify([storageScope.value, store.workspaceId, store.designZoneId, store.schemeToken]))
 watch(rotateScope, () => {
@@ -2752,6 +2782,15 @@ function onPointerMove(e: PointerEvent) {
     return
   }
   if (d.mode === 'furniture' && d.ids?.length && designZone.value) {
+    const lockedMessage = dragLockedProblem(d.ids)
+    if (lockedMessage) {
+      d.dx = 0
+      d.dy = 0
+      dragSnapGuides.value = { x: null, y: null }
+      if (moveProblem.value !== lockedMessage) report(lockedMessage, 'warning')
+      moveProblem.value = lockedMessage
+      return
+    }
     const delta = furnitureDragDelta(d, point(e))
     d.dx = delta.dx
     d.dy = delta.dy
@@ -3166,20 +3205,25 @@ function onPointerUp(e: PointerEvent) {
           } else { report('请将家具留在当前房间内', 'error') }
         }
       } else {
-        const result = store.moveFurnitureGroup(d.ids, store.designZoneId, dx, dy)
-        const remainingIds = new Set(store.objects.map(object => object.id))
-        selectedFurnitureIds.value = selectedFurnitureIds.value.filter(id => remainingIds.has(id))
-        if (selectedId.value && !remainingIds.has(selectedId.value)) selectedId.value = null
-        report(result, result?.startsWith('已移动') ? 'warning' : 'error')
-        if (!result && designZone.value) {
-          const movedTargets = furniture.value
-            .filter(item => d.ids?.includes(item.id))
-            .map(item => {
-              const r = officeFurnitureFootprint(item)
-              return { id: item.id, label: item.name, role: item.layoutRole, ring: [[r.x, r.y], [r.x + r.w, r.y], [r.x + r.w, r.y + r.h], [r.x, r.y + r.h]] as Array<[number, number]> }
-            })
-          const fireHint = facilityLayoutHints(designZone.value, movedTargets).find(hint => hint.kind === 'FIRE_FACILITY')
-          if (fireHint) report(fireHint.message, 'warning')
+        const lockedMessage = dragLockedProblem(d.ids)
+        if (lockedMessage) {
+          report(lockedMessage, 'warning')
+        } else {
+          const result = store.moveFurnitureGroup(d.ids, store.designZoneId, dx, dy)
+          const remainingIds = new Set(store.objects.map(object => object.id))
+          selectedFurnitureIds.value = selectedFurnitureIds.value.filter(id => remainingIds.has(id))
+          if (selectedId.value && !remainingIds.has(selectedId.value)) selectedId.value = null
+          report(result, result?.startsWith('已移动') ? 'warning' : 'error')
+          if (!result && designZone.value) {
+            const movedTargets = furniture.value
+              .filter(item => d.ids?.includes(item.id))
+              .map(item => {
+                const r = officeFurnitureFootprint(item)
+                return { id: item.id, label: item.name, role: item.layoutRole, ring: [[r.x, r.y], [r.x + r.w, r.y], [r.x + r.w, r.y + r.h], [r.x, r.y + r.h]] as Array<[number, number]> }
+              })
+            const fireHint = facilityLayoutHints(designZone.value, movedTargets).find(hint => hint.kind === 'FIRE_FACILITY')
+            if (fireHint) report(fireHint.message, 'warning')
+          }
         }
       }
     }
@@ -3615,7 +3659,7 @@ function furnitureProduct(o: FurnitureObject) {
     @blur="clearSpacePan"
     @dblclick="onDoubleClick"
   >
-    <OfficeCanvasFurnitureRadialMenu v-if="menuAnchor" :anchor="menuAnchor" :viewport="viewportSize" :grouped="!!selectedProductGroup" @close="dismissFurnitureMenu" @replace="onRadialReplace" @combine="combineSelectedFurniture" @ungroup="ungroupSelectedFurniture" />
+    <OfficeCanvasFurnitureRadialMenu v-if="menuAnchor" :anchor="menuAnchor" :viewport="viewportSize" :grouped="!!selectedProductGroup" :locked="selectedAllLocked" @close="dismissFurnitureMenu" @replace="onRadialReplace" @combine="combineSelectedFurniture" @ungroup="ungroupSelectedFurniture" @lock="lockSelectedFurniture" @unlock="unlockSelectedFurniture" />
     <div v-if="activePropertyCard === 'constraint' && selectedConstraintArea" class="absolute bottom-12 left-3 z-20 max-h-[calc(100%-96px)] max-w-[calc(100%-24px)] select-text overflow-y-auto border border-line bg-white/95 text-[11px] text-[#5b5751]" :class="selectedConstraint?.kind === 'DOOR_CLEARANCE' ? 'w-64 rounded-md px-3 py-2.5 shadow-sm' : 'w-56 p-2.5'" data-testid="design-constraint-editor" @pointerdown.stop>
       <template v-if="selectedConstraint?.kind === 'DOOR_CLEARANCE'">
         <div class="flex items-center justify-end">

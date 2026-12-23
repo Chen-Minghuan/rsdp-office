@@ -48,6 +48,7 @@
     "test:uuid": "node scripts/test-uuid.mjs",
     "test:furniture-snap": "node scripts/test-furniture-snap.mjs",
     "test:furniture-product-groups": "node scripts/test-furniture-product-groups.mjs",
+    "test:furniture-product-locks": "node scripts/test-furniture-product-locks.mjs",
     "test:product-image-preview": "node scripts/test-product-image-preview.mjs",
     "test:furniture-footprint": "node scripts/test-furniture-footprint.mjs",
     "test:manual-furniture-growth": "node scripts/test-manual-furniture-growth.mjs",

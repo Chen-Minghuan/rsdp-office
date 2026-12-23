@@ -476,6 +476,7 @@ try {
   // 产品组合：多选组合、整组选中/移动/旋转、追加成员、刷新恢复与解除组合。
   const localStorageBeforeGroups = await page.evaluate(() => ({ ...localStorage }))
   const productGroupPrefix = 'rsdp-office-furniture-product-groups:'
+  const productLockPrefix = 'rsdp-office-furniture-product-locks:'
   const readProductGroups = () => page.evaluate(prefix => {
     const result = []
     for (const key of Object.keys(localStorage)) {
@@ -488,6 +489,18 @@ try {
     }
     return result
   }, productGroupPrefix)
+  const readProductLocks = () => page.evaluate(prefix => {
+    const result = []
+    for (const key of Object.keys(localStorage)) {
+      if (!key.startsWith(prefix)) continue
+      try {
+        const parsed = JSON.parse(localStorage.getItem(key) || '{}')
+        const locks = parsed.zones?.ROOM
+        if (Array.isArray(locks)) result.push(...locks)
+      } catch {}
+    }
+    return result
+  }, productLockPrefix)
   const readFurniture = () => page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     return store.objects.filter(object => object.kind === 'furniture').map(object => ({
@@ -513,9 +526,20 @@ try {
     await waitCombineLabel(label)
     await combineSector().locator('svg').click()
   }
-  await page.evaluate(prefix => {
-    for (const key of Object.keys(localStorage)) if (key.startsWith(prefix)) localStorage.removeItem(key)
-  }, productGroupPrefix)
+  const lockSector = () => wheel.locator('.sector').nth(2).locator('.placeholder-icon')
+  const waitLockLabel = label => page.waitForFunction(expected => {
+    const icon = document.querySelector('[data-testid="furniture-radial-menu"] .sector:nth-child(3) .placeholder-icon')
+    return icon?.getAttribute('aria-label') === expected
+  }, label, { timeout: 2000 })
+  const clickLock = async label => {
+    await waitLockLabel(label)
+    await lockSector().locator('svg').click()
+  }
+  await page.evaluate(([groupPrefix, lockPrefix]) => {
+    for (const key of Object.keys(localStorage)) {
+      if (key.startsWith(groupPrefix) || key.startsWith(lockPrefix)) localStorage.removeItem(key)
+    }
+  }, [productGroupPrefix, productLockPrefix])
   const groupFurniture = [
     { ...furniture, id: 'DESK-A', x: 500, y: 500, label: '桌A', layoutConfirmed: true },
     { ...furniture, id: 'DESK-B', x: 2300, y: 500, label: '桌B', layoutConfirmed: true },
@@ -595,7 +619,97 @@ try {
   await page.mouse.click(blankCanvas.x + 10, blankCanvas.y + 10)
   await deskA.click()
   assert.equal(await page.getByText('已选 3 件模块', { exact: true }).count(), 0, '解除组合后点击单个家具不再选中整组')
-  await page.waitForTimeout(700)
+
+  // 产品上锁：单件、多选与组合锁定后不能拖动，刷新后保持，解锁后恢复移动。
+  await openWheelAt(deskA)
+  await clickLock('产品上锁')
+  await waitLockLabel('解锁')
+  assert.deepEqual(await readProductLocks(), ['DESK-A'], '单件上锁应写入 localStorage')
+  await page.keyboard.press('Escape')
+  const lockedSingleBefore = (await readFurniture()).find(item => item.id === 'DESK-A')
+  const lockedSingleBox = await deskA.boundingBox()
+  await page.mouse.move(lockedSingleBox.x + lockedSingleBox.width / 2, lockedSingleBox.y + lockedSingleBox.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(lockedSingleBox.x + lockedSingleBox.width / 2, lockedSingleBox.y + lockedSingleBox.height / 2 + 45, { steps: 6 })
+  await page.mouse.up()
+  const lockedSingleAfter = (await readFurniture()).find(item => item.id === 'DESK-A')
+  assert.equal(lockedSingleAfter.x, lockedSingleBefore.x, '上锁产品不能移动 X 位置')
+  assert.equal(lockedSingleAfter.y, lockedSingleBefore.y, '上锁产品不能移动 Y 位置')
+  await openWheelAt(deskA)
+  await clickLock('解锁')
+  await waitLockLabel('产品上锁')
+  assert.deepEqual(await readProductLocks(), [], '解锁应移除 localStorage 锁定记录')
+  await page.keyboard.press('Escape')
+  const unlockedSingleBox = await deskA.boundingBox()
+  await page.mouse.move(unlockedSingleBox.x + unlockedSingleBox.width / 2, unlockedSingleBox.y + unlockedSingleBox.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(unlockedSingleBox.x + unlockedSingleBox.width / 2, unlockedSingleBox.y + unlockedSingleBox.height / 2 + 45, { steps: 6 })
+  await page.mouse.up()
+  assert.ok((await deskA.boundingBox()).y > unlockedSingleBox.y + 25, '解锁后产品应恢复可拖动')
+
+  await deskB.click({ modifiers: ['Shift'] })
+  await page.getByText('已选 2 件模块', { exact: true }).waitFor()
+  await openWheelAt(deskA)
+  await clickLock('产品上锁')
+  await waitLockLabel('解锁')
+  assert.deepEqual(await readProductLocks(), ['DESK-A', 'DESK-B'], '多选上锁应锁定全部选中产品')
+  await page.keyboard.press('Escape')
+  const multiBefore = await readFurniture()
+  const lockedBBox = await deskB.boundingBox()
+  await page.mouse.move(lockedBBox.x + lockedBBox.width / 2, lockedBBox.y + lockedBBox.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(lockedBBox.x + lockedBBox.width / 2, lockedBBox.y + lockedBBox.height / 2 + 45, { steps: 6 })
+  await page.mouse.up()
+  const multiAfter = await readFurniture()
+  for (const id of ['DESK-A', 'DESK-B']) {
+    assert.equal(multiAfter.find(item => item.id === id).y, multiBefore.find(item => item.id === id).y, `多选锁定后 ${id} 不能移动`)
+  }
+  await openWheelAt(deskA)
+  await clickLock('解锁')
+  await waitLockLabel('产品上锁')
+  assert.deepEqual(await readProductLocks(), [], '多选解锁应清空锁定记录')
+  await clickCombine('产品组合')
+  await waitCombineLabel('解除组合')
+  assert.deepEqual(await readProductGroups(), [['DESK-A', 'DESK-B']], '重新组合后应保存组合关系')
+  await clickLock('产品上锁')
+  await waitLockLabel('解锁')
+  assert.deepEqual(await readProductLocks(), ['DESK-A', 'DESK-B'], '组合上锁应锁定整组产品')
+  await page.keyboard.press('Escape')
+
+  await page.goto(schemeUrl, { waitUntil: 'networkidle' })
+  await deskA.waitFor()
+  await deskA.click()
+  await page.getByText('已选 2 件模块', { exact: true }).waitFor()
+  await openWheelAt(deskA)
+  await waitLockLabel('解锁')
+  assert.deepEqual(await readProductLocks(), ['DESK-A', 'DESK-B'], '刷新后应恢复组合锁定状态')
+  await page.keyboard.press('Escape')
+  const groupLockBefore = await readFurniture()
+  const lockedGroupBox = await deskA.boundingBox()
+  await page.mouse.move(lockedGroupBox.x + lockedGroupBox.width / 2, lockedGroupBox.y + lockedGroupBox.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(lockedGroupBox.x + lockedGroupBox.width / 2, lockedGroupBox.y + lockedGroupBox.height / 2 + 45, { steps: 6 })
+  await page.mouse.up()
+  const groupLockAfter = await readFurniture()
+  for (const id of ['DESK-A', 'DESK-B']) {
+    assert.equal(groupLockAfter.find(item => item.id === id).y, groupLockBefore.find(item => item.id === id).y, `组合锁定后 ${id} 不能移动`)
+  }
+  await openWheelAt(deskA)
+  await clickLock('解锁')
+  await waitLockLabel('产品上锁')
+  assert.deepEqual(await readProductLocks(), [], '组合解锁应清空整组锁定')
+  await page.keyboard.press('Escape')
+  const unlockedGroupBefore = await readFurniture()
+  const unlockedGroupBox = await deskA.boundingBox()
+  await page.mouse.move(unlockedGroupBox.x + unlockedGroupBox.width / 2, unlockedGroupBox.y + unlockedGroupBox.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(unlockedGroupBox.x + unlockedGroupBox.width / 2, unlockedGroupBox.y + unlockedGroupBox.height / 2 + 45, { steps: 6 })
+  await page.mouse.up()
+  const unlockedGroupAfter = await readFurniture()
+  assert.ok(unlockedGroupAfter.find(item => item.id === 'DESK-A').y > unlockedGroupBefore.find(item => item.id === 'DESK-A').y, '组合解锁后应恢复可拖动')
+  assert.ok(unlockedGroupAfter.find(item => item.id === 'DESK-B').y > unlockedGroupBefore.find(item => item.id === 'DESK-B').y, '组合解锁后应整组恢复可拖动')
+  console.log('Furniture product locks: single/multi/group lock, drag blocking, reload persistence and unlock passed')
+  await page.waitForTimeout(1100)
   await page.evaluate(snapshot => {
     localStorage.clear()
     for (const [key, value] of Object.entries(snapshot)) localStorage.setItem(key, value)
