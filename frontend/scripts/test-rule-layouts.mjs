@@ -747,6 +747,68 @@ for (const orientation of ['auto', 'horizontal', 'vertical']) {
     })
   }
 }
+for (const targetSeats of [5, 7]) {
+  for (const layoutLabel of ['桌岛', '靠墙']) {
+    const labelBase = `straight/对坐/${layoutLabel}/奇数人数${targetSeats}`
+    const run = recordPlanFailure(pairRunner, labelBase, () => runRulePlan('staff', {
+      unitId: 'straight', arrangementLabel: '对坐', layoutLabel, orientation: 'horizontal',
+      comboLabel: '工位+椅', capacityMode: 'CUSTOM', capacityValue: targetSeats, w: 14000, h: 10000,
+    }))
+    if (!run) continue
+    for (const tier of run.result.tiers) {
+      pairRunner.check(`${labelBase}/${tier.tier}`, () => {
+        assert.ok(tier.available, `方案不可用: ${tier.problem}`)
+        assertValidRuleGeometry(run.zone, tier.proposal, `${labelBase}/${tier.tier}`)
+        const desks = tier.proposal.furniture.filter(isStaffDesk)
+        const chairs = tier.proposal.furniture.filter(item => item.furnitureTemplateId === 'chair-office')
+        const seatSum = desks.reduce((sum, desk) => sum + manualFurnitureSeatCount(desk), 0)
+        assert.ok(desks.some(desk => desk.furnitureTemplateId === 'desk-four-hidden-desk-only'), '奇数连排对坐应优先使用职员四人桌')
+        assert.equal(tier.proposal.seats, seatSum, 'proposal.seats 应等于桌面模块座位数之和')
+        assert.equal(chairs.length, seatSum, `应配齐 ${seatSum} 把转椅，实际 ${chairs.length}`)
+        assert.ok(tier.proposal.seats >= targetSeats, `奇数目标 ${targetSeats} 应至少满足目标座位数，实际 ${tier.proposal.seats}`)
+      })
+    }
+  }
+}
+
+{
+  const staffRule = AUTO_LAYOUT_SPACE_RULES.find(rule => rule.key === 'staff')
+  const spec = straightUnit.specs[0]
+  const pillarOuter = [[6400, 2000], [7200, 2000], [7200, 2800], [6400, 2800]]
+  const pillarZone = {
+    ...zoneOf('OPEN_OFFICE', 14000, 10000),
+    obstacles: [{
+      obstacleId: 'p-mid',
+      kind: 'COLUMN',
+      spaceId: 'ROOM',
+      geometry: {
+        type: 'POLYGON',
+        coordinateSystem: 'WORLD_MM',
+        outer: pillarOuter,
+        outerVertexIds: pillarOuter.map((_, idx) => `p-mid-V-${idx}`),
+        holes: [],
+        holeVertexIds: [],
+      },
+      excludesFloorArea: true,
+      source: 'MANUAL',
+    }],
+  }
+  const pillarRes = planRuleLayoutTiers(pillarZone, [], staffRule, {
+    unit: straightUnit, spec, arrangementLabel: '对坐', layoutLabel: '靠墙',
+    comboLabel: '工位+椅', capacityMode: 'MAX', capacityValue: 0, orientation: 'horizontal', wallMode: 'both',
+  })
+  for (const tier of pillarRes.tiers) {
+    pairRunner.check(`straight/对坐/靠墙/柱体打断连排/${tier.tier}`, () => {
+      assert.ok(tier.available, `方案不可用: ${tier.problem}`)
+      assertValidRuleGeometry(pillarZone, tier.proposal, `straight/对坐/靠墙/柱体/${tier.tier}`)
+      const desks = tier.proposal.furniture.filter(isStaffDesk)
+      const chairs = tier.proposal.furniture.filter(item => item.furnitureTemplateId === 'chair-office')
+      const seatSum = desks.reduce((sum, desk) => sum + manualFurnitureSeatCount(desk), 0)
+      assert.ok(desks.some(desk => desk.furnitureTemplateId === 'desk-four-hidden-desk-only'), '受阻后其余连排仍优先使用四人桌')
+      assert.equal(chairs.length, seatSum, `每张四人桌/对桌应配齐转椅: expected=${seatSum}, chairs=${chairs.length}`)
+    })
+  }
+}
 const pairSummary = pairRunner.finish()
 
 // 4. 主续桌分组、独立单桌、非桌件隔离与落库 ID 重映射。

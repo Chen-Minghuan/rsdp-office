@@ -589,6 +589,17 @@ try {
   await page.mouse.up()
   const selectedIds = await page.locator('[data-preview-selected="true"]').evaluateAll(els => els.map(el => el.dataset.previewId))
   assert.ok(selectedIds.length >= 2, `框选后应选中 >= 2 件预览家具，实际 ${selectedIds.length}`)
+  // Shift 点击取消选中再重新加选
+  const shiftTargetBox = await page.locator(`[data-preview-id="${selectedIds[0]}"]`).boundingBox()
+  assert.ok(shiftTargetBox, 'Shift 点击目标可定位')
+  await page.keyboard.down('Shift')
+  await page.mouse.click(shiftTargetBox.x + shiftTargetBox.width / 2, shiftTargetBox.y + shiftTargetBox.height / 2)
+  await page.keyboard.up('Shift')
+  await waitUntil(async () => (await page.locator(`[data-preview-id="${selectedIds[0]}"][data-preview-selected="true"]`).count()) === 0, 'Shift 点击取消选中')
+  await page.keyboard.down('Shift')
+  await page.mouse.click(shiftTargetBox.x + shiftTargetBox.width / 2, shiftTargetBox.y + shiftTargetBox.height / 2)
+  await page.keyboard.up('Shift')
+  await waitUntil(async () => (await page.locator(`[data-preview-id="${selectedIds[0]}"][data-preview-selected="true"]`).count()) === 1, 'Shift 点击重新加选')
   const beforeDrag = await previewFurniture()
   const beforeById = new Map(beforeDrag.map(item => [item.id, item]))
   const dragEl = await page.locator(`[data-preview-id="${selectedIds[0]}"]`).boundingBox()
@@ -602,6 +613,34 @@ try {
   const movedDelta = selectedIds.map(id => Math.round((afterDrag.find(i => i.id === id)?.y ?? 0) - (beforeById.get(id)?.y ?? 0)))
   assert.ok(movedDelta.every(dy => dy > 0 && dy === movedDelta[0]), `框选预览家具应整体同步平移: ${JSON.stringify(movedDelta)}`)
   assert.ok(targetA, 'targetA exists')
+
+  // 拆组拖动：单拖同排中的一张续桌远离原排后应解除主续角标，且落库后不再共享 manualGroupId
+  await page.getByTestId('rule-arrangement-select').selectOption('对坐')
+  await page.getByTestId('rule-layout-select').selectOption('桌岛')
+  await page.getByTestId('rule-orientation-select').selectOption('horizontal')
+  await page.getByTestId('rule-capacity-select').selectOption('CUSTOM')
+  await page.getByTestId('rule-capacity-input').fill('6')
+  await waitUntil(async () => {
+    const items = await waitHealthyPreview('拆组拖动准备')
+    const badges = await previewRoleBadges()
+    return items.filter(isDeskItem).length === 2 && badges.some(b => b.text.includes('续桌')) ? items : null
+  }, '对坐 6 人预览含 1 张主桌 + 1 张续桌')
+  const splitBadges = await previewRoleBadges()
+  const contBadge = splitBadges.find(b => b.text.includes('续桌'))
+  assert.ok(contBadge, '拆组拖动前应存在续桌角标')
+  const contId = contBadge.furnitureId
+  const contBox = await page.locator(`[data-preview-id="${contId}"]`).boundingBox()
+  assert.ok(contBox, '续桌可定位')
+  await page.mouse.move(contBox.x + contBox.width / 2, contBox.y + contBox.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(contBox.x + contBox.width / 2 + 120, contBox.y + contBox.height / 2 + 120, { steps: 6 })
+  await page.mouse.up()
+  await waitUntil(async () => (await page.locator(`[data-testid="preview-desk-role-badge-${contId}"]`).count()) === 0, '拖离原排后续桌预览角标消失')
+  await page.getByTestId('rule-layout-apply').click()
+  await page.waitForFunction(() => document.querySelectorAll('[data-preview-id]').length === 0)
+  const splitApplied = (await state()).objects.filter(object => object.kind === 'furniture' && object.zoneId === 'RULE-ROOM' && isDeskItem(object))
+  assert.equal(splitApplied.length, 2, '拆组应用后共 2 张桌')
+  assert.ok(splitApplied.every(desk => !desk.manualGroupId), '物理脱离后两桌均不再持有 manualGroupId')
 
   // 应用带椅子的会议室方案，验证新规则引擎产出能通过现有确认约束
   await page.getByTestId('rule-space-select').selectOption('meeting')
