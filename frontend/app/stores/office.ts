@@ -68,6 +68,7 @@ import { authEnabled, useAuth } from '~/composables/useAuth'
 import { projectPermissionsFor } from '~/utils/projectPermissions'
 import { canSetManualFurnitureMain, manualFurnitureGroupIds, manualFurnitureWholeGroupSelected, mirrorManualFurnitureItems, normalizeManualFurnitureGroups, planManualFurniturePlacement, prepareManualFurnitureCopies, reconcileManualFurnitureMove, rekeyManualFurnitureCopies, rotateManualFurnitureItems, withManualFurnitureMain } from '~/utils/manualFurnitureGroup'
 import { planManualFurnitureGrowth, type ManualGrowthCombination, type ManualGrowthHandle, type ManualGrowthType } from '~/utils/manualFurnitureGrowth'
+import { rekeyAppliedProposalFurniture } from '~/utils/autoLayoutDeskGroups'
 import { hasSelectedProduct } from '~/utils/catalogSelection'
 import { createRoomLayoutClipboard, createRoomLayoutPreview, planRoomLayoutPaste, type RoomLayoutClipboard } from '~/utils/roomLayoutPaste'
 
@@ -3436,7 +3437,16 @@ export const useOfficeStore = defineStore('office', {
         const removedProducts = new Map<string, number>()
         for (const item of existing) if (proposal.replaceIds.includes(item.id) && item.productId) removedProducts.set(item.productId, (removedProducts.get(item.productId) || 0) + 1)
         this.objects = this.objects.filter(object => !proposal.replaceIds.includes(object.id))
-        for (const furniture of chosenFurniture) this.objects.push({ ...furniture, id: uid('f'), ...(this.spaceTemplate?.templateId ? { spaceTemplateId: this.spaceTemplate.templateId, templateSpaceId: zoneId } : {}) })
+        const usedIds = new Set(this.objects.map(object => object.id))
+        const idFactory = (prefix: string) => {
+          let id = uid(prefix)
+          while (usedIds.has(id)) id = uid(prefix)
+          usedIds.add(id)
+          return id
+        }
+        for (const furniture of rekeyAppliedProposalFurniture(chosenFurniture, idFactory)) {
+          this.objects.push({ ...furniture, ...(this.spaceTemplate?.templateId ? { spaceTemplateId: this.spaceTemplate.templateId, templateSpaceId: zoneId } : {}) })
+        }
         zone.layoutPreferences = JSON.parse(JSON.stringify(preferences))
         this.furnitureForZone(zoneId).forEach(item => { item.layoutConfirmed = false })
         this.cart = this.cart.flatMap(item => {
