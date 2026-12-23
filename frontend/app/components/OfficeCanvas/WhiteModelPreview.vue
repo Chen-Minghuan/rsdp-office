@@ -17,6 +17,7 @@ import { buildWhiteModelFloor, buildWhiteModelFurniture, buildWhiteModelVolume, 
 import { obstacleRing } from '~/utils/spatial/obstacles'
 import { planRoomDecor, roomDecorThemes, type RoomDecorTheme } from '~/utils/furniture3d/roomDecorPlan'
 import { buildRoomDecorMeshes } from '~/utils/furniture3d/roomDecorMeshes'
+import { isProductLocked, normalizeProductLocks, readFurnitureProductLocks } from '~/utils/furnitureProductLocks'
 
 /**
  * 交互式 3D 白模（RENDER-003 初版，RENDER-004 升级）。
@@ -37,6 +38,8 @@ const show = defineModel<boolean>('show', { default: false })
 const emit = defineEmits<{ (event: 'ai-render'): void; (event: 'locate', id: string): void }>()
 
 const store = useOfficeStore()
+const { storageScope } = useAuth()
+const lockedMoveMessage = '已上锁，请先解锁后再移动家具'
 
 const activeZoneId = computed(() => props.zoneId || store.designZoneId || '')
 const zone = computed(() => store.zones.find(item => item.id === activeZoneId.value) || null)
@@ -65,6 +68,11 @@ const decorPlan = computed(() => {
 })
 
 const selectedItem = computed(() => furniture.value.find(item => item.id === selectedId.value) || null)
+function isFurnitureLocked(id: string) {
+  if (!activeZoneId.value || !id) return false
+  const locks = readFurnitureProductLocks(storageScope.value, store.workspaceId)
+  return isProductLocked(normalizeProductLocks(locks[activeZoneId.value], furniture.value.map(item => item.id)), id)
+}
 // 列表按模块与布局规格合并职员桌，商品绑定/排版来源不拆行；属性仍读取实际选中实例。
 const furnitureRows = computed(() => {
   const rows: Array<{ item: FurnitureObject; ids: string[]; label: string }> = []
@@ -566,6 +574,12 @@ function onPointerMove(event: PointerEvent) {
   pointerNdc.set(((event.clientX - rect.left) / rect.width) * 2 - 1, -((event.clientY - rect.top) / rect.height) * 2 + 1)
   raycaster.setFromCamera(pointerNdc, camera)
   if (pointerDown && !dragging && pointerDown.id && !inspectionOnly.value && shouldStartDrag(pointerDown.x, pointerDown.y, event.clientX, event.clientY)) {
+    if (isFurnitureLocked(pointerDown.id)) {
+      selectedId.value = pointerDown.id
+      notice.value = lockedMoveMessage
+      pointerDown = null
+      return
+    }
     const mesh = furnitureMeshes.get(pointerDown.id)
     if (mesh) {
       selectedId.value = pointerDown.id // 拖动即选中，与 2D 行为一致
@@ -611,6 +625,12 @@ function commitDrag(id: string, originX: number, originZ: number) {
   const mesh = furnitureMeshes.get(id)
   const item = furniture.value.find(entry => entry.id === id)
   if (!mesh || !item || !zone.value) return
+  if (isFurnitureLocked(id)) {
+    mesh.position.set(originX, mesh.position.y, originZ)
+    syncGroundMarker()
+    notice.value = lockedMoveMessage
+    return
+  }
   // 写回同一份设计几何：three → 画布坐标（含旋转后的占地近似仍以轴对齐记录）
   const cx = mesh.position.x, cy = -mesh.position.z
   const nx = Math.round(cx - item.w / 2), ny = Math.round(cy - item.h / 2)
@@ -649,6 +669,12 @@ async function onKeydown(event: KeyboardEvent) {
   event.preventDefault()
   event.stopPropagation()
   const { x, y, id } = item
+  if (isFurnitureLocked(id)) {
+    event.preventDefault()
+    event.stopPropagation()
+    notice.value = lockedMoveMessage
+    return
+  }
   const nx = Math.round((x + delta.dx) * 100) / 100, ny = Math.round((y + delta.dy) * 100) / 100
   // 复用带校验与撤销快照的移动动作，同空间确认和方案失效由 store 处理。
   const result = store.moveFurnitureGroup([id], zone.value.id, nx - x, ny - y)

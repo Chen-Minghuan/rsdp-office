@@ -1,3 +1,5 @@
+2026-12-23 将远程 `origin/main`（`6783a07f`）合入 `zwx/fix-Toolbar`，解决 `docs/architecture.md` 与 `docs/status.md` 两处文档条目冲突，两侧记录并存保留。`pnpm test:layout-planning`、`pnpm test:drawing-context`、`pnpm test:split-reassign`、`pnpm build`、模拟 UI `pnpm e2e:geometry-content-guard` 与 `git diff --check` 通过；未执行 Java/CAD、真实后端/数据库联调与人工验收。
+
 2026-12-23 [GEOM-024 尺寸校准底图归属](tasks/GEOM-024-calibration-drawing-provenance.md)。`ZoneObject` 增加稳定 `calibrationDrawingId`：识别、带图手画、拆分及同源布尔结果记录或继承当前底图，混合来源保持独立；校准仅调整当前底图校准组并区分仅补归属与真实几何变化。更换底图后同一端点/长度连续应用两次，原 `4000 × 3000 mm` 房间保持尺寸、独立比例和复核确认，不再被错误放大；带家具的新画当前底图空间在实际调整比例时仍进入内容保护。`pnpm test:layout-planning`、`pnpm test:split-reassign`、`pnpm build`、模拟 UI `pnpm e2e:geometry-content-guard` 与 `pnpm e2e:workflows` 通过；`pnpm e2e:review-measure` 停在未校准提示条既有基线断言，`pnpm e2e:space-review` 停在待复核颜色既有断言。未执行 Java/CAD、真实后端/数据库联调与人工验收。
 
 2026-12-22 将远程 `origin/main`（`2f788bcb`）合入 `zwx/fix-Toolbar`，仅 `docs/status.md` 存在文本冲突：两侧进度条目并存保留，PR #129 记录采用主线最新表述（补充同图纸页原始轮廓唯一匹配、结构保存拒绝停用分区与过滤旧代次），代码文件自动合并后保留本分支新底图校准逐空间判断（`zoneCalibrationScale` 过滤目标空间与守卫弹窗行一致）。验证通过：`pnpm build`、`pnpm test:layout-planning`、`pnpm test:layout-facilities`、`pnpm test:auto-layout`、模拟 UI `pnpm e2e:geometry-content-guard` 与 `e2e-space-rotate-handle.mjs`、`git diff --check`；未执行 Java/CAD 测试、真实后端/数据库联调与人工验收。
@@ -11,6 +13,21 @@
 2026-12-21 将远程 `origin/main`（`a091f60d`）合入 `zwx/fix-Toolbar`，解决 2 处冲突：`docs/status.md` 两侧进度条目并存保留；`e2e-workflows.mjs` 保留本分支旧图纸页下线重定向与入口断言，并采用主线 6 项顶部导航（新增「产品画布」）。验证通过：`pnpm build`、`pnpm test:space-categories`、`pnpm test:layout-planning`、`pnpm test:manual-furniture-growth`、`pnpm e2e:topbar-nav`、`pnpm e2e:workflows`（后两者为模拟 API）；未执行 Java/CAD 测试、真实后端联调与人工验收。
 
 2026-12-21 [LAYOUT-005 家具图例分类下拉](tasks/LAYOUT-005-custom-and-manual-modules.md#2026-12-21-家具图例分类下拉与手动排版提示精简) 与 [WORKSPACE-009 顶栏账号入口紧凑布局](tasks/WORKSPACE-009-overall-plan-topbar.md#2026-12-21-顶栏账号入口紧凑布局)。`CustomModuleDialog.vue` 以按家具类别分组、默认展开首类的自定义下拉替换原生 `select`，支持展开/折叠、点击外部关闭与 Esc 先关下拉；`groupFurnitureCatalogTemplates()` 抽为可测纯函数并在 `test:manual-furniture-growth` 覆盖分组顺序与目录完整性。`ProductLayoutEditor.vue` 移除手动排版多余提示文案；顶栏用户入口收窄并将头像移至用户名右侧，浮层宽度与触发入口一致。验证通过：`pnpm build`、`pnpm test:manual-furniture-growth`、`pnpm e2e:custom-modules`（适配当前「进入房间」入口与 11 个单桌图例目录）、`pnpm e2e:account-center`、`pnpm e2e:topbar-nav`、`pnpm e2e:workflows` 与 `git diff --check`，均为模拟 API。`pnpm e2e:product-scheme` 停在既有空间模板 ID 轮换断言（脚本第 521 行）、`MOCK_API=1 pnpm e2e:smoke` 停在既有总览拖动提示文案断言（脚本第 103 行），均为分支基线既有失败，与本次改动无关；未改 Java/CAD 或数据库，未做真实服务联调与人工验收。
+2026-12-23 [GEOM-024 飞书式编辑轮廓、边框双箭头光标与点击角点改边长](tasks/GEOM-024-feishu-contour-edit.md) 编辑轮廓角点默认拖动改为飞书式自由缩放（`Alt` 在 `pointerdown` 时锁定等比缩放，移除原自由拖单角点模式，`＋` 新插转折点即拖保留）；非矩形自由缩放按被拖顶点相对固定对侧包围盒边的实际投影计算比例，确保凹顶点跟手。鼠标悬停边框显示法线方向双箭头、悬停角点显示斜向双箭头、悬停 `＋` 补点保持十字光标；点击角点高亮相邻两条边尺寸标签，点击标签弹出输入框按 mm 数值（`> 1 mm` 对齐 `geometry-rules.md`）调整边长，使用稳定顶点/边端点 ID 并仅在显式 `rectangleFrame` 下传播对边。PR #141 评审修复已同步 `architecture.md`、`product-requirements.md`、`e2e-space-review.mjs` 与单测。`test-bubble-contour.mjs`（12 组）、前端 `corepack pnpm build`、`e2e-space-rotate-handle.mjs`（模拟 API）及 `git diff --check` 通过；`e2e-space-review.mjs` 仍停在既有基线第 227 行颜色断言（`#dcd2f3` ≠ `#f4c2d4`）。真实后端联调、Java/CAD 与人工业务验收未执行。
+
+2026-12-23 [LAYOUT-060 自动布局方向/靠墙二级联动与对坐主续桌分组](tasks/LAYOUT-060-auto-layout-orientation-wall-and-desk-groups.md) 规则面板新增方向下拉（自动/横排/纵排）与「靠墙」布局下的靠墙位置二级下拉。职员空间「靠墙」重构为按纵排上下墙、横排左右墙的双轴通道切分方案：无中间通道时连续贴墙（方式 B），墙面存在通道时贴通道内侧边缘并提示，且在区块两端提前预留坐人侧椅子净空（对坐/背靠背双侧预留，单排桌背可贴墙/通道）；其他空间靠墙映射保持不变。职员一字桌对坐（桌岛/靠墙/混合）连排贴合时优先两两合并为 `desk-four-hidden-desk-only`（职员四人桌，4 座、配 4 把转椅），落单或受阻回退 `desk-pair-desk-only`（L 型为 `desk-l-pair-desk-only`）；自动分组生成主/续桌关系，落库重映射家具、组与父级 ID，画布预览态支持鼠标框选与整组拖动、展示主/续角标并支持「设为主桌」，预览态拖动松手后重算主续桌分组。前端 `npm run build`、纯函数单测 `test-rule-layouts.mjs`（原 1932/1932 + 扩展 769/769）及 `e2e-auto-layout-rules.mjs`（模拟 API，0 `pageerror`）全部通过；真实后端/数据库联调、Java/CAD、独立 lint/typecheck 与人工业务验收未执行。
+
+2026-12-23 [LAYOUT-008 测试补全与修复](tasks/LAYOUT-008-multi-furniture-selection.md#2026-12-23-测试补全与修复)。修复组合旋转/镜像对手动组部分选中的误判，画布预览与 store 共用刚体变换模块；产品组合/锁定写入保留已删除家具的失效记录。新增产品替换流程、组合框选/右键、刚体位置、失效记录与 2D 上锁提示测试；构建、纯函数、选品新断言、白模、手动组和删除模块模拟回归通过，选品完整回归仍停在基线模板 ID 轮换断言。未做真实服务和业务验收。
+
+2026-12-23 [LAYOUT-008 解除组合即时失效](tasks/LAYOUT-008-multi-furniture-selection.md#2026-12-23-解除组合即时失效)。径向菜单解除组合后选中集立即收窄为当前家具，拖动只移动当前家具、不再联动原组合成员。构建与选品模拟新增解除组合即时拖动断言通过；完整回归随后停在基线已有的模板 ID 轮换断言。未做真实服务和业务验收。
+
+2026-12-23 [LAYOUT-008 产品组合旋转/镜像联动](tasks/LAYOUT-008-multi-furniture-selection.md#2026-12-23-产品组合旋转镜像联动)。组合内任一成员旋转或镜像时，整组按共同包围盒中心整体刚体变换并同步更新，组外家具不受影响；尺寸弹窗、工具栏、3D 白模和角度表单共用 store 入口，预览同步。纯函数、构建和选品模拟产品组合/上锁断言通过；选品完整回归随后停在基线已有的模板 ID 轮换断言。未做真实服务和业务验收。
+
+2026-12-22 [LAYOUT-008 产品上锁](tasks/LAYOUT-008-multi-furniture-selection.md#2026-12-22-产品上锁)。径向菜单产品上锁支持单件、多选和组合锁定，按工作区/楼层保存到 localStorage；2D/3D 拖动和 3D 方向键移动被拦截，旋转/缩放/删除保持原行为。纯函数、构建、选品模拟锁定断言及白模回归通过；选品完整回归随后停在基线已有的模板 ID 轮换断言。未做真实服务和业务验收。
+
+2026-12-22 [LAYOUT-008 径向菜单产品替换与产品组合](tasks/LAYOUT-008-multi-furniture-selection.md#2026-12-22-径向菜单产品替换与产品组合)。径向菜单支持产品替换自动确认排版并进入手动布局选品，产品组合按浏览器 localStorage 保存多选家具模块，支持整组选中/移动/旋转、追加成员和解除组合。纯函数测试、前端构建、菜单及产品组合模拟断言通过；选品完整回归随后停在基线已有的模板 ID 轮换断言。未做真实服务和业务验收。
+
+2026-12-22 [LAYOUT-008 选品画布家具长按菜单](tasks/LAYOUT-008-multi-furniture-selection.md#2026-12-22-选品画布家具长按菜单)。长按家具 1 秒打开固定尺寸紫色菜单，中心可拖动，外圈仅占位。保留左拖家具和右键尺寸编辑。前端构建及菜单模拟断言通过，选品和多选完整回归分别停在基线同样的模板 ID 与「拖动」文案断言。未做真实服务和业务验收。
 
 2026-12-22 合并 PR #133 并修复旋转与等比缩放。旋转绑定按下手柄的空间，切换选中取消手势，小于 3 个屏幕像素时保留轮廓。Shift 拖角启动等比缩放，提示同步更新。前端构建、定向模拟 UI 和主流程通过。[GEOM-023 验证记录](tasks/GEOM-023-space-rotate-handle.md#pr-133-合并评审修复)。
 

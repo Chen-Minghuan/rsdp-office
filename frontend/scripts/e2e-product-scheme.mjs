@@ -402,6 +402,447 @@ try {
   assert.deepEqual(await readLayout(), { revision: initialCanvas.revision, confirmed: true },
     '首次加载旧点位保持原有排版确认和服务端修订')
   assert.equal(canvasSaves, savesBeforeLoad, '首次加载不应仅因点位格式转换自动保存')
+  const desk = page.locator('.board-element[data-id="DESK"]')
+  const wheel = page.getByTestId('furniture-radial-menu')
+  const openWheel = async () => {
+    await desk.hover()
+    await page.mouse.down()
+    await page.waitForTimeout(600)
+    assert.equal(await wheel.count(), 0, '不足一秒不弹出菜单')
+    await wheel.waitFor({ timeout: 1200 })
+    await page.mouse.up()
+    return wheel.boundingBox()
+  }
+  await desk.click()
+  assert.equal(await wheel.count(), 0)
+  await desk.hover()
+  const deskBox = await desk.boundingBox()
+  const deskCenter = { x: deskBox.x + deskBox.width / 2, y: deskBox.y + deskBox.height / 2 }
+  await page.mouse.down()
+  await page.mouse.move(deskCenter.x + 35, deskCenter.y, { steps: 6 })
+  await page.waitForTimeout(1100)
+  assert.equal(await wheel.count(), 0, '左拖家具超过一秒也不打开菜单')
+  assert.ok((await desk.boundingBox()).x > deskBox.x + 20, '家具随鼠标拖动')
+  await page.mouse.move(deskCenter.x, deskCenter.y)
+  await page.mouse.up()
+  const wheelBox = await openWheel()
+  assert.deepEqual(await wheel.locator('.sector').evaluateAll(nodes => nodes.map(node => node.querySelectorAll('svg').length)), [1, 2, 1, 1, 2, 1])
+  assert.equal(await wheel.getByRole('button').count(), 1, '只有中心拖动手柄可操作')
+  for (const circle of [wheel, wheel.getByRole('button')]) {
+    assert.equal(await circle.evaluate(node => getComputedStyle(node).borderRadius), '50%', '全局直角样式不得覆盖菜单圆形')
+  }
+  assert.equal(wheelBox.width, 212)
+  assert.equal(wheelBox.height, 212)
+  assert.ok(Math.abs(wheelBox.x - deskBox.x - deskBox.width - 14) < 2, '菜单应在家具右侧')
+  assert.ok(Math.abs(wheelBox.y + wheelBox.height / 2 - deskCenter.y) < 2, '菜单与家具垂直居中')
+  if (process.env.SCHEME_SCREENSHOT_DIR) await page.getByTestId('office-design-canvas').screenshot({ path: process.env.SCHEME_SCREENSHOT_DIR + '/furniture-wheel.png' })
+  for (const sector of [1, 3, 4]) {
+    const box = await wheel.locator('.sector').nth(sector).locator('svg').first().boundingBox()
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
+  }
+  assert.deepEqual(await wheel.boundingBox(), wheelBox, '占位外圈点击不改变菜单')
+  assert.deepEqual(await readLayout(), { revision: initialCanvas.revision, confirmed: true })
+  await wheel.getByRole('button', { name: '拖动菜单' }).hover()
+  await page.mouse.down()
+  await page.mouse.move(wheelBox.x + wheelBox.width / 2 + 60, wheelBox.y + wheelBox.height / 2 + 45, { steps: 6 })
+  await page.mouse.up()
+  const movedWheel = await wheel.boundingBox()
+  assert.ok(Math.abs(movedWheel.x - wheelBox.x - 60) < 2 && Math.abs(movedWheel.y - wheelBox.y - 45) < 2)
+  assert.deepEqual(await desk.boundingBox(), deskBox, '拖动菜单不移动家具')
+  await page.mouse.wheel(0, -120)
+  await page.waitForFunction(width => document.querySelector('.board-element[data-id="DESK"]').getBoundingClientRect().width > width, deskBox.width)
+  assert.deepEqual(await wheel.boundingBox(), movedWheel, '画布缩放不影响已拖动菜单的位置与大小')
+  await page.keyboard.press('Escape')
+  assert.equal(await wheel.count(), 0)
+  await desk.click({ button: 'right' })
+  await page.getByTestId('furniture-size-dialog').waitFor({ timeout: 3000 })
+  assert.deepEqual(await readLayout(), { revision: initialCanvas.revision, confirmed: true })
+  canvas = { ...canvas, objects: [zone, { ...selected, x: 4350, rotation: 45 }] }
+  await page.goto(schemeUrl, { waitUntil: 'networkidle' })
+  const edgeWheel = await openWheel()
+  const rotatedDesk = await desk.boundingBox()
+  const viewport = await page.getByTestId('office-design-canvas').boundingBox()
+  assert.ok(Math.abs(rotatedDesk.x - edgeWheel.x - edgeWheel.width - 14) < 2, '旋转家具右侧空间不足时在左侧显示')
+  assert.ok(edgeWheel.x >= viewport.x && edgeWheel.y >= viewport.y)
+  await page.mouse.click(viewport.x + 10, viewport.y + 10)
+  assert.equal(await wheel.count(), 0, '点击外部关闭菜单')
+  await page.goto(schemeUrl.replace('&view=products', ''), { waitUntil: 'networkidle' })
+  await desk.hover()
+  await page.mouse.down()
+  await page.waitForTimeout(1100)
+  assert.equal(await wheel.count(), 0, '非选品页面不启用长按菜单')
+  await page.mouse.up()
+  console.log('Furniture radial menu: route, drag, hold, icons, zoom, rotation, edges and right click passed')
+
+  // 产品替换：菜单替换自动确认当前楼层排版并进入手动布局②选品 + 款式推荐。
+  canvas = { ...initialCanvas, objects: [zone, { ...selected, layoutConfirmed: false }] }
+  await page.goto(schemeUrl, { waitUntil: 'networkidle' })
+  await desk.waitFor()
+  assert.deepEqual(await readLayout(), { revision: initialCanvas.revision, confirmed: false }, '替换前排版尚未确认')
+  await desk.click()
+  await openWheel()
+  const replaceIconBox = await wheel.locator('.sector').first().locator('svg').boundingBox()
+  await page.mouse.click(replaceIconBox.x + replaceIconBox.width / 2, replaceIconBox.y + replaceIconBox.height / 2)
+  assert.equal(await wheel.count(), 0, '点击产品替换后关闭菜单')
+  await page.getByTestId('module-product-recommendations').waitFor({ timeout: 5000 })
+  await page.getByTestId('module-product-recommendations').getByText('胡桃木办公桌', { exact: true }).waitFor()
+  assert.equal(await page.getByTestId('scheme-step-select').getAttribute('aria-pressed'), 'true', '产品替换后进入手动布局②选品')
+  assert.equal((await readLayout()).confirmed, true, '产品替换自动确认当前楼层排版')
+  assert.equal(await page.getByRole('button', { name: '款式推荐', exact: true }).getAttribute('aria-pressed'), 'true', '产品替换后选中款式推荐来源')
+  assert.equal(await page.getByRole('button', { name: '项目选品库', exact: true }).getAttribute('aria-pressed'), 'false')
+  await page.waitForFunction(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return store.syncState === 'saved'
+  })
+  // 清除本次确认产生的本地草稿，避免后续用例以旧草稿修订号覆盖模拟画布。
+  await page.evaluate(() => {
+    for (const key of Object.keys(localStorage)) {
+      if (key.startsWith('rsdp-office-v01')) localStorage.removeItem(key)
+    }
+  })
+  console.log('Furniture product replace: auto-confirm, select step and style recommendations passed')
+
+  // 产品组合：多选组合、整组选中/移动/旋转、追加成员、刷新恢复与解除组合。
+  const localStorageBeforeGroups = await page.evaluate(() => ({ ...localStorage }))
+  const productGroupPrefix = 'rsdp-office-furniture-product-groups:'
+  const productLockPrefix = 'rsdp-office-furniture-product-locks:'
+  const readProductGroups = () => page.evaluate(prefix => {
+    const result = []
+    for (const key of Object.keys(localStorage)) {
+      if (!key.startsWith(prefix)) continue
+      try {
+        const parsed = JSON.parse(localStorage.getItem(key) || '{}')
+        const groups = parsed.zones?.ROOM
+        if (Array.isArray(groups)) result.push(...groups)
+      } catch {}
+    }
+    return result
+  }, productGroupPrefix)
+  const readProductLocks = () => page.evaluate(prefix => {
+    const result = []
+    for (const key of Object.keys(localStorage)) {
+      if (!key.startsWith(prefix)) continue
+      try {
+        const parsed = JSON.parse(localStorage.getItem(key) || '{}')
+        const locks = parsed.zones?.ROOM
+        if (Array.isArray(locks)) result.push(...locks)
+      } catch {}
+    }
+    return result
+  }, productLockPrefix)
+  const readFurniture = () => page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return store.objects.filter(object => object.kind === 'furniture').map(object => ({
+      id: object.id, x: object.x, y: object.y, w: object.w, h: object.h, rotation: object.rotation,
+      mirrorX: object.mirrorX, mirrorY: object.mirrorY,
+    }))
+  })
+  const centerDistance = (items, firstId, secondId) => {
+    const first = items.find(item => item.id === firstId)
+    const second = items.find(item => item.id === secondId)
+    return Math.hypot((first.x + first.w / 2) - (second.x + second.w / 2), (first.y + first.h / 2) - (second.y + second.h / 2))
+  }
+  const openWheelAt = async locator => {
+    const box = await locator.boundingBox()
+    const cx = box.x + box.width / 2
+    const cy = box.y + box.height / 2
+    await page.mouse.move(cx, cy)
+    await page.mouse.down()
+    await wheel.waitFor({ timeout: 1500 })
+    await page.mouse.up()
+    return box
+  }
+  const combineSector = () => wheel.locator('.sector').nth(5).locator('.placeholder-icon')
+  const waitCombineLabel = label => page.waitForFunction(expected => {
+    const icon = document.querySelector('[data-testid="furniture-radial-menu"] .sector:nth-child(6) .placeholder-icon')
+    return icon?.getAttribute('aria-label') === expected
+  }, label, { timeout: 2000 })
+  const clickCombine = async label => {
+    await waitCombineLabel(label)
+    await combineSector().locator('svg').click()
+  }
+  const lockSector = () => wheel.locator('.sector').nth(2).locator('.placeholder-icon')
+  const waitLockLabel = label => page.waitForFunction(expected => {
+    const icon = document.querySelector('[data-testid="furniture-radial-menu"] .sector:nth-child(3) .placeholder-icon')
+    return icon?.getAttribute('aria-label') === expected
+  }, label, { timeout: 2000 })
+  const clickLock = async label => {
+    await waitLockLabel(label)
+    await lockSector().locator('svg').click()
+  }
+  await page.evaluate(([groupPrefix, lockPrefix]) => {
+    for (const key of Object.keys(localStorage)) {
+      if (key.startsWith(groupPrefix) || key.startsWith(lockPrefix)) localStorage.removeItem(key)
+    }
+  }, [productGroupPrefix, productLockPrefix])
+  const groupFurniture = [
+    { ...furniture, id: 'DESK-A', x: 500, y: 1400, label: '桌A', layoutConfirmed: true },
+    { ...furniture, id: 'DESK-B', x: 2300, y: 1400, label: '桌B', layoutConfirmed: true },
+    { ...furniture, id: 'DESK-C', x: 4100, y: 500, label: '桌C', layoutConfirmed: true },
+  ]
+  canvas = { ...initialCanvas, objects: [zone, ...groupFurniture] }
+  await page.goto(schemeUrl, { waitUntil: 'networkidle' })
+  const deskA = page.locator('.board-element[data-id="DESK-A"]')
+  const deskB = page.locator('.board-element[data-id="DESK-B"]')
+  const deskC = page.locator('.board-element[data-id="DESK-C"]')
+  await deskA.waitFor()
+  await deskA.click()
+  await openWheelAt(deskA)
+  await clickCombine('产品组合')
+  assert.deepEqual(await readProductGroups(), [], '单个产品点击组合不生效')
+  await page.keyboard.press('Escape')
+  assert.equal(await wheel.count(), 0)
+
+  await deskB.click({ modifiers: ['Shift'] })
+  await page.getByText('已选 2 件模块', { exact: true }).waitFor()
+  await openWheelAt(deskA)
+  await clickCombine('产品组合')
+  await waitCombineLabel('解除组合')
+  assert.deepEqual(await readProductGroups(), [['DESK-A', 'DESK-B']], '组合应写入 localStorage')
+  await page.keyboard.press('Escape')
+
+  // 右键与框选组合内任一成员都应扩展到完整组合。
+  await deskA.click({ button: 'right' })
+  await page.getByTestId('furniture-size-dialog').waitFor({ timeout: 3000 })
+  assert.equal(await page.getByText('已选 2 件模块', { exact: true }).count(), 1, '右键组合成员应选中整组')
+  await page.getByTestId('furniture-size-dialog').getByRole('button', { name: '关闭' }).click()
+  const blankForMarquee = await page.getByTestId('office-design-canvas').boundingBox()
+  await page.mouse.click(blankForMarquee.x + 10, blankForMarquee.y + 10)
+  const marqueeBox = await deskA.boundingBox()
+  await page.mouse.move(marqueeBox.x - 6, marqueeBox.y - 6)
+  await page.mouse.down()
+  await page.mouse.move(marqueeBox.x + marqueeBox.width + 6, marqueeBox.y + marqueeBox.height + 6, { steps: 6 })
+  await page.mouse.up()
+  await page.getByText('已选 2 件模块', { exact: true }).waitFor()
+
+  await deskC.click()
+  await deskA.click()
+  await page.getByText('已选 2 件模块', { exact: true }).waitFor()
+  const beforeRotate = await readFurniture()
+  const rotateInput = page.getByTestId('rotate-angle-form').locator('input')
+  await rotateInput.fill('30')
+  await rotateInput.press('Enter')
+  await page.waitForFunction(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return ['DESK-A', 'DESK-B'].every(id => store.objects.find(object => object.id === id)?.rotation === 30)
+  })
+  const rotated = await readFurniture()
+  assert.equal(rotated.find(item => item.id === 'DESK-C')?.rotation, 0, '旋转组合不应影响组外家具')
+  assert.ok(Math.abs(centerDistance(rotated, 'DESK-A', 'DESK-B') - centerDistance(beforeRotate, 'DESK-A', 'DESK-B')) < 0.5,
+    '组合旋转保持组内相对位置')
+
+  // 右键尺寸弹窗只传单件 ID，也应联动整个产品组合旋转/镜像，且不影响组外家具。
+  await deskA.click({ button: 'right' })
+  const sizeDialog = page.getByTestId('furniture-size-dialog')
+  await sizeDialog.waitFor({ timeout: 3000 })
+  await page.getByTestId('size-dialog-rotate-90').click()
+  await page.waitForFunction(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return ['DESK-A', 'DESK-B'].every(id => store.objects.find(object => object.id === id)?.rotation === 120)
+      && store.objects.find(object => object.id === 'DESK-C')?.rotation === 0
+  })
+  const dialogAngle = page.getByTestId('size-dialog-rotate-angle')
+  await dialogAngle.fill('-90')
+  await dialogAngle.press('Enter')
+  await page.waitForFunction(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return ['DESK-A', 'DESK-B'].every(id => store.objects.find(object => object.id === id)?.rotation === 30)
+  })
+  await page.getByTestId('size-dialog-mirror').click()
+  await page.waitForFunction(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return ['DESK-A', 'DESK-B'].every(id => {
+      const item = store.objects.find(object => object.id === id)
+      return item?.rotation === 330 && item?.mirrorX === true
+    })
+  })
+  const dialogMirrored = await readFurniture()
+  assert.equal(dialogMirrored.find(item => item.id === 'DESK-C')?.mirrorX, undefined, '镜像组合不应影响组外家具')
+  assert.ok(Math.abs(centerDistance(dialogMirrored, 'DESK-A', 'DESK-B') - centerDistance(beforeRotate, 'DESK-A', 'DESK-B')) < 0.5,
+    '组合镜像保持组内相对位置')
+  await page.getByTestId('size-dialog-mirror').click()
+  await page.waitForFunction(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return ['DESK-A', 'DESK-B'].every(id => {
+      const item = store.objects.find(object => object.id === id)
+      return item?.rotation === 30 && item?.mirrorX === false
+    })
+  })
+  await sizeDialog.getByRole('button', { name: '关闭' }).click()
+
+  await deskA.click()
+  await page.getByText('已选 2 件模块', { exact: true }).waitFor()
+  const beforeDragA = await deskA.boundingBox()
+  const beforeDragB = await deskB.boundingBox()
+  const beforeDragC = await deskC.boundingBox()
+  const dragStart = { x: beforeDragA.x + beforeDragA.width / 2, y: beforeDragA.y + beforeDragA.height / 2 }
+  await page.mouse.move(dragStart.x, dragStart.y)
+  await page.mouse.down()
+  await page.mouse.move(dragStart.x, dragStart.y + 45, { steps: 6 })
+  await page.mouse.up()
+  const afterDragA = await deskA.boundingBox()
+  const afterDragB = await deskB.boundingBox()
+  const afterDragC = await deskC.boundingBox()
+  assert.ok(afterDragA.y > beforeDragA.y + 25, '拖动组合应移动被拖家具')
+  assert.ok(Math.abs(afterDragB.x - beforeDragB.x - (afterDragA.x - beforeDragA.x)) < 2, '拖动组合应同时移动组内其他家具')
+  assert.ok(Math.abs(afterDragB.y - beforeDragB.y - (afterDragA.y - beforeDragA.y)) < 2)
+  assert.ok(Math.abs(afterDragC.x - beforeDragC.x) < 1 && Math.abs(afterDragC.y - beforeDragC.y) < 1, '拖动组合不应移动组外家具')
+
+  await deskC.click({ modifiers: ['Shift'] })
+  await page.getByText('已选 3 件模块', { exact: true }).waitFor()
+  await openWheelAt(deskA)
+  await clickCombine('产品组合')
+  await waitCombineLabel('解除组合')
+  assert.deepEqual(await readProductGroups(), [['DESK-A', 'DESK-B', 'DESK-C']], '多选追加成员后应合并为一个组合')
+  await page.keyboard.press('Escape')
+
+  await page.goto(schemeUrl, { waitUntil: 'networkidle' })
+  await deskA.waitFor()
+  await deskA.click()
+  await page.getByText('已选 3 件模块', { exact: true }).waitFor()
+  await openWheelAt(deskA)
+  await waitCombineLabel('解除组合')
+  await clickCombine('解除组合')
+  await waitCombineLabel('产品组合')
+  assert.deepEqual(await readProductGroups(), [], '解除组合应移除 localStorage 组合记录')
+  await page.keyboard.press('Escape')
+  const ungroupedBefore = await readFurniture()
+  const ungroupedBox = await deskA.boundingBox()
+  await page.mouse.move(ungroupedBox.x + ungroupedBox.width / 2, ungroupedBox.y + ungroupedBox.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(ungroupedBox.x + ungroupedBox.width / 2, ungroupedBox.y + ungroupedBox.height / 2 - 45, { steps: 6 })
+  await page.mouse.up()
+  const ungroupedAfter = await readFurniture()
+  assert.ok(ungroupedAfter.find(item => item.id === 'DESK-A').y < ungroupedBefore.find(item => item.id === 'DESK-A').y, '解除组合后拖动应只移动当前家具')
+  assert.equal(ungroupedAfter.find(item => item.id === 'DESK-B').y, ungroupedBefore.find(item => item.id === 'DESK-B').y, '解除组合后不应再联动其他原组合成员')
+  const blankCanvas = await page.getByTestId('office-design-canvas').boundingBox()
+  await page.mouse.click(blankCanvas.x + 10, blankCanvas.y + 10)
+  await deskA.click()
+  assert.equal(await page.getByText('已选 3 件模块', { exact: true }).count(), 0, '解除组合后点击单个家具不再选中整组')
+
+  // 产品上锁：单件、多选与组合锁定后不能拖动，刷新后保持，解锁后恢复移动。
+  await openWheelAt(deskA)
+  await clickLock('产品上锁')
+  await waitLockLabel('解锁')
+  assert.deepEqual(await readProductLocks(), ['DESK-A'], '单件上锁应写入 localStorage')
+  await page.keyboard.press('Escape')
+  const lockedSingleBefore = (await readFurniture()).find(item => item.id === 'DESK-A')
+  const lockedSingleBox = await deskA.boundingBox()
+  await page.mouse.move(lockedSingleBox.x + lockedSingleBox.width / 2, lockedSingleBox.y + lockedSingleBox.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(lockedSingleBox.x + lockedSingleBox.width / 2, lockedSingleBox.y + lockedSingleBox.height / 2 + 45, { steps: 6 })
+  await page.mouse.up()
+  const lockedSingleAfter = (await readFurniture()).find(item => item.id === 'DESK-A')
+  assert.equal(lockedSingleAfter.x, lockedSingleBefore.x, '上锁产品不能移动 X 位置')
+  assert.equal(lockedSingleAfter.y, lockedSingleBefore.y, '上锁产品不能移动 Y 位置')
+  await page.getByText('已上锁，请先解锁后再移动家具').first().waitFor({ timeout: 2000 })
+  await openWheelAt(deskA)
+  await clickLock('解锁')
+  await waitLockLabel('产品上锁')
+  assert.deepEqual(await readProductLocks(), [], '解锁应移除 localStorage 锁定记录')
+  await page.keyboard.press('Escape')
+  const unlockedSingleBox = await deskA.boundingBox()
+  await page.mouse.move(unlockedSingleBox.x + unlockedSingleBox.width / 2, unlockedSingleBox.y + unlockedSingleBox.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(unlockedSingleBox.x + unlockedSingleBox.width / 2, unlockedSingleBox.y + unlockedSingleBox.height / 2 + 45, { steps: 6 })
+  await page.mouse.up()
+  assert.ok((await deskA.boundingBox()).y > unlockedSingleBox.y + 25, '解锁后产品应恢复可拖动')
+
+  await deskB.click({ modifiers: ['Shift'] })
+  await page.getByText('已选 2 件模块', { exact: true }).waitFor()
+  await openWheelAt(deskA)
+  await clickLock('产品上锁')
+  await waitLockLabel('解锁')
+  assert.deepEqual(await readProductLocks(), ['DESK-A', 'DESK-B'], '多选上锁应锁定全部选中产品')
+  await page.keyboard.press('Escape')
+  const multiBefore = await readFurniture()
+  const lockedBBox = await deskB.boundingBox()
+  await page.mouse.move(lockedBBox.x + lockedBBox.width / 2, lockedBBox.y + lockedBBox.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(lockedBBox.x + lockedBBox.width / 2, lockedBBox.y + lockedBBox.height / 2 + 45, { steps: 6 })
+  await page.mouse.up()
+  const multiAfter = await readFurniture()
+  for (const id of ['DESK-A', 'DESK-B']) {
+    assert.equal(multiAfter.find(item => item.id === id).y, multiBefore.find(item => item.id === id).y, `多选锁定后 ${id} 不能移动`)
+  }
+  await openWheelAt(deskA)
+  await clickLock('解锁')
+  await waitLockLabel('产品上锁')
+  assert.deepEqual(await readProductLocks(), [], '多选解锁应清空锁定记录')
+  await clickCombine('产品组合')
+  await waitCombineLabel('解除组合')
+  assert.deepEqual(await readProductGroups(), [['DESK-A', 'DESK-B']], '重新组合后应保存组合关系')
+  await clickLock('产品上锁')
+  await waitLockLabel('解锁')
+  assert.deepEqual(await readProductLocks(), ['DESK-A', 'DESK-B'], '组合上锁应锁定整组产品')
+  await page.keyboard.press('Escape')
+
+  await page.goto(schemeUrl, { waitUntil: 'networkidle' })
+  await deskA.waitFor()
+  await deskA.click()
+  await page.getByText('已选 2 件模块', { exact: true }).waitFor()
+  await openWheelAt(deskA)
+  await waitLockLabel('解锁')
+  assert.deepEqual(await readProductLocks(), ['DESK-A', 'DESK-B'], '刷新后应恢复组合锁定状态')
+  await page.keyboard.press('Escape')
+  const groupLockBefore = await readFurniture()
+  const lockedGroupBox = await deskA.boundingBox()
+  await page.mouse.move(lockedGroupBox.x + lockedGroupBox.width / 2, lockedGroupBox.y + lockedGroupBox.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(lockedGroupBox.x + lockedGroupBox.width / 2, lockedGroupBox.y + lockedGroupBox.height / 2 + 45, { steps: 6 })
+  await page.mouse.up()
+  const groupLockAfter = await readFurniture()
+  for (const id of ['DESK-A', 'DESK-B']) {
+    assert.equal(groupLockAfter.find(item => item.id === id).y, groupLockBefore.find(item => item.id === id).y, `组合锁定后 ${id} 不能移动`)
+  }
+  await openWheelAt(deskA)
+  await clickLock('解锁')
+  await waitLockLabel('产品上锁')
+  assert.deepEqual(await readProductLocks(), [], '组合解锁应清空整组锁定')
+  await page.keyboard.press('Escape')
+  const unlockedGroupBefore = await readFurniture()
+  const unlockedGroupBox = await deskA.boundingBox()
+  await page.mouse.move(unlockedGroupBox.x + unlockedGroupBox.width / 2, unlockedGroupBox.y + unlockedGroupBox.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(unlockedGroupBox.x + unlockedGroupBox.width / 2, unlockedGroupBox.y + unlockedGroupBox.height / 2 + 45, { steps: 6 })
+  await page.mouse.up()
+  const unlockedGroupAfter = await readFurniture()
+  assert.ok(unlockedGroupAfter.find(item => item.id === 'DESK-A').y > unlockedGroupBefore.find(item => item.id === 'DESK-A').y, '组合解锁后应恢复可拖动')
+  assert.ok(unlockedGroupAfter.find(item => item.id === 'DESK-B').y > unlockedGroupBefore.find(item => item.id === 'DESK-B').y, '组合解锁后应整组恢复可拖动')
+
+  // 失效家具的锁定记录只在读取时忽略；删除后再锁定其他家具不得覆盖原记录，撤销恢复后锁定仍生效。
+  await openWheelAt(deskA)
+  await clickLock('产品上锁')
+  await waitLockLabel('解锁')
+  await page.keyboard.press('Escape')
+  assert.deepEqual(await readProductLocks(), ['DESK-A', 'DESK-B'])
+  assert.equal(await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return store.deleteFurnitureGroup(['DESK-B'], 'ROOM')
+  }), true, '删除组合成员 B')
+  await deskC.click()
+  await openWheelAt(deskC)
+  await clickLock('产品上锁')
+  await waitLockLabel('解锁')
+  await page.keyboard.press('Escape')
+  assert.deepEqual(await readProductLocks(), ['DESK-A', 'DESK-B', 'DESK-C'], '锁定其他家具时保留失效家具锁定记录')
+  await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    store.undo()
+  })
+  assert.ok((await readFurniture()).some(item => item.id === 'DESK-B'), '撤销恢复被删除的家具')
+  await deskB.click()
+  await openWheelAt(deskB)
+  await waitLockLabel('解锁')
+  assert.deepEqual(await readProductLocks(), ['DESK-A', 'DESK-B', 'DESK-C'], '恢复家具后仍保持原锁定')
+  await page.keyboard.press('Escape')
+  console.log('Furniture product locks: single/multi/group lock, drag blocking, reload persistence, stale record retention and unlock passed')
+  await page.waitForTimeout(1100)
+  await page.evaluate(snapshot => {
+    localStorage.clear()
+    for (const [key, value] of Object.entries(snapshot)) localStorage.setItem(key, value)
+  }, localStorageBeforeGroups)
+  console.log('Furniture product groups: combine, group move/rotate, add member, reload persistence and ungroup passed')
   canvas = initialCanvas
 
   let releaseCatalog

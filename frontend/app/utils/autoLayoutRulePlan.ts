@@ -1,6 +1,6 @@
 import type { FurnitureObject, ZoneObject } from '~/types/office'
 import type { LayoutPreferences, LayoutProposal } from '~/types/layoutPlanning'
-import type { AutoLayoutSpaceRule, RuleArrangementMapping, RuleComboOption, RuleSpecOption, RuleUnitOption } from './autoLayoutRules'
+import type { AutoLayoutSpaceRule, RuleArrangementMapping, RuleComboOption, RuleOrientation, RuleSpecOption, RuleUnitOption, RuleWallMode } from './autoLayoutRules'
 import { ruleArrangementMapping, ruleLayoutOptionsForUnit } from './autoLayoutRules'
 import { OFFICE_LAYOUT_SPACING, officeLayoutSpacingVariants, type OfficeLayoutSpacing } from './officeAutoLayout'
 import { defaultLayoutPreferences } from './layoutPlanning'
@@ -25,6 +25,8 @@ export interface RulePlanInput {
   comboLabel: string
   capacityMode: 'MAX' | 'CUSTOM'
   capacityValue: number
+  orientation?: RuleOrientation
+  wallMode?: RuleWallMode
 }
 
 export interface RuleTierPlan {
@@ -120,11 +122,12 @@ export function planRuleLayoutTiers(zone: ZoneObject, existing: FurnitureObject[
     }
     return { ...base, proposal, problem: tierProblem, available: !tierProblem && !!proposal?.furniture.length }
   }
-  // 先求解标准档以锁定三档的主朝向，避免切换紧凑/标准/舒适时整屋突然旋转 90°。
+  // 仅在自动方向下先求解标准档以锁定三档的主朝向；用户指定横/纵排时遵循所选方向。
+  const orientation = input.orientation ?? 'auto'
   const standardMeta = RULE_LAYOUT_TIERS.find(meta => meta.id === 'standard')!
   const standardTier = solveTier(standardMeta)
   let preferTurned: boolean | undefined
-  if (rule.key === 'staff' && input.unit?.id !== 'y-desk' && input.layoutLabel !== '靠墙' && standardTier.proposal) {
+  if (orientation === 'auto' && rule.key === 'staff' && input.unit?.id !== 'y-desk' && standardTier.proposal) {
     const primaryDesks = standardTier.proposal.furniture.filter(item => {
       const tpl = furnitureById.get(item.furnitureTemplateId || '')
       return item.layoutRole !== 'seat' && tpl?.category === '职员桌'

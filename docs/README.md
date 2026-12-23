@@ -117,6 +117,7 @@
 | [一键多排与空间利用](tasks/LAYOUT-003-auto-multi-row.md) | 自动横纵比较、多排、间距、轮廓约束与恢复验证 |
 | [常用排布与间距初值](tasks/LAYOUT-007-arrangement-presets-and-spacing.md) | 面对面、错位排、中间通道和默认 0 mm 列间距 |
 | [通道复制与连续放置](tasks/LAYOUT-051-channel-copy-placement.md) | 折叠通道列表、复制并放置与再次粘贴、连续点击放置，Esc 或右键取消 |
+| [自动布局方向/靠墙二级联动与对坐主续桌分组](tasks/LAYOUT-060-auto-layout-orientation-wall-and-desk-groups.md) | 方向与靠墙位置二级下拉、职员双轴通道靠墙、对坐优先合并四人桌、预览框选整组拖动与主续桌分组 |
 | [单位模块共用家具图例](tasks/LAYOUT-002-shared-furniture-legend.md) | 手动布局同源目录、毫米规格、参数化线稿与排版恢复验证 |
 | [产品样式与专用排布规则](tasks/LAYOUT-010-product-style-arrangement-rules.md) | 一字/L 型职员台、屏风卡位样式、F/T/C/十字模板与规则版本 |
 | [按空间用途分流排版](tasks/LAYOUT-011-space-layout-profiles.md) | 会议室单桌居中与开放办公区多排工位的流程分流 |
@@ -317,6 +318,16 @@ pnpm e2e:catalog-selection
 ```
 
 前者覆盖桌面 grid、排版操作双列、窄屏 footer 可达及概念/正式效果图等流程；后者覆盖选品上下文、分组/补选/替换、缓存价格优先和快照回退。两者均不替代真实后端、商品源或业务验收。
+
+画布家具长按径向菜单、产品替换、产品组合/解除组合、产品上锁及组合旋转/镜像联动：先执行 `pnpm build`，再运行纯函数与选品模拟回归：
+
+```bash
+pnpm test:furniture-product-groups
+pnpm test:furniture-product-locks
+pnpm e2e:product-scheme
+```
+
+产品组合与上锁仅保存在浏览器 localStorage，按工作区与楼层隔离，不写入服务端；3D 锁定回归由 `pnpm e2e:white-model` 覆盖。详见 [LAYOUT-008](tasks/LAYOUT-008-multi-furniture-selection.md#2026-12-23-测试补全与修复)。
 
 如未安装 Playwright 浏览器，可设置 `PLAYWRIGHT_EXECUTABLE_PATH` 为本机 Chrome/Chromium 可执行文件路径。`BASE_URL` 和 `OUT_DIR` 可覆盖测试地址与截图目录。
 

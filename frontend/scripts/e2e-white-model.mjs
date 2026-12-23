@@ -286,6 +286,33 @@ try {
   assert.ok(keyboardBlocked, '键盘无法越界或穿过已有家具/禁放区')
   assert.equal(await dialog.getAttribute('data-selected'), 'A', '连续移动保持实例选中')
 
+  // 产品上锁：3D 方向键与拖动均不能移动已锁家具，解锁后恢复可移动。
+  const lockedOrigin = await readObject('A')
+  const setLocked = locked => page.evaluate(flag => {
+    const canvasKey = Object.keys(localStorage).find(key => key.startsWith('rsdp-office-v01:'))
+    const suffix = canvasKey ? canvasKey.slice('rsdp-office-v01'.length) : ''
+    const lockKey = 'rsdp-office-furniture-product-locks' + suffix
+    if (flag) localStorage.setItem(lockKey, JSON.stringify({ version: 1, zones: { Z1: ['A'] } }))
+    else localStorage.removeItem(lockKey)
+  }, locked)
+  await setLocked(true)
+  await page.keyboard.press('ArrowRight')
+  assert.deepEqual(await readObject('A'), lockedOrigin, '锁定家具方向键不移动')
+  assert.match(await page.getByTestId('white-model-notice').textContent(), /已上锁/)
+  const lockedDragStart = await project('A')
+  await page.mouse.move(lockedDragStart.x, lockedDragStart.y)
+  await page.mouse.down()
+  await page.mouse.move(lockedDragStart.x + 60, lockedDragStart.y + 40, { steps: 8 })
+  await page.mouse.up()
+  assert.deepEqual(await readObject('A'), lockedOrigin, '锁定家具 3D 拖动不移动')
+  assert.match(await page.getByTestId('white-model-notice').textContent(), /已上锁/)
+  await setLocked(false)
+  await page.keyboard.press('ArrowRight')
+  const unlockedMoved = await readObject('A')
+  assert.ok(Math.abs(distance(unlockedMoved, lockedOrigin) - 10) < 0.02, '解锁后方向键恢复移动 10mm')
+  await page.keyboard.press('Control+z')
+  assert.deepEqual(await readObject('A'), lockedOrigin, '撤销恢复解锁后的移动')
+
   // 统一排版的 16 张同规格职员桌只显示一行，场景实例和逐件属性仍保留。
   await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')

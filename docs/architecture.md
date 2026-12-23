@@ -371,6 +371,7 @@ RSDP 商品详情的 `GET /api/v1/products/{rspuId}` 返回主档 `materialTags`
 2026-12-22 空间旋转与等比缩放（GEOM-023）。手柄按下时绑定空间 ID 与包围盒中心，切换选中空间取消预览。旋转与轮廓缩放共用 3 个屏幕像素的拖动阈值，阈值内松手不改动轮廓。编辑轮廓时使用 Shift 启动等比缩放，矩形固定对角，任意多边形固定包围盒中心。见 [GEOM-023](tasks/GEOM-023-space-rotate-handle.md#pr-133-合并评审修复)。
 
 2026-12-23 尺寸校准底图归属（GEOM-024）。`ZoneObject` 增加可选 `calibrationDrawingId`；识别和带图手画记录当前底图，拆分与同源布尔结果继承，混合来源不继承。校准按稳定底图 ID 限定目标并区分几何变化；更换底图后的独立旧房间不参与换算，同比例重复应用保持尺寸与确认。只改归属不使空间复核或排版确认失效。画布 JSON 透传，无 HTTP 接口或数据库迁移。见 [GEOM-024](tasks/GEOM-024-calibration-drawing-provenance.md)。
+2026-12-23 飞书式编辑轮廓、边框双箭头光标与点击角点改边长（GEOM-024）。编辑轮廓模式下角点默认拖动改为自由缩放（矩形固定对角并保持直角与旋转角；任意多边形固定对侧包围盒边并按被拖顶点相对固定边的实际投影计算比例，确保被拖顶点跟手），`Alt` 在 `pointerdown` 时锁定为等比缩放（拖动途中按/松 `Alt` 不切换手势）。悬停边框显示法线方向双箭头、悬停角点显示斜向双箭头、悬停 `＋` 补点保持十字光标；`＋` 新插入转折点保留单点即拖与辅助线。点击角点高亮相邻两条边的尺寸标签，点击标签弹出 mm 数值输入框（遵循 `geometry-rules.md` 的 `> 1 mm` 最短有效边规则），使用稳定顶点与边端点 ID 定位，仅在显式存在有效 `rectangleFrame` 时按矩形传播对边，否则按多边形仅移动选中顶点。见 [GEOM-024](tasks/GEOM-024-feishu-contour-edit.md)。
 
 2026-10-30 设施/点位标注（GEOM-018）：ZoneObject 增加可选 `facilities` 数组（`SpatialFacility`：facilityId/kind/spaceId/shape/pointsMm/sizeMm/clearanceMm/visible 等），与障碍分开建模——点位型（POWER_OUTLET/DATA_OUTLET）、线型（SKIRTING）、占用型（FIRE_FACILITY/ELECTRICAL_BOX），不混入矩形障碍模型。默认语义全部为标注与提示：不扣净面积、不进入 `zoneLayoutExclusions`、不参与排版硬阻断；占用型操作净空 `clearanceMm` 必须来自人工标注（净空环为占地包围盒外扩，诚实标注），缺省只提示；需要实际禁放时另建 NO_PLACEMENT 障碍。pointsMm 为世界毫米 Y 向上；`saveZoneFacility` 校验通过才落库且不失效排版确认；`facilityLayoutHints` 提供提示级排版提醒（踢脚线只承担全局提醒）。服务端无改动（jsonb 透传、不参与确认核验），无数据库迁移。见 [GEOM-018](tasks/GEOM-018-spatial-facilities.md)。
 
@@ -522,3 +523,5 @@ RenderGenerationOptions 显式定义 A/B/C/D/E；缺省使用正式 E（完整�
 2026-12-17 空间结构并发与楼层重置。结构保存持有项目锁，并按 ID 顺序取得已有楼层的画布事务锁，再读取版本和写入节点。`office_design_project.space_structure_revision` 随楼层增删改、结构保存、画布同步引起的树节点或楼层模式变化递增。结构 PUT 仅删除显式标记的节点。单个已绑定空间须先用画布删除流程处理关联几何与选品。结构改名追加完整画布修订并轮换 `schemeToken`，保留几何、复核凭据、模式和图纸引用。提交旧结构版本或旧画布令牌返回业务码 409。清空楼层解除画布绑定并恢复 `UNDECIDED`，只有首次添加 `space_mode` 列时才执行历史回填。详见 [WORKSPACE-009](tasks/WORKSPACE-009-space-structure-tree.md#2026-12-17-pr-107-合并后修复)。
 
 楼层参考图两个入口共享按楼层串行保存队列，基于最新列表合入新增和删除。需求要点按原始行局部更新并区分小数点与列表编号。
+
+2026-12-23 产品组合与上锁（LAYOUT-008）：画布径向菜单的产品组合与上锁仅保存在浏览器 localStorage，按 `storageScope` 与工作区隔离、按楼层 ID 保存（键前缀 `rsdp-office-furniture-product-groups:` / `rsdp-office-furniture-product-locks:`），不进入 `canvasSavePayload`，不写入服务端，不改变排版确认、方案指纹或后端 revision。读取时按当前家具 ID 过滤失效记录，写入保留原记录以便撤销恢复；产品组合成员旋转/镜像按各自包围盒中心整体刚体变换，其余选中项和未完整选中的手动组沿用原语义。见 [LAYOUT-008](tasks/LAYOUT-008-multi-furniture-selection.md#2026-12-23-测试补全与修复)。
