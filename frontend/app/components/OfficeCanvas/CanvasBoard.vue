@@ -32,6 +32,7 @@ import FacilityGlyph from './FacilityGlyph.vue'
 import type { MeasurementChannelEntry, MeasureKind, MeasureLinkObject } from '~/utils/objectMeasurements'
 import { parseWallEdgeId, pointToSegmentDistanceMm, wallEdgeId } from '~/utils/objectMeasurements'
 import { zoneRing, zoneLayoutProblem } from '~/utils/spatial/review'
+import { assignAutoLayoutDeskGroups } from '~/utils/autoLayoutDeskGroups'
 import { cloneReferenceEditing } from '~/utils/layoutReference'
 import { canSetManualFurnitureMain, manualFurnitureGroupIds, manualFurnitureWholeGroupSelected, rotateManualFurnitureItems } from '~/utils/manualFurnitureGroup'
 import { manualFurnitureGrowthHandles, manualFurnitureHasCombinationOptions, type ManualGrowthCombination, type ManualGrowthHandle, type ManualGrowthType } from '~/utils/manualFurnitureGrowth'
@@ -3186,15 +3187,20 @@ function onPointerUp(e: PointerEvent) {
       }
     }
   } else if (d.mode === 'preview-furniture' && d.id && activePreview.value) {
-    // 预览拖动不触碰已排版家具，只把调整后的位置写回预览模型，应用组合时生效。
+    // 预览拖动不触碰已排版家具，只把调整后的位置写回预览模型；非整房粘贴时重算职员桌主续分组。
     const dx = d.dx || 0, dy = d.dy || 0
     if (dx || dy) {
       const preview = activePreview.value
       const movingIds = new Set(d.ids?.length ? d.ids : [d.id])
-      layoutPreview.value = { ...preview, manuallyAdjusted: true, furniture: preview.furniture.map(item => (preview.roomLayoutPaste || movingIds.has(item.id)) ? {
+      const movedFurniture = preview.furniture.map(item => (preview.roomLayoutPaste || movingIds.has(item.id)) ? {
         ...item, x: Math.round(item.x + dx), y: Math.round(item.y + dy),
         ...(item.layoutReference ? { layoutReference: { ...item.layoutReference, adjusted: true } } : {}),
-      } : item) }
+      } : item)
+      layoutPreview.value = {
+        ...preview,
+        manuallyAdjusted: true,
+        furniture: preview.roomLayoutPaste ? movedFurniture : assignAutoLayoutDeskGroups(movedFurniture),
+      }
     }
   } else if (d.mode === 'channel' && d.channelId && store.designZoneId) {
     // 松手一次性提交（走 store 的失效与撤销路径）：垂直分量改位置，走向分量平移起止窗口（LAYOUT-040）。
