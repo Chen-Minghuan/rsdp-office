@@ -258,6 +258,101 @@ export interface ReviewDrawingBasis {
   source: 'blank' | 'calibration' | 'plan' | 'pixel'
 }
 
+export interface ZoneCalibrationScale {
+  /** 该空间是否属于当前底图的校准组。 */
+  convert: boolean
+  /** 本次校准是否真的改变几何或单位框架；仅补归属或比例不变时为 false。 */
+  geometryChanged: boolean
+  /** 该空间原坐标到毫米的旧比例。 */
+  oldZoneScale: number
+  /** 本次几何缩放倍数。 */
+  zoneFactor: number
+}
+
+function positiveScale(value: number | undefined): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null
+}
+
+/** 当前可保存校准的稳定底图 ID；旧文件无 drawingId 时只接受与当前方案明确匹配的 ID。 */
+export function currentCalibrationDrawingId(
+  drawing?: ProjectFile | null,
+  plan?: FloorPlanAnalysisResponse | null,
+): string | undefined {
+  const direct = drawing?.drawingId?.trim()
+  if (direct) return direct
+  if (!drawing || !plan || !drawingMatchesPlan(drawing, plan)) return undefined
+  return plan.sourceDrawingId?.trim() || undefined
+}
+
+/**
+ * 空间实际归属的底图 ID。显式记录优先；仅当旧数据缺少记录、来源分析与当前已匹配底图一致时才回填，
+ * 不从毫米尺寸或房间名称猜测。
+ */
+export function zoneCalibrationDrawingId(
+  zone: Pick<ZoneObject, 'calibrationDrawingId' | 'sourceAnalysisId'>,
+  drawing?: ProjectFile | null,
+  plan?: FloorPlanAnalysisResponse | null,
+): string | undefined {
+  const explicit = zone.calibrationDrawingId?.trim()
+  if (explicit) return explicit
+  const currentDrawingId = currentCalibrationDrawingId(drawing, plan)
+  if (!drawing || !currentDrawingId || !zone.sourceAnalysisId) return undefined
+  if (plan?.inputMode === 'manual') return undefined
+  if (drawing.drawingId && plan?.sourceDrawingId && drawing.drawingId !== plan.sourceDrawingId) return undefined
+  if (!plan && drawing.analysisId && drawing.analysisId === zone.sourceAnalysisId) return currentDrawingId
+  if (!plan || plan.analysisId !== zone.sourceAnalysisId || (drawing.analysisId && drawing.analysisId !== plan.analysisId)) return undefined
+  if (!drawingMatchesPlan(drawing, plan)) return undefined
+  return currentDrawingId
+}
+
+export function zoneFollowsCalibrationDrawing(
+  zone: Pick<ZoneObject, 'calibrationDrawingId' | 'sourceAnalysisId'>,
+  drawing?: ProjectFile | null,
+  plan?: FloorPlanAnalysisResponse | null,
+): boolean {
+  const currentDrawingId = currentCalibrationDrawingId(drawing, plan)
+  return !!currentDrawingId && zoneCalibrationDrawingId(zone, drawing, plan) === currentDrawingId
+}
+
+/** 几何派生结果只有在全部来源归属于同一张底图时才继承该归属。 */
+export function sharedZoneCalibrationDrawingId(
+  zones: Array<Pick<ZoneObject, 'calibrationDrawingId' | 'sourceAnalysisId'>>,
+  drawing?: ProjectFile | null,
+  plan?: FloorPlanAnalysisResponse | null,
+): string | undefined {
+  if (!zones.length) return undefined
+  const ids = zones.map(zone => zoneCalibrationDrawingId(zone, drawing, plan))
+  return ids.every(id => !!id && id === ids[0]) ? ids[0] : undefined
+}
+
+/**
+ * 逐空间判断校准换算：只有明确属于当前底图的空间参与。新底图上的源坐标空间先转换并绑定；
+ * 已校准底图再次校准时，毫米空间从自身旧比例换算到当前全局新比例；其他底图或独立空间保持原样。
+ */
+export function zoneCalibrationScale(
+  zone: Pick<ZoneObject, 'reviewUnit' | 'mmPerSourceUnit'>,
+  basis: ReviewDrawingBasis,
+  nextScale: number,
+  followsCurrentDrawing: boolean,
+): ZoneCalibrationScale {
+  const oldZoneScale = zone.reviewUnit === 'source'
+    ? 1
+    : positiveScale(zone.mmPerSourceUnit) ?? positiveScale(basis.mmPerSourceUnit) ?? 1
+  const unchanged = { convert: false, geometryChanged: false, oldZoneScale, zoneFactor: 1 }
+  if (!followsCurrentDrawing) return unchanged
+  if (zone.reviewUnit === 'source') {
+    return { convert: true, geometryChanged: true, oldZoneScale: 1, zoneFactor: nextScale }
+  }
+  if (!basis.calibrated) return unchanged
+  const zoneFactor = nextScale / oldZoneScale
+  return {
+    convert: true,
+    geometryChanged: Math.abs(zoneFactor - 1) > 1e-9,
+    oldZoneScale,
+    zoneFactor,
+  }
+}
+
 /**
  * 楼层的唯一坐标基准。空白画布直接是毫米；有底图时只有明确保存的校准或以当前图纸为来源的已确认识别比例才算毫米，
  * 不能从“有没有识别结果”或“已有房间是不是毫米”反推。

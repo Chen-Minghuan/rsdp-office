@@ -49,3 +49,10 @@
 - 产品选型的内置和自定义图例移除卡片内“自动 / 逐件”按钮；点击图例即进入手动摆放，画布显示跟随指针的实际尺寸预览，也可拖拽图例到画布落位。两种操作复用既有世界坐标换算、吸附、硬校验、连续放置、旋转、撤销和确认失效链路。
 - 已排家具的模块替换改为编辑区显式进入“选择图例替换当前模块”，避免点击图例新增时误替换；顶部“自动布局”继续承接当前选中图例和自定义模块。
 - 验证：前端生产构建、`e2e:custom-modules`（含真实浏览器点击及拖拽）和 `e2e:module-recommendations`（含显式替换）通过；本机 Edge，全部 API 模拟。按用户要求仅保留核心代码及两份专项测试改动，其他引用旧按钮的 UI 脚本未批量适配或执行；真实业务保存与业务验收未新增。
+
+## 2026-12-21 家具图例分类下拉与手动排版提示精简
+
+- `CustomModuleDialog.vue` 将家具图例原生 `select` 改为自定义下拉：`groupFurnitureCatalogTemplates()` 按 `furnitureCategories` 顺序输出非空分类，`details/summary` 分组折叠并默认展开第一个分类，按钮项标注当前选中；支持点击外部遮罩关闭、Esc 先关闭下拉再关闭弹窗，并补充 `aria-expanded`、`aria-pressed` 与分类/图例 `data-*` 稳定标识。选择图例继续复用既有 watch 同步默认毫米宽深高。
+- `ProductLayoutEditor.vue` 移除手动排版标题副文案、空状态放置引导、图例区标题及点击/拖拽说明文字；标题、「＋ 新增单位模块」、图例卡片、操作按钮与测试标识保持不变。
+- 测试：`test-manual-furniture-growth.mjs` 增加分类分组顺序、全目录不遗漏与子集过滤断言；`e2e-custom-modules.mjs` 适配当前核对页「进入房间」入口，新增分类列表与默认展开、展开/折叠、外部点击关闭、Esc 优先关闭下拉、选择图例更新入口文案与毫米尺寸、编辑弹窗回显选中项断言，并将单桌图例数量断言由 9 更新为当前目录的 11。
+- 验证：`pnpm build`、`pnpm test:manual-furniture-growth`、`pnpm e2e:custom-modules`、`pnpm e2e:workflows` 通过，均为 API 模拟；未修改 Java/CAD 或数据库，真实服务集成与人工验收未执行。

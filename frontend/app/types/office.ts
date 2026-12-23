@@ -93,6 +93,8 @@ export interface ZoneObject {
   clearHeightMm?: number
   /** Geometry basis of polygon/x/y/w/h. Old px drafts stay uncalibrated. */
   reviewUnit?: 'mm' | 'source'
+  /** 稳定底图归属：该空间的坐标校准随哪一张底图变化；缺失表示独立几何。 */
+  calibrationDrawingId?: string
   sourceAnalysisId?: string
   sourceAnalysisRevision?: number
   sourceImageSha256?: string

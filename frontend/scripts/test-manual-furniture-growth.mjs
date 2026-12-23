@@ -17,7 +17,7 @@ async function load(path) {
   return url
 }
 
-const { furnitureCatalogTemplates, furnitureById, furnitureTemplateShowsSeat, manualFurnitureDisplayName, manualFurnitureSeatCount } = await import(await load(new URL('../app/utils/manualFurniture.ts', import.meta.url)))
+const { furnitureCatalogTemplates, furnitureById, furnitureCategories, furnitureTemplateShowsSeat, groupFurnitureCatalogTemplates, manualFurnitureDisplayName, manualFurnitureSeatCount } = await import(await load(new URL('../app/utils/manualFurniture.ts', import.meta.url)))
 const { yDeskGeometry } = await import(await load(new URL('../app/utils/yDeskGeometry.ts', import.meta.url)))
 const { manualFurnitureGrowthHandles, planManualFurnitureGrowth } = await import(await load(new URL('../app/utils/manualFurnitureGrowth.ts', import.meta.url)))
 const { attachManualFurniturePlacement, canSetManualFurnitureMain, mirrorManualFurnitureItems, prepareManualFurnitureCopies, reconcileManualFurnitureMove, rekeyManualFurnitureCopies, normalizeManualFurnitureGroups, rotateManualFurnitureItems, withManualFurnitureMain } = await import(await load(new URL('../app/utils/manualFurnitureGroup.ts', import.meta.url)))
@@ -70,6 +70,12 @@ const assertYPairReflection = (first, second, message) => {
 
 assert.deepEqual(furnitureCatalogTemplates.filter(template => template.category === '职员桌' && !furnitureTemplateShowsSeat(template) && !template.manualCatalogHidden).map(template => template.name),
   ['职员直线桌', '职员L桌', '职员 Y 桌', '职员直线对桌', '职员L型对桌', '职员四人桌'])
+const catalogGroups = groupFurnitureCatalogTemplates()
+assert.deepEqual(catalogGroups.map(group => group.category), furnitureCategories, '图例分类下拉按家具分类顺序分组')
+assert.equal(catalogGroups.reduce((count, group) => count + group.templates.length, 0), furnitureCatalogTemplates.length, '分类下拉不遗漏目录图例')
+assert.ok(catalogGroups.every(group => group.templates.length && group.templates.every(template => template.category === group.category)))
+assert.deepEqual(groupFurnitureCatalogTemplates(furnitureCatalogTemplates.filter(template => template.category === '设备辅助')).map(group => group.category),
+  ['设备辅助'], '传入子集时不保留空分类')
 assert.equal(furnitureById.get('desk-four-hidden').name, '职员四人桌')
 assert.equal(furnitureById.get('desk-four-open').manualCatalogHidden, true, '旧不隐藏柜四人桌模板保留兼容但不重复出现在目录')
 assert.equal(furnitureById.get('desk-pair').name, '职员直线对桌')

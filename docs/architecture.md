@@ -126,7 +126,7 @@ Office 系统管理员标记存于 `office_user.is_system_admin`，PostgreSQL �
 换图时在新图纸记录的 `previousDesignDrawing` 保存原设计图纸绑定，旧原图移入 IndexedDB 备份表。识别应用按确认的快照保存旧房间、家具、选品及图纸绑定，撤销时一并恢复。描摹稿需先确认替换，再通过相同事务应用结果，撤销时恢复 `trace`。详见 [UPLOAD-007](tasks/UPLOAD-007-overwrite-zones-on-recognition.md#2026-12-21-pr-123-复审修复)。
 
 
-图片描摹稿在当前 `ProjectFile.trace` 保存版本、底图、坐标范围、Y 轴方向与毫米比例。已识别图纸使用其既有预览范围及楼层资产地址。未识别位图使用有大小上限的光栅预览。恢复楼层时依据保存的图纸记录重建底图，旧识别任务的 URL 不触发替换。替换草稿核对楼层和上一个画布修订。清空旧方案时，服务端在同一事务保存画布和删除该楼层选品。停止查看进度只停浏览器轮询，保留原识别编号供续查。旧图纸识别页的描摹入口已随 [UPLOAD-006](tasks/UPLOAD-006-project-create-overview-and-retire-drawing-page.md) 下线，既有 `ProjectFile.trace` 数据与恢复兼容保留。见 [UPLOAD-003](tasks/UPLOAD-003-drawing-workbench-redesign.md)。
+图片描摹稿在当前 `ProjectFile.trace` 保存版本、底图、坐标范围、Y 轴方向与毫米比例。已识别图纸使用其既有预览范围及楼层资产地址。未识别位图使用有大小上限的光栅预览。恢复楼层时依据保存的图纸记录重建底图，旧识别任务的 URL 不触发替换。替换草稿核对楼层和上一个画布修订。清空旧方案时，服务端在同一事务保存画布和删除该楼层选品。旧图纸识别页的描摹入口已随 [UPLOAD-006](tasks/UPLOAD-006-project-create-overview-and-retire-drawing-page.md) 下线，既有 `ProjectFile.trace` 数据与恢复兼容保留。见 [UPLOAD-003](tasks/UPLOAD-003-drawing-workbench-redesign.md)。
 
 识别上传的历史参数 `projectId` 必须传当前楼层 ID。认证开启时，后端先从楼层查所属项目，再按画布接口的规则检查访问权限。读取识别结果、确认空间及尺寸标定按分析记录对应的楼层鉴权。识别后台任务使用提交时已保存的分析记录执行。
 
@@ -166,10 +166,11 @@ Y 轴方向、平移、缩放、旋转使用明确可逆变换处理，不能各
 
 ### 校准与修改尺寸
 
-校准：用户选择图纸上的参考线段并输入实际长度，得到该来源图/页的像素到毫米比例；影响所有依赖该来源的空间。
+校准：用户选择图纸上的参考线段并输入实际长度，得到该来源图/页的像素到毫米比例；只影响明确依赖当前底图的空间。
 自动候选：优先定位外围尺寸长线、裁图转录完整标注；不足时用标准图及四边放大图读取端点。后端从标注和像素跨度计算比例，至少两条独立一致参考及严格多数，当前相对偏差阈值为 3%（本轮策略）；无明确单位需显示假设。候选与确认分开，用户确认时重验版本、图像哈希、报告及单位，客户端不能提交任意比例。报告/确认保存在当前识别 revision 的 raw_result；读取不改 rooms 和来源单位。
 `/api/v1/floor-plan/{id}/dimension-calibration` 提供读取校验，`/recognize` 和 `/confirm` 提供重读与确认；详情见 [RECOG-003](tasks/RECOG-003-dimension-calibration.md)。前端核对页自 2026-10-21 起不再展示自动校准面板，统一以两点校准应用绝对来源比例比值，保留设计编辑并使全空间/排版确认失效；复核确认凭据随几何失效，需重新确认后才能进入排版。已保存空间携带 sourceAnalysisId/sourceAnalysisRevision，同版本恢复时只补回来源元数据；版本不一致保留编辑并提示，不能静默替换底图。
 修改尺寸：用户改变一个设计空间的世界几何；视图比例不变，相邻空间不自动整体缩放。
+空间归属：`ZoneObject.calibrationDrawingId` 记录其坐标校准所依赖的稳定底图 ID；缺失表示独立几何。校准只调整当前底图校准组，换入新底图不迁移旧空间归属，旧数据仅在来源分析与当前底图明确匹配时保守回退。当前底图空间只在实际比例变化时换算并失效确认；仅补归属或同比例重复应用不改几何、不失效确认。合并/剔除仅在所有来源同属一张底图时继承，混合来源保持独立。见 [GEOM-024](tasks/GEOM-024-calibration-drawing-provenance.md)。
 原始底图作为对照保留，设计副本变化不能冒充原始识别结果。
 
 首期矩形修改宽深默认固定局部左下角并显示锚点，用户可以切换；沿矩形局部轴更新对应顶点。
@@ -369,6 +370,7 @@ RSDP 商品详情的 `GET /api/v1/products/{rspuId}` 返回主档 `materialTags`
 
 2026-12-22 空间旋转与等比缩放（GEOM-023）。手柄按下时绑定空间 ID 与包围盒中心，切换选中空间取消预览。旋转与轮廓缩放共用 3 个屏幕像素的拖动阈值，阈值内松手不改动轮廓。编辑轮廓时使用 Shift 启动等比缩放，矩形固定对角，任意多边形固定包围盒中心。见 [GEOM-023](tasks/GEOM-023-space-rotate-handle.md#pr-133-合并评审修复)。
 
+2026-12-23 尺寸校准底图归属（GEOM-024）。`ZoneObject` 增加可选 `calibrationDrawingId`；识别和带图手画记录当前底图，拆分与同源布尔结果继承，混合来源不继承。校准按稳定底图 ID 限定目标并区分几何变化；更换底图后的独立旧房间不参与换算，同比例重复应用保持尺寸与确认。只改归属不使空间复核或排版确认失效。画布 JSON 透传，无 HTTP 接口或数据库迁移。见 [GEOM-024](tasks/GEOM-024-calibration-drawing-provenance.md)。
 2026-12-23 飞书式编辑轮廓、边框双箭头光标与点击角点改边长（GEOM-024）。编辑轮廓模式下角点默认拖动改为自由缩放（矩形固定对角并保持直角与旋转角；任意多边形固定对侧包围盒边并按被拖顶点相对固定边的实际投影计算比例，确保被拖顶点跟手），`Alt` 在 `pointerdown` 时锁定为等比缩放（拖动途中按/松 `Alt` 不切换手势）。悬停边框显示法线方向双箭头、悬停角点显示斜向双箭头、悬停 `＋` 补点保持十字光标；`＋` 新插入转折点保留单点即拖与辅助线。点击角点高亮相邻两条边的尺寸标签，点击标签弹出 mm 数值输入框（遵循 `geometry-rules.md` 的 `> 1 mm` 最短有效边规则），使用稳定顶点与边端点 ID 定位，仅在显式存在有效 `rectangleFrame` 时按矩形传播对边，否则按多边形仅移动选中顶点。见 [GEOM-024](tasks/GEOM-024-feishu-contour-edit.md)。
 
 2026-10-30 设施/点位标注（GEOM-018）：ZoneObject 增加可选 `facilities` 数组（`SpatialFacility`：facilityId/kind/spaceId/shape/pointsMm/sizeMm/clearanceMm/visible 等），与障碍分开建模——点位型（POWER_OUTLET/DATA_OUTLET）、线型（SKIRTING）、占用型（FIRE_FACILITY/ELECTRICAL_BOX），不混入矩形障碍模型。默认语义全部为标注与提示：不扣净面积、不进入 `zoneLayoutExclusions`、不参与排版硬阻断；占用型操作净空 `clearanceMm` 必须来自人工标注（净空环为占地包围盒外扩，诚实标注），缺省只提示；需要实际禁放时另建 NO_PLACEMENT 障碍。pointsMm 为世界毫米 Y 向上；`saveZoneFacility` 校验通过才落库且不失效排版确认；`facilityLayoutHints` 提供提示级排版提醒（踢脚线只承担全局提醒）。服务端无改动（jsonb 透传、不参与确认核验），无数据库迁移。见 [GEOM-018](tasks/GEOM-018-spatial-facilities.md)。

@@ -17,11 +17,6 @@ function onProgressChange(value: { percent: number; stageLabel: string }) {
   recognitionStageLabel.value = value.stageLabel
 }
 const fileInput = ref<HTMLInputElement | null>(null)
-const stopTrackingDialog = ref<HTMLDialogElement | null>(null)
-
-watch(() => props.upload.canStopTracking, (canStop) => {
-  if (!canStop) stopTrackingDialog.value?.close()
-})
 
 function openFilePicker() {
   if (!props.canEdit || props.upload.busy) return
@@ -67,12 +62,6 @@ function fmtSize(bytes: number) {
 function recognizeLabel(name: string, mock: boolean) {
   if (mock) return '演示文件'
   return drawingFileKind(name) === 'CAD' ? '识别 CAD' : '识别图纸'
-}
-
-async function confirmStopRecognitionTracking() {
-  if (!props.upload.canStopTracking) return
-  stopTrackingDialog.value?.close()
-  await props.upload.stopTracking()
 }
 </script>
 
@@ -148,8 +137,8 @@ async function confirmStopRecognitionTracking() {
         </button>
       </div>
 
-      <!-- 识别与停止轮询 -->
-      <div v-if="canEdit && (showRecognizeButton || upload.canStopTracking)" class="flex items-center gap-2">
+      <!-- 识别 -->
+      <div v-if="canEdit && showRecognizeButton" class="flex items-center gap-2">
         <button
           v-if="showRecognizeButton"
           type="button"
@@ -163,24 +152,6 @@ async function confirmStopRecognitionTracking() {
           <span v-if="upload.isParsing">{{ upload.activeFile === upload.currentFile?.name ? '识别中…' : '处理中…' }}</span>
           <span v-else>{{ upload.currentFile ? recognizeLabel(upload.currentFile.name, upload.currentFile.mock) : '识别图纸' }}</span>
         </button>
-        <button
-          v-if="upload.canStopTracking"
-          type="button"
-          data-testid="stop-recognition-tracking"
-          class="shrink-0 rounded-xl border border-line bg-white px-3 py-2.5 text-xs font-semibold text-muted transition hover:bg-[#faf9fc] hover:text-ink"
-          @click="stopTrackingDialog?.showModal()"
-        >
-          停止查看进度
-        </button>
-      </div>
-
-      <div
-        v-if="upload.trackingPaused"
-        role="status"
-        data-testid="recognition-tracking-paused"
-        class="rounded-xl border border-line bg-[#faf9fc] px-3 py-2 text-xs text-muted"
-      >
-        已停止查看进度，后台会继续识别。
       </div>
       </template>
     </div>
@@ -222,7 +193,7 @@ async function confirmStopRecognitionTracking() {
 
       <!-- 未开始识别时的轻量流程指引 -->
       <div
-        v-if="canEdit && !upload.isParsing && !upload.recognitionResult && !upload.parseError && !upload.trackingPaused"
+        v-if="canEdit && !upload.isParsing && !upload.recognitionResult && !upload.parseError"
         class="space-y-2 rounded-xl border border-line bg-[#faf9fc] p-3 text-[11px] text-muted"
       >
         <div class="font-semibold text-ink">识别流程</div>
@@ -280,35 +251,5 @@ async function confirmStopRecognitionTracking() {
       </button>
       <slot name="result-actions" />
     </template>
-
-    <dialog
-      ref="stopTrackingDialog"
-      aria-labelledby="stop-recognition-tracking-title"
-      data-testid="stop-recognition-tracking-dialog"
-      class="m-auto w-11/12 max-w-sm rounded-2xl border border-line bg-white p-0 text-ink shadow-xl backdrop:bg-black/35"
-      @click.self="stopTrackingDialog?.close()"
-    >
-      <div class="space-y-4 p-5">
-        <h3 id="stop-recognition-tracking-title" class="text-sm font-bold">停止查看进度？</h3>
-        <p class="text-xs leading-relaxed text-muted">「{{ upload.activeFile || upload.currentFile?.name || '当前图纸' }}」会在后台继续识别。稍后可继续查询同一任务。</p>
-        <div class="flex items-center justify-end gap-2 pt-1">
-          <button
-            type="button"
-            autofocus
-            class="rounded-xl border border-line bg-white px-4 py-2 text-xs font-semibold transition hover:bg-[#f8f7fa]"
-            @click="stopTrackingDialog?.close()"
-          >
-            继续查看
-          </button>
-          <button
-            type="button"
-            class="rounded-xl bg-accent px-4 py-2 text-xs font-semibold text-white transition hover:bg-accent-ink"
-            @click="confirmStopRecognitionTracking"
-          >
-            停止查看进度
-          </button>
-        </div>
-      </div>
-    </dialog>
   </div>
 </template>

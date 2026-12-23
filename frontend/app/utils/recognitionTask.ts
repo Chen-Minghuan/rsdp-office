@@ -8,7 +8,6 @@ export interface StoredRecognitionTask {
   projectId: string
   pageNumber: number
   source: 'cad' | 'vision'
-  trackingPaused?: boolean
   autoApply?: boolean
   overwriteZones?: boolean
   requiresConfirmation?: boolean

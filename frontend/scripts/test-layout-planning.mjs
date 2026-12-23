@@ -27,7 +27,7 @@ const { furnitureById } = await import(await load(new URL('../app/utils/manualFu
 const { rectangleObstacle, zoneLayoutExclusions, migrateLegacyDoorClearances, migrateLayoutExclusions, moveObstacle, moveDoorOnWall, reshapeObstacle, snapObstacleToZone, doorOnWall, doorOpeningOnWall, resizeDoorClearance, rotateDoorClearance, mirrorDoorClearance, duplicateObstacle, resizeWindowOnWall, windowLineObstacle, windowLinePoints } = await import(await load(new URL('../app/utils/spatial/obstacles.ts', import.meta.url)))
 const { rectOverlapsBlocker } = await import(await load(new URL('../app/utils/layoutConstraints.ts', import.meta.url)))
 const { furnitureChannelProblem, savedFurnitureChannelBlockers } = await import(await load(new URL('../app/utils/officeManualPlacement.ts', import.meta.url)))
-const { zoneMeasurements, reviewScene, resolveReviewDrawingBasis, zoneLayoutProblem } = await import(await load(new URL('../app/utils/spatial/review.ts', import.meta.url)))
+const { zoneMeasurements, reviewScene, resolveReviewDrawingBasis, sharedZoneCalibrationDrawingId, zoneCalibrationScale, zoneFollowsCalibrationDrawing, zoneLayoutProblem } = await import(await load(new URL('../app/utils/spatial/review.ts', import.meta.url)))
 const { canKeepTraceGeometry, tracePlanForFile } = await import(await load(new URL('../app/utils/drawingTrace.ts', import.meta.url)))
 const { captureSpaceTemplate, templateLayoutProblem, templateMatches, zonesFromTemplate } = await import(await load(new URL('../app/utils/spatial/spaceTemplate.ts', import.meta.url)))
 const { subtractColumnsFromRing, planColumnCutouts } = await import(await load(new URL('../app/utils/spatial/boolean.ts', import.meta.url)))
@@ -61,6 +61,48 @@ const calibratedDrawing = { ...rawDrawing, reviewCalibration: { version: 1, draw
 assert.deepEqual(resolveReviewDrawingBasis(calibratedDrawing, null), { calibrated: true, mmPerSourceUnit: 15, source: 'calibration' }, '空空间也能保存并恢复底图校准')
 assert.deepEqual(reviewScene([], null, { minX: 0, minY: 0, maxX: 800, maxY: 600 }, calibratedDrawing).underlays[0].imagePixelToWorld, [15, 0, 0, -15, 0, -0])
 assert.equal(resolveReviewDrawingBasis({ ...calibratedDrawing, drawingId: 'UPLOAD-NEW' }, null).calibrated, false, '换图后旧校准不会沿用')
+const newDrawingBasis = resolveReviewDrawingBasis(rawDrawing, null)
+const savedMmRoom = { reviewUnit: 'mm', mmPerSourceUnit: 1 }
+assert.deepEqual(zoneCalibrationScale(savedMmRoom, newDrawingBasis, 2, false), { convert: false, geometryChanged: false, oldZoneScale: 1, zoneFactor: 1 },
+  '新底图未校准首次两点校准时，已按毫米保存的 4000mm 房间不再被按新比例放大')
+assert.deepEqual(zoneCalibrationScale({ reviewUnit: 'source' }, newDrawingBasis, 2, true), { convert: true, geometryChanged: true, oldZoneScale: 1, zoneFactor: 2 },
+  '新底图校准时源坐标空间按新比例换算')
+assert.deepEqual(zoneCalibrationScale({ reviewUnit: 'mm', mmPerSourceUnit: 15 }, calibratedDrawingBasis(), 30, true), { convert: true, geometryChanged: true, oldZoneScale: 15, zoneFactor: 2 },
+  '已校准底图再次校准按空间自身旧比例换算')
+assert.deepEqual(zoneCalibrationScale({ reviewUnit: 'mm' }, calibratedDrawingBasis(), 30, true), { convert: true, geometryChanged: true, oldZoneScale: 15, zoneFactor: 2 },
+  '空间缺少自身旧比例时回退到底图当前全局比例')
+assert.deepEqual(zoneCalibrationScale({ reviewUnit: 'source' }, calibratedDrawingBasis(), 30, true), { convert: true, geometryChanged: true, oldZoneScale: 1, zoneFactor: 30 },
+  '已校准底图上的源坐标空间从 1 换算到新比例')
+assert.deepEqual(zoneCalibrationScale({ reviewUnit: 'mm', mmPerSourceUnit: 15 }, calibratedDrawingBasis(), 15, true),
+  { convert: true, geometryChanged: false, oldZoneScale: 15, zoneFactor: 1 }, '同一底图重复提交相同比例不改变几何')
+const repeatedDrawingBasis = resolveReviewDrawingBasis({ ...rawDrawing, reviewCalibration: { version: 1, drawingId: rawDrawing.drawingId, mmPerSourceUnit: 2 } }, null)
+assert.deepEqual(zoneCalibrationScale(savedMmRoom, repeatedDrawingBasis, 2, false),
+  { convert: false, geometryChanged: false, oldZoneScale: 1, zoneFactor: 1 }, '新底图第二次相同校准仍不会把独立旧房间并入当前比例组')
+assert.equal(zoneFollowsCalibrationDrawing(savedMmRoom, rawDrawing, null), false, '没有归属证据的旧毫米空间保持独立')
+assert.equal(zoneFollowsCalibrationDrawing(savedMmRoom, { ...rawDrawing, drawingId: 'UPLOAD-OTHER' }, null), false,
+  '只能由稳定底图 ID 判断归属，不能由毫米尺寸或房间名称猜测')
+const recognizedPlan = { analysisId: 'ANALYSIS-1', inputMode: 'image', sourceDrawingId: 'DRAWING-1' }
+const recognizedDrawing = { drawingId: 'DRAWING-1', analysisId: 'ANALYSIS-1', name: '识别图.png' }
+assert.equal(zoneFollowsCalibrationDrawing({ sourceAnalysisId: 'ANALYSIS-1' }, recognizedDrawing, recognizedPlan), true,
+  '旧识别稿可由匹配的来源分析与稳定底图 ID 保守回填归属')
+assert.equal(zoneFollowsCalibrationDrawing({ sourceAnalysisId: 'ANALYSIS-1', calibrationDrawingId: 'DRAWING-OLD' },
+  { ...recognizedDrawing, drawingId: 'DRAWING-2' }, { ...recognizedPlan, analysisId: 'ANALYSIS-2', sourceDrawingId: 'DRAWING-2' }), false,
+  '显式旧底图归属优先于任何回退证据')
+const manualPlan = { analysisId: 'MANUAL-TEMPLATE', inputMode: 'manual', sourceDrawingId: 'DRAWING-1' }
+assert.equal(zoneFollowsCalibrationDrawing({ sourceAnalysisId: 'MANUAL-TEMPLATE' }, recognizedDrawing, manualPlan), false,
+  '空间模板不是原底图来源，不继承当前底图归属')
+assert.equal(sharedZoneCalibrationDrawingId([
+  { calibrationDrawingId: 'DRAWING-1' }, { calibrationDrawingId: 'DRAWING-1' },
+], recognizedDrawing, recognizedPlan), 'DRAWING-1', '同源合并或布尔结果继承底图归属')
+assert.equal(sharedZoneCalibrationDrawingId([
+  { calibrationDrawingId: 'DRAWING-1' }, { calibrationDrawingId: 'DRAWING-2' },
+], recognizedDrawing, recognizedPlan), undefined, '不同底图来源的派生结果不继承归属')
+assert.equal(sharedZoneCalibrationDrawingId([
+  { calibrationDrawingId: 'DRAWING-1' }, {},
+], recognizedDrawing, recognizedPlan), undefined, '已归属与独立几何混合派生时保持独立')
+function calibratedDrawingBasis() {
+  return resolveReviewDrawingBasis({ ...rawDrawing, reviewCalibration: { version: 1, drawingId: rawDrawing.drawingId, mmPerSourceUnit: 15 } }, null)
+}
 assert.equal(resolveReviewDrawingBasis(null, null).calibrated, true, '没有底图的空白楼层直接按毫米绘制')
 const request = { module: furnitureById.get('table-conference-rect'), widthMm: 2800, depthMm: 1200, spacing: { wallMm: 300, aisleMm: 900, gapMm: 0 }, productStyleId: 'meeting-table', presetId: 'meeting-center', preferences: { ...defaults(), targetSeats: 8 } }
 const before = JSON.stringify([zone, request])

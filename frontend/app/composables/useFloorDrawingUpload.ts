@@ -39,7 +39,6 @@ export function useFloorDrawingUpload(options: {
     recognitionSource: null as 'cad' | 'vision' | null,
     analysisId: null as string | null,
     pdfPages: {} as Record<string, number>,
-    trackingPaused: false,
     localPreviewUrl: null as string | null,
     zoneOverwritePending: false,
     zoneOverwritePhase: null as 'before' | 'after' | null,
@@ -85,7 +84,6 @@ export function useFloorDrawingUpload(options: {
 
   function forgetRecognitionTask() {
     stopRecognitionPolling()
-    state.trackingPaused = false
     clearRecognitionTask(auth.storageScope.value, api.projectId)
     state.task = null
   }
@@ -103,7 +101,6 @@ export function useFloorDrawingUpload(options: {
     state.recognitionSource = null
     state.analysisId = null
     state.parseError = null
-    state.trackingPaused = false
     state.task = null
     resetZoneOverwriteDialog()
   }
@@ -113,9 +110,7 @@ export function useFloorDrawingUpload(options: {
 
   const hasRunningResult = computed(() => recognitionRunning(state.recognitionResult))
   const hasPendingTask = computed(() => !!state.analysisId && (!state.recognitionResult || hasRunningResult.value))
-  const canStopTracking = computed(() => options.canEdit.value && state.isParsing && hasPendingTask.value)
-  const canResumeTracking = computed(() => !state.isParsing && hasPendingTask.value
-    && (state.trackingPaused || !!state.parseError))
+  const canResumeTracking = computed(() => !state.isParsing && hasPendingTask.value && !!state.parseError)
   const busy = computed(() => state.isParsing || state.isUploading || state.isApplying)
   const recognizeDisabled = computed(() => busy.value || hasPendingTask.value || auth.sessionChangePending.value
     || !currentFile.value || !isRecognizableDrawing(currentFile.value.name))
@@ -180,16 +175,9 @@ export function useFloorDrawingUpload(options: {
     }
   }
 
-  function setTrackingPaused(paused: boolean) {
-    state.trackingPaused = paused
-    if (!options.canEdit.value) return
-    persistTask({ trackingPaused: paused })
-  }
-
   function resumeRecognition() {
     if (!state.analysisId) return
     stopRecognitionPolling()
-    if (state.trackingPaused) setTrackingPaused(false)
     state.parseError = null
     state.isParsing = true
     void pollRecognition(state.analysisId, recognitionSequence)
@@ -258,13 +246,12 @@ export function useFloorDrawingUpload(options: {
       state.pdfPages[task.name] = task.pageNumber
       state.analysisId = task.analysisId
       state.recognitionSource = task.source
-      state.trackingPaused = task.trackingPaused === true
       const plan = store.floorPlan
       if (!storedMatches && plan?.analysisId === task.analysisId && !recognitionRunning(plan) && plan.status !== 'failed') {
         state.recognitionResult = plan
         return
       }
-      if (!state.trackingPaused) resumeRecognition()
+      resumeRecognition()
     }, { immediate: true })
 
     watch([options.canEdit, () => store.initialized, () => store.files[0]], async ([editable, ready, drawing], _, onCleanup) => {
@@ -484,14 +471,6 @@ export function useFloorDrawingUpload(options: {
     }
   }
 
-  async function stopTracking() {
-    if (!canStopTracking.value) return
-    stopRecognitionPolling()
-    setTrackingPaused(true)
-    state.isParsing = false
-    state.parseError = null
-  }
-
   function askToConfirmOverwrite(message: string) {
     state.parseError = null
     state.zoneOverwriteError = message
@@ -607,14 +586,12 @@ export function useFloorDrawingUpload(options: {
     recognitionSource: computed(() => state.recognitionSource),
     analysisId: computed(() => state.analysisId),
     pdfPages: state.pdfPages,
-    trackingPaused: computed(() => state.trackingPaused),
     localPreviewUrl: computed(() => state.localPreviewUrl),
     currentFile,
     busy,
     recognizeDisabled,
     hasRunningResult,
     hasPendingTask,
-    canStopTracking,
     canResumeTracking,
     totalRecognizedRooms,
     activeTrace,
@@ -624,7 +601,6 @@ export function useFloorDrawingUpload(options: {
     requestRecognition,
     recognizeFile,
     resumeRecognition,
-    stopTracking,
     confirmZoneOverwrite,
     cancelZoneOverwrite,
     zoneOverwritePending: computed(() => state.zoneOverwritePending),
