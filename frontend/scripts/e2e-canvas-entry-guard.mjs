@@ -113,7 +113,7 @@ try {
     })
   })
   await page.getByLabel('上传一张办公图纸', { exact: true }).setInputFiles({ name: '1.png', mimeType: 'image/png', buffer: png })
-  await page.getByTestId('floor-drawing-upload-entry').getByText('1.png', { exact: true }).waitFor()
+  await page.waitForFunction(name => document.querySelector('[data-testid="floor-drawing-upload-entry"]')?.getAttribute('data-drawing-name') === name, '1.png')
   const uploaded = await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     return { name: store.files[0].name, drawingId: store.files[0].drawingId }
@@ -199,7 +199,7 @@ try {
   await page.goto(baseUrl + '/workspace/project-bench?view=overview&floorId=OFLR-FRESH-0001', { waitUntil: 'networkidle' })
   await page.getByTestId('project-bench-overview').waitFor()
   await page.getByLabel('上传一张办公图纸', { exact: true }).setInputFiles({ name: '2.png', mimeType: 'image/png', buffer: png })
-  await page.getByTestId('floor-drawing-upload-entry').getByText('2.png', { exact: true }).waitFor()
+  await page.waitForFunction(name => document.querySelector('[data-testid="floor-drawing-upload-entry"]')?.getAttribute('data-drawing-name') === name, '2.png')
   const freshUpload = await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     return { name: store.files[0].name, drawingId: store.files[0].drawingId }

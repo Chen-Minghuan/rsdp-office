@@ -1175,8 +1175,8 @@ try {
   await workbenchLink.click()
   const workbench = page.getByTestId('project-bench-overview')
   await workbench.getByRole('heading', { name: '默认办公项目', exact: true }).waitFor()
-  await workbench.getByTestId('project-overview-drawing').getByText('尚未上传图纸', { exact: true }).waitFor()
-  assert.equal(await workbench.getByRole('button', { name: /^放大/ }).count(), 0, '空楼层的占位图不得作为图纸放大')
+  assert.equal(await workbench.getByTestId('project-overview-drawing').count(), 0, '总览不再显示当前楼层图纸卡片')
+  assert.equal(await workbench.getByTestId('floor-reference-editor').count(), 1, '总览保留楼层参考图')
   assert.equal(await page.getByTestId('project-overview-sidebar').count(), 0, '总览不再显示右侧项目需求栏')
   await page.getByTestId('app-sidebar').getByTestId('spatial-structure-tree').waitFor()
   await page.getByTestId('app-sidebar').getByTestId('project-requirements-section').waitFor()
@@ -1257,13 +1257,15 @@ try {
   await page.goto(baseUrl + '/workspace/project-bench?view=overview&floorId=OFFICE-PROJECT-001', { waitUntil: 'networkidle' })
   await workbench.waitFor()
   const overviewRecognize = page.getByTestId('overview-recognize-drawing')
-  assert.equal(await overviewRecognize.isDisabled(), true, '未上传图纸时总览识别按钮禁用')
+  assert.equal(await overviewRecognize.count(), 0, '未上传图纸时总览识别按钮隐藏')
   await page.getByLabel('上传一张办公图纸', { exact: true }).setInputFiles({
     name: reviewFloorAnalysis.sourceName,
     mimeType: 'image/png',
     buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aXioAAAAASUVORK5CYII=', 'base64'),
   })
-  await page.getByTestId('floor-drawing-upload-entry').getByText(reviewFloorAnalysis.sourceName, { exact: true }).waitFor()
+  const overviewUploadEntry = page.getByTestId('floor-drawing-upload-entry')
+  await overviewUploadEntry.locator('[data-testid="floor-drawing-upload-background"]').waitFor()
+  assert.equal(await overviewUploadEntry.getAttribute('data-drawing-name'), reviewFloorAnalysis.sourceName, '上传图片后按钮以当前图纸图片作为背景')
   await page.waitForFunction(() => {
     const button = document.querySelector('[data-testid="overview-recognize-drawing"]')
     return button && !button.disabled

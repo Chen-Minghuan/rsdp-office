@@ -623,6 +623,10 @@ const advancingLayout = ref(false)
 const confirmingAll = ref(false)
 const confirmingReviewId = ref<string | null>(null)
 const overlapEnterDialog = ref<{ zoneId: string; zoneName: string; overlapNames: string[] } | null>(null)
+const clearAllSpacesOpen = ref(false)
+const clearAllSpacesBusy = ref(false)
+const clearAllSpacesError = ref('')
+const clearAllSpacesCancelButton = ref<HTMLButtonElement | null>(null)
 interface GeometryGuardPending {
   title: string
   description: string
@@ -641,6 +645,9 @@ watch([() => router.currentRoute.value.fullPath, () => workspace.currentFloorId,
   confirmingAll.value = false
   confirmingReviewId.value = null
   overlapEnterDialog.value = null
+  clearAllSpacesOpen.value = false
+  clearAllSpacesBusy.value = false
+  clearAllSpacesError.value = ''
   roomActionMenu.value = null
   spatialCanvas.value?.cancelMarquee()
   clearMarqueeSelection()
@@ -649,6 +656,7 @@ watch([() => router.currentRoute.value.fullPath, () => workspace.currentFloorId,
 onBeforeUnmount(() => {
   reviewContextVersion++
   cancelGeometryGuard()
+  window.removeEventListener('keydown', onClearAllSpacesKeydown, true)
   notifyService.dismissScope('space-review')
 })
 
@@ -1444,6 +1452,64 @@ async function deleteCheckedSpaces(zoneIds: string[]) {
 function deleteMarqueeSelectedSpaces() {
   if (!toolbarBatchDeleteCount.value || reviewActionBlocked.value) return
   void deleteCheckedSpaces([...marqueeSelectedIds.value])
+}
+const clearSpacesButtonDisabled = computed(() => !canBatchEdit.value || !zones.value.length || reviewActionBlocked.value)
+const clearSpacesButtonHint = computed(() => {
+  if (!zones.value.length) return '当前楼层暂无空间可清除'
+  if (reviewActionBlocked.value) return '画布正在操作或保存中，请稍后重试'
+  return '清除当前楼层全部空间及其内容和关联购物车选品'
+})
+const lockedClearZones = computed(() => zones.value.filter(zone => zone.locked))
+const clearAllSpacesItems = computed(() => zones.value.map(zone => ({
+  id: zone.id,
+  name: zone.name?.trim() || '未命名空间',
+  locked: Boolean(zone.locked),
+  furnitureCount: store.furnitureForZone(zone.id).length,
+})))
+const canConfirmClearAllSpaces = computed(() => clearAllSpacesOpen.value && !clearAllSpacesBusy.value
+  && !lockedClearZones.value.length && !clearSpacesButtonDisabled.value)
+function openClearAllSpacesDialog() {
+  if (clearSpacesButtonDisabled.value) return
+  clearAllSpacesError.value = ''
+  clearAllSpacesOpen.value = true
+  void nextTick(() => clearAllSpacesCancelButton.value?.focus())
+}
+function closeClearAllSpacesDialog() {
+  if (clearAllSpacesBusy.value) return
+  clearAllSpacesOpen.value = false
+  clearAllSpacesError.value = ''
+}
+function onClearAllSpacesKeydown(event: KeyboardEvent) {
+  if (event.key !== 'Escape' || !clearAllSpacesOpen.value || clearAllSpacesBusy.value) return
+  event.preventDefault()
+  event.stopPropagation()
+  closeClearAllSpacesDialog()
+}
+async function confirmClearAllSpaces() {
+  if (!canConfirmClearAllSpaces.value) return
+  const context = reviewContextVersion
+  const zoneIds = zones.value.map(zone => zone.id)
+  clearAllSpacesBusy.value = true
+  clearAllSpacesError.value = ''
+  try {
+    const deleted = await store.deleteZones(zoneIds)
+    if (context !== reviewContextVersion) return
+    if (!deleted) {
+      clearAllSpacesError.value = lockedClearZones.value.length
+        ? '存在已锁定空间，请先解锁后再清除'
+        : (store.syncError || '清除空间失败，请稍后重试')
+      return
+    }
+    selectedId.value = null
+    selectedVertex.value = null
+    focusedZoneId.value = null
+    clearMarqueeSelection()
+    closeLabelEdit()
+    clearAllSpacesOpen.value = false
+    notify(`已清除全部 ${zoneIds.length} 个空间及其内容和关联选品，可通过“撤销”恢复`, { type: 'success' })
+  } finally {
+    if (context === reviewContextVersion) clearAllSpacesBusy.value = false
+  }
 }
 function deleteSelectedSpace() {
   if (selectedId.value) deleteSpace(selectedId.value)
@@ -2515,6 +2581,7 @@ function closePopoversOnOutsidePointerDown(event: PointerEvent) {
   openAnnotationPopover.value = null
 }
 onMounted(() => {
+  window.addEventListener('keydown', onClearAllSpacesKeydown, true)
   window.addEventListener('keydown', traceKey)
   window.addEventListener('keyup', keyUp)
   window.addEventListener('blur', cancelInteraction)
@@ -2576,8 +2643,9 @@ onBeforeUnmount(() => {
             :tools="toolStates" :pointer-tools="pointerTools" :zoom-percent="zoomPercent" :inert="!!tracing || !!sketching"
             :hide-history="readOnly" :history-blocked="historyBlocked" :undo-disabled="undoDisabled" :redo-disabled="redoDisabled"
             :hide-settings="pointCollecting" :batch-delete-count="toolbarBatchDeleteCount" :batch-delete-disabled="toolbarBatchDeleteDisabled"
+            :clear-spaces="{ disabled: clearSpacesButtonDisabled, hint: clearSpacesButtonHint }"
             @primary="onEnterRoom" @undo="undoEdit()" @redo="redoEdit()" @batch-delete="deleteMarqueeSelectedSpaces" @zoom-out="zoom(1 / 1.2)" @zoom-in="zoom(1.2)"
-            @zoom-percent="setZoomPercent" @fit="fit('selected')" @fit-all="fit('all')"
+            @zoom-percent="setZoomPercent" @fit="fit('selected')" @fit-all="fit('all')" @clear-spaces="openClearAllSpacesDialog"
           >
             <template #popover-sketch>
               <div v-if="openSketchPopover" class="toolbar-shape-popover" data-testid="sketch-popover" @click.stop>
@@ -2889,6 +2957,57 @@ onBeforeUnmount(() => {
           <button type="button" class="review-overlap-confirm" data-testid="overlap-enter-confirm" @click="confirmEnterOverlappingRoom">忽略并进入家具摆放</button>
         </div>
       </div>
+    </div>
+    <div v-if="clearAllSpacesOpen" class="clear-spaces-backdrop" role="presentation" @click.self="closeClearAllSpacesDialog">
+      <section class="clear-spaces-dialog" role="dialog" aria-modal="true" aria-labelledby="clear-all-spaces-title" aria-describedby="clear-all-spaces-desc" data-testid="clear-all-spaces-dialog">
+        <header class="clear-spaces-head">
+          <span class="clear-spaces-head-icon" aria-hidden="true"><AppIcon name="trash" size="5" /></span>
+          <div class="clear-spaces-head-text">
+            <h3 id="clear-all-spaces-title">一键清除全部空间</h3>
+            <p class="clear-spaces-floor-line">当前楼层：<strong data-testid="clear-all-spaces-floor">{{ workspace.currentFloorName }}</strong></p>
+          </div>
+          <button type="button" class="clear-spaces-close" aria-label="关闭" :disabled="clearAllSpacesBusy" @click="closeClearAllSpacesDialog">
+            <AppIcon name="close" size="4" />
+          </button>
+        </header>
+        <div class="clear-spaces-body">
+          <div>
+            <p class="clear-spaces-desc" data-testid="clear-all-spaces-desc">
+              将删除当前楼层的全部 {{ zones.length }} 个空间，以及空间内的家具、泡泡图、设施和关联购物车选品。
+            </p>
+            <p class="clear-spaces-keep">
+              <AppIcon name="checkCircle" size="4" />
+              <span>楼层底图与参考图保留，清除后可通过「撤销」（Ctrl+Z）恢复</span>
+            </p>
+          </div>
+          <div class="clear-spaces-list-section">
+            <div class="clear-spaces-list-header">
+              <span class="clear-spaces-list-title">待清除空间</span>
+              <span class="clear-spaces-count-badge" data-testid="clear-all-spaces-count">{{ clearAllSpacesItems.length }} 个空间</span>
+            </div>
+            <ul class="clear-spaces-list" data-testid="clear-all-spaces-list">
+              <li v-for="item in clearAllSpacesItems" :key="item.id" class="clear-spaces-item" data-testid="clear-all-spaces-item">
+                <span class="clear-spaces-item-name">
+                  <span class="clear-spaces-item-name-text">{{ item.name }}</span>
+                  <span v-if="item.locked" class="clear-spaces-item-locked">已锁定</span>
+                </span>
+                <span class="clear-spaces-item-furniture">{{ item.furnitureCount }} 件家具</span>
+              </li>
+            </ul>
+          </div>
+          <p v-if="lockedClearZones.length" class="clear-spaces-alert is-locked" role="alert" data-testid="clear-all-spaces-locked">
+            <AppIcon name="warning" size="4" />
+            <span>存在已锁定空间（{{ lockedClearZones.map(zone => zone.name).join('、') }}），请先解锁后再清除。</span>
+          </p>
+          <p v-if="clearAllSpacesError" class="clear-spaces-alert is-error" role="alert" data-testid="clear-all-spaces-error">{{ clearAllSpacesError }}</p>
+        </div>
+        <footer class="clear-spaces-footer">
+          <button ref="clearAllSpacesCancelButton" type="button" class="clear-spaces-btn is-cancel" data-testid="clear-all-spaces-cancel" :disabled="clearAllSpacesBusy" @click="closeClearAllSpacesDialog">取消</button>
+          <button type="button" class="clear-spaces-btn is-danger" data-testid="clear-all-spaces-confirm" :disabled="!canConfirmClearAllSpaces" @click="confirmClearAllSpaces">
+            {{ clearAllSpacesBusy ? '正在清除…' : '确认清除' }}
+          </button>
+        </footer>
+      </section>
     </div>
     <dialog ref="addCategoryDialog" data-testid="add-category-dialog" aria-labelledby="add-space-category-title" class="mx-auto my-auto w-96 max-w-[90vw] rounded-lg border border-line bg-white p-5 text-ink shadow-panel backdrop:bg-black/25" @close="resetAddCategoryDialog" @cancel="event => { if (addCategoryBusy) event.preventDefault() }">
       <form class="grid gap-3" @submit.prevent="submitAddCategory">
