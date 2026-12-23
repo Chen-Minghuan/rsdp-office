@@ -30,7 +30,9 @@ const props = withDefaults(defineProps<{
   readonly?: boolean
   /** 内联嵌入（方案页标签页）；缺省为全屏浮层。 */
   inline?: boolean
-}>(), { zoneId: '', readonly: false, inline: false })
+  /** 内联产品画布也提供 AI 概念效果图；提案册内联只读视图保持隐藏。 */
+  showAiAction?: boolean
+}>(), { zoneId: '', readonly: false, inline: false, showAiAction: false })
 
 const show = defineModel<boolean>('show', { default: false })
 /** 生图弹窗负责保存布局并使用固定机位导出参考图。 */
@@ -912,7 +914,7 @@ const legend = [
             <button type="button" class="rounded-l-lg px-2.5 py-1.5 text-xs" :class="photoView === 'overview' ? 'bg-cream font-semibold' : 'text-muted'" :aria-pressed="photoView === 'overview'" @click="photoView = 'overview'">俯视</button>
             <button type="button" class="rounded-r-lg px-2.5 py-1.5 text-xs disabled:opacity-40" :class="photoView === 'eye' ? 'bg-cream font-semibold' : 'text-muted'" :aria-pressed="photoView === 'eye'" :disabled="!decorPlan?.eye" :title="decorPlan?.eye ? undefined : '空间内没有找到合适的取景点'" @click="photoView = 'eye'">人眼视角</button>
           </div>
-          <button v-if="!inline" class="rounded-lg border border-line px-3 py-1.5 text-xs text-muted hover:bg-cream" :disabled="!ready3d" @click="openAiRender">AI 概念效果图</button>
+          <button v-if="!inline || showAiAction" class="rounded-lg border border-line px-3 py-1.5 text-xs text-muted hover:bg-cream" :disabled="!ready3d" @click="openAiRender">AI 概念效果图</button>
           <button class="rounded-lg border border-line px-3 py-1.5 text-xs" aria-label="关闭 3D 预览" @click="show = false">✕ 关闭</button>
         </div>
       </header>

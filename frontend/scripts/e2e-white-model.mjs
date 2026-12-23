@@ -194,7 +194,7 @@ try {
 
   // 替换模块：复用 store.replaceFurnitureModule（保留 ID/中心/旋转，清除旧选品）
   const beforeReplace = await readObject('A')
-  await page.getByTestId('white-model-template').selectOption('desk-manager')
+  await page.getByTestId('white-model-template').selectOption('desk-manager-desk-only')
   const replacedA = await readObject('A')
   assert.equal(replacedA.id, beforeReplace.id, '替换模块应保留家具 ID')
   assert.deepEqual(
@@ -204,8 +204,9 @@ try {
   )
   assert.equal(replacedA.rotation, beforeReplace.rotation, '替换模块应保持家具朝向')
   assert.deepEqual([replacedA.w, replacedA.h], [1400, 600], '替换模块应同步宽深')
-  assert.equal(replacedA.furnitureTemplateId, 'desk-manager')
+  assert.equal(replacedA.furnitureTemplateId, 'desk-manager-desk-only')
   assert.equal(replacedA.productId, '', '替换模块应清除旧商品绑定')
+  assert.equal(await project('seat:A'), null, '替换为单桌模块后不再生成默认配椅')
 
   // 拖动到与其他家具重叠的位置：硬校验拒绝并回退
   const badDragStart = await project('A')
@@ -241,12 +242,11 @@ try {
   const keyboardOrigin = await readObject('A')
   const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y)
   const beforeRight = await project('A')
-  const chairBeforeRight = await project('seat:A')
   await page.keyboard.press('ArrowRight')
   const nudged = await readObject('A'), afterRight = await project('A')
   assert.ok(Math.abs(distance(nudged, keyboardOrigin) - 10) < 0.02, '普通方向键移动 10mm')
   assert.ok(afterRight.x > beforeRight.x, '向右键对应当前画面向右')
-  assert.ok((await project('seat:A')).x > chairBeforeRight.x, '键盘移动时配椅一起移动')
+  assert.equal(await project('seat:A'), null, '单桌模块键盘移动不生成默认配椅')
   assert.equal(nudged.layoutConfirmed, false, '键盘移动使当前空间排版确认失效')
   assert.equal((await readObject('B')).layoutConfirmed, false)
   await page.keyboard.press('Control+z')
@@ -483,8 +483,60 @@ try {
   await channelConflict.waitFor()
   assert.equal(await autoTab.getAttribute('aria-selected'), 'true', '无效的旧确认不能进入款式推荐')
 
+  // 独立产品画布：内联同一场景与交互，并接回 AI、2D 定位和关闭动作。
+  await page.evaluate(state => {
+    localStorage.setItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001', JSON.stringify(state))
+  }, initialCanvas)
+  await page.goto(baseUrl + '/product-canvas?mode=design&view=products&zoneId=Z1&floorId=OFFICE-PROJECT-001', { waitUntil: 'networkidle' })
+  const productPreview = page.getByTestId('white-model-preview')
+  await productPreview.waitFor()
+  await page.waitForFunction(() => document.querySelector('[data-testid="white-model-preview"]')?.dataset.ready === 'true', undefined, { timeout: 15000 })
+  assert.equal(await productPreview.getAttribute('data-furniture'), '3', '独立产品画布读取同一空间家具')
+  assert.equal(await productPreview.getAttribute('data-walls'), '4')
+  await productPreview.getByTestId('white-model-select-A').click()
+  const productBeforeRotate = await readObject('A')
+  await productPreview.getByTestId('white-model-rotate').click()
+  assert.equal((await readObject('A')).rotation, 90, '产品画布旋转写回同一设计几何')
+  await productPreview.locator('canvas').focus()
+  await page.keyboard.press('Control+z')
+  assert.deepEqual(await readObject('A'), productBeforeRotate, '产品画布撤销恢复家具与排版确认')
+
+  await productPreview.getByRole('button', { name: 'AI 概念效果图', exact: true }).click()
+  const productRenderDialog = page.getByRole('dialog', { name: '单空间效果预览' })
+  await productRenderDialog.waitFor()
+  await productRenderDialog.getByRole('combobox', { name: '生成模型' }).locator('option[value="qwen-image-3.0"]').waitFor({ state: 'attached' })
+  await page.keyboard.press('Escape')
+  await productRenderDialog.waitFor({ state: 'hidden' })
+
+  await page.evaluate(() => {
+    const pinia = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia
+    pinia._s.get('workspace').projects[0].leader.permissions = ['READ']
+  })
+  await page.waitForFunction(() => document.querySelector('[data-testid="white-model-preview"]')?.dataset.readonly === 'true')
+  assert.equal(await productPreview.getByTestId('white-model-rotate').count(), 0, '无 EDIT 权限时隐藏编辑操作')
+  await page.evaluate(() => {
+    const pinia = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia
+    pinia._s.get('workspace').projects[0].leader.permissions = ['READ', 'EDIT']
+  })
+  await page.waitForFunction(() => !document.querySelector('[data-testid="white-model-preview"]')?.dataset.readonly)
+
+  await productPreview.getByTestId('white-model-locate').click()
+  await page.waitForURL(url => url.pathname === '/canvas' && url.searchParams.get('zoneId') === 'Z1' && url.searchParams.get('view') === 'products')
+  await page.locator('.board-element[data-id="A"] .manual-furniture-glyph.selected').waitFor()
+  await page.waitForURL(url => url.pathname === '/canvas' && !url.searchParams.has('furnitureId'))
+
+  await page.goto(baseUrl + '/product-canvas?zoneId=Z1&floorId=OFFICE-PROJECT-001', { waitUntil: 'networkidle' })
+  await page.locator('[data-testid="white-model-preview"][data-ready="true"]').waitFor()
+  await page.getByRole('button', { name: '关闭 3D 预览', exact: true }).click()
+  await page.waitForURL(url => url.pathname === '/canvas' && url.searchParams.get('zoneId') === 'Z1' && url.searchParams.get('view') === 'products')
+  assert.equal(new URL(page.url()).searchParams.get('furnitureId'), null, '关闭返回不携带家具定位参数')
+
+  await page.goto(baseUrl + '/product-canvas?zoneId=MISSING&floorId=OFFICE-PROJECT-001', { waitUntil: 'networkidle' })
+  await page.getByTestId('product-canvas-entry-error').waitFor()
+  await page.getByText('所选空间不存在或已被删除', { exact: false }).waitFor()
+
   assert.deepEqual(errors, [], `不应有未捕获错误：${errors.join('; ')}`)
-  console.log('3D 白模 UI 通过：点选、绑定商品、旋转、拖动、通道冲突与推荐门禁、AI 入口及 20 桌两套装修与双视角。API 全部模拟。')
+  console.log('3D 白模 UI 通过：点选、绑定商品、旋转、拖动、通道冲突与推荐门禁、AI 入口及 20 桌两套装修与双视角；独立产品画布内联、撤销、AI、只读、2D 定位与关闭返回通过。API 全部模拟。')
 } finally {
   await browser?.close()
   app.kill()
