@@ -54,6 +54,9 @@ import {
   CursorArrowRaysIcon,
   ScissorsIcon,
   SquaresPlusIcon,
+  Squares2X2Icon,
+  LockClosedIcon,
+  LockOpenIcon,
   ViewfinderCircleIcon,
   WindowIcon,
   ArrowRightOnRectangleIcon,
@@ -124,6 +127,11 @@ const icons: Record<string, any> = {
   heart: HeartIcon,
   heartSolid: HeartSolidIcon,
   filter: FunnelIcon,
+  replace: ArrowsRightLeftIcon,
+  combine: SquaresPlusIcon,
+  ungroup: Squares2X2Icon,
+  lock: LockClosedIcon,
+  unlock: LockOpenIcon,
 }
 
 const props = defineProps<{

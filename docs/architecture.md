@@ -519,3 +519,5 @@ RenderGenerationOptions 显式定义 A/B/C/D/E；缺省使用正式 E（完整�
 2026-12-17 空间结构并发与楼层重置。结构保存持有项目锁，并按 ID 顺序取得已有楼层的画布事务锁，再读取版本和写入节点。`office_design_project.space_structure_revision` 随楼层增删改、结构保存、画布同步引起的树节点或楼层模式变化递增。结构 PUT 仅删除显式标记的节点。单个已绑定空间须先用画布删除流程处理关联几何与选品。结构改名追加完整画布修订并轮换 `schemeToken`，保留几何、复核凭据、模式和图纸引用。提交旧结构版本或旧画布令牌返回业务码 409。清空楼层解除画布绑定并恢复 `UNDECIDED`，只有首次添加 `space_mode` 列时才执行历史回填。详见 [WORKSPACE-009](tasks/WORKSPACE-009-space-structure-tree.md#2026-12-17-pr-107-合并后修复)。
 
 楼层参考图两个入口共享按楼层串行保存队列，基于最新列表合入新增和删除。需求要点按原始行局部更新并区分小数点与列表编号。
+
+2026-12-23 产品组合与上锁（LAYOUT-008）：画布径向菜单的产品组合与上锁仅保存在浏览器 localStorage，按 `storageScope` 与工作区隔离、按楼层 ID 保存（键前缀 `rsdp-office-furniture-product-groups:` / `rsdp-office-furniture-product-locks:`），不进入 `canvasSavePayload`，不写入服务端，不改变排版确认、方案指纹或后端 revision。读取时按当前家具 ID 过滤失效记录，写入保留原记录以便撤销恢复；产品组合成员旋转/镜像按各自包围盒中心整体刚体变换，其余选中项和未完整选中的手动组沿用原语义。见 [LAYOUT-008](tasks/LAYOUT-008-multi-furniture-selection.md#2026-12-23-测试补全与修复)。

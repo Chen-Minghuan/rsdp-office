@@ -34,7 +34,10 @@ import { parseWallEdgeId, pointToSegmentDistanceMm, wallEdgeId } from '~/utils/o
 import { zoneRing, zoneLayoutProblem } from '~/utils/spatial/review'
 import { assignAutoLayoutDeskGroups } from '~/utils/autoLayoutDeskGroups'
 import { cloneReferenceEditing } from '~/utils/layoutReference'
-import { canSetManualFurnitureMain, manualFurnitureGroupIds, manualFurnitureWholeGroupSelected, rotateManualFurnitureItems } from '~/utils/manualFurnitureGroup'
+import { canSetManualFurnitureMain, manualFurnitureGroupIds, manualFurnitureWholeGroupSelected } from '~/utils/manualFurnitureGroup'
+import { combineProductGroups, expandProductGroupSelection, normalizeProductGroups, productGroupForSelection, productGroupIdsFor as findProductGroupIds, readFurnitureProductGroups, ungroupProductGroups, writeFurnitureProductGroups, type FurnitureProductGroup, type FurnitureProductGroupMap } from '~/utils/furnitureProductGroups'
+import { rotateFurnitureItemsWithProductGroups, rotateProductGroupItems } from '~/utils/furnitureProductTransforms'
+import { allProductLocked, anyProductLocked, lockProductIds, normalizeProductLocks, readFurnitureProductLocks, unlockProductIds, writeFurnitureProductLocks, type FurnitureProductLockMap } from '~/utils/furnitureProductLocks'
 import { manualFurnitureGrowthHandles, manualFurnitureHasCombinationOptions, type ManualGrowthCombination, type ManualGrowthHandle, type ManualGrowthType } from '~/utils/manualFurnitureGrowth'
 
 const notifyService = useNotify()
@@ -53,6 +56,7 @@ const props = defineProps<{
   underlayOpacity: number
   showOutline: boolean
   showOriginal: boolean
+  furnitureMenuEnabled?: boolean
   updatingScheme?: boolean
   readOnly?: boolean
   sizeRotationPreview?: { id: string; angle: number } | null
@@ -69,6 +73,7 @@ const emit = defineEmits<{
   productMatchCancel: []
   roomLayoutPasteConfirm: []
   roomLayoutPasteCancel: []
+  replaceFurniture: [id: string]
   viewport: [viewport: { width: number; height: number }]
 }>()
 const productMatchById = computed(() => new Map((props.productMatchTargets || []).map(item => [item.moduleId, item])))
@@ -1196,7 +1201,6 @@ watch(measureLinkActive, active => {
 watch(() => store.designZoneId, clearMeasurement)
 
 const selectedFurnitureItems = computed(() => furniture.value.filter(item => selectedFurnitureIds.value.includes(item.id)))
-const selectedWholeManualGroup = computed(() => manualFurnitureWholeGroupSelected(selectedFurnitureIds.value, furniture.value))
 const canSetManualMain = computed(() => !props.readOnly && selectedFurnitureItems.value.length === 1
   && canSetManualFurnitureMain(furniture.value, selectedFurnitureItems.value[0]!.id))
 
@@ -1311,6 +1315,83 @@ const moveProblem = ref('')
 const rotateAngle = ref<number | ''>(45)
 const rotatePreview = ref<{ ids: string[]; scope: string } | null>(null)
 const { storageScope } = useAuth()
+const productGroups = ref<FurnitureProductGroupMap>({})
+function reloadProductGroups() {
+  productGroups.value = readFurnitureProductGroups(storageScope.value, store.workspaceId)
+}
+watch([storageScope, () => store.workspaceId], reloadProductGroups, { immediate: true })
+const zoneProductGroups = computed(() => normalizeProductGroups(
+  store.designZoneId ? productGroups.value[store.designZoneId] : undefined,
+  furniture.value.map(item => item.id),
+))
+const selectedProductGroup = computed(() => productGroupForSelection(zoneProductGroups.value, selectedFurnitureIds.value))
+function expandWithProductGroups(ids: string[]) {
+  return expandProductGroupSelection(zoneProductGroups.value, ids)
+}
+function saveZoneProductGroups(groups: FurnitureProductGroup[]) {
+  const zoneId = store.designZoneId
+  if (!zoneId) return
+  // 失效家具记录只在读取时按当前家具过滤；写入保留原记录，撤销恢复家具后仍可继续使用。
+  const next = { ...productGroups.value, [zoneId]: normalizeProductGroups(groups) }
+  productGroups.value = next
+  writeFurnitureProductGroups(storageScope.value, store.workspaceId, next)
+}
+function rawZoneProductGroups() {
+  const zoneId = store.designZoneId
+  return zoneId ? normalizeProductGroups(productGroups.value[zoneId]) : []
+}
+function combineSelectedFurniture() {
+  if (props.readOnly || !store.designZoneId) return
+  if (selectedFurnitureIds.value.length < 2 || selectedProductGroup.value) return
+  saveZoneProductGroups(combineProductGroups(rawZoneProductGroups(), selectedFurnitureIds.value))
+}
+function ungroupSelectedFurniture() {
+  if (props.readOnly || !store.designZoneId) return
+  if (!selectedProductGroup.value) return
+  const targetId = menuTargetId.value && selectedFurnitureIds.value.includes(menuTargetId.value)
+    ? menuTargetId.value
+    : selectedFurnitureIds.value[0]
+  saveZoneProductGroups(ungroupProductGroups(rawZoneProductGroups(), selectedFurnitureIds.value))
+  // 解除组合后立即收窄为当前家具，避免残留整组选中导致继续联动拖动/变换。
+  if (targetId) {
+    selectedFurnitureIds.value = [targetId]
+    selectedId.value = targetId
+  }
+}
+const productLocks = ref<FurnitureProductLockMap>({})
+function reloadProductLocks() {
+  productLocks.value = readFurnitureProductLocks(storageScope.value, store.workspaceId)
+}
+watch([storageScope, () => store.workspaceId], reloadProductLocks, { immediate: true })
+const zoneLockedIds = computed(() => normalizeProductLocks(
+  store.designZoneId ? productLocks.value[store.designZoneId] : undefined,
+  furniture.value.map(item => item.id),
+))
+const selectedAllLocked = computed(() => allProductLocked(zoneLockedIds.value, selectedFurnitureIds.value))
+function saveZoneProductLocks(ids: string[]) {
+  const zoneId = store.designZoneId
+  if (!zoneId) return
+  // 失效家具记录只在读取时按当前家具过滤；写入保留原记录，撤销恢复家具后仍可恢复锁定。
+  const next = { ...productLocks.value, [zoneId]: normalizeProductLocks(ids) }
+  productLocks.value = next
+  writeFurnitureProductLocks(storageScope.value, store.workspaceId, next)
+}
+function rawZoneLockedIds() {
+  const zoneId = store.designZoneId
+  return zoneId ? normalizeProductLocks(productLocks.value[zoneId]) : []
+}
+function lockSelectedFurniture() {
+  if (props.readOnly || !store.designZoneId || !selectedFurnitureIds.value.length) return
+  saveZoneProductLocks(lockProductIds(rawZoneLockedIds(), selectedFurnitureIds.value))
+}
+function unlockSelectedFurniture() {
+  if (props.readOnly || !store.designZoneId || !selectedFurnitureIds.value.length) return
+  saveZoneProductLocks(unlockProductIds(rawZoneLockedIds(), selectedFurnitureIds.value))
+}
+const lockedMoveMessage = '已上锁，请先解锁后再移动家具'
+function dragLockedProblem(ids: string[] | undefined) {
+  return ids && anyProductLocked(zoneLockedIds.value, ids) ? lockedMoveMessage : ''
+}
 const rotateScope = computed(() => JSON.stringify([storageScope.value, store.workspaceId, store.designZoneId, store.schemeToken]))
 watch(rotateScope, () => {
   cancelManualGrowth()
@@ -1327,17 +1408,31 @@ watch(selectedFurnitureIds, ids => {
   commitRotateSelection()
 })
 const rotatePreviewAngle = computed(() => rotatePreview.value?.scope === rotateScope.value && rotatePreview.value.ids.length && typeof rotateAngle.value === 'number' && Number.isFinite(rotateAngle.value) && rotateAngle.value ? rotateAngle.value : null)
-const manualGroupRotatePreview = computed(() => {
-  if (rotatePreviewAngle.value == null || !selectedWholeManualGroup.value) return null
-  return new Map(rotateManualFurnitureItems(selectedFurnitureItems.value, rotatePreviewAngle.value).map(item => [item.id, item]))
+function productGroupRotatePreview(ids: string[], angle: number | null) {
+  if (angle == null || !Number.isFinite(angle) || !angle || !zoneProductGroups.value.length) return new Map<string, FurnitureObject>()
+  const expanded = new Set(expandWithProductGroups(ids))
+  return rotateProductGroupItems(furniture.value.filter(item => expanded.has(item.id)), zoneProductGroups.value, angle)
+}
+const sizeGroupRotatePreview = computed(() => {
+  const preview = props.sizeRotationPreview
+  return preview && Number.isFinite(preview.angle) ? productGroupRotatePreview([preview.id], preview.angle) : new Map<string, FurnitureObject>()
+})
+const angleRotatePreview = computed(() => {
+  const angle = rotatePreviewAngle.value
+  if (angle == null || !selectedFurnitureItems.value.length) return new Map<string, FurnitureObject>()
+  return new Map(rotateFurnitureItemsWithProductGroups(selectedFurnitureItems.value, furniture.value, zoneProductGroups.value, angle).map(item => [item.id, item]))
 })
 function rotatePreviewItem(item: FurnitureObject) {
   const sizePreview = props.sizeRotationPreview
-  if (sizePreview?.id === item.id && Number.isFinite(sizePreview.angle)) {
-    return { ...item, rotation: ((item.rotation + sizePreview.angle) % 360 + 360) % 360 }
+  if (sizePreview && Number.isFinite(sizePreview.angle)) {
+    const groupPreview = sizeGroupRotatePreview.value.get(item.id)
+    if (groupPreview) return groupPreview
+    if (sizePreview.id === item.id) {
+      return { ...item, rotation: ((item.rotation + sizePreview.angle) % 360 + 360) % 360 }
+    }
   }
-  const groupPreview = manualGroupRotatePreview.value?.get(item.id)
-  if (groupPreview) return groupPreview
+  const anglePreview = angleRotatePreview.value.get(item.id)
+  if (anglePreview) return anglePreview
   return rotatePreviewAngle.value !== null && rotatePreview.value?.ids.includes(item.id)
     ? { ...item, rotation: ((item.rotation + rotatePreviewAngle.value) % 360 + 360) % 360 }
     : item
@@ -1475,7 +1570,7 @@ watch(selectedId, id => {
     regionEditPreview.value = null
   }
   if (id && furniture.value.some(item => item.id === id) && !selectedFurnitureIds.value.includes(id)) {
-    selectedFurnitureIds.value = [id]
+    selectedFurnitureIds.value = expandWithProductGroups([id])
   }
 })
 // 恢复被删除的家具时立即撤下提示，重新删除同一件家具仍会产生新结果。
@@ -2343,6 +2438,51 @@ function beginFurnitureDrag(e: PointerEvent, p: { x: number; y: number }, ids: s
   moveProblem.value = ''
 }
 
+const menuTargetId = ref<string | null>(null)
+const menuAvailable = computed(() => props.furnitureMenuEnabled && tool.value === 'select' && !props.updatingScheme
+  && !props.productMatchActive && !activePreview.value && !activeReference.value && !measureLinkActive.value
+  && !placing.value && !channelPlacing.value && !obstaclePlacing.value && !store.canvasCartBusy)
+const menuAnchor = computed(() => {
+  if (!menuTargetId.value) return null
+  const item = furniture.value.find(item => item.id === menuTargetId.value)
+  if (!item) return null
+  const center = canvasWorldToScreen({ x: item.x + item.w / 2, y: item.y + item.h / 2 }, viewportSize.value, worldBounds.value, store, viewRotation.value)
+  const angle = ((item.rotation || 0) + viewRotation.value) * Math.PI / 180
+  const halfWidth = (item.w * Math.abs(Math.cos(angle)) + item.h * Math.abs(Math.sin(angle))) * store.zoom / 2
+  return { left: center.x - halfWidth, right: center.x + halfWidth, centerY: center.y }
+})
+let hold: { timer: ReturnType<typeof setTimeout>; pointerId: number; x: number; y: number } | null = null
+function cancelHold() {
+  if (hold) clearTimeout(hold.timer)
+  hold = null
+}
+function dismissFurnitureMenu() {
+  if (hold && drag.value?.mode === 'furniture') drag.value = null
+  cancelHold()
+  menuTargetId.value = null
+}
+function onRadialReplace() {
+  const id = menuTargetId.value
+  dismissFurnitureMenu()
+  if (id) emit('replaceFurniture', id)
+}
+function startFurnitureHold(event: PointerEvent, id: string) {
+  if (!menuAvailable.value || event.pointerType !== 'mouse' || event.buttons !== 1) return
+  const { pointerId, clientX: x, clientY: y } = event
+  if (props.readOnly) canvasWindow.value?.setPointerCapture(pointerId)
+  const timer = setTimeout(() => {
+    hold = null
+    if (!menuAvailable.value || !selectedFurnitureIds.value.includes(id)) return
+    if (drag.value?.mode === 'furniture') drag.value = null
+    menuTargetId.value = id
+  }, 1000)
+  hold = { timer, pointerId, x, y }
+}
+watch([menuAvailable, () => store.workspaceId, () => store.designZoneId, () => store.schemeToken], dismissFurnitureMenu)
+watch(selectedFurnitureIds, ids => {
+  if (menuTargetId.value && !ids.includes(menuTargetId.value)) dismissFurnitureMenu()
+})
+
 function snapFurniturePosition(item: FurnitureObject, others: FurnitureObject[]) {
   if (!snapEnabled.value || !designZone.value) return { item, guides: { x: null, y: null } }
   const rect = officeFurnitureFootprint(item)
@@ -2431,6 +2571,7 @@ function onModuleDrop(e: DragEvent) {
 }
 
 function onCanvasPointerDownCapture(event: PointerEvent) {
+  if ((event.target as Element).closest('.furniture-wheel')) return
   channelCopyMayOpenContextMenu = false
   const viewport = canvasWindow.value
   if (!viewport || drag.value || (event.button !== 0 && event.button !== 1)) return
@@ -2490,8 +2631,8 @@ function onFurnitureContextMenu(f: FurnitureObject, event: MouseEvent) {
     return
   }
   if (mode.value !== 'design') return
+  selectedFurnitureIds.value = expandWithProductGroups([f.id])
   selectedId.value = f.id
-  selectedFurnitureIds.value = [f.id]
   emit('editSize', f.id, event.currentTarget as HTMLElement | undefined)
 }
 
@@ -2628,23 +2769,30 @@ function onPointerDown(e: PointerEvent) {
           return
         }
         if (additive) {
+          const productGroupIds = findProductGroupIds(zoneProductGroups.value, id)
+          const memberIds = productGroupIds.length > 1 ? productGroupIds : [id]
           const togglingOff = selectedFurnitureIds.value.includes(id)
-          selectedFurnitureIds.value = togglingOff
-            ? selectedFurnitureIds.value.filter(item => item !== id)
-            : [...selectedFurnitureIds.value, id]
-          selectedId.value = selectedFurnitureIds.value.length === 1 ? selectedFurnitureIds.value[0]! : null
+          const next = togglingOff
+            ? selectedFurnitureIds.value.filter(item => !memberIds.includes(item))
+            : [...new Set([...selectedFurnitureIds.value, ...memberIds])]
+          selectedFurnitureIds.value = next
+          selectedId.value = next.length === 1 ? next[0]! : null
           return
         }
+        const productGroupIds = findProductGroupIds(zoneProductGroups.value, id)
         const groupIds = manualFurnitureGroupIds(furniture.value, id)
-        const wholeGroupSelected = groupIds.length > 1 && manualFurnitureWholeGroupSelected(selectedFurnitureIds.value, furniture.value)
+        const wholeGroupSelected = productGroupIds.length <= 1 && groupIds.length > 1 && manualFurnitureWholeGroupSelected(selectedFurnitureIds.value, furniture.value)
           && groupIds.every(groupId => selectedFurnitureIds.value.includes(groupId))
         const editingSingle = selectedFurnitureIds.value.length === 1 && selectedFurnitureIds.value[0] === id
         const selectedSubset = selectedFurnitureIds.value.length > 1 && selectedFurnitureIds.value.includes(id) && !wholeGroupSelected
-        const ids = editingSingle ? [id] : selectedSubset ? [...selectedFurnitureIds.value]
-          : groupIds.length > 1 ? groupIds : selectedFurnitureIds.value.includes(id) ? [...selectedFurnitureIds.value] : [id]
+        const ids = productGroupIds.length > 1
+          ? (productGroupIds.every(groupId => selectedFurnitureIds.value.includes(groupId)) ? [...selectedFurnitureIds.value] : productGroupIds)
+          : editingSingle ? [id] : selectedSubset ? [...selectedFurnitureIds.value]
+            : groupIds.length > 1 ? groupIds : selectedFurnitureIds.value.includes(id) ? [...selectedFurnitureIds.value] : [id]
         selectedFurnitureIds.value = ids
         selectedId.value = ids.length === 1 ? id : null
         if (!props.readOnly) beginFurnitureDrag(e, p, ids, { id, ...(wholeGroupSelected ? { singleEditId: id } : {}) })
+        startFurnitureHold(e, id)
         return
       }
       if (!additive) selectedFurnitureIds.value = []
@@ -2702,6 +2850,10 @@ function updatePreview(a: { x: number; y: number }, b: { x: number; y: number })
 
 function onPointerMove(e: PointerEvent) {
   if (!canvasWindow.value) return
+  if (hold?.pointerId === e.pointerId) {
+    if (e.buttons === 1 && Math.hypot(e.clientX - hold.x, e.clientY - hold.y) < 4) return
+    cancelHold()
+  }
   const d = drag.value
   if (d?.mode === 'pan') {
     if (d.pointerId !== e.pointerId) return
@@ -2736,6 +2888,15 @@ function onPointerMove(e: PointerEvent) {
     return
   }
   if (d.mode === 'furniture' && d.ids?.length && designZone.value) {
+    const lockedMessage = dragLockedProblem(d.ids)
+    if (lockedMessage) {
+      d.dx = 0
+      d.dy = 0
+      dragSnapGuides.value = { x: null, y: null }
+      if (moveProblem.value !== lockedMessage) report(lockedMessage, 'warning')
+      moveProblem.value = lockedMessage
+      return
+    }
     const delta = furnitureDragDelta(d, point(e))
     d.dx = delta.dx
     d.dy = delta.dy
@@ -2983,6 +3144,7 @@ function onPointerMove(e: PointerEvent) {
 }
 
 function onPointerUp(e: PointerEvent) {
+  cancelHold()
   if (drag.value?.mode === 'pan') {
     finishViewportPan(e.pointerId)
     return
@@ -3146,7 +3308,8 @@ function onPointerUp(e: PointerEvent) {
         const rect = officeFurnitureFootprint(item)
         return rectMatchesMarquee(rect, { left, right, top, bottom }, exactMarquee.value)
       }).map(item => item.id)
-      selectedFurnitureIds.value = additive ? [...new Set([...selectedFurnitureIds.value, ...ids])] : ids
+      const merged = additive ? [...new Set([...selectedFurnitureIds.value, ...ids])] : ids
+      selectedFurnitureIds.value = expandWithProductGroups(merged)
       selectedId.value = selectedFurnitureIds.value.length === 1 ? selectedFurnitureIds.value[0]! : null
     }
   } else if (d.mode === 'furniture' && d.ids?.length && store.designZoneId) {
@@ -3169,20 +3332,25 @@ function onPointerUp(e: PointerEvent) {
           } else { report('请将家具留在当前房间内', 'error') }
         }
       } else {
-        const result = store.moveFurnitureGroup(d.ids, store.designZoneId, dx, dy)
-        const remainingIds = new Set(store.objects.map(object => object.id))
-        selectedFurnitureIds.value = selectedFurnitureIds.value.filter(id => remainingIds.has(id))
-        if (selectedId.value && !remainingIds.has(selectedId.value)) selectedId.value = null
-        report(result, result?.startsWith('已移动') ? 'warning' : 'error')
-        if (!result && designZone.value) {
-          const movedTargets = furniture.value
-            .filter(item => d.ids?.includes(item.id))
-            .map(item => {
-              const r = officeFurnitureFootprint(item)
-              return { id: item.id, label: item.name, role: item.layoutRole, ring: [[r.x, r.y], [r.x + r.w, r.y], [r.x + r.w, r.y + r.h], [r.x, r.y + r.h]] as Array<[number, number]> }
-            })
-          const fireHint = facilityLayoutHints(designZone.value, movedTargets).find(hint => hint.kind === 'FIRE_FACILITY')
-          if (fireHint) report(fireHint.message, 'warning')
+        const lockedMessage = dragLockedProblem(d.ids)
+        if (lockedMessage) {
+          report(lockedMessage, 'warning')
+        } else {
+          const result = store.moveFurnitureGroup(d.ids, store.designZoneId, dx, dy)
+          const remainingIds = new Set(store.objects.map(object => object.id))
+          selectedFurnitureIds.value = selectedFurnitureIds.value.filter(id => remainingIds.has(id))
+          if (selectedId.value && !remainingIds.has(selectedId.value)) selectedId.value = null
+          report(result, result?.startsWith('已移动') ? 'warning' : 'error')
+          if (!result && designZone.value) {
+            const movedTargets = furniture.value
+              .filter(item => d.ids?.includes(item.id))
+              .map(item => {
+                const r = officeFurnitureFootprint(item)
+                return { id: item.id, label: item.name, role: item.layoutRole, ring: [[r.x, r.y], [r.x + r.w, r.y], [r.x + r.w, r.y + r.h], [r.x, r.y + r.h]] as Array<[number, number]> }
+              })
+            const fireHint = facilityLayoutHints(designZone.value, movedTargets).find(hint => hint.kind === 'FIRE_FACILITY')
+            if (fireHint) report(fireHint.message, 'warning')
+          }
         }
       }
     }
@@ -3249,6 +3417,7 @@ function onPointerUp(e: PointerEvent) {
 }
 
 function onPointerCancel(event: PointerEvent) {
+  cancelHold()
   if (drag.value?.mode === 'pan') {
     finishViewportPan(event.pointerId)
     return
@@ -3327,6 +3496,7 @@ function onCanvasPointerLeave() {
 }
 
 function onWindowBlur() {
+  dismissFurnitureMenu()
   clearSpacePan()
   finishViewportPan()
   sketchPointerUp()
@@ -3344,6 +3514,11 @@ function onPolygonHistoryShortcut(e: KeyboardEvent) {
 }
 
 function onKeydown(e: KeyboardEvent) {
+  if (e.key === 'Escape' && (menuTargetId.value || hold)) {
+    e.preventDefault()
+    dismissFurnitureMenu()
+    return
+  }
   // 弹层打开时画布不处理按键，避免监听器注册顺序影响 Esc 行为。
   if (store.canvasCartBusy || props.updatingScheme || document.querySelector('[aria-modal="true"]')) return
   const active = document.activeElement as HTMLElement
@@ -3517,6 +3692,7 @@ onMounted(() => {
   })
 })
 onUnmounted(() => {
+  cancelHold()
   cancelManualGrowth()
   cancelWheelZoom()
   store.cancelFurniturePlacement()
@@ -3621,7 +3797,7 @@ function furnitureProduct(o: FurnitureObject) {
     @drop="onModuleDrop"
     @pointerup="onPointerUp"
     @pointercancel="onPointerCancel"
-    @lostpointercapture="finishViewportPan($event.pointerId)"
+    @lostpointercapture="cancelHold(); finishViewportPan($event.pointerId)"
     @contextmenu="onCanvasContextMenu"
     @pointerenter="onCanvasEnter"
     @pointerleave="onCanvasPointerLeave"
@@ -3630,6 +3806,7 @@ function furnitureProduct(o: FurnitureObject) {
     @blur="clearSpacePan"
     @dblclick="onDoubleClick"
   >
+    <OfficeCanvasFurnitureRadialMenu v-if="menuAnchor" :anchor="menuAnchor" :viewport="viewportSize" :grouped="!!selectedProductGroup" :locked="selectedAllLocked" @close="dismissFurnitureMenu" @replace="onRadialReplace" @combine="combineSelectedFurniture" @ungroup="ungroupSelectedFurniture" @lock="lockSelectedFurniture" @unlock="unlockSelectedFurniture" />
     <div v-if="sketchActive" class="contour-edit-bar absolute inset-x-0 top-0 z-30 shadow-sm" data-testid="annotation-bar" @pointerdown.stop @dblclick.stop>
       <span>{{ regionPolygonRedrawId ? `正在重新绘制当前泡泡图 · 已选 ${sketchPoints.length} 点` : `已选 ${sketchPoints.length} 点` }}</span>
       <button type="button" data-testid="annotation-poly-undo" :disabled="!sketchPoints.length" @click="undoSketchPoint">退回一点</button>
