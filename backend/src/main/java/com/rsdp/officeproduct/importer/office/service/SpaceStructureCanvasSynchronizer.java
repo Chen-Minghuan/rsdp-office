@@ -1,16 +1,20 @@
 package com.rsdp.officeproduct.importer.office.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.office.dto.OfficeSpaceCategory;
 import com.rsdp.officeproduct.importer.office.entity.OfficeCanvas;
+import com.rsdp.officeproduct.importer.office.entity.OfficeCart;
 import com.rsdp.officeproduct.importer.office.entity.OfficeDesignFloor;
 import com.rsdp.officeproduct.importer.office.entity.OfficeProjectSpace;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeCanvasMapper;
+import com.rsdp.officeproduct.importer.office.mapper.OfficeCartMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeDesignFloorMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeDesignProjectMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeProjectSpaceMapper;
@@ -33,16 +37,21 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 @Slf4j
 @Service
 public class SpaceStructureCanvasSynchronizer {
     private static final int MAX_SPACE_NAME_LENGTH = 200;
+    private static final Pattern LEGACY_SUFFIX_NAME = Pattern.compile("^(.*?)\\s*\\(\\d+\\)$");
 
     private final OfficeDesignFloorMapper floorMapper;
     private final OfficeProjectSpaceMapper spaceMapper;
     private final OfficeDesignProjectMapper projectMapper;
     private final OfficeCanvasMapper canvasMapper;
+    private final OfficeCartMapper cartMapper;
     private final OfficeProjectService projectService;
     private final OfficeWorkspaceLockMapper workspaceLocks;
     private final ObjectMapper objectMapper;
@@ -52,6 +61,7 @@ public class SpaceStructureCanvasSynchronizer {
                                             OfficeProjectSpaceMapper spaceMapper,
                                             OfficeDesignProjectMapper projectMapper,
                                             OfficeCanvasMapper canvasMapper,
+                                            OfficeCartMapper cartMapper,
                                             OfficeProjectService projectService,
                                             OfficeWorkspaceLockMapper workspaceLocks,
                                             ObjectMapper objectMapper,
@@ -60,6 +70,7 @@ public class SpaceStructureCanvasSynchronizer {
         this.spaceMapper = spaceMapper;
         this.projectMapper = projectMapper;
         this.canvasMapper = canvasMapper;
+        this.cartMapper = cartMapper;
         this.projectService = projectService;
         this.workspaceLocks = workspaceLocks;
         this.objectMapper = objectMapper;
@@ -91,115 +102,171 @@ public class SpaceStructureCanvasSynchronizer {
         boolean changed = canvasZones.stream().anyMatch(CanvasZone::recognized)
             && floorModeService.markDrawingRecognition(floorId);
         String floorMode = floorModeService.modeOf(floorId);
+        boolean documentManual = SpaceFloorModeService.DOCUMENT_MANUAL.equals(floorMode);
 
         List<OfficeProjectSpace> treeSpaces = spaceMapper.selectList(new QueryWrapper<OfficeProjectSpace>()
                 .eq("project_id", projectId).eq("floor_id", floorId)
                 .orderByAsc("sort_order").orderByAsc("space_id"))
             .stream().filter(space -> projectId.equals(space.getProjectId()) && floorId.equals(space.getFloorId()))
-            .collect(java.util.stream.Collectors.toCollection(ArrayList::new));
-        Map<String, CanvasZone> canvasById = new LinkedHashMap<>();
+            .collect(Collectors.toCollection(ArrayList::new));
+        LinkedHashMap<String, CanvasZone> canvasById = new LinkedHashMap<>();
         for (CanvasZone zone : canvasZones) canvasById.putIfAbsent(zone.id(), zone);
+
+        Map<String, OfficeProjectSpace> spaceById = new HashMap<>();
         Map<String, OfficeProjectSpace> boundByCanvasId = new HashMap<>();
-        Map<String, OfficeProjectSpace> unboundByName = new HashMap<>();
-        Set<String> usedNames = new HashSet<>();
-        int nextSort = 0;
         for (OfficeProjectSpace space : treeSpaces) {
-            usedNames.add(nameKey(space.getName()));
-            nextSort = Math.max(nextSort, (space.getSortOrder() == null ? 0 : space.getSortOrder()) + 1);
-            if (StringUtils.hasText(space.getCanvasZoneId())) {
-                boundByCanvasId.putIfAbsent(space.getCanvasZoneId(), space);
-            } else {
+            if (StringUtils.hasText(space.getSpaceId())) spaceById.put(space.getSpaceId(), space);
+            if (StringUtils.hasText(space.getCanvasZoneId())) boundByCanvasId.putIfAbsent(space.getCanvasZoneId(), space);
+        }
+
+        LocalDateTime now = LocalDateTime.now();
+        LinkedHashMap<String, OfficeProjectSpace> matched = new LinkedHashMap<>();
+        Set<String> matchedIds = new HashSet<>();
+        for (CanvasZone zone : canvasById.values()) {
+            if (!StringUtils.hasText(zone.structureSpaceId())) continue;
+            OfficeProjectSpace target = spaceById.get(zone.structureSpaceId());
+            if (target != null && matchedIds.add(target.getSpaceId())) matched.put(zone.id(), target);
+        }
+        for (CanvasZone zone : canvasById.values()) {
+            if (matched.containsKey(zone.id())) continue;
+            OfficeProjectSpace target = boundByCanvasId.get(zone.id());
+            if (target != null && matchedIds.add(target.getSpaceId())) matched.put(zone.id(), target);
+        }
+        if (!documentManual) {
+            Map<String, OfficeProjectSpace> unboundByName = new HashMap<>();
+            for (OfficeProjectSpace space : treeSpaces) {
+                if (matchedIds.contains(space.getSpaceId())) continue;
                 unboundByName.putIfAbsent(nameKey(space.getName()), space);
             }
-        }
-        LocalDateTime now = LocalDateTime.now();
-        List<BoundRename> renames = new ArrayList<>();
-        for (CanvasZone zone : canvasById.values()) {
-            if (!renamedZones.contains(zone.id())) continue;
-            OfficeProjectSpace bound = boundByCanvasId.get(zone.id());
-            if (bound == null || bound.getName().equals(zone.name())) continue;
-            if (StringUtils.hasText(zone.structureSpaceId())) {
-                if (!zone.structureSpaceId().equals(bound.getSpaceId())) continue;
-            } else if (SpaceFloorModeService.DOCUMENT_MANUAL.equals(floorMode)) continue;
-            renames.add(new BoundRename(bound, zone.name()));
-        }
-        if (!renames.isEmpty()) {
-            renameBoundSpaces(renames, usedNames, now);
-            changed = true;
-        }
-        for (CanvasZone canvasZone : canvasById.values()) {
-            if (StringUtils.hasText(canvasZone.structureSpaceId())) {
-                OfficeProjectSpace target = treeSpaces.stream()
-                    .filter(space -> canvasZone.structureSpaceId().equals(space.getSpaceId()))
-                    .findFirst().orElse(null);
-                if (target != null) {
-                    if (!canvasZone.id().equals(target.getCanvasZoneId())) {
-                        target.setCanvasZoneId(canvasZone.id());
-                        target.setUpdatedAt(now);
-                        spaceMapper.updateById(target);
-                        changed = true;
-                    }
-                    if (syncFunctionalZone(target, canvasZone, now)) changed = true;
-                }
-                continue;
+            for (CanvasZone zone : canvasById.values()) {
+                if (matched.containsKey(zone.id())) continue;
+                OfficeProjectSpace target = unboundByName.remove(nameKey(zone.name()));
+                if (target != null && matchedIds.add(target.getSpaceId())) matched.put(zone.id(), target);
             }
-            if (boundByCanvasId.containsKey(canvasZone.id())) {
-                if (syncFunctionalZone(boundByCanvasId.get(canvasZone.id()), canvasZone, now)) changed = true;
-                continue;
-            }
-            if (SpaceFloorModeService.DOCUMENT_MANUAL.equals(floorMode)) continue;
-            String key = nameKey(canvasZone.name());
-            OfficeProjectSpace match = unboundByName.remove(key);
-            if (match != null) {
-                match.setCanvasZoneId(canvasZone.id());
-                String desired = desiredFunctionalZone(canvasZone);
-                match.setFunctionalZone(desired);
-                match.setUpdatedAt(now);
-                spaceMapper.updateById(match);
-                changed = true;
-                continue;
-            }
-            String name = canvasZone.name();
-            if (usedNames.contains(key)) name = uniqueSpaceName(name, usedNames);
-            usedNames.add(nameKey(name));
-            OfficeProjectSpace created = new OfficeProjectSpace();
-            created.setSpaceId(IdGenerator.spatialId("OSP"));
-            created.setProjectId(projectId);
-            created.setFloorId(floorId);
-            created.setZoneId(null);
-            created.setFunctionalZone(desiredFunctionalZone(canvasZone));
-            created.setName(name);
-            created.setSortOrder(nextSort++);
-            created.setCanvasZoneId(canvasZone.id());
-            created.setCreatedAt(now);
-            created.setUpdatedAt(now);
-            spaceMapper.insert(created);
-            treeSpaces.add(created);
-            changed = true;
         }
+
+        Set<String> canvasNameKeys = new HashSet<>();
+        for (CanvasZone zone : canvasById.values()) canvasNameKeys.add(nameKey(zone.name()));
+        List<OfficeProjectSpace> removed = new ArrayList<>();
         for (OfficeProjectSpace space : treeSpaces) {
-            if (StringUtils.hasText(space.getCanvasZoneId()) && !canvasById.containsKey(space.getCanvasZoneId())) {
-                spaceMapper.clearCanvasBinding(space.getSpaceId(), now);
-                space.setCanvasZoneId(null);
-                space.setUpdatedAt(now);
+            if (matchedIds.contains(space.getSpaceId())) continue;
+            if (StringUtils.hasText(space.getCanvasZoneId())) {
+                if (documentManual) {
+                    spaceMapper.clearCanvasBinding(space.getSpaceId(), now);
+                    space.setCanvasZoneId(null);
+                    space.setUpdatedAt(now);
+                    changed = true;
+                } else {
+                    spaceMapper.deleteById(space.getSpaceId());
+                    removed.add(space);
+                    changed = true;
+                }
+            } else if (!documentManual && isLegacyDuplicateName(space.getName(), canvasNameKeys)) {
+                spaceMapper.deleteById(space.getSpaceId());
+                removed.add(space);
+                changed = true;
+            }
+        }
+        treeSpaces.removeAll(removed);
+
+        Set<String> usedNames = new HashSet<>();
+        for (OfficeProjectSpace space : treeSpaces) {
+            if (!matchedIds.contains(space.getSpaceId())) usedNames.add(nameKey(space.getName()));
+        }
+        Map<String, String> finalNames = new HashMap<>();
+        Set<String> occupiedNames = new HashSet<>(usedNames);
+        for (Map.Entry<String, OfficeProjectSpace> entry : matched.entrySet()) {
+            CanvasZone zone = canvasById.get(entry.getKey());
+            OfficeProjectSpace row = entry.getValue();
+            if (nameKey(row.getName()).equals(nameKey(zone.name()))) occupiedNames.add(nameKey(zone.name()));
+        }
+        for (CanvasZone zone : canvasById.values()) {
+            OfficeProjectSpace row = matched.get(zone.id());
+            if (row == null) continue;
+            boolean nameChanged = !nameKey(row.getName()).equals(nameKey(zone.name()));
+            if (!nameChanged || !renamedZones.contains(zone.id())) continue;
+            if (!occupiedNames.add(nameKey(zone.name()))) {
+                throw new BusinessException(409, "空间名称「" + zone.name() + "」已存在，请修改后重试");
+            }
+            finalNames.put(zone.id(), zone.name());
+        }
+        for (CanvasZone zone : canvasById.values()) {
+            OfficeProjectSpace row = matched.get(zone.id());
+            if (row == null || finalNames.containsKey(zone.id())) continue;
+            String desired = zone.name();
+            if (!nameKey(row.getName()).equals(nameKey(desired)) && occupiedNames.contains(nameKey(desired))) {
+                desired = uniqueSpaceName(desired, occupiedNames);
+            }
+            occupiedNames.add(nameKey(desired));
+            finalNames.put(zone.id(), desired);
+        }
+        for (CanvasZone zone : canvasById.values()) {
+            OfficeProjectSpace row = matched.get(zone.id());
+            if (row == null) continue;
+            String finalName = finalNames.get(zone.id());
+            if (!nameKey(row.getName()).equals(nameKey(finalName))) {
+                String tempName = SpaceStructureService.temporaryName();
+                spaceMapper.updateName(row.getSpaceId(), tempName);
+                row.setName(tempName);
+            }
+        }
+        int canvasIndex = 0;
+        for (CanvasZone zone : canvasById.values()) {
+            OfficeProjectSpace row = matched.get(zone.id());
+            if (row == null) continue;
+            String finalName = finalNames.get(zone.id());
+            String desiredFunctionalZone = desiredFunctionalZone(zone);
+            int desiredSortOrder = canvasIndex;
+            boolean rowChanged = !Objects.equals(row.getName(), finalName)
+                || !Objects.equals(row.getCanvasZoneId(), zone.id())
+                || !Objects.equals(row.getFunctionalZone(), desiredFunctionalZone)
+                || !Objects.equals(row.getSortOrder(), desiredSortOrder);
+            row.setName(finalName);
+            row.setCanvasZoneId(zone.id());
+            row.setFunctionalZone(desiredFunctionalZone);
+            row.setSortOrder(desiredSortOrder);
+            if (rowChanged) {
+                row.setUpdatedAt(now);
+                spaceMapper.updateById(row);
+                changed = true;
+            }
+            canvasIndex++;
+        }
+        if (!documentManual) {
+            for (CanvasZone zone : canvasById.values()) {
+                if (matched.containsKey(zone.id())) continue;
+                String name = zone.name();
+                if (occupiedNames.contains(nameKey(name))) name = uniqueSpaceName(name, occupiedNames);
+                occupiedNames.add(nameKey(name));
+                OfficeProjectSpace created = new OfficeProjectSpace();
+                created.setSpaceId(IdGenerator.spatialId("OSP"));
+                created.setProjectId(projectId);
+                created.setFloorId(floorId);
+                created.setZoneId(null);
+                created.setFunctionalZone(desiredFunctionalZone(zone));
+                created.setName(name);
+                created.setSortOrder(canvasIndex++);
+                created.setCanvasZoneId(zone.id());
+                created.setCreatedAt(now);
+                created.setUpdatedAt(now);
+                spaceMapper.insert(created);
                 changed = true;
             }
         }
         if (bumpRevision && changed) projectMapper.bumpSpaceStructureRevision(projectId, now);
     }
 
-    private String desiredFunctionalZone(CanvasZone zone) {
-        return zone.functionalZone() != null ? zone.functionalZone() : SpaceFunctionalZones.OTHER;
+    private static boolean isLegacyDuplicateName(String name, Set<String> canvasNameKeys) {
+        String trimmed = name == null ? "" : name.trim();
+        if (canvasNameKeys.contains(nameKey(trimmed))) return true;
+        Matcher matcher = LEGACY_SUFFIX_NAME.matcher(trimmed);
+        if (!matcher.matches()) return false;
+        String base = matcher.group(1).trim();
+        return !base.isEmpty() && canvasNameKeys.contains(nameKey(base));
     }
 
-    private boolean syncFunctionalZone(OfficeProjectSpace target, CanvasZone zone, LocalDateTime now) {
-        if (target == null || zone.functionalZone() == null) return false;
-        String desired = zone.functionalZone();
-        if (desired.equals(target.getFunctionalZone())) return false;
-        target.setFunctionalZone(desired);
-        target.setUpdatedAt(now);
-        spaceMapper.updateFunctionalZone(target.getSpaceId(), desired, now);
-        return true;
+    private String desiredFunctionalZone(CanvasZone zone) {
+        return zone.functionalZone() != null ? zone.functionalZone() : SpaceFunctionalZones.OTHER;
     }
 
     // 调用方已取得楼层锁，改名和结构更新使用同一事务。
@@ -245,6 +312,200 @@ public class SpaceStructureCanvasSynchronizer {
         } catch (JsonProcessingException error) {
             throw new BusinessException("空间改名同步到画布失败", error);
         }
+    }
+
+    /** 结构树删除已绑定画布的空间时，同步删除画布空间、空间内对象并清理/拆分选品清单行。 */
+    void deleteCanvasZones(String floorId, Set<String> canvasZoneIds, LocalDateTime now) {
+        if (!StringUtils.hasText(floorId) || canvasZoneIds == null || canvasZoneIds.isEmpty()) return;
+        OfficeCanvas latest = canvasMapper.selectLatestFullByFloor(floorId);
+        if (latest == null || !StringUtils.hasText(latest.getObjectsJson())) return;
+        JsonNode root;
+        try {
+            root = objectMapper.readTree(latest.getObjectsJson());
+        } catch (JsonProcessingException error) {
+            throw new BusinessException("空间删除同步到画布失败", error);
+        }
+        if (!(root instanceof ArrayNode objects)) return;
+        boolean found = false;
+        for (JsonNode node : objects) {
+            if (!"zone".equals(node.path("kind").asText())) continue;
+            if (!canvasZoneIds.contains(node.path("id").asText())) continue;
+            found = true;
+            if (node.path("locked").asBoolean(false)) {
+                String name = node.path("name").asText("空间");
+                throw new BusinessException("空间「" + name + "」已锁定，请先解锁后再删除");
+            }
+        }
+        if (!found) return;
+        List<OfficeCart> persistedCart = cartMapper.selectList(new QueryWrapper<OfficeCart>()
+            .eq("project_id", floorId)
+            .orderByAsc("created_at").orderByAsc("line_id"));
+        CartDeletionPlan plan = planZoneDeletion(objects, persistedCart, canvasZoneIds, now);
+        applyCartPlan(floorId, persistedCart, plan.nextCart(), now);
+        try {
+            appendCanvasRevision(canvasMapper, objectMapper, latest, plan.objects(), now);
+        } catch (JsonProcessingException error) {
+            throw new BusinessException("空间删除同步到画布失败", error);
+        }
+    }
+
+    private CartDeletionPlan planZoneDeletion(ArrayNode objects, List<OfficeCart> persistedCart,
+                                              Set<String> excluded, LocalDateTime now) {
+        Map<String, String> zoneNames = new LinkedHashMap<>();
+        for (JsonNode node : objects) {
+            if ("zone".equals(node.path("kind").asText())) {
+                zoneNames.put(node.path("id").asText(), node.path("name").asText(""));
+            }
+        }
+        Map<String, List<FurnitureRef>> furnitureByLine = new HashMap<>();
+        for (JsonNode node : objects) {
+            if (!"furniture".equals(node.path("kind").asText())) continue;
+            String lineId = node.path("productSelection").path("cartLineId").asText("");
+            String productId = node.path("productId").asText("");
+            if (lineId.isBlank() || productId.isBlank()) continue;
+            furnitureByLine.computeIfAbsent(lineId, ignored -> new ArrayList<>())
+                .add(new FurnitureRef(node.path("id").asText(""), node.path("zoneId").asText(""), productId));
+        }
+        List<CartRow> rows = new ArrayList<>();
+        for (OfficeCart line : persistedCart) {
+            String zoneId = StringUtils.hasText(line.getZoneId()) ? line.getZoneId() : null;
+            rows.add(new CartRow(line.getLineId(), zoneId, Objects.toString(line.getZoneName(), ""),
+                line.getProductId(), line.getQty() == null ? 0 : line.getQty()));
+        }
+        Set<String> affectedIds = new HashSet<>();
+        for (CartRow line : rows) {
+            boolean ownerAffected = line.zoneId() != null && excluded.contains(line.zoneId());
+            boolean furnitureAffected = furnitureByLine.getOrDefault(line.lineId(), List.of()).stream()
+                .anyMatch(item -> item.productId().equals(line.productId()) && excluded.contains(item.zoneId()));
+            if (ownerAffected || furnitureAffected) affectedIds.add(line.lineId());
+        }
+        Map<String, String> bindings = new HashMap<>();
+        List<CartRow> nextCart = new ArrayList<>();
+        Set<String> usedLineIds = new HashSet<>();
+        for (CartRow line : rows) usedLineIds.add(line.lineId());
+        for (CartRow line : rows) {
+            if (!affectedIds.contains(line.lineId())) {
+                nextCart.add(line);
+                continue;
+            }
+            List<FurnitureRef> references = furnitureByLine.getOrDefault(line.lineId(), List.of()).stream()
+                .filter(item -> item.productId().equals(line.productId())).toList();
+            LinkedHashMap<String, List<FurnitureRef>> groups = new LinkedHashMap<>();
+            int removed = 0;
+            for (FurnitureRef item : references) {
+                if (excluded.contains(item.zoneId())) {
+                    removed++;
+                    continue;
+                }
+                if (!zoneNames.containsKey(item.zoneId())) continue;
+                groups.computeIfAbsent(item.zoneId(), ignored -> new ArrayList<>()).add(item);
+            }
+            boolean ownerDeleted = line.zoneId() != null && excluded.contains(line.zoneId());
+            int quantity = Math.max(0, line.qty() - removed);
+            if (groups.isEmpty()) {
+                if (!ownerDeleted && quantity > 0) {
+                    nextCart.add(new CartRow(line.lineId(), line.zoneId(), line.zoneName(), line.productId(), quantity));
+                }
+                continue;
+            }
+            int linkedCount = groups.values().stream().mapToInt(List::size).sum();
+            if (quantity < linkedCount) {
+                throw new BusinessException("共享选品数量不足，请先核对全案清单");
+            }
+            String keepZoneId = line.zoneId() != null && groups.containsKey(line.zoneId())
+                ? line.zoneId() : groups.keySet().iterator().next();
+            List<CartRow> lineRows = new ArrayList<>();
+            for (Map.Entry<String, List<FurnitureRef>> entry : groups.entrySet()) {
+                String zoneId = entry.getKey();
+                String newLineId = zoneId.equals(keepZoneId) ? line.lineId() : nextCartLineId(usedLineIds);
+                for (FurnitureRef item : entry.getValue()) bindings.put(item.id(), newLineId);
+                lineRows.add(new CartRow(newLineId, zoneId, zoneNames.getOrDefault(zoneId, ""),
+                    line.productId(), entry.getValue().size()));
+            }
+            int surplus = quantity - linkedCount;
+            if (!ownerDeleted && surplus > 0) {
+                int ownerIndex = -1;
+                for (int index = 0; index < lineRows.size(); index++) {
+                    if (Objects.equals(lineRows.get(index).zoneId(), line.zoneId())) {
+                        ownerIndex = index;
+                        break;
+                    }
+                }
+                if (ownerIndex >= 0) {
+                    CartRow ownerRow = lineRows.get(ownerIndex);
+                    lineRows.set(ownerIndex, new CartRow(ownerRow.lineId(), ownerRow.zoneId(), ownerRow.zoneName(),
+                        ownerRow.productId(), ownerRow.qty() + surplus));
+                } else {
+                    lineRows.add(new CartRow(nextCartLineId(usedLineIds), line.zoneId(), line.zoneName(),
+                        line.productId(), surplus));
+                }
+            }
+            nextCart.addAll(lineRows);
+        }
+        ArrayNode nextObjects = objectMapper.createArrayNode();
+        for (JsonNode node : objects) {
+            boolean zoneNode = "zone".equals(node.path("kind").asText());
+            String id = node.path("id").asText("");
+            String zoneId = zoneNode ? id : node.path("zoneId").asText("");
+            if (excluded.contains(zoneId)) continue;
+            ObjectNode copy = node.deepCopy();
+            if ("furniture".equals(node.path("kind").asText())) {
+                String rebound = bindings.get(id);
+                if (rebound != null && copy.path("productSelection") instanceof ObjectNode selection) {
+                    selection.put("cartLineId", rebound);
+                }
+            }
+            nextObjects.add(copy);
+        }
+        return new CartDeletionPlan(nextObjects, nextCart);
+    }
+
+    private void applyCartPlan(String floorId, List<OfficeCart> persisted, List<CartRow> nextRows, LocalDateTime now) {
+        Map<String, OfficeCart> current = new HashMap<>();
+        for (OfficeCart row : persisted) current.put(row.getLineId(), row);
+        Set<String> nextIds = new HashSet<>();
+        for (CartRow row : nextRows) {
+            if (!nextIds.add(row.lineId())) throw new BusinessException("清理选品清单出现重复行");
+        }
+        for (OfficeCart existing : persisted) {
+            if (!nextIds.contains(existing.getLineId()) && cartMapper.deleteById(existing.getLineId()) != 1) {
+                throw new BusinessException(409, "清单行已变化，请刷新后重试");
+            }
+        }
+        for (CartRow row : nextRows) {
+            OfficeCart existing = current.get(row.lineId());
+            if (existing == null) {
+                OfficeCart inserted = new OfficeCart();
+                inserted.setLineId(row.lineId());
+                inserted.setProjectId(floorId);
+                inserted.setZoneId(row.zoneId());
+                inserted.setZoneName(row.zoneName());
+                inserted.setProductId(row.productId());
+                inserted.setQty(row.qty());
+                inserted.setCreatedAt(now);
+                inserted.setUpdatedAt(now);
+                if (cartMapper.insert(inserted) != 1) throw new BusinessException("清单写入失败");
+                continue;
+            }
+            boolean changed = !Objects.equals(existing.getZoneId(), row.zoneId())
+                || !Objects.equals(existing.getZoneName(), row.zoneName())
+                || !Objects.equals(existing.getProductId(), row.productId())
+                || !Objects.equals(existing.getQty(), row.qty());
+            if (!changed) continue;
+            int updated = cartMapper.update(null, new UpdateWrapper<OfficeCart>()
+                .eq("project_id", floorId).eq("line_id", row.lineId())
+                .set("zone_id", row.zoneId()).set("zone_name", row.zoneName())
+                .set("product_id", row.productId()).set("qty", row.qty()).set("updated_at", now));
+            if (updated != 1) throw new BusinessException(409, "清单行已变化，请刷新后重试");
+        }
+    }
+
+    private static String nextCartLineId(Set<String> usedIds) {
+        String id;
+        do {
+            id = UUID.randomUUID().toString().replace("-", "");
+        } while (!usedIds.add(id));
+        return id;
     }
 
     static void appendCanvasRevision(OfficeCanvasMapper canvasMapper, ObjectMapper objectMapper,
@@ -323,27 +584,6 @@ public class SpaceStructureCanvasSynchronizer {
         return renamed;
     }
 
-    private void renameBoundSpaces(List<BoundRename> renames, Set<String> usedNames, LocalDateTime now) {
-        // 先验证整批最终名称，未改名的空间仍占用原名。
-        for (BoundRename rename : renames) usedNames.remove(nameKey(rename.space().getName()));
-        for (BoundRename rename : renames) {
-            if (!usedNames.add(nameKey(rename.name()))) {
-                throw new BusinessException(409, "空间名称「" + rename.name() + "」已存在，请修改后重试");
-            }
-        }
-        // 唯一索引逐行生效，先腾出旧名称再写入最终名称，支持名称链和互换。
-        for (BoundRename rename : renames) {
-            if (!nameKey(rename.space().getName()).equals(nameKey(rename.name()))) {
-                spaceMapper.updateName(rename.space().getSpaceId(), SpaceStructureService.temporaryName());
-            }
-        }
-        for (BoundRename rename : renames) {
-            rename.space().setName(rename.name());
-            rename.space().setUpdatedAt(now);
-            spaceMapper.updateById(rename.space());
-        }
-    }
-
     private static String uniqueSpaceName(String base, Set<String> usedNames) {
         int suffix = 2;
         while (true) {
@@ -359,7 +599,11 @@ public class SpaceStructureCanvasSynchronizer {
         return name == null ? "" : name.trim().toLowerCase(Locale.ROOT);
     }
 
-    private record BoundRename(OfficeProjectSpace space, String name) {}
+    private record FurnitureRef(String id, String zoneId, String productId) {}
+
+    private record CartRow(String lineId, String zoneId, String zoneName, String productId, int qty) {}
+
+    private record CartDeletionPlan(ArrayNode objects, List<CartRow> nextCart) {}
 
     private record CanvasZone(String id, String name, String structureSpaceId, String sourceAnalysisId,
                               String source, String geometrySource, String functionalZone) {

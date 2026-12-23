@@ -470,11 +470,12 @@ try {
   assert.ok(structureGetCount > structureReadsBeforeEdit, '画布保存完成后应重新读取空间结构')
   assert.equal(await rows.filter({ hasText: '画布新名称' }).locator('[data-testid="sidebar-space-dot"]').evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(220, 210, 243)', '文档手画空间未设置功能分区时按其他区显示')
 
-  // 画布已保存时，树内改名同步加载新画布和令牌。绑定节点的删除按钮指引用户先到画布处理。
+  // 画布已保存时，树内改名同步加载新画布和令牌。已绑定画布的空间也可直接在树内删除，并同步删除画布空间。
   await pencil.click()
   const boundRow = dialog.getByTestId('draft-space').filter({ has: page.getByRole('button', { name: '删除空间 画布新名称', exact: true }) })
   await boundRow.waitFor()
-  assert.equal(await boundRow.getByRole('button', { name: '删除空间 画布新名称' }).isDisabled(), true)
+  assert.equal(await boundRow.getByRole('button', { name: '删除空间 画布新名称' }).isDisabled(), false, '已绑定画布的空间允许在结构树删除')
+  assert.equal(await boundRow.getByRole('button', { name: '删除空间 画布新名称' }).getAttribute('title'), '删除空间（画布上的空间会一起删除）')
   await boundRow.getByRole('textbox').fill('树内新画布名称')
   await dialog.getByRole('button', { name: '保存', exact: true }).click()
   await dialog.waitFor({ state: 'detached' })

@@ -1,4 +1,4 @@
-import type { SpaceStructure, SpaceStructureDraft, SpaceStructureFloor, SpaceStructureSpace, WorkspaceFloor } from '~/types/workspace'
+import type { FloorSpaceMode, SpaceStructure, SpaceStructureDraft, SpaceStructureFloor, SpaceStructureSpace, WorkspaceFloor } from '~/types/workspace'
 import type { ZoneObject } from '~/types/office'
 import { nextUniqueSpaceColor, SPACE_COLOR_PALETTE, spaceCategoryColor, type SpaceColorPair } from './spatial/spaceColors.ts'
 import { DEFAULT_FUNCTIONAL_ZONE, MAX_DISPLAY_CATEGORY_NAME_LENGTH, SPACE_DISPLAY_CATEGORIES, customDisplayCategory, displayCategoryLabel, functionalZoneOrder, isBuiltinFunctionalZone, isCustomDisplayCategory, zoneSpaceColor } from './spatial/spaceCategories.ts'
@@ -18,6 +18,7 @@ export interface DraftFloor {
   key: string
   floorId: string | null
   floorName: string
+  spaceMode?: FloorSpaceMode
   spaces: DraftSpace[]
 }
 
@@ -35,6 +36,7 @@ export interface DraftFunctionalZoneGroup {
 export function groupSpacesByFunctionalZone(
   spaces: DraftSpace[],
   extraFunctionalZones: readonly string[] = [],
+  options: { customFirst?: boolean } = {},
 ): DraftFunctionalZoneGroup[] {
   const groups = new Map<string, DraftSpace[]>()
   for (const extra of extraFunctionalZones) {
@@ -49,7 +51,7 @@ export function groupSpacesByFunctionalZone(
   }
   return [...groups.entries()]
     .map(([functionalZone, grouped]) => ({ functionalZone, spaces: grouped }))
-    .sort((left, right) => functionalZoneOrder(left.functionalZone) - functionalZoneOrder(right.functionalZone)
+    .sort((left, right) => functionalZoneOrder(left.functionalZone, options) - functionalZoneOrder(right.functionalZone, options)
       || displayCategoryLabel(left.functionalZone).localeCompare(displayCategoryLabel(right.functionalZone), 'zh-CN'))
 }
 
@@ -140,6 +142,7 @@ export function toDraftStructure(structure: SpaceStructure | null | undefined, f
         key: nextDraftKey('floor'),
         floorId: floor.floorId ?? null,
         floorName: floor.floorName || '',
+        spaceMode: floor.spaceMode,
         spaces: flattenFloorSpaces(floor).map(draftSpace),
       })),
     }
@@ -149,6 +152,7 @@ export function toDraftStructure(structure: SpaceStructure | null | undefined, f
       key: nextDraftKey('floor'),
       floorId: floor.floorId,
       floorName: floor.floorName,
+      spaceMode: floor.spaceMode,
       spaces: [],
     })),
   }
@@ -201,9 +205,10 @@ export function mergeParsedDraft(current: DraftStructure, parsed: SpaceStructure
       }
     }
     if (!floor) {
-      floor = { key: nextDraftKey('floor'), floorId: null, floorName, spaces: [] }
+      floor = { key: nextDraftKey('floor'), floorId: null, floorName, spaceMode: 'DOCUMENT_MANUAL', spaces: [] }
       floors.push(floor)
     }
+    floor.spaceMode = 'DOCUMENT_MANUAL'
     const existingNames = new Set(floor.spaces.map(space => normalizeName(space.name)))
     const append = (name: string, functionalZone: string) => {
       const trimmed = (name || '').trim()
@@ -376,18 +381,17 @@ export function sidebarSpacesForFloor(
   canvasZones: CanvasZoneColorRef[] = [],
 ): SidebarSpaceItem[] {
   if (!floor) return []
-  const manualFloor = floor.spaceMode === 'DOCUMENT_MANUAL'
   const colors = spaceStructureColors(floor, canvasZones).bySpaceId
   const fallback: SpaceColorPair = spaceCategoryColor(DEFAULT_FUNCTIONAL_ZONE)
   const items: SidebarSpaceItem[] = []
   for (const space of flattenFloorSpaces(floor)) {
     const pair = (space.spaceId ? colors.get(space.spaceId) : undefined) || fallback
-    items.push(sidebarItem(space, pair.fill, pair.stroke, manualFloor))
+    items.push(sidebarItem(space, pair.fill, pair.stroke))
   }
   return items
 }
 
-function sidebarItem(space: SpaceStructureSpace, color: string, strokeColor: string, manualFloor: boolean): SidebarSpaceItem {
+function sidebarItem(space: SpaceStructureSpace, color: string, strokeColor: string): SidebarSpaceItem {
   const canvasZoneId = space.canvasZoneId || null
   return {
     id: canvasZoneId || `planned:${space.spaceId}`,
@@ -396,7 +400,7 @@ function sidebarItem(space: SpaceStructureSpace, color: string, strokeColor: str
     color,
     strokeColor,
     bound: Boolean(canvasZoneId),
-    pendingManual: manualFloor && !canvasZoneId,
+    pendingManual: !canvasZoneId,
   }
 }
 

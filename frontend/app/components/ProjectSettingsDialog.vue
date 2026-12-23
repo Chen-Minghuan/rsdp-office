@@ -195,7 +195,9 @@ async function save() {
         const updatedFloor = saved.floors.find(floor => floor.floorId === floorId)
         const updatedSpaces = flatten(updatedFloor)
         const previousByName = new Map(previousSpaces.filter(space => space.canvasZoneId).map(space => [space.spaceId, { name: space.name, functionalZone: space.functionalZone || '' }]))
-        if (updatedSpaces.some(space => {
+        const savedSpaceIds = new Set(updatedSpaces.map(space => space.spaceId))
+        const removedBound = [...previousByName.keys()].some(spaceId => !savedSpaceIds.has(spaceId))
+        if (removedBound || updatedSpaces.some(space => {
           const previous = previousByName.get(space.spaceId)
           return previous && (previous.name !== space.name || previous.functionalZone !== (space.functionalZone || ''))
         })) {

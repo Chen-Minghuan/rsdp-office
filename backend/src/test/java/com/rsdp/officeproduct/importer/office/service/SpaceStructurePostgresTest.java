@@ -27,7 +27,9 @@ import java.sql.Connection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.ArrayList;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
@@ -341,29 +343,21 @@ class SpaceStructurePostgresTest {
     }
 
     @Test
-    void boundSpaceUsesCanvasDeletionAndUnboundNameCanBeReused() {
+    void treeDeletionRemovesBoundSpaceAndCanvasZone() {
         Fixture fixture = fixture("空间删除");
         var base = canvas.saveCanvas(drawing(fixture.floorId(), 1, null, "A"));
         var tree = structure.get(fixture.projectId());
         var bound = onlySpace(tree);
-        assertEquals(409, assertThrows(BusinessException.class, () -> structure.save(fixture.projectId(),
-            draft(tree, List.of(), List.of(bound.spaceId())))).getCode());
-        assertEquals(bound.spaceId(), onlySpace(structure.get(fixture.projectId())).spaceId());
+        var afterDelete = structure.save(fixture.projectId(), draft(tree, List.of(), List.of(bound.spaceId())));
+        assertTrue(allSpaces(afterDelete.floors().getFirst()).isEmpty());
+        assertTrue(canvas.getCanvas(fixture.floorId()).getObjects().isEmpty(), "结构树删除空间同步删除画布空间");
+        assertTrue(canvas.getCanvas(fixture.floorId()).getRevision() > base.getRevision());
 
-        var clear = drawing(fixture.floorId(), 2, base.getSchemeToken(), "A");
-        clear.setObjects(List.of());
-        clear.setExpectedCanvasRevision(base.getRevision());
-        canvas.saveCanvasAndCart(fixture.floorId(), new CanvasCartTransaction(clear, List.of(), List.of()));
-        var unbound = structure.get(fixture.projectId());
-        assertNull(onlySpace(unbound).canvasZoneId());
-        var withSecond = structure.save(fixture.projectId(), draft(unbound, List.of(onlySpace(unbound),
-            new SpaceStructureDto.Space(null, "B", 1, null)), List.of()));
-        var second = withSecond.floors().getFirst().ungroupedSpaces().stream()
-            .filter(space -> "B".equals(space.name())).findFirst().orElseThrow();
-        var replaced = structure.save(fixture.projectId(), draft(withSecond,
-            List.of(new SpaceStructureDto.Space(second.spaceId(), "A", 0, null)), List.of(bound.spaceId())));
-        assertEquals("A", onlySpace(replaced).name());
-        assertEquals(second.spaceId(), onlySpace(replaced).spaceId());
+        var withPlanned = structure.save(fixture.projectId(), draft(afterDelete,
+            List.of(new SpaceStructureDto.Space(null, "A", 0, null)), List.of()));
+        assertEquals("A", onlySpace(withPlanned).name());
+        assertNull(onlySpace(withPlanned).canvasZoneId());
+        assertEquals(1, allSpaces(structure.get(fixture.projectId()).floors().getFirst()).size(), "空画布楼层保留待画规划空间");
     }
 
     @Test
@@ -385,6 +379,146 @@ class SpaceStructurePostgresTest {
         assertEquals("文档空间", onlySpace(reset).name());
         canvas.saveCanvas(drawing(fixture.floorId(), 1, null, "识别空间"));
         assertEquals("DRAWING_RECOGNITION", structure.get(fixture.projectId()).floors().getFirst().spaceMode());
+    }
+
+    @Test
+    void reRecognitionReusesStructureSpacesAndRemovesLegacyDuplicates() {
+        Fixture fixture = fixture("重识别同步");
+        SaveCanvasRequest first = drawing(fixture.floorId(), 1, null, "总经办一");
+        first.setObjects(List.of(
+            zoneMap("CZ-OLD-1", "总经办一", "FUNC:OFFICE", "FPA-1"),
+            zoneMap("CZ-OLD-2", "会议室", "FUNC:MEETING", "FPA-1")));
+        CanvasDto savedFirst = canvas.saveCanvas(first);
+        var firstSpaces = allSpaces(structure.get(fixture.projectId()).floors().getFirst());
+        assertEquals(2, firstSpaces.size());
+        Map<String, SpaceStructureDto.Space> originalByName = new HashMap<>();
+        for (var space : firstSpaces) originalByName.put(space.name(), space);
+        jdbc.update("""
+            insert into office_project_space(space_id, project_id, floor_id, name, sort_order, functional_zone, created_at, updated_at)
+            values (?, ?, ?, ?, ?, ?, now(), now())
+            """, "OSP-GHOST", fixture.projectId(), fixture.floorId(), "总经办一 (2)", 9, "FUNC:OFFICE");
+
+        SaveCanvasRequest second = drawing(fixture.floorId(), savedFirst.getRevision() + 1, savedFirst.getSchemeToken(), "总经办一");
+        second.setObjects(List.of(
+            zoneMap("CZ-NEW-1", "总经办一", "FUNC:OFFICE", "FPA-2"),
+            zoneMap("CZ-NEW-2", "会议室", "FUNC:MEETING", "FPA-2")));
+        CanvasDto savedSecond = canvas.saveCanvas(second);
+        var synced = allSpaces(structure.get(fixture.projectId()).floors().getFirst());
+        assertEquals(2, synced.size(), "重识别复用同名空间并清理残留副本");
+        assertTrue(synced.stream().noneMatch(space -> space.name().contains("(")));
+        var office = synced.stream().filter(space -> space.name().equals("总经办一")).findFirst().orElseThrow();
+        var meeting = synced.stream().filter(space -> space.name().equals("会议室")).findFirst().orElseThrow();
+        assertEquals(originalByName.get("总经办一").spaceId(), office.spaceId(), "重识别保留原结构空间 ID");
+        assertEquals("CZ-NEW-1", office.canvasZoneId());
+        assertEquals("FUNC:OFFICE", office.functionalZone());
+        assertEquals(originalByName.get("会议室").spaceId(), meeting.spaceId());
+        assertEquals("CZ-NEW-2", meeting.canvasZoneId());
+
+        jdbc.update("""
+            insert into office_project_space(space_id, project_id, floor_id, name, sort_order, functional_zone, created_at, updated_at)
+            values (?, ?, ?, ?, ?, ?, now(), now())
+            """, "OSP-PLAN", fixture.projectId(), fixture.floorId(), "待画空间", 5, "FUNC:OTHER");
+        SaveCanvasRequest third = drawing(fixture.floorId(), savedSecond.getRevision() + 1, savedSecond.getSchemeToken(), "会议室");
+        third.setObjects(List.of(zoneMap("CZ-NEW-2", "会议室", "FUNC:MEETING", "FPA-2")));
+        canvas.saveCanvas(third);
+        var after = allSpaces(structure.get(fixture.projectId()).floors().getFirst());
+        assertEquals(2, after.size());
+        assertEquals(Set.of("会议室", "待画空间"), Set.copyOf(after.stream().map(SpaceStructureDto.Space::name).toList()));
+        assertTrue(after.stream().anyMatch(space -> space.name().equals("待画空间") && space.canvasZoneId() == null), "树内新增待画空间不被清理");
+        assertTrue(after.stream().noneMatch(space -> space.name().equals("总经办一")), "画布删除空间后结构树同步删除");
+    }
+
+    @Test
+    void treeDeletingBoundSpaceRemovesCanvasSpaceObjectsAndSplitsSharedCart() {
+        Fixture fixture = fixture("结构树删画布空间");
+        SaveCanvasRequest initial = drawing(fixture.floorId(), 1, null, "洽谈室");
+        initial.setObjects(List.of(
+            zoneMap("CZ-A", "洽谈室", "FUNC:MEETING", null),
+            zoneMap("CZ-B", "开放办公区", "FUNC:OFFICE", null),
+            furnitureMap("F-A", "CZ-A", "LINE-SHARED"),
+            furnitureMap("F-B", "CZ-B", "LINE-SHARED")));
+        CanvasDto saved = canvas.saveCanvas(initial);
+        jdbc.update("""
+            insert into office_cart(line_id, project_id, zone_id, zone_name, product_id, qty, created_at, updated_at)
+            values (?, ?, ?, ?, ?, ?, now(), now())
+            """, "LINE-SHARED", fixture.floorId(), "CZ-A", "洽谈室", "P1", 2);
+        var tree = structure.get(fixture.projectId());
+        var spaces = allSpaces(tree.floors().getFirst());
+        var target = spaces.stream().filter(space -> space.name().equals("洽谈室")).findFirst().orElseThrow();
+        var kept = spaces.stream().filter(space -> !space.spaceId().equals(target.spaceId())).toList();
+        var savedTree = structure.save(fixture.projectId(), draft(tree, kept, List.of(target.spaceId())));
+        assertEquals(1, allSpaces(savedTree.floors().getFirst()).size());
+
+        CanvasDto latest = canvas.getCanvas(fixture.floorId());
+        assertTrue(latest.getRevision() > saved.getRevision());
+        assertNotEquals(saved.getSchemeToken(), latest.getSchemeToken());
+        assertTrue(latest.getObjects().stream().noneMatch(object -> {
+            Map<?, ?> item = (Map<?, ?>) object;
+            return "CZ-A".equals(item.get("id")) || "CZ-A".equals(item.get("zoneId"));
+        }), "画布空间及其内对象一起删除");
+        var cart = canvas.listCart(fixture.floorId());
+        assertEquals(1, cart.size());
+        assertEquals("CZ-B", cart.getFirst().getZoneId());
+        assertEquals(1, cart.getFirst().getQty());
+        Map<?, ?> furnitureB = (Map<?, ?>) latest.getObjects().stream()
+            .filter(object -> "F-B".equals(((Map<?, ?>) object).get("id"))).findFirst().orElseThrow();
+        assertEquals("LINE-SHARED", ((Map<?, ?>) furnitureB.get("productSelection")).get("cartLineId"));
+    }
+
+    @Test
+    void treeDeletingLockedCanvasSpaceIsRejectedWithoutSideEffects() {
+        Fixture fixture = fixture("删锁定空间");
+        SaveCanvasRequest initial = drawing(fixture.floorId(), 1, null, "会议室");
+        Map<String, Object> locked = zoneMap("CZ-LOCK", "会议室", "FUNC:MEETING", null);
+        locked.put("locked", true);
+        initial.setObjects(List.of(locked));
+        CanvasDto saved = canvas.saveCanvas(initial);
+        var tree = structure.get(fixture.projectId());
+        var target = allSpaces(tree.floors().getFirst()).getFirst();
+        BusinessException error = assertThrows(BusinessException.class,
+            () -> structure.save(fixture.projectId(), draft(tree, List.of(), List.of(target.spaceId()))));
+        assertTrue(error.getMessage().contains("锁定"));
+        assertEquals(1, allSpaces(structure.get(fixture.projectId()).floors().getFirst()).size());
+        assertEquals(saved.getRevision(), canvas.getCanvas(fixture.floorId()).getRevision());
+    }
+
+    private List<SpaceStructureDto.Space> allSpaces(SpaceStructureDto.Floor floor) {
+        List<SpaceStructureDto.Space> spaces = new ArrayList<>(floor.ungroupedSpaces());
+        for (var zone : floor.zones()) spaces.addAll(zone.spaces());
+        return spaces;
+    }
+
+    private static Map<String, Object> zoneMap(String id, String name, String category, String analysisId) {
+        Map<String, Object> zone = new HashMap<>();
+        zone.put("id", id);
+        zone.put("kind", "zone");
+        zone.put("name", name);
+        zone.put("source", "recognition");
+        zone.put("x", 0);
+        zone.put("y", 0);
+        zone.put("w", 4000);
+        zone.put("h", 3000);
+        if (category != null) zone.put("displayCategory", category);
+        if (analysisId != null) zone.put("sourceAnalysisId", analysisId);
+        return zone;
+    }
+
+    private static Map<String, Object> furnitureMap(String id, String zoneId, String cartLineId) {
+        Map<String, Object> furniture = new HashMap<>();
+        furniture.put("id", id);
+        furniture.put("kind", "furniture");
+        furniture.put("zoneId", zoneId);
+        furniture.put("productId", "P1");
+        furniture.put("x", 100);
+        furniture.put("y", 100);
+        furniture.put("w", 800);
+        furniture.put("h", 600);
+        furniture.put("rotation", 0);
+        Map<String, Object> selection = new HashMap<>();
+        selection.put("cartLineId", cartLineId);
+        selection.put("product", new HashMap<>(Map.of("id", "P1")));
+        furniture.put("productSelection", selection);
+        return furniture;
     }
 
     private void awaitTreeWaitingForFloor() {
