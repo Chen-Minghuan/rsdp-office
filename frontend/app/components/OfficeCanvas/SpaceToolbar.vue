@@ -21,6 +21,7 @@ const props = withDefaults(defineProps<{
   annotationLock?: { locked: boolean; disabled?: boolean }
   batchDeleteCount?: number
   batchDeleteDisabled?: boolean
+  clearSpaces?: { disabled?: boolean; hint?: string }
 }>(), {})
 
 const emit = defineEmits<{
@@ -35,6 +36,7 @@ const emit = defineEmits<{
   fitAll: []
   mirror: [axis: 'x' | 'y']
   annotationLockToggle: []
+  clearSpaces: []
 }>()
 
 const settingsOpen = defineModel<boolean>('settingsOpen', { default: false })
@@ -157,6 +159,15 @@ function state(key: string): SpaceToolbarToolState {
       <CanvasSettingsMenu v-if="!hideSettings" v-model:open="settingsOpen" id-prefix="review-underlay" class="ml-1.5" :min-opacity-percent="10"
         v-model:show-underlay="showUnderlay" v-model:underlay-opacity="underlayOpacity" v-model:show-outline="showOutline" v-model:show-dimensions="showDimensions" v-model:show-toolbar-labels="showToolbarLabels" v-model:exact-marquee="exactMarquee" />
       <CanvasHelpMenu class="ml-1.5" />
+      <template v-if="clearSpaces">
+        <i></i>
+        <button type="button" class="review-clear-spaces" data-testid="toolbar-clear-all-spaces"
+          :disabled="clearSpaces.disabled" :inert="inert || undefined" aria-label="一键清除空间"
+          :title="clearSpaces.hint || (!showToolbarLabels ? '一键清除空间' : '清除当前楼层全部空间及其内容和关联购物车选品')"
+          @click="emit('clearSpaces')">
+          <AppIcon name="trash" size="5" /><span class="review-tool-label">一键清除空间</span>
+        </button>
+      </template>
     </div>
   </div>
 </template>
