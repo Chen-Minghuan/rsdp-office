@@ -22,7 +22,7 @@ const overlaps = (a: Rect, b: Rect, gap = 0) => a.x < b.x + b.w + gap - EPS && b
  * the strip also fits the chair and the group gap in front of the seat;
  * leftover too shallow for that stays empty instead of creating a dead sliver.
  */
-export function edgeFillSlots(zone: ZoneObject, w: number, d: number, spacing: OfficeLayoutSpacing, blockers: Rect[], mainSlots: LayoutRect[], limit: number, seatOverhang = 0, faceGapMm = 0, seatCorner = false): LayoutRect[] {
+export function edgeFillSlots(zone: ZoneObject, w: number, d: number, spacing: OfficeLayoutSpacing, blockers: Rect[], mainSlots: LayoutRect[], limit: number, seatOverhang = 0, faceGapMm = 0, seatCorner = false, walls?: Array<'top' | 'bottom' | 'left' | 'right'>): LayoutRect[] {
   if (limit <= 0 || !zone.polygon?.length) return []
   const bounds = canvasZoneBounds(zone)
   // Panel sides may touch the wall; only the seat side keeps the wall clearance.
@@ -44,13 +44,15 @@ export function edgeFillSlots(zone: ZoneObject, w: number, d: number, spacing: O
       || overlaps(seatSideRect(slot, seatOverhang, seatCorner), seatSideRect(other, seatOverhang, seatCorner)))
   // The seat glyph sits on the local +y side; each wall line uses the rotation
   // that leaves the seat between the module and the room interior.
-  const lines: Array<{ x0: number; y0: number; fw: number; fh: number; stepX: number; stepY: number; rotation: number }> = [
-    { x0: left, y0: top, fw: w, fh: d, stepX: w + spacing.gapMm, stepY: 0, rotation: 0 },
-    { x0: left, y0: bottom - d, fw: w, fh: d, stepX: w + spacing.gapMm, stepY: 0, rotation: 180 },
-    { x0: left, y0: top, fw: d, fh: w, stepX: 0, stepY: w + spacing.gapMm, rotation: 270 },
-    { x0: right - d, y0: top, fw: d, fh: w, stepX: 0, stepY: w + spacing.gapMm, rotation: 90 },
+  const lines: Array<{ wall: 'top' | 'bottom' | 'left' | 'right'; x0: number; y0: number; fw: number; fh: number; stepX: number; stepY: number; rotation: number }> = [
+    { wall: 'top', x0: left, y0: top, fw: w, fh: d, stepX: w + spacing.gapMm, stepY: 0, rotation: 0 },
+    { wall: 'bottom', x0: left, y0: bottom - d, fw: w, fh: d, stepX: w + spacing.gapMm, stepY: 0, rotation: 180 },
+    { wall: 'left', x0: left, y0: top, fw: d, fh: w, stepX: 0, stepY: w + spacing.gapMm, rotation: 270 },
+    { wall: 'right', x0: right - d, y0: top, fw: d, fh: w, stepX: 0, stepY: w + spacing.gapMm, rotation: 90 },
   ]
+  const wallFilter = walls ? new Set(walls) : null
   for (const line of lines) {
+    if (wallFilter && !wallFilter.has(line.wall)) continue
     for (let x = line.x0, y = line.y0; x + line.fw <= right + EPS && y + line.fh <= bottom + EPS; x += line.stepX, y += line.stepY) {
       if (placed.length >= limit) return placed
       const slot: LayoutRect = { x, y, w: line.fw, h: line.fh, rotation: line.rotation, clusterId: `${OFFICE_ARRANGEMENT_RULE_VERSION}:fill:${placed.length}`, fill: true }
@@ -68,6 +70,8 @@ export interface AdaptiveArrangementOptions {
   allowEdgeFill?: boolean
   /** 优先使用的横/竖朝向；仅在优先朝向完全放不下时才回退另一朝向。 */
   preferTurned?: boolean
+  /** 严格限定横/纵朝向，不回退另一朝向。 */
+  strictOrientation?: 'horizontal' | 'vertical'
 }
 
 /** Repeat the smallest intact reference cell; the reference illustration is not a capacity limit. */
@@ -109,9 +113,11 @@ export function planAdaptiveArrangement(zone: ZoneObject, w: number, d: number, 
   const seatWall = seatWallClearance(spacing, seatOverhang)
   const candidates: OfficeLayoutPlan[] = []
   let oversized = false
-  const orientationPasses: boolean[][] = options?.preferTurned !== undefined
-    ? [[options.preferTurned], [!options.preferTurned]]
-    : [[false, true]]
+  const orientationPasses: boolean[][] = options?.strictOrientation
+    ? [[options.strictOrientation === 'vertical']]
+    : options?.preferTurned !== undefined
+      ? [[options.preferTurned], [!options.preferTurned]]
+      : [[false, true]]
   for (const pass of orientationPasses) {
     if (candidates.length) break
     for (const turned of pass) {
