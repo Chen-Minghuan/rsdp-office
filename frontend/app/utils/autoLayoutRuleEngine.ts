@@ -1,7 +1,8 @@
 import type { FurnitureObject, ZoneObject } from '~/types/office'
 import type { FurnitureTemplate } from '~/types/manualCanvas'
 import type { LayoutPreferences, LayoutProposal } from '~/types/layoutPlanning'
-import type { AutoLayoutSpaceRule, RuleArrangementMapping, RuleSpecOption, RuleUnitOption } from './autoLayoutRules'
+import type { AutoLayoutSpaceRule, RuleArrangementMapping, RuleOrientation, RuleSpecOption, RuleUnitOption, RuleWallMode } from './autoLayoutRules'
+import { ruleWallSidesForOrientation } from './autoLayoutRules'
 import type { OfficeLayoutSpacing } from '~/utils/officeAutoLayout'
 import { seatWallClearance, workstationSeatCorner, workstationSeatOverhang } from '~/utils/officeAutoLayout'
 import { edgeFillSlots, planAdaptiveArrangement } from '~/utils/officeAdaptiveLayout'
@@ -13,6 +14,10 @@ import { channelRects } from '~/utils/layoutChannels'
 import { furnitureById } from '~/utils/manualFurniture'
 import { furnitureFootprintRects } from '~/utils/furnitureFootprint'
 import { yDeskGeometry } from '~/utils/yDeskGeometry'
+import { lPairDeskGeometry } from '~/utils/lPairDeskGeometry'
+import { lPairMergeFromDesks } from '~/utils/manualFurnitureGroup'
+import { officeFurnitureFootprintWithinRoom } from '~/utils/officeManualPlacement'
+import { assignAutoLayoutDeskGroups } from './autoLayoutDeskGroups'
 import { furnitureIntersects } from './meetingFurnitureCollision'
 import { rotatedFurnitureFootprint } from '~/utils/layoutConstraints'
 import { layoutSourceKey } from '~/utils/layoutPlanning'
@@ -31,6 +36,20 @@ export interface RuleProposalOptions {
   mapping: RuleArrangementMapping
   preferTurned?: boolean
 }
+
+function ruleLayoutControl(input: Pick<RulePlanInput, 'orientation' | 'wallMode'>, spaceKey?: string) {
+  const orientation = input.orientation ?? 'auto'
+  const wallMode = input.wallMode ?? 'both'
+  return {
+    orientation,
+    wallMode,
+    allowedAngles: (orientation === 'horizontal' ? [0] : orientation === 'vertical' ? [90] : undefined) as Array<0 | 90> | undefined,
+    wallSides: ruleWallSidesForOrientation(orientation, wallMode, spaceKey),
+    strictOrientation: orientation === 'auto' ? undefined : orientation,
+  }
+}
+
+const normalizeAngle = (angle: number) => ((angle % 360) + 360) % 360
 
 type Rect = { x: number; y: number; w: number; h: number }
 
@@ -173,32 +192,32 @@ function estimateRectTableSeats(w: number, d: number, chairWidthMm = 550) {
   return 2 * countSideChairs(w, chairWidthMm) + 2 * countSideChairs(d, chairWidthMm)
 }
 
-function probeFits(state: RulePlacementState, group: RuleGroup, opts: { tryRotate?: boolean }) {
+function probeFits(state: RulePlacementState, group: RuleGroup, opts: { tryRotate?: boolean; allowedAngles?: Array<0 | 90> }) {
   const probe: RulePlacementState = {
     ...state,
     items: state.items.slice(),
     nextId: state.nextId,
   }
-  return placeSingleGroup(probe, group, { tryRotate: opts.tryRotate, counts: () => ({}) })
+  return placeSingleGroup(probe, group, { tryRotate: opts.tryRotate, allowedAngles: opts.allowedAngles, counts: () => ({}) })
 }
 
 function chooseFitGroup(
   state: RulePlacementState,
   build: (count: number) => RuleGroup,
-  options: { minCount: number; maxCount: number; preferredCount: number | null; tryRotate?: boolean },
+  options: { minCount: number; maxCount: number; preferredCount: number | null; tryRotate?: boolean; allowedAngles?: Array<0 | 90> },
 ): { count: number; group: RuleGroup } | null {
-  const { minCount, maxCount, preferredCount, tryRotate = true } = options
+  const { minCount, maxCount, preferredCount, tryRotate = true, allowedAngles } = options
   if (preferredCount != null) {
     const start = Math.min(maxCount, Math.max(minCount, preferredCount))
     for (let count = start; count >= minCount; count--) {
       const group = build(count)
-      if (probeFits(state, group, { tryRotate })) return { count, group }
+      if (probeFits(state, group, { tryRotate, allowedAngles })) return { count, group }
     }
     return null
   }
   for (let count = maxCount; count >= minCount; count--) {
     const group = build(count)
-    if (probeFits(state, group, { tryRotate })) return { count, group }
+    if (probeFits(state, group, { tryRotate, allowedAngles })) return { count, group }
   }
   return null
 }
@@ -222,6 +241,8 @@ function isPrimaryDesk(item: FurnitureObject) {
 }
 
 function staffSeatsPerDesk(template: FurnitureTemplate) {
+  if (template.kind === 'four-desk') return template.seatCount ?? 4
+  if (template.kind === 'pair-desk') return template.seatCount ?? 2
   return template.kind === 'y-desk' ? 3 : 1
 }
 
@@ -247,10 +268,14 @@ function commitStaffSlots(
   return placed
 }
 
-function addStaffEdgeFills(state: RulePlacementState, template: FurnitureTemplate, w: number, d: number, targetDesks: number) {
+function addStaffEdgeFills(state: RulePlacementState, template: FurnitureTemplate, w: number, d: number, targetDesks: number, walls?: Array<'top' | 'right' | 'bottom' | 'left'>) {
   const ctx = state.ctx
-  const existingDesks = state.items.filter(isPrimaryDesk).length
-  const limit = targetDesks > 0 ? Math.max(0, targetDesks - existingDesks) : 500
+  const seatsPerDesk = staffSeatsPerDesk(template)
+  const limit = ctx.goal > 0
+    ? Math.max(0, Math.ceil((ctx.goal - state.seats) / seatsPerDesk))
+    : targetDesks > 0
+      ? Math.max(0, targetDesks - state.items.filter(isPrimaryDesk).length)
+      : 500
   if (!limit) return 0
   const style = productStyleForTemplate(template)
   const yDesk = template.kind === 'y-desk'
@@ -262,7 +287,7 @@ function addStaffEdgeFills(state: RulePlacementState, template: FurnitureTemplat
   })
   const slots = edgeFillSlots(
     ctx.zone, w, d, ctx.spacing, blockersForPlanner(ctx, state), mainSlots, limit,
-    overhang, ctx.spacing.faceGapMm ?? ctx.spacing.aisleMm, corner,
+    overhang, ctx.spacing.faceGapMm ?? ctx.spacing.aisleMm, corner, walls,
   )
   return commitStaffSlots(state, template, w, d, slots)
 }
@@ -285,6 +310,101 @@ function staffChairCandidatesForDesk(ctx: RuleLayoutContext, desk: FurnitureObje
   if (!chair || !template) return []
   const cw = chair.widthMm, ch = chair.depthMm
   const baseRotation = ((desk.rotation + (desk.mirrorY ? 180 : 0)) % 360 + 360) % 360
+  const room = ctx.zone.polygon || []
+  const pairFamily = template.seatlessOf || template.id
+
+  if (pairFamily === 'desk-four-hidden' || pairFamily === 'desk-four-open') {
+    const seatOptions = (localLx: number, localLy: number, localRot: number): RulePiece[] => {
+      const options: RulePiece[] = []
+      for (const dx of [0, -80, 80, -160, 160]) {
+        for (const extraGap of [0, 60]) {
+          const ly = localLy + (localLy < 0 ? -extraGap : extraGap)
+          const world = localPointToWorld({ ...desk, mirrorX: false, mirrorY: false }, localLx + dx, ly)
+          const piece = makePiece(STAFF_CHAIR_TEMPLATE_ID, world.x, world.y, { widthMm: cw, depthMm: ch, rotation: normalizeAngle(desk.rotation + localRot) })
+          const candidateItem = itemFromPiece(ctx, piece, 'probe-chair')
+          if (!furnitureIntersects(desk, candidateItem, 0) && officeFurnitureFootprintWithinRoom(candidateItem, room)) options.push(piece)
+          if (options.length >= 6) return options
+        }
+      }
+      const fallbackWorld = localPointToWorld({ ...desk, mirrorX: false, mirrorY: false }, localLx, localLy)
+      return options.length ? options : [makePiece(STAFF_CHAIR_TEMPLATE_ID, fallbackWorld.x, fallbackWorld.y,
+        { widthMm: cw, depthMm: ch, rotation: normalizeAngle(desk.rotation + localRot) })]
+    }
+    const northY = -STAFF_CHAIR_GAP_MM - ch / 2
+    const southY = desk.h + STAFF_CHAIR_GAP_MM + ch / 2
+    return [
+      seatOptions(desk.w * 0.25, northY, 180),
+      seatOptions(desk.w * 0.75, northY, 180),
+      seatOptions(desk.w * 0.25, southY, 0),
+      seatOptions(desk.w * 0.75, southY, 0),
+    ]
+  }
+
+  if (pairFamily === 'desk-pair') {
+    const seatOptions = (localLy: number, localRot: number): RulePiece[] => {
+      const options: RulePiece[] = []
+      for (const dx of [0, -80, 80, -160, 160]) {
+        for (const extraGap of [0, 60]) {
+          const ly = localLy + (localLy < 0 ? -extraGap : extraGap)
+          const world = localPointToWorld({ ...desk, mirrorX: false, mirrorY: false }, desk.w / 2 + dx, ly)
+          const piece = makePiece(STAFF_CHAIR_TEMPLATE_ID, world.x, world.y, { widthMm: cw, depthMm: ch, rotation: normalizeAngle(desk.rotation + localRot) })
+          const candidateItem = itemFromPiece(ctx, piece, 'probe-chair')
+          if (!furnitureIntersects(desk, candidateItem, 0) && officeFurnitureFootprintWithinRoom(candidateItem, room)) options.push(piece)
+          if (options.length >= 6) return options
+        }
+      }
+      const fallbackWorld = localPointToWorld({ ...desk, mirrorX: false, mirrorY: false }, desk.w / 2, localLy)
+      return options.length ? options : [makePiece(STAFF_CHAIR_TEMPLATE_ID, fallbackWorld.x, fallbackWorld.y,
+        { widthMm: cw, depthMm: ch, rotation: normalizeAngle(desk.rotation + localRot) })]
+    }
+    return [
+      seatOptions(-STAFF_CHAIR_GAP_MM - ch / 2, 180),
+      seatOptions(desk.h + STAFF_CHAIR_GAP_MM + ch / 2, 0),
+    ]
+  }
+
+  if (pairFamily === 'desk-l-pair') {
+    const geo = lPairDeskGeometry(desk.w, desk.h, desk.wingWidthMm ?? 550)
+    const chairPieceAt = (lx: number, ly: number, localAngle: number): RulePiece => {
+      const world = localPointToWorld(desk, lx, ly)
+      const radians = localAngle * Math.PI / 180
+      const front = localPointToWorld(desk, lx + Math.sin(radians) * 100, ly - Math.cos(radians) * 100)
+      const rotation = normalizeAngle(Math.atan2(front.x - world.x, -(front.y - world.y)) * 180 / Math.PI)
+      return makePiece(STAFF_CHAIR_TEMPLATE_ID, world.x, world.y, { widthMm: cw, depthMm: ch, rotation })
+    }
+    const notchOptions = (lxList: number[], lyForStep: (step: number) => number, localAngle: number): RulePiece[] => {
+      const options: RulePiece[] = []
+      for (const step of [0, 30, 60, 100, 150, 220, 300, 400]) {
+        for (const lx of [...new Set(lxList)]) {
+          const piece = chairPieceAt(lx, lyForStep(step), localAngle)
+          const candidateItem = itemFromPiece(ctx, piece, 'probe-chair')
+          if (furnitureIntersects(desk, candidateItem, 0)) continue
+          if (!officeFurnitureFootprintWithinRoom(candidateItem, room)) continue
+          options.push(piece)
+          if (options.length >= 8) return options
+        }
+      }
+      return options.length ? options : [chairPieceAt(lxList[0]!, lyForStep(0), localAngle)]
+    }
+    if (!geo.horizontal) {
+      const cross = geo.blocks[1] || { x: geo.wing, y: desk.h / 2, w: desk.w - geo.wing, h: 0 }
+      const notchW = desk.w - geo.wing
+      const lxList = [geo.wing + notchW / 2, geo.wing + cw / 2 + 20, desk.w - cw / 2 - 10]
+      const bottomEdge = cross.y + cross.h
+      return [
+        notchOptions(lxList, step => cross.y - STAFF_CHAIR_GAP_MM - ch / 2 - step, 180),
+        notchOptions(lxList, step => bottomEdge + STAFF_CHAIR_GAP_MM + ch / 2 + step, 0),
+      ]
+    }
+    const topBar = geo.blocks[0] || { x: 0, y: 0, w: desk.w, h: desk.h * 0.48 }
+    const wingBlock = geo.blocks[1] || { x: desk.w / 2 - geo.wing, y: topBar.h, w: geo.wing * 2, h: desk.h - topBar.h }
+    const leftW = Math.max(0, wingBlock.x)
+    const lxList = [leftW * 0.42, leftW * 0.5, leftW * 0.42 - 60, leftW * 0.42 + 60, cw / 2 + 10]
+    return [
+      notchOptions(lxList, step => topBar.h + STAFF_CHAIR_GAP_MM + ch / 2 + step, 0),
+      notchOptions(lxList.map(lx => desk.w - lx), step => topBar.h + STAFF_CHAIR_GAP_MM + ch / 2 + step, 0),
+    ]
+  }
 
   if (template.kind === 'y-desk') {
     const geometry = yDeskGeometry(desk.w, desk.h)
@@ -369,6 +489,8 @@ function placeStaffGridDesks(
   arrangement: string,
   targetDesks: number,
   preferTurned?: boolean,
+  orientation: RuleOrientation = 'auto',
+  allowedAngles?: Array<0 | 90>,
 ) {
   const ctx = state.ctx
   const spacing = ctx.spacing
@@ -392,6 +514,7 @@ function placeStaffGridDesks(
       wallMm: Math.max(wall, chairClearance),
       gapX, gapY: Math.max(gapY, spacing.faceGapMm ?? gapY, ctx.includeChairs ? STAFF_CHAIR_PAIR_GAP_MM : 0), tryRotate: true,
       preferAngle: preferTurned != null ? (preferTurned ? 90 : 0) : undefined,
+      allowedAngles,
       maxGroups: Number.isFinite(maxDesks) ? Math.max(0, Math.ceil(maxDesks / 2)) : undefined,
       counts: group => ({ seats: group.seats }),
     })
@@ -400,40 +523,65 @@ function placeStaffGridDesks(
   }
 
   if (arrangement === '错位') {
-    // 奇数排整体错开半个模块，其余排对齐；房间边距不足时自动减少错位排的列数。
-    const centerX = (bounds.minX + bounds.maxX) / 2
+    // 横排沿 X 成排、奇数排错开半步；纵排沿 Y 成列、奇数列错开半步并旋转 90°。
     const chairClearance = ctx.includeChairs ? (furnitureById.get(STAFF_CHAIR_TEMPLATE_ID)?.depthMm ?? 650) + STAFF_CHAIR_GAP_MM : 0
     const effectiveWall = Math.max(wall, chairClearance)
-    const usableX = spanX - 2 * effectiveWall
-    const usableY = spanY - 2 * effectiveWall
-    const maxCols = Math.max(0, Math.floor((usableX + gapX + 0.001) / (w + gapX)))
-    const rowPitch = d + Math.max(gapY, chairClearance)
-    const maxRows = Math.max(0, Math.floor((usableY + gapY + 0.001) / rowPitch))
-    if (!maxCols || !maxRows) return 0
-    const rows = Math.min(maxRows, 200)
-    const usedH = (rows - 1) * rowPitch + d
-    const y0 = bounds.minY + effectiveWall + (usableY - usedH) / 2
-    for (let row = 0; row < rows && placed < maxDesks; row++) {
-      const offset = row % 2 === 1 ? (w + gapX) / 2 : 0
-      let cols = maxCols
-      let xStart = centerX - ((cols - 1) * (w + gapX) + w) / 2 + offset
-      while (cols > 0 && (xStart < bounds.minX + effectiveWall - 0.001 || xStart + (cols - 1) * (w + gapX) + w > bounds.maxX - effectiveWall + 0.001)) {
-        cols--
-        xStart = centerX - ((cols - 1) * (w + gapX) + w) / 2 + offset
+    const buildStaggered = (vertical: boolean): { placed: number; pieces: RulePiece[] } => {
+      const probe: RulePlacementState = { ...state, items: state.items.slice() }
+      const uMin = (vertical ? bounds.minY : bounds.minX) + effectiveWall
+      const uSpan = (vertical ? spanY : spanX) - 2 * effectiveWall
+      const vMin = (vertical ? bounds.minX : bounds.minY) + effectiveWall
+      const vSpan = (vertical ? spanX : spanY) - 2 * effectiveWall
+      const pitchU = w + gapX
+      const pitchV = d + Math.max(gapY, chairClearance)
+      const maxU = Math.max(0, Math.floor((uSpan + gapX + 0.001) / pitchU))
+      const maxV = Math.min(200, Math.max(0, Math.floor((vSpan + Math.max(gapY, chairClearance) + 0.001) / pitchV)))
+      if (!maxU || !maxV) return { placed: 0, pieces: [] }
+      const centerU = uMin + uSpan / 2
+      const startV0 = vMin + Math.max(0, (vSpan - ((maxV - 1) * pitchV + d)) / 2)
+      const rotation = vertical ? 90 : 0
+      let countPlaced = 0
+      const pieces: RulePiece[] = []
+      for (let v = 0; v < maxV && countPlaced < maxDesks; v++) {
+        const offset = v % 2 === 1 ? pitchU / 2 : 0
+        let countU = maxU
+        let startU = centerU - ((countU - 1) * pitchU + w) / 2 + offset
+        while (countU > 0 && (startU < uMin - 0.001 || startU + (countU - 1) * pitchU + w > uMin + uSpan + 0.001)) {
+          countU--
+          startU = centerU - ((countU - 1) * pitchU + w) / 2 + offset
+        }
+        for (let u = 0; u < countU && countPlaced < maxDesks; u++) {
+          const cU = startU + u * pitchU + w / 2
+          const cV = startV0 + v * pitchV + d / 2
+          const piece = makePiece(template.id, vertical ? cV : cU, vertical ? cU : cV, { widthMm: w, depthMm: d, rotation })
+          if (commitRulePieces(probe, [piece], { seats: 1 }, { gapMm: 0 })) {
+            pieces.push(piece)
+            countPlaced++
+          }
+        }
       }
-      for (let col = 0; col < cols && placed < maxDesks; col++) {
-        const cx = xStart + col * (w + gapX) + w / 2
-        const cy = y0 + row * rowPitch + d / 2
-        const piece = makePiece(template.id, cx, cy, { widthMm: w, depthMm: d, rotation: 0 })
-        if (commitRulePieces(state, [piece], { seats: 1 }, { gapMm: 0 })) placed++
-      }
+      return { placed: countPlaced, pieces }
+    }
+    let chosen: { placed: number; pieces: RulePiece[] }
+    if (orientation === 'horizontal' || orientation === 'vertical') {
+      chosen = buildStaggered(orientation === 'vertical')
+    } else if (preferTurned != null) {
+      const preferred = buildStaggered(preferTurned)
+      chosen = preferred.placed > 0 ? preferred : buildStaggered(!preferTurned)
+    } else {
+      const horizontal = buildStaggered(false)
+      const vertical = buildStaggered(true)
+      chosen = vertical.placed > horizontal.placed ? vertical : horizontal
+    }
+    for (const piece of chosen.pieces) {
+      if (commitRulePieces(state, [piece], { seats: 1 }, { gapMm: 0 })) placed++
     }
     return placed
   }
   return 0
 }
 
-function placeStaffYDesks(state: RulePlacementState, template: FurnitureTemplate, w: number, d: number, arrangement: string, targetDesks: number) {
+function placeStaffYDesks(state: RulePlacementState, template: FurnitureTemplate, w: number, d: number, arrangement: string, targetDesks: number, orientation: RuleOrientation = 'auto') {
   const ctx = state.ctx
   const spacing = ctx.spacing
   const bounds = canvasZoneBounds(ctx.zone)
@@ -443,7 +591,9 @@ function placeStaffYDesks(state: RulePlacementState, template: FurnitureTemplate
   const faceGap = Math.max(spacing.faceGapMm ?? gapY, 0)
   const backGap = Math.max(spacing.backGapMm ?? 0, 0)
   const spanX = bounds.maxX - bounds.minX, spanY = bounds.maxY - bounds.minY
-  const usableX = spanX - 2 * wall, usableY = spanY - 2 * wall
+  const vertical = orientation === 'vertical'
+  const uSize = vertical ? spanY : spanX, vSize = vertical ? spanX : spanY
+  const usableX = uSize - 2 * wall, usableY = vSize - 2 * wall
   if (usableX < w - 0.001 || usableY < d - 0.001) return 0
   const maxDesks = targetDesks > 0 ? targetDesks : Number.POSITIVE_INFINITY
   const rows: Array<{ top: number; rotation: number; offset: number }> = []
@@ -478,27 +628,29 @@ function placeStaffYDesks(state: RulePlacementState, template: FurnitureTemplate
   }
   if (!rows.length) return 0
   const usedH = Math.max(...rows.map(row => row.top + d))
-  const yBase = bounds.minY + wall + Math.max(0, (usableY - usedH) / 2)
-  const centerX = (bounds.minX + bounds.maxX) / 2
+  const yBaseRel = -usableY / 2 + Math.max(0, (usableY - usedH) / 2)
+  const centerX = (bounds.minX + bounds.maxX) / 2, centerY = (bounds.minY + bounds.maxY) / 2
   let placed = 0
   for (const row of rows) {
     if (placed >= maxDesks) break
     let cols = Math.max(0, Math.floor((usableX + gapX + 0.001) / (w + gapX)))
-    let xStart = centerX - ((cols - 1) * (w + gapX) + w) / 2 + row.offset
+    const uLeftRel = -usableX / 2, uRightRel = usableX / 2
+    let xStartRel = -((cols - 1) * (w + gapX) + w) / 2 + row.offset
     if (row.offset && cols > 1) {
       const direction = arrangement === 'Y字' ? -1 : 1
-      const signed = row.offset * direction
-      xStart = centerX - ((cols - 1) * (w + gapX) + w) / 2 + signed
+      xStartRel = -((cols - 1) * (w + gapX) + w) / 2 + row.offset * direction
     }
-    while (cols > 0 && (xStart < bounds.minX + wall - 0.001 || xStart + (cols - 1) * (w + gapX) + w > bounds.maxX - wall + 0.001)) {
+    while (cols > 0 && (xStartRel < uLeftRel - 0.001 || xStartRel + (cols - 1) * (w + gapX) + w > uRightRel + 0.001)) {
       cols--
       const direction = row.offset && arrangement === 'Y字' ? -1 : 1
-      xStart = centerX - ((cols - 1) * (w + gapX) + w) / 2 + row.offset * direction
+      xStartRel = -((cols - 1) * (w + gapX) + w) / 2 + row.offset * direction
     }
     for (let col = 0; col < cols && placed < maxDesks; col++) {
-      const cx = xStart + col * (w + gapX) + w / 2
-      const cy = yBase + row.top + d / 2
-      const piece = makePiece(template.id, cx, cy, { widthMm: w, depthMm: d, rotation: row.rotation })
+      const lx = xStartRel + col * (w + gapX) + w / 2
+      const ly = yBaseRel + row.top + d / 2
+      const cx = vertical ? centerX - ly : centerX + lx
+      const cy = vertical ? centerY + lx : centerY + ly
+      const piece = makePiece(template.id, cx, cy, { widthMm: w, depthMm: d, rotation: vertical ? (row.rotation + 90) % 360 : row.rotation })
       if (commitRulePieces(state, [piece], { seats: 3 }, { gapMm: 0 })) placed++
     }
   }
@@ -523,10 +675,435 @@ function placeStaffAccessories(state: RulePlacementState, comboLabel: string) {
   }
 }
 
+type WallSegment = { start: number; end: number; anchor: 'start' | 'end' }
+
+function subtractIntervals(start: number, end: number, cuts: Array<[number, number]>): Array<{ start: number; end: number }> {
+  const EPS = 0.001
+  if (end - start <= EPS) return []
+  const sorted = cuts
+    .map(([a, b]) => [Math.max(start, a), Math.min(end, b)] as [number, number])
+    .filter(([a, b]) => b - a > EPS)
+    .sort((a, b) => a[0] - b[0])
+  const result: Array<{ start: number; end: number }> = []
+  let cursor = start
+  for (const [a, b] of sorted) {
+    if (a - cursor > EPS) result.push({ start: cursor, end: a })
+    if (b > cursor) cursor = b
+  }
+  if (end - cursor > EPS) result.push({ start: cursor, end: end })
+  return result
+}
+
+function bandWallSegments(
+  uMin: number,
+  uMax: number,
+  v0: number,
+  v1: number,
+  vertical: boolean,
+  channels: Rect[],
+  minLen: number,
+  wallMode: RuleWallMode,
+): WallSegment[] {
+  const EPS = 0.001
+  const cuts: Array<[number, number]> = []
+  for (const ch of channels) {
+    const chV0 = vertical ? ch.x : ch.y
+    const chV1 = vertical ? ch.x + ch.w : ch.y + ch.h
+    if (!(chV0 < v1 - EPS && v0 < chV1 - EPS)) continue
+    cuts.push(vertical ? [ch.y, ch.y + ch.h] : [ch.x, ch.x + ch.w])
+  }
+  const usable = subtractIntervals(uMin, uMax, cuts).filter(seg => seg.end - seg.start >= minLen - EPS)
+  return usable.map((seg, index) => {
+    let anchor: 'start' | 'end'
+    if (wallMode === 'first') anchor = 'start'
+    else if (wallMode === 'second') anchor = 'end'
+    else if (usable.length >= 2 && index === usable.length - 1) anchor = 'end'
+    else anchor = 'start'
+    return { ...seg, anchor }
+  })
+}
+
+function wallEdgeChannelFlags(uMin: number, uMax: number, vMin: number, vMax: number, vertical: boolean, channels: Rect[]) {
+  const EPS = 0.001
+  let firstBlocked = false
+  let secondBlocked = false
+  for (const ch of channels) {
+    const chV0 = vertical ? ch.x : ch.y
+    const chV1 = vertical ? ch.x + ch.w : ch.y + ch.h
+    if (!(chV0 < vMax - EPS && vMin < chV1 - EPS)) continue
+    const chU0 = vertical ? ch.y : ch.x
+    const chU1 = vertical ? ch.y + ch.h : ch.x + ch.w
+    if (chU0 <= uMin + EPS && chU1 > uMin + EPS) firstBlocked = true
+    if (chU1 >= uMax - EPS && chU0 < uMax - EPS) secondBlocked = true
+  }
+  return { firstBlocked, secondBlocked }
+}
+
+type WallRegionV = { start: number; end: number; touchesMinWall: boolean; touchesMaxWall: boolean }
+
+function splitVRegions(
+  vMin: number,
+  vMax: number,
+  vertical: boolean,
+  zone: ZoneObject,
+  rawChannels: NonNullable<LayoutPreferences['channels']>,
+): WallRegionV[] {
+  const EPS = 0.001
+  const vOrientation = vertical ? 'vertical' : 'horizontal'
+  const vChannels = rawChannels.filter(ch => ch.orientation === vOrientation)
+  const vRects = channelRects(zone, vChannels)
+  const cuts: Array<[number, number]> = vRects.map(ch => vertical ? [ch.x, ch.x + ch.w] : [ch.y, ch.y + ch.h])
+  return subtractIntervals(vMin, vMax, cuts).map(seg => ({
+    ...seg,
+    touchesMinWall: Math.abs(seg.start - vMin) <= EPS,
+    touchesMaxWall: Math.abs(seg.end - vMax) <= EPS,
+  }))
+}
+
+function staffBandStarts(vMin: number, vMax: number, bandSize: number, gapV: number): number[][] {
+  const EPS = 0.001
+  const span = vMax - vMin
+  if (span < bandSize - EPS) return []
+  const count = Math.max(1, Math.floor((span + gapV + EPS) / (bandSize + gapV)))
+  const pitch = bandSize + gapV
+  const used = count * bandSize + (count - 1) * gapV
+  const free = Math.max(0, span - used)
+  // 优先在区块内居中（避免通道微调时突然整块跳向一侧），其次再评估贴边偏移以避开局部障碍。
+  const origins = [...new Set([free / 2, 0, free].map(offset => Math.round(offset * 1000) / 1000))]
+  return origins.map(offset => Array.from({ length: count }, (_, i) => vMin + offset + i * pitch))
+}
+
+function cloneProbeState(state: RulePlacementState): RulePlacementState {
+  return {
+    ...state,
+    items: state.items.slice(),
+    seats: state.seats,
+    officeSeats: state.officeSeats,
+    guestSeats: state.guestSeats,
+    nextId: state.nextId,
+  }
+}
+
+function planStaffWallAligned(
+  state: RulePlacementState,
+  input: RulePlanInput,
+  preferTurned?: boolean,
+): string | null {
+  const ctx = state.ctx
+  const template = ctx.template
+  const w = ctx.widthMm, d = ctx.depthMm
+  const unitId = input.unit?.id || ''
+  const isYDesk = unitId === 'y-desk'
+  const arrangement = input.arrangementLabel
+  const orientation = input.orientation ?? 'auto'
+  const wallMode = input.wallMode ?? 'both'
+  const bounds = canvasZoneBounds(ctx.zone)
+  const effectiveSpacing = staffSpacingForChairs(ctx, arrangement)
+  const style = productStyleForTemplate(template)
+  const overhang = isYDesk ? 0 : workstationSeatOverhang(style)
+  const corner = isYDesk ? false : workstationSeatCorner(style)
+  const seatWall = seatWallClearance(effectiveSpacing, overhang)
+  const chairDepth = furnitureById.get(STAFF_CHAIR_TEMPLATE_ID)?.depthMm ?? 650
+  const chairSpace = ctx.includeChairs ? chairDepth + STAFF_CHAIR_GAP_MM : 0
+  const gapU = effectiveSpacing.gapMm
+  const backGap = Math.max(effectiveSpacing.backGapMm ?? 0, 0)
+  const faceGap = Math.max(effectiveSpacing.faceGapMm ?? effectiveSpacing.aisleMm, ctx.includeChairs ? STAFF_CHAIR_PAIR_GAP_MM : 0)
+  const seatsPerDesk = staffSeatsPerDesk(template)
+  const maxDesks = ctx.goal > 0 ? Math.ceil(ctx.goal / seatsPerDesk) : Number.POSITIVE_INFINITY
+  const channels: Rect[] = channelRects(ctx.zone, ctx.preferences.channels || []).map(area => ({ x: area.x, y: area.y, w: area.w, h: area.h }))
+
+  // 朝向选择：
+  // - 显式横/纵排严格遵循用户选择；
+  // - auto + 单侧靠墙（面板显示上靠墙/下靠墙）固定纵排，保证选项标签与几何语义一致；
+  // - auto + both 按 preferTurned 优先或对比横/纵排容量选优。
+  const orientationPasses: boolean[][] = orientation === 'horizontal'
+    ? [[false]]
+    : orientation === 'vertical'
+      ? [[true]]
+      : (wallMode === 'first' || wallMode === 'second')
+        ? [[true]]
+        : preferTurned != null
+          ? [[preferTurned], [!preferTurned]]
+          : [[false, true]]
+
+  const evaluate = (vertical: boolean): { probe: RulePlacementState; deskCount: number; vertical: boolean } | null => {
+    const uMin = vertical ? bounds.minY : bounds.minX
+    const uMax = vertical ? bounds.maxY : bounds.maxX
+    const vMin = vertical ? bounds.minX : bounds.minY
+    const vMax = vertical ? bounds.maxX : bounds.maxY
+    const isPair = !isYDesk && arrangement === '对坐'
+    const isBackToBack = !isYDesk && arrangement === '背靠背'
+    const isStaggered = !isYDesk && arrangement === '错位'
+    const pairTemplateId = template.kind === 'desk' ? 'desk-pair-desk-only' : 'desk-l-pair-desk-only'
+
+    let bandSize: number
+    let gapV: number
+
+    if (isYDesk) {
+      if (arrangement === '对坐') {
+        bandSize = 2 * d + Math.max(effectiveSpacing.faceGapMm ?? effectiveSpacing.aisleMm, 0)
+        gapV = effectiveSpacing.aisleMm
+      } else if (arrangement === '背靠背') {
+        bandSize = 2 * d + backGap
+        gapV = effectiveSpacing.aisleMm
+      } else {
+        bandSize = d
+        gapV = effectiveSpacing.aisleMm
+      }
+    } else if (isPair) {
+      bandSize = 2 * d
+      gapV = faceGap
+    } else if (isBackToBack) {
+      bandSize = 2 * d + backGap
+      gapV = Math.max(effectiveSpacing.aisleMm, effectiveSpacing.faceGapMm ?? effectiveSpacing.aisleMm, ctx.includeChairs ? STAFF_CHAIR_PAIR_GAP_MM : 0)
+    } else if (isStaggered) {
+      bandSize = d
+      gapV = Math.max(effectiveSpacing.aisleMm, chairSpace)
+    } else {
+      // 单排：横排 rot=0（背北椅南），纵排 rot=90（背东椅西）
+      bandSize = d
+      gapV = Math.max(effectiveSpacing.aisleMm, chairSpace)
+    }
+
+    const vRegions = splitVRegions(vMin, vMax, vertical, ctx.zone, ctx.preferences.channels || [])
+    const chairMinClear = chairSpace
+    const regionBandOptions = vRegions.map(reg => {
+      let regVMin: number
+      let regVMax: number
+      if (isYDesk) {
+        regVMin = reg.start + Math.max(reg.touchesMinWall ? effectiveSpacing.wallMm : 0, chairMinClear)
+        regVMax = reg.end - Math.max(reg.touchesMaxWall ? effectiveSpacing.wallMm : 0, chairMinClear)
+      } else if (isPair || isBackToBack) {
+        // 双侧坐人：无论靠外墙还是靠通道边，两端均提前预留椅子净空。
+        regVMin = reg.start + (reg.touchesMinWall ? seatWall : chairMinClear)
+        regVMax = reg.end - (reg.touchesMaxWall ? seatWall : chairMinClear)
+      } else if (isStaggered) {
+        if (vertical) {
+          regVMin = reg.start + (reg.touchesMinWall ? Math.max(effectiveSpacing.wallMm, seatWall, chairMinClear) : chairMinClear)
+          regVMax = reg.end - (reg.touchesMaxWall ? Math.max(effectiveSpacing.wallMm, 0) : 0)
+        } else {
+          regVMin = reg.start + (reg.touchesMinWall ? Math.max(effectiveSpacing.wallMm, 0) : 0)
+          regVMax = reg.end - (reg.touchesMaxWall ? Math.max(effectiveSpacing.wallMm, seatWall, chairMinClear) : chairMinClear)
+        }
+      } else {
+        // 单排：桌背侧可贴墙/贴通道边，坐人侧必须预留椅子净空。
+        if (vertical) {
+          regVMin = reg.start + (reg.touchesMinWall ? seatWall : chairMinClear)
+          regVMax = reg.end
+        } else {
+          regVMin = reg.start
+          regVMax = reg.end - (reg.touchesMaxWall ? seatWall : chairMinClear)
+        }
+      }
+      return staffBandStarts(regVMin, regVMax, bandSize, gapV)
+    }).filter(opts => opts.length > 0)
+
+    if (!regionBandOptions.length) return null
+
+    const probe = cloneProbeState(state)
+    let deskCount = 0
+    const stepU = w + gapU
+
+    const makeSingleAt = (u: number, v: number, rotation: number, mirrorX?: boolean): RulePiece => {
+      const fpW = vertical ? d : w
+      const fpH = vertical ? w : d
+      const fpX = vertical ? v : u
+      const fpY = vertical ? u : v
+      return makePiece(template.id, fpX + fpW / 2, fpY + fpH / 2, { widthMm: w, depthMm: d, rotation, mirrorX })
+    }
+
+    const fillBandsInto = (target: RulePlacementState, bandStarts: number[], remainingLimit: number) => {
+      let added = 0
+      const commitSlot = (pieces: RulePiece[], seats: number, desksAdded: number) => {
+        if (commitRulePieces(target, pieces, { seats }, { gapMm: 0 })) {
+          added += desksAdded
+          return true
+        }
+        return false
+      }
+      for (let bandIndex = 0; bandIndex < bandStarts.length && added < remainingLimit; bandIndex++) {
+        const bandV = bandStarts[bandIndex]!
+        const segments = bandWallSegments(uMin, uMax, bandV, bandV + bandSize, vertical, channels, w, wallMode)
+        for (const seg of segments) {
+          if (added >= remainingLimit) break
+          const segLen = seg.end - seg.start
+          const countU = Math.max(0, Math.floor((segLen + gapU + 0.001) / stepU))
+          if (!countU) continue
+
+          const offsetForBand = (isYDesk && arrangement === 'Y字' && bandIndex % 2 === 1) || (isStaggered && bandIndex % 2 === 1)
+            ? stepU / 2
+            : 0
+          const usedU = countU * w + (countU - 1) * gapU
+          let u0 = seg.anchor === 'start' ? seg.start + offsetForBand : seg.end - usedU - offsetForBand
+          // 奇数排错位时若超出区段边界则少放 1 张或钳制回区段内。
+          if (offsetForBand > 0 && (u0 < seg.start - 0.001 || u0 + usedU > seg.end + 0.001)) {
+            if (countU > 1) {
+              const reducedUsed = (countU - 1) * w + (countU - 2) * gapU
+              u0 = seg.anchor === 'start' ? seg.start + offsetForBand : seg.end - reducedUsed - offsetForBand
+              if (u0 < seg.start - 0.001 || u0 + reducedUsed > seg.end + 0.001) {
+                u0 = seg.anchor === 'start' ? seg.start : seg.end - usedU
+              }
+            } else {
+              u0 = seg.anchor === 'start' ? seg.start : seg.end - usedU
+            }
+          }
+          const positions: number[] = []
+          for (let i = 0; i < countU; i++) {
+            const u = u0 + i * stepU
+            if (u < seg.start - 0.001 || u + w > seg.end + 0.001) continue
+            positions.push(u)
+          }
+          if (seg.anchor === 'end') positions.reverse()
+
+          for (let posIdx = 0; posIdx < positions.length && added < remainingLimit; ) {
+            const u = positions[posIdx]!
+            if (isYDesk) {
+              if (arrangement === '对坐' || arrangement === '背靠背') {
+                const pairGap = arrangement === '对坐' ? Math.max(effectiveSpacing.faceGapMm ?? effectiveSpacing.aisleMm, 0) : backGap
+                const r1 = arrangement === '对坐' ? (vertical ? 270 : 0) : (vertical ? 90 : 180)
+                const r2 = arrangement === '对坐' ? (vertical ? 90 : 180) : (vertical ? 270 : 0)
+                commitSlot([makeSingleAt(u, bandV, r1)], 3, 1)
+                if (added < remainingLimit) commitSlot([makeSingleAt(u, bandV + d + pairGap, r2)], 3, 1)
+              } else {
+                const baseRot = vertical ? 90 : 0
+                const rot = arrangement === 'Y字' && bandIndex % 2 === 1 ? (baseRot + 180) % 360 : baseRot
+                commitSlot([makeSingleAt(u, bandV, rot)], 3, 1)
+              }
+              posIdx++
+              continue
+            }
+
+            if (isPair) {
+              if (template.kind === 'desk') {
+                const nextU = positions[posIdx + 1]
+                if (nextU !== undefined && Math.abs(Math.abs(nextU - u) - stepU) <= 1 && gapU <= 1 && remainingLimit - added >= 4) {
+                  const uLo = Math.min(u, nextU)
+                  const fpW = vertical ? 2 * d : 2 * w
+                  const fpH = vertical ? 2 * w : 2 * d
+                  const fpX = vertical ? bandV : uLo
+                  const fpY = vertical ? uLo : bandV
+                  const quadPiece = makePiece('desk-four-hidden-desk-only', fpX + fpW / 2, fpY + fpH / 2, {
+                    widthMm: w * 2, depthMm: d * 2, rotation: vertical ? 90 : 0,
+                  })
+                  if (commitSlot([quadPiece], 4, 4)) {
+                    posIdx += 2
+                    continue
+                  }
+                }
+                const fpW = vertical ? 2 * d : w
+                const fpH = vertical ? w : 2 * d
+                const fpX = vertical ? bandV : u
+                const fpY = vertical ? u : bandV
+                const pairPiece = makePiece(pairTemplateId, fpX + fpW / 2, fpY + fpH / 2, {
+                  widthMm: w, depthMm: d * 2, rotation: vertical ? 90 : 0,
+                })
+                commitSlot([pairPiece], 2, 2)
+                posIdx++
+                continue
+              }
+              let pairPiece: RulePiece | null = null
+              const firstRot = vertical ? 90 : 180
+              const secondRot = vertical ? 270 : 0
+              const firstPiece = makeSingleAt(u, bandV, firstRot, true)
+              const secondPiece = makeSingleAt(u, bandV + d, secondRot, false)
+              const sourceA = itemFromPiece(ctx, firstPiece, '__pair-source-a')
+              const sourceB = itemFromPiece(ctx, secondPiece, '__pair-source-b')
+              const merged = lPairMergeFromDesks(sourceA, sourceB)
+              if (merged) {
+                pairPiece = makePiece(pairTemplateId, merged.x + merged.w / 2, merged.y + merged.h / 2, {
+                  widthMm: merged.w, depthMm: merged.h, rotation: merged.rotation, mirrorX: merged.mirrorX, mirrorY: merged.mirrorY,
+                })
+              }
+              if (pairPiece) commitSlot([pairPiece], 2, 2)
+              posIdx++
+              continue
+            }
+
+            if (isBackToBack) {
+              const r1 = vertical ? 90 : 180
+              const r2 = vertical ? 270 : 0
+              const p1 = makeSingleAt(u, bandV, r1)
+              const p2 = makeSingleAt(u, bandV + d + backGap, r2)
+              commitSlot([p1, p2], 2, 2)
+              posIdx++
+              continue
+            }
+
+            // 单排或错位：L型桌靠墙端头按 mirrorX 规避座位缺口朝墙面被 seatSideFits 拦截。
+            const rot = vertical ? 90 : 0
+            const mirrorX = corner ? (seg.anchor === 'start') : undefined
+            commitSlot([makeSingleAt(u, bandV, rot, mirrorX)], seatsPerDesk, 1)
+            posIdx++
+          }
+        }
+      }
+      return added
+    }
+
+    // 每个 V 轴区块独立评估偏移，选该区块容量最大（平局优先居中）的排布，避免跨通道整体跳动。
+    for (const startCandidates of regionBandOptions) {
+      const remaining = maxDesks - deskCount
+      if (remaining <= 0) break
+      let bestRegion: { state: RulePlacementState; added: number } | null = null
+      for (const bandStarts of startCandidates) {
+        const regProbe = cloneProbeState(probe)
+        const added = fillBandsInto(regProbe, bandStarts, remaining)
+        if (added > 0 && (!bestRegion || added > bestRegion.added)) {
+          bestRegion = { state: regProbe, added }
+        }
+      }
+      if (bestRegion) {
+        probe.items = bestRegion.state.items
+        probe.seats = bestRegion.state.seats
+        probe.officeSeats = bestRegion.state.officeSeats
+        probe.guestSeats = bestRegion.state.guestSeats
+        probe.nextId = bestRegion.state.nextId
+        deskCount += bestRegion.added
+      }
+    }
+    return deskCount > 0 ? { probe, deskCount, vertical } : null
+  }
+
+  let chosen: { probe: RulePlacementState; deskCount: number; vertical: boolean } | null = null
+  for (const pass of orientationPasses) {
+    if (chosen) break
+    for (const vertical of pass) {
+      const candidate = evaluate(vertical)
+      if (candidate && (!chosen || candidate.deskCount > chosen.deskCount)) chosen = candidate
+    }
+  }
+  if (!chosen || !chosen.deskCount) return '当前空间无法沿墙布置所选单元体'
+
+  state.items = chosen.probe.items
+  state.seats = chosen.probe.seats
+  state.officeSeats = chosen.probe.officeSeats
+  state.guestSeats = chosen.probe.guestSeats
+  state.nextId = chosen.probe.nextId
+
+  // 若目标墙面存在通道，记录提示说明已贴通道内侧边缘排布。
+  const uMin = chosen.vertical ? bounds.minY : bounds.minX
+  const uMax = chosen.vertical ? bounds.maxY : bounds.maxX
+  const vMin = chosen.vertical ? bounds.minX : bounds.minY
+  const vMax = chosen.vertical ? bounds.maxX : bounds.maxY
+  const { firstBlocked, secondBlocked } = wallEdgeChannelFlags(uMin, uMax, vMin, vMax, chosen.vertical, channels)
+  const firstName = chosen.vertical ? '上墙' : '左墙'
+  const secondName = chosen.vertical ? '下墙' : '右墙'
+  if (firstBlocked && (wallMode === 'first' || wallMode === 'both')) {
+    addWarning(state, `${firstName}存在通道，已贴通道内侧边缘排布`)
+  }
+  if (secondBlocked && (wallMode === 'second' || wallMode === 'both')) {
+    addWarning(state, `${secondName}存在通道，已贴通道内侧边缘排布`)
+  }
+
+  placeStaffChairsForPlacedDesks(state)
+  return null
+}
+
 function planStaff(state: RulePlacementState, input: RulePlanInput, preferTurned?: boolean): string | null {
   const ctx = state.ctx
   const template = ctx.template
   const w = ctx.widthMm, d = ctx.depthMm
+  const { orientation, allowedAngles, strictOrientation } = ruleLayoutControl(input, 'staff')
   const unitId = input.unit?.id || ''
   const arrangement = input.arrangementLabel
   const layout = ctx.layoutLabel
@@ -535,14 +1112,11 @@ function planStaff(state: RulePlacementState, input: RulePlanInput, preferTurned
   placeStaffAccessories(state, input.comboLabel)
 
   if (layout === '靠墙') {
-    const placed = addStaffEdgeFills(state, template, w, d, targetDesks)
-    if (!placed) return '当前空间无法沿墙布置所选单元体'
-    placeStaffChairsForPlacedDesks(state)
-    return null
+    return planStaffWallAligned(state, input, preferTurned)
   }
 
   if (unitId === 'y-desk') {
-    const placed = placeStaffYDesks(state, template, w, d, arrangement, targetDesks)
+    const placed = placeStaffYDesks(state, template, w, d, arrangement, targetDesks, orientation)
     if (!placed) return '当前空间无法容纳 Y 型桌排布'
     if (layout === '混合') addStaffEdgeFills(state, template, w, d, targetDesks)
     placeStaffChairsForPlacedDesks(state)
@@ -550,7 +1124,7 @@ function planStaff(state: RulePlacementState, input: RulePlanInput, preferTurned
   }
 
   if (arrangement === '背靠背' || arrangement === '错位') {
-    const placed = placeStaffGridDesks(state, template, w, d, arrangement, targetDesks, preferTurned)
+    const placed = placeStaffGridDesks(state, template, w, d, arrangement, targetDesks, preferTurned, orientation, allowedAngles)
     if (!placed) return `当前空间无法容纳${arrangement}排布`
     if (layout === '混合') addStaffEdgeFills(state, template, w, d, targetDesks)
     placeStaffChairsForPlacedDesks(state)
@@ -564,12 +1138,98 @@ function planStaff(state: RulePlacementState, input: RulePlanInput, preferTurned
     ctx.zone, w, d, style, ctx.presetId, effectiveSpacing,
     blockersForPlanner(ctx, state) as never,
     ctx.goal > 0 ? targetDesks : 0,
-    { allowEdgeFill: layout !== '桌岛', preferTurned },
+    {
+      allowEdgeFill: layout !== '桌岛',
+      preferTurned: orientation === 'auto' ? preferTurned : orientation === 'vertical',
+      strictOrientation,
+    },
   )
-  let slots = plan.slots
-  if (layout === '桌岛') slots = slots.filter(slot => !slot.fill)
+  const slots = layout === '桌岛' ? plan.slots.filter(slot => !slot.fill) : plan.slots
   if (!slots.length) return plan.problem || '当前空间无法容纳所选排布'
-  const placed = commitStaffSlots(state, template, w, d, slots)
+  let placed = 0
+  if (arrangement === '对坐') {
+    // 一字桌对坐优先两两合并为四人桌（desk-four-hidden-desk-only），落单或受阻再回退直线对桌；
+    // L 型桌对坐按 clusterId 成对合并为 L 型对桌；剩余单槽位保持单桌。
+    const clusters = new Map<string, typeof slots>()
+    for (const slot of slots) {
+      if (slot.fill) continue
+      const group = clusters.get(slot.clusterId) || []
+      group.push(slot)
+      clusters.set(slot.clusterId, group)
+    }
+    const mergedSlotSet = new Set<(typeof slots)[number]>()
+    const pairTemplateId = template.kind === 'desk' ? 'desk-pair-desk-only' : 'desk-l-pair-desk-only'
+    if (template.kind === 'desk') {
+      const rot = plan.rotated ? 90 : 0
+      const pairs = [...clusters.values()]
+        .filter(group => group.length === 2)
+        .map(group => {
+          const first = group[0]!, second = group[1]!
+          const cx = (first.x + first.w / 2 + second.x + second.w / 2) / 2
+          const cy = (first.y + first.h / 2 + second.y + second.h / 2) / 2
+          return {
+            first, second, cx, cy,
+            u: plan.rotated ? cy : cx,
+            v: plan.rotated ? cx : cy,
+          }
+        })
+      const rows = new Map<number, typeof pairs>()
+      for (const pair of pairs) {
+        const key = Math.round(pair.v)
+        const list = rows.get(key) || []
+        list.push(pair)
+        rows.set(key, list)
+      }
+      for (const rowPairs of rows.values()) {
+        rowPairs.sort((a, b) => a.u - b.u)
+        for (let idx = 0; idx < rowPairs.length; ) {
+          const curr = rowPairs[idx]!
+          const next = rowPairs[idx + 1]
+          if (next && Math.abs((next.u - curr.u) - w) <= 1) {
+            const quadPiece = makePiece('desk-four-hidden-desk-only', (curr.cx + next.cx) / 2, (curr.cy + next.cy) / 2, {
+              widthMm: w * 2, depthMm: d * 2, rotation: rot,
+            })
+            if (commitRulePieces(state, [quadPiece], { seats: 4 }, { gapMm: 0 })) {
+              mergedSlotSet.add(curr.first)
+              mergedSlotSet.add(curr.second)
+              mergedSlotSet.add(next.first)
+              mergedSlotSet.add(next.second)
+              placed++
+              idx += 2
+              continue
+            }
+          }
+          const pairPiece = makePiece(pairTemplateId, curr.cx, curr.cy, { widthMm: w, depthMm: d * 2, rotation: rot })
+          if (commitRulePieces(state, [pairPiece], { seats: 2 }, { gapMm: 0 })) {
+            mergedSlotSet.add(curr.first)
+            mergedSlotSet.add(curr.second)
+            placed++
+          }
+          idx++
+        }
+      }
+    } else {
+      for (const group of clusters.values()) {
+        if (group.length !== 2) continue
+        const first = group[0]!, second = group[1]!
+        const sourceA = itemFromPiece(ctx, staffTemplatePiece(template, w, d, first), '__pair-source-a')
+        const sourceB = itemFromPiece(ctx, staffTemplatePiece(template, w, d, second), '__pair-source-b')
+        const merged = lPairMergeFromDesks(sourceA, sourceB)
+        if (!merged) continue
+        const piece = makePiece(pairTemplateId, merged.x + merged.w / 2, merged.y + merged.h / 2, {
+          widthMm: merged.w, depthMm: merged.h, rotation: merged.rotation, mirrorX: merged.mirrorX, mirrorY: merged.mirrorY,
+        })
+        if (commitRulePieces(state, [piece], { seats: 2 }, { gapMm: 0 })) {
+          mergedSlotSet.add(first)
+          mergedSlotSet.add(second)
+          placed++
+        }
+      }
+    }
+    placed += commitStaffSlots(state, template, w, d, slots.filter(slot => !mergedSlotSet.has(slot)))
+  } else {
+    placed = commitStaffSlots(state, template, w, d, slots)
+  }
   if (!placed) return plan.problem || '当前空间无法容纳所选排布'
   if (layout === '混合') addStaffEdgeFills(state, template, w, d, targetDesks)
   placeStaffChairsForPlacedDesks(state)
@@ -584,12 +1244,15 @@ export type RulePlanInput = {
   comboLabel: string
   capacityMode: 'MAX' | 'CUSTOM'
   capacityValue: number
+  orientation?: RuleOrientation
+  wallMode?: RuleWallMode
 }
 
 function planExecutive(state: RulePlacementState, input: RulePlanInput): string | null {
   const ctx = state.ctx
   const template = ctx.template
   const w = ctx.widthMm, d = ctx.depthMm
+  const { allowedAngles, wallSides } = ruleLayoutControl(input)
   const arrangement = input.arrangementLabel
   const layout = ctx.layoutLabel
   const combo = input.comboLabel
@@ -636,11 +1299,11 @@ function planExecutive(state: RulePlacementState, input: RulePlanInput): string 
 
   let placed = false
   if (layout === '靠墙') {
-    placed = placeGroupAlongWalls(state, group, { maxGroups: 1, counts: deskCounts, gapMm: 0 }) > 0
+    placed = placeGroupAlongWalls(state, group, { maxGroups: 1, counts: deskCounts, gapMm: 0, walls: wallSides }) > 0
   } else if (layout === '功能分区') {
-    placed = placeSingleGroup(state, group, { align: 'upper', tryRotate: true, counts: deskCounts })
+    placed = placeSingleGroup(state, group, { align: 'upper', tryRotate: true, allowedAngles, counts: deskCounts })
   } else {
-    placed = placeSingleGroup(state, group, { align: 'center', tryRotate: true, counts: deskCounts })
+    placed = placeSingleGroup(state, group, { align: 'center', tryRotate: true, allowedAngles, counts: deskCounts })
   }
   return placed ? null : '当前空间无法容纳所选主管桌排布'
 }
@@ -666,6 +1329,8 @@ function planMeeting(state: RulePlacementState, input: RulePlanInput): string | 
   const ctx = state.ctx
   const template = ctx.template
   const w = ctx.widthMm, d = ctx.depthMm
+  const { orientation, allowedAngles, wallSides } = ruleLayoutControl(input)
+  const surroundWalls = orientation !== 'auto' ? wallSides : undefined
   const arrangement = input.arrangementLabel
   const layout = ctx.layoutLabel
   const combo = input.comboLabel
@@ -689,11 +1354,11 @@ function planMeeting(state: RulePlacementState, input: RulePlanInput): string | 
   if (arrangement === '岛式') {
     const maxGroups = ctx.goal > 0 ? Math.max(1, Math.ceil(ctx.goal / Math.max(1, singleGroup.seats))) : undefined
     if (layout === '围合') {
-      const alongWalls = placeGroupAlongWalls(state, singleGroup, { gapMm: spacing.gapMm, maxGroups, counts: group => ({ seats: group.seats }) })
+      const alongWalls = placeGroupAlongWalls(state, singleGroup, { gapMm: spacing.gapMm, maxGroups, walls: surroundWalls, counts: group => ({ seats: group.seats }) })
       if (alongWalls) return null
     }
     const count = placeGroupGrid(state, singleGroup, {
-      gapX: spacing.aisleMm, gapY: spacing.aisleMm, tryRotate: false,
+      gapX: spacing.aisleMm, gapY: spacing.aisleMm, tryRotate: false, allowedAngles,
       align: layout === '分区' ? 'spread' : 'center',
       maxGroups,
       counts: group => ({ seats: group.seats }),
@@ -705,15 +1370,15 @@ function planMeeting(state: RulePlacementState, input: RulePlanInput): string | 
     if (layout === '分区') {
       const count = placeGroupGrid(state, singleGroup, {
         gapX: Math.max(spacing.aisleMm, 900), gapY: Math.max(spacing.aisleMm, 900),
-        tryRotate: false, align: 'spread',
+        tryRotate: false, allowedAngles, align: 'spread',
         maxGroups: ctx.goal > 0 ? Math.max(1, Math.ceil(Math.max(0, ctx.goal - state.seats) / Math.max(1, singleGroup.seats))) : undefined,
         counts: group => ({ seats: group.seats }),
       })
       return count ? null : '当前空间无法容纳分区会议桌排布'
     }
     if (arrangement === '单桌') {
-      if (layout === '围合' && placeGroupAlongWalls(state, singleGroup, { gapMm: spacing.gapMm, maxGroups: 1, counts: group => ({ seats: group.seats }) })) return null
-      const placed = placeSingleGroup(state, singleGroup, { tryRotate: true, counts: group => ({ seats: group.seats }) })
+      if (layout === '围合' && placeGroupAlongWalls(state, singleGroup, { gapMm: spacing.gapMm, maxGroups: 1, walls: surroundWalls, counts: group => ({ seats: group.seats }) })) return null
+      const placed = placeSingleGroup(state, singleGroup, { tryRotate: true, allowedAngles, counts: group => ({ seats: group.seats }) })
       return placed ? null : '当前空间无法容纳所选会议桌'
     }
     const tableSeats = Math.max(1, meetingSeatEstimate(w, d))
@@ -725,11 +1390,12 @@ function planMeeting(state: RulePlacementState, input: RulePlanInput): string | 
         maxCount: maxJoinCount(ctx, w, d),
         preferredCount: ctx.goal > 0 ? Math.max(1, Math.ceil(ctx.goal / tableSeats)) : null,
         tryRotate: true,
+        allowedAngles,
       },
     )
     if (!chosen) return '当前空间无法容纳拼接会议桌'
-    if (layout === '围合' && placeGroupAlongWalls(state, chosen.group, { gapMm: spacing.gapMm, maxGroups: 1, counts: group => ({ seats: group.seats }) })) return null
-    const placed = placeSingleGroup(state, chosen.group, { tryRotate: true, counts: group => ({ seats: group.seats }) })
+    if (layout === '围合' && placeGroupAlongWalls(state, chosen.group, { gapMm: spacing.gapMm, maxGroups: 1, walls: surroundWalls, counts: group => ({ seats: group.seats }) })) return null
+    const placed = placeSingleGroup(state, chosen.group, { tryRotate: true, allowedAngles, counts: group => ({ seats: group.seats }) })
     return placed ? null : '当前空间无法容纳拼接会议桌'
   }
 
@@ -745,18 +1411,19 @@ function planMeeting(state: RulePlacementState, input: RulePlanInput): string | 
         maxCount: 12,
         preferredCount: ctx.goal > 0 ? Math.max(minCount, Math.ceil(ctx.goal / tableSeats)) : null,
         tryRotate: true,
+        allowedAngles,
       },
     )
     if (!chosen) return `当前空间无法容纳${arrangement}会议排布`
     if (layout === '分区') {
       const count = placeGroupGrid(state, chosen.group, {
         gapX: Math.max(spacing.aisleMm, 900), gapY: Math.max(spacing.aisleMm, 900),
-        tryRotate: true, align: 'spread', counts: group => ({ seats: group.seats }),
+        tryRotate: true, allowedAngles, align: 'spread', counts: group => ({ seats: group.seats }),
       })
       if (count) return null
     }
-    if (layout === '围合' && placeGroupAlongWalls(state, chosen.group, { gapMm: spacing.gapMm, maxGroups: 1, counts: group => ({ seats: group.seats }) })) return null
-    const placed = placeSingleGroup(state, chosen.group, { tryRotate: true, counts: group => ({ seats: group.seats }) })
+    if (layout === '围合' && placeGroupAlongWalls(state, chosen.group, { gapMm: spacing.gapMm, maxGroups: 1, walls: surroundWalls, counts: group => ({ seats: group.seats }) })) return null
+    const placed = placeSingleGroup(state, chosen.group, { tryRotate: true, allowedAngles, counts: group => ({ seats: group.seats }) })
     return placed ? null : `当前空间无法容纳${arrangement}会议排布`
   }
   return '该会议排版方式暂不支持'
@@ -815,6 +1482,7 @@ function planTraining(state: RulePlacementState, input: RulePlanInput): string |
   const ctx = state.ctx
   const template = ctx.template
   const w = ctx.widthMm, d = ctx.depthMm
+  const { orientation, allowedAngles } = ruleLayoutControl(input)
   const arrangement = input.arrangementLabel
   const combo = input.comboLabel
   const spacing = ctx.spacing
@@ -834,21 +1502,22 @@ function planTraining(state: RulePlacementState, input: RulePlanInput): string |
     const group = buildTrainingRowGroup(template.id, w, d, seats, include, chairTemplateId, chairGap)
     const count = placeGroupGrid(state, group, {
       gapX: Math.max(spacing.gapMm, 150), gapY: Math.max(spacing.aisleMm, 400),
-      tryRotate: false, counts: g => ({ seats: g.seats }),
+      tryRotate: false, allowedAngles: orientation === 'vertical' ? [90] : [0], counts: g => ({ seats: g.seats }),
     })
     return count ? null : '当前空间无法容纳单向培训排布'
   }
   if (arrangement === '岛式') {
     const group = buildTrainingIslandGroup(template.id, w, d, seats, include, chairTemplateId, chairGap)
     const count = placeGroupGrid(state, group, {
-      gapX: spacing.aisleMm, gapY: spacing.aisleMm, tryRotate: true, counts: g => ({ seats: g.seats }),
+      gapX: spacing.aisleMm, gapY: spacing.aisleMm, tryRotate: true, allowedAngles, counts: g => ({ seats: g.seats }),
     })
     return count ? null : '当前空间无法容纳岛式培训排布'
   }
   if (arrangement === '鱼骨式') {
     const group = buildTrainingFishboneGroup(template.id, w, d, seats, include, chairTemplateId, chairGap)
     const count = placeGroupGrid(state, group, {
-      gapX: spacing.aisleMm, gapY: Math.max(spacing.aisleMm, 400), tryRotate: false, counts: g => ({ seats: g.seats }),
+      gapX: spacing.aisleMm, gapY: Math.max(spacing.aisleMm, 400), tryRotate: false,
+      allowedAngles: orientation === 'vertical' ? [90] : [0], counts: g => ({ seats: g.seats }),
     })
     return count ? null : '当前空间无法容纳鱼骨式培训排布'
   }
@@ -863,10 +1532,11 @@ function planTraining(state: RulePlacementState, input: RulePlanInput): string |
         maxCount: 12,
         preferredCount: ctx.goal > 0 ? Math.max(minCount, Math.ceil(ctx.goal / Math.max(1, seats))) : null,
         tryRotate: true,
+        allowedAngles,
       },
     )
     if (!chosen) return `当前空间无法容纳${arrangement}培训排布`
-    const placed = placeSingleGroup(state, chosen.group, { tryRotate: true, counts: g => ({ seats: g.seats }) })
+    const placed = placeSingleGroup(state, chosen.group, { tryRotate: true, allowedAngles, counts: g => ({ seats: g.seats }) })
     return placed ? null : `当前空间无法容纳${arrangement}培训排布`
   }
   return '该培训排版方式暂不支持'
@@ -969,25 +1639,26 @@ function planReception(state: RulePlacementState, input: RulePlanInput): string 
   const ctx = state.ctx
   const unit = input.unit
   const template = ctx.template
+  const { allowedAngles, wallSides } = ruleLayoutControl(input)
   const arrangement = input.arrangementLabel
   const layout = ctx.layoutLabel
   const spacing = ctx.spacing
   const group = buildSofaGroup(unit?.id || '', template.id, ctx.widthMm, ctx.depthMm, arrangement, input.comboLabel, spacing)
   const counts = (g: RuleGroup): RulePlacementCounts => ({ seats: g.seats })
   if (layout === '靠墙') {
-    const count = placeGroupAlongWalls(state, group, { gapMm: spacing.gapMm, counts })
+    const count = placeGroupAlongWalls(state, group, { gapMm: spacing.gapMm, walls: wallSides, counts })
     return count ? null : '当前空间无法沿墙排布所选沙发'
   }
   if (layout === '混合') {
     const wallLimit = ctx.goal > 0 ? Math.max(1, Math.ceil(Math.ceil(ctx.goal / Math.max(1, group.seats)) / 2)) : undefined
-    let placed = placeGroupAlongWalls(state, group, { gapMm: spacing.gapMm, maxGroups: wallLimit, counts })
+    let placed = placeGroupAlongWalls(state, group, { gapMm: spacing.gapMm, maxGroups: wallLimit, walls: wallSides, counts })
     placed += placeGroupGrid(state, group, {
-      gapX: spacing.aisleMm, gapY: spacing.aisleMm, tryRotate: true, counts,
+      gapX: spacing.aisleMm, gapY: spacing.aisleMm, tryRotate: true, allowedAngles, counts,
     })
     return placed ? null : '当前空间无法容纳所选沙发组合'
   }
   const count = placeGroupGrid(state, group, {
-    gapX: spacing.aisleMm, gapY: spacing.aisleMm, tryRotate: true, counts,
+    gapX: spacing.aisleMm, gapY: spacing.aisleMm, tryRotate: true, allowedAngles, counts,
   })
   return count ? null : '当前空间无法容纳所选沙发组合'
 }
@@ -1028,6 +1699,7 @@ function planNegotiation(state: RulePlacementState, input: RulePlanInput): strin
   const unit = input.unit
   const template = ctx.template
   const w = ctx.widthMm, d = ctx.depthMm
+  const { allowedAngles, wallSides } = ruleLayoutControl(input)
   const arrangement = input.arrangementLabel
   const layout = ctx.layoutLabel
   const spacing = ctx.spacing
@@ -1060,18 +1732,19 @@ function planNegotiation(state: RulePlacementState, input: RulePlanInput): strin
 
   if (arrangement === '单组') {
     let placed = false
-    if (layout === '靠墙') placed = placeGroupAlongWalls(state, group, { maxGroups: 1, counts, gapMm: spacing.gapMm }) > 0
-    else placed = placeSingleGroup(state, group, { align: 'center', tryRotate: true, counts })
+    if (layout === '靠墙') placed = placeGroupAlongWalls(state, group, { maxGroups: 1, walls: wallSides, counts, gapMm: spacing.gapMm }) > 0
+    else placed = placeSingleGroup(state, group, { align: 'center', tryRotate: true, allowedAngles, counts })
     return placed ? null : '当前空间无法容纳所选洽谈桌'
   }
 
   if (layout === '靠墙') {
-    const count = placeGroupAlongWalls(state, group, { gapMm: spacing.gapMm, counts })
+    const count = placeGroupAlongWalls(state, group, { gapMm: spacing.gapMm, walls: wallSides, counts })
     return count ? null : '当前空间无法沿墙排布洽谈桌'
   }
   const count = placeGroupGrid(state, group, {
     gapX: spacing.aisleMm, gapY: spacing.aisleMm,
     tryRotate: arrangement !== '围坐',
+    allowedAngles,
     align: layout === '分散' ? 'spread' : 'center',
     counts,
   })
@@ -1120,6 +1793,9 @@ export function planRuleLayoutProposal(
   else problem = '当前空间类型暂无对应的自动排版规则'
   if (!problem && state.items.length === 0) problem = '当前空间没有可应用的排版结果'
   if (!problem && rule.key === 'staff' && !state.items.some(isPrimaryDesk)) problem = '当前空间没有可应用的工位排版结果'
+  if (!problem && rule.key === 'staff') {
+    state.items = assignAutoLayoutDeskGroups(state.items)
+  }
   return buildProposal(state, rule, input, problem)
 }
 

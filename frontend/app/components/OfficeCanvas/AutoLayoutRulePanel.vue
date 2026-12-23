@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { LayoutPreview, LayoutProposal } from '~/types/layoutPlanning'
-import type { AutoLayoutSpaceRule, RuleIconKey, RuleUnitOption } from '~/utils/autoLayoutRules'
-import { AUTO_LAYOUT_SPACE_RULES, autoLayoutRuleByKey, autoLayoutRuleForZoneType, ruleArrangementMapping, ruleDefaultLayoutForUnit, ruleLayoutOptionsForUnit, ruleUnitHasLinkedLayout } from '~/utils/autoLayoutRules'
+import type { AutoLayoutSpaceRule, RuleIconKey, RuleOrientation, RuleUnitOption, RuleWallMode } from '~/utils/autoLayoutRules'
+import { AUTO_LAYOUT_SPACE_RULES, RULE_ORIENTATION_OPTIONS, autoLayoutRuleByKey, autoLayoutRuleForZoneType, ruleArrangementMapping, ruleDefaultLayoutForUnit, ruleLayoutOptionsForUnit, ruleUnitHasLinkedLayout, ruleWallOptionsForOrientation } from '~/utils/autoLayoutRules'
 import { RULE_LAYOUT_TIERS, planRuleLayoutTiers, ruleComboOption, type RulePlanInput, type RuleTierId, type RuleTierPlan } from '~/utils/autoLayoutRulePlan'
 import { officeLayoutSpacingVariants } from '~/utils/officeAutoLayout'
 import { AREA_PER_SEAT_HINT_M2, zoneNetAreaMm2 } from '~/utils/layoutWarnings'
@@ -33,6 +33,8 @@ const selectedUnitId = ref<string | null>(null)
 const selectedSpecIndex = ref(0)
 const selectedArrangement = ref('')
 const selectedLayout = ref('')
+const selectedOrientation = ref<RuleOrientation>('auto')
+const selectedWallMode = ref<RuleWallMode>('both')
 const selectedCombo = ref('')
 const capacityMode = ref<'MAX' | 'CUSTOM'>('MAX')
 const capacityValue = ref<number | string>('')
@@ -49,6 +51,7 @@ const specs = computed(() => selectedUnit.value?.specs || [])
 const selectedSpec = computed(() => specs.value[selectedSpecIndex.value] || specs.value[0] || null)
 const linkedLayout = computed(() => ruleUnitHasLinkedLayout(selectedUnit.value))
 const layoutOptions = computed(() => activeRule.value ? ruleLayoutOptionsForUnit(activeRule.value, selectedUnit.value) : [])
+const wallModeOptions = computed(() => ruleWallOptionsForOrientation(selectedOrientation.value, activeRule.value?.key))
 
 function preferredArrangement(rule: AutoLayoutSpaceRule, unit: RuleUnitOption | null): string {
   if (unit?.id === 'y-desk' && ruleArrangementMapping(unit, 'Y字')) return 'Y字'
@@ -63,6 +66,8 @@ function resetSelections() {
   const firstArrangement = rule ? preferredArrangement(rule, firstUnit) : ''
   selectedArrangement.value = firstArrangement
   selectedLayout.value = rule && firstUnit ? ruleDefaultLayoutForUnit(rule, firstUnit, firstArrangement) : ''
+  selectedOrientation.value = 'auto'
+  selectedWallMode.value = 'both'
   selectedCombo.value = rule?.defaultComboLabel || rule?.combos.find(combo => combo.enabled)?.label || ''
   capacityMode.value = 'MAX'
   capacityValue.value = ''
@@ -118,6 +123,18 @@ function onLayoutChange(value: string) {
   touchSelection()
 }
 
+function onOrientationChange(value: string) {
+  if (isReadOnly.value) return
+  selectedOrientation.value = value as RuleOrientation
+  touchSelection()
+}
+
+function onWallModeChange(value: string) {
+  if (isReadOnly.value) return
+  selectedWallMode.value = value as RuleWallMode
+  touchSelection()
+}
+
 function onComboChange(value: string) {
   if (isReadOnly.value) return
   selectedCombo.value = value
@@ -158,6 +175,8 @@ const planInput = computed<RulePlanInput | null>(() => {
     spec,
     arrangementLabel: selectedArrangement.value,
     layoutLabel: selectedLayout.value,
+    orientation: selectedOrientation.value,
+    wallMode: selectedWallMode.value,
     comboLabel: selectedCombo.value,
     capacityMode: capacityMode.value,
     capacityValue: capacityMode.value === 'CUSTOM' ? Number(capacityValue.value) : 0,
@@ -166,7 +185,8 @@ const planInput = computed<RulePlanInput | null>(() => {
 
 const selectionKey = computed(() => JSON.stringify([
   activeRule.value?.key, selectedUnitId.value, selectedSpecIndex.value, selectedArrangement.value,
-  selectedLayout.value, selectedCombo.value, capacityMode.value, capacityValue.value,
+  selectedLayout.value, selectedOrientation.value, selectedWallMode.value,
+  selectedCombo.value, capacityMode.value, capacityValue.value,
 ]))
 watch(selectionKey, () => { previewActive.value = true })
 
@@ -364,7 +384,7 @@ const ICONS: Record<RuleIconKey, string> = {
           </button>
         </div>
 
-        <!-- 02–05 参数 2×2 -->
+        <!-- 02–05 参数网格：靠墙时方向与靠墙位置同行 -->
         <div class="rule-fields">
           <label class="rule-field-chip">
             <span class="rule-chip-label">排版</span>
@@ -401,6 +421,34 @@ const ICONS: Record<RuleIconKey, string> = {
                 :value="layout.label"
                 :disabled="!layout.enabled"
               >{{ layout.label }}</option>
+            </select>
+          </label>
+
+          <label class="rule-field-chip" :class="{ 'rule-field-span': selectedLayout !== '靠墙' }">
+            <span class="rule-chip-label">方向</span>
+            <select
+              id="rule-orientation-select"
+              data-testid="rule-orientation-select"
+              aria-label="排布方向"
+              :value="selectedOrientation"
+              :disabled="isReadOnly || !selectedUnit?.enabled"
+              @change="onOrientationChange(($event.target as HTMLSelectElement).value)"
+            >
+              <option v-for="option in RULE_ORIENTATION_OPTIONS" :key="option.value" :value="option.value">{{ option.label }}</option>
+            </select>
+          </label>
+
+          <label v-if="selectedLayout === '靠墙'" class="rule-field-chip">
+            <span class="rule-chip-label">靠墙位置</span>
+            <select
+              id="rule-wall-mode-select"
+              data-testid="rule-wall-mode-select"
+              aria-label="靠墙位置"
+              :value="selectedWallMode"
+              :disabled="isReadOnly || !selectedUnit?.enabled"
+              @change="onWallModeChange(($event.target as HTMLSelectElement).value)"
+            >
+              <option v-for="option in wallModeOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
             </select>
           </label>
 
