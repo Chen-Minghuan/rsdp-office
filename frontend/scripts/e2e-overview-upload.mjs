@@ -45,6 +45,7 @@ try {
   let activeAnalysisId = ''
   const analysisRequests = []
   const cartTransactions = []
+  let failNextCartTransaction = false
   const canvases = new Map()
   const carts = new Map()
   let canvasSequence = 0
@@ -154,6 +155,10 @@ try {
       if (canvasMatch[2]) {
         const body = request.postDataJSON()
         cartTransactions.push(body)
+        if (failNextCartTransaction) {
+          failNextCartTransaction = false
+          return route.fulfill({ status: 409, json: { code: 409, message: '模拟删除事务冲突', data: null } })
+        }
         assert.equal(body.canvas.expectedCanvasVersion, canvases.get(floorId).canvasVersion)
         const canvas = { ...body.canvas, projectId: floorId, canvasVersion: String(++canvasSequence), schemeToken: `revision-${body.canvas.revision}` }
         canvases.set(floorId, canvas)
@@ -302,13 +307,11 @@ try {
   assert.equal(await page.getByRole('button', { name: '识别图纸', exact: true }).count(), 1, '总览上传按钮下方显示识别图纸按钮')
   const uploadAside = page.getByRole('complementary', { name: '楼层图纸上传' })
   assert.equal(await uploadAside.getByText('识别空间', { exact: true }).count(), 1, '仅空间列表显示识别空间标题，上传面板不显示识别结果统计')
-  assert.match(await page.getByTestId('floor-drawing-upload-entry').innerText(), /当前图纸\s*\n?\s*7\.png/, '识别成功后按钮显示当前图纸名称')
-  const nameStyle = await page.getByTestId('overview-current-drawing-name').evaluate(element => ({
-    maxWidth: getComputedStyle(element).maxWidth,
-    textOverflow: getComputedStyle(element).textOverflow,
-  }))
-  assert.notEqual(nameStyle.maxWidth, 'none', '图纸文件名应有最大显示宽度')
-  assert.equal(nameStyle.textOverflow, 'ellipsis', '过长的图纸文件名应截断显示')
+  const uploadEntryAfterRecognition = page.getByTestId('floor-drawing-upload-entry')
+  assert.equal(await uploadEntryAfterRecognition.getAttribute('data-drawing-name'), '7.png', '识别成功后按钮对应当前图纸')
+  await uploadEntryAfterRecognition.getByTestId('floor-drawing-upload-background').waitFor()
+  assert.equal(await uploadEntryAfterRecognition.getByTestId('overview-current-drawing-name').count(), 0,
+    '有识别预览背景图时按钮只显示背景图')
   assert.equal(await uploadAside.getByTestId('design-space-switcher').count(), 0, '上传栏不再使用 DesignSpaceSwitcher')
   const spaceSwitcher = uploadAside.locator('.review-room-list')
   const spaceButton = spaceSwitcher.getByRole('button', { name: '选择空间 新办公区', exact: true })
@@ -434,14 +437,16 @@ try {
 
   await page.goto(overviewUrl, { waitUntil: 'networkidle' })
   await page.getByTestId('project-bench-overview').waitFor()
-  const drawingCard = page.getByTestId('project-overview-drawing')
+  assert.equal(await page.getByTestId('project-overview-drawing').count(), 0, '总览不再显示当前楼层图纸卡片')
   const postsBeforePdf = analysisSequence
   complete = false
   await page.getByLabel('上传一张办公图纸', { exact: true }).setInputFiles({ name: 'overview.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-overview') })
   const pdfControls = page.getByTestId('overview-pdf-page-controls')
   await pdfControls.waitFor()
-  await drawingCard.getByText('待识别', { exact: true }).waitFor()
-  assert.equal(await drawingCard.getByRole('button', { name: /^放大/ }).count(), 0, '换图后只有占位图时不提供放大入口')
+  await page.waitForFunction(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return store.files[0]?.name === 'overview.pdf' && !store.files[0]?.analysisId
+  })
   await page.waitForTimeout(1100)
   assert.equal(analysisSequence, postsBeforePdf, '总览选择 PDF 后不得按默认第一页自动识别')
   await page.getByLabel('overview.pdf 识别页码').fill('3')
@@ -560,11 +565,149 @@ try {
   }), { files: 0, zones: 0 }, '旧楼层图纸和空间不得进入新楼层')
   releaseOldRead()
   delayedAnalysisRead = undefined
-  await drawingCard.getByRole('img', { name: '尚未上传图纸' }).waitFor()
-  assert.equal(await drawingCard.getByRole('button', { name: /^放大/ }).count(), 0, '旧楼层迟到预览不能进入当前楼层')
+  assert.equal(await page.getByTestId('floor-drawing-upload-background').count(), 0, '切换到空楼层后不残留旧楼层图纸背景图')
   const readsAfterSwitch = recognitionReadIds.length
   await page.waitForTimeout(1100)
   assert.equal(recognitionReadIds.length, readsAfterSwitch, '切层后旧任务不继续轮询')
+
+  // 删除楼层平面图：无图纸隐藏、有图纸显示在识别按钮下方；确认后原子清空空间/内容/选品与图纸。
+  const secondFloorId = 'OFFICE-PROJECT-002'
+  assert.equal(await page.getByTestId('overview-delete-drawing').count(), 0, '无平面图时隐藏删除按钮')
+  assert.equal(await page.getByTestId('overview-recognize-drawing').count(), 0, '无平面图时隐藏识别图纸按钮')
+  await page.getByLabel('上传一张办公图纸', { exact: true }).setInputFiles({
+    name: 'to-delete.png', mimeType: 'image/png', buffer: Buffer.from('drawing to delete'),
+  })
+  await page.waitForFunction(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return store.files[0]?.name === 'to-delete.png' && store.syncState === 'saved'
+  })
+  await page.getByTestId('overview-delete-drawing').waitFor()
+  const recognizeBox = await page.getByTestId('overview-recognize-drawing').boundingBox()
+  const deleteBox = await page.getByTestId('overview-delete-drawing').boundingBox()
+  assert.ok(recognizeBox && deleteBox && deleteBox.y >= recognizeBox.y + recognizeBox.height - 1, '删除按钮位于识别图纸按钮下方')
+
+  const seedCanvas = canvases.get(secondFloorId)
+  const deleteZonesSeed = [
+    { id: 'DEL-Z1', kind: 'zone', name: '待删空间A', zoneType: 'OPEN_OFFICE', x: 0, y: 0, w: 4000, h: 3000,
+      polygon: [[0, 0], [4000, 0], [4000, 3000], [0, 3000]], reviewUnit: 'mm', mmPerSourceUnit: 1 },
+    { id: 'DEL-Z2', kind: 'zone', name: '待删空间B', zoneType: 'MEETING_ROOM', x: 5000, y: 0, w: 3000, h: 3000,
+      polygon: [[5000, 0], [8000, 0], [8000, 3000], [5000, 3000]], reviewUnit: 'mm', mmPerSourceUnit: 1 },
+    { id: 'DEL-F1', kind: 'furniture', zoneId: 'DEL-Z1', name: '办公桌', x: 200, y: 200, w: 1200, h: 600,
+      productId: 'P1', productSelection: { cartLineId: 'DEL-C1', product: { id: 'P1', rspuId: 'R1' } } },
+    { id: 'DEL-NOTE', kind: 'note', x: 9000, y: 0, w: 1000, h: 500, text: '楼层公共备注' },
+  ]
+  const nextSeedVersion = String(++canvasSequence)
+  canvases.set(secondFloorId, { ...seedCanvas, objects: deleteZonesSeed, blank: false, mode: 'overview', designZoneId: null,
+    revision: seedCanvas.revision + 1, canvasVersion: nextSeedVersion, schemeToken: 'seeded-scheme-1' })
+  carts.set(secondFloorId, [
+    { lineId: 'DEL-C1', projectId: secondFloorId, zoneId: 'DEL-Z1', zoneName: '待删空间A', productId: 'P1', qty: 1 },
+    { lineId: 'DEL-C2', projectId: secondFloorId, zoneId: 'DEL-Z2', zoneName: '待删空间B', productId: 'P2', qty: 3 },
+  ])
+  await page.reload({ waitUntil: 'networkidle' })
+  await page.waitForFunction(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return store.zones.length === 2 && store.cart.length === 2 && store.files[0]?.name === 'to-delete.png'
+  })
+  await page.getByTestId('overview-delete-drawing').waitFor()
+
+  const editPermissions = project.leader.permissions
+  project.leader.permissions = ['READ']
+  await page.reload({ waitUntil: 'networkidle' })
+  await page.getByTestId('project-bench-overview').waitFor()
+  assert.equal(await page.getByTestId('overview-delete-drawing').count(), 0, '只读成员不显示删除楼层平面图按钮')
+  project.leader.permissions = editPermissions
+  await page.reload({ waitUntil: 'networkidle' })
+  await page.getByTestId('overview-delete-drawing').waitFor()
+
+  const txBeforeCancel = cartTransactions.length
+  await page.getByTestId('overview-delete-drawing').click()
+  await page.getByTestId('delete-drawing-dialog').waitFor()
+  assert.equal(await page.getByTestId('overview-open-canvas-edit').isDisabled(), true, '删除弹窗打开时禁用固定空间编辑入口')
+  await page.getByTestId('delete-drawing-cancel').click()
+  await page.getByTestId('delete-drawing-dialog').waitFor({ state: 'hidden' })
+  assert.equal(cartTransactions.length, txBeforeCancel, '取消删除不提交画布事务')
+  assert.equal(await page.getByTestId('overview-delete-drawing').count(), 1, '取消后保留删除按钮与图纸')
+
+  await page.evaluate(async () => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    store.updateObject('DEL-Z2', { locked: true })
+    await store.flushPendingCanvasSave()
+  })
+  await page.getByTestId('overview-delete-drawing').click()
+  await page.getByTestId('delete-drawing-locked-hint').waitFor()
+  assert.equal(await page.getByTestId('delete-drawing-confirm').isDisabled(), true, '存在锁定空间时禁用确认删除')
+  await page.keyboard.press('Escape')
+  await page.getByTestId('delete-drawing-dialog').waitFor({ state: 'hidden' })
+  await page.evaluate(async () => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    store.updateObject('DEL-Z2', { locked: false })
+    await store.flushPendingCanvasSave()
+  })
+  await page.waitForFunction(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return !store.zones.some(zone => zone.locked) && store.syncState === 'saved'
+  })
+
+  failNextCartTransaction = true
+  await page.getByTestId('overview-delete-drawing').click()
+  const failedTxResponse = page.waitForResponse(result => new URL(result.url()).pathname.endsWith('/canvas/cart-transaction'))
+  await page.getByTestId('delete-drawing-confirm').click()
+  assert.equal((await failedTxResponse).status(), 409)
+  await page.getByTestId('delete-drawing-error').waitFor()
+  assert.equal(await page.getByTestId('overview-delete-drawing').count(), 1, '删除失败保留图纸与删除按钮')
+  assert.deepEqual(await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return { zones: store.zones.length, files: store.files.length, cart: store.cart.length }
+  }), { zones: 2, files: 1, cart: 2 }, '删除失败保留原空间、图纸与选品')
+  await page.getByTestId('delete-drawing-cancel').click()
+  await page.getByTestId('delete-drawing-dialog').waitFor({ state: 'hidden' })
+
+  await page.getByTestId('overview-delete-drawing').click()
+  await page.getByTestId('delete-drawing-dialog').waitFor()
+  const deleteTxResponse = page.waitForResponse(result => new URL(result.url()).pathname.endsWith('/canvas/cart-transaction'))
+  await page.getByTestId('delete-drawing-confirm').click()
+  assert.equal((await deleteTxResponse).status(), 200)
+  await page.getByTestId('delete-drawing-dialog').waitFor({ state: 'hidden' })
+  await page.getByTestId('overview-delete-drawing').waitFor({ state: 'detached' })
+  assert.equal(await page.getByTestId('overview-recognize-drawing').count(), 0, '删除图纸后识别图纸按钮隐藏')
+  const deleteRequest = cartTransactions.at(-1)
+  assert.deepEqual(deleteRequest.canvas.files, [], '删除事务清空图纸文件')
+  assert.equal(deleteRequest.canvas.mode, 'overview')
+  assert.equal(deleteRequest.canvas.designZoneId, null)
+  assert.ok(deleteRequest.canvas.objects.every(object => object.kind !== 'zone' && object.kind !== 'furniture'
+    && object.zoneId !== 'DEL-Z1' && object.zoneId !== 'DEL-Z2'), '删除事务移除全部空间及空间内容')
+  assert.ok(deleteRequest.cart.every(row => row.zoneId !== 'DEL-Z1' && row.zoneId !== 'DEL-Z2'), '删除事务移除空间对应购物车商品')
+  assert.deepEqual(await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return {
+      zones: store.zones.length, files: store.files.length, cartZoneRows: store.cart.filter(row => row.zoneId).length,
+      floorPlan: store.floorPlan, mode: store.canvasMode,
+    }
+  }), { zones: 0, files: 0, cartZoneRows: 0, floorPlan: null, mode: 'overview' })
+  assert.equal(await page.getByTestId('floor-drawing-upload-background').count(), 0, '删除后上传卡片不残留旧图纸背景')
+  assert.equal(await page.locator('p.preview-message').filter({ hasText: '当前楼层暂无空间。' }).count(), 1, '删除后空间区域显示空状态')
+  const remainingRawFiles = await page.evaluate(() => new Promise(resolve => {
+    const request = indexedDB.open('rsdp-office-files')
+    request.onerror = () => resolve(-1)
+    request.onsuccess = () => {
+      const db = request.result
+      const tx = db.transaction('floorFiles', 'readonly')
+      const keys = tx.objectStore('floorFiles').getAllKeys()
+      keys.onsuccess = () => {
+        db.close()
+        resolve(keys.result.filter(key => String(key).includes('OFFICE-PROJECT-002:to-delete.png')).length)
+      }
+    }
+  }))
+  assert.equal(remainingRawFiles, 0, '当前楼层原图缓存已删除')
+
+  await page.reload({ waitUntil: 'networkidle' })
+  await page.getByTestId('project-bench-overview').waitFor()
+  assert.equal(await page.getByTestId('overview-delete-drawing').count(), 0, '刷新后仍保持无图纸且隐藏删除按钮')
+  assert.deepEqual(await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return { files: store.files.length, zones: store.zones.length }
+  }), { files: 0, zones: 0 }, '刷新后远端与本地均无旧图纸和空间')
 
   await floorNavigation.getByRole('link', { name: '主楼层', exact: true }).click()
   await page.waitForURL(url => url.searchParams.get('floorId') === 'OFFICE-PROJECT-001')
@@ -579,7 +722,7 @@ try {
   await page.getByTestId('project-bench-overview').waitFor()
   assert.equal(await page.getByTestId('drawing-workbench-floor').count(), 0, '旧图纸识别页已下线')
   assert.deepEqual(errors, [])
-  console.log('项目总览上传 UI 通过：时间线横向翻阅与隐藏恢复；项目参考图上传/回读/失败；页面空白处与按钮拖放上传且不重复创建任务；图片上传后手动点击识别、PDF 确认页码与失败续查；已有空间识别前确认覆盖、取消不开始识别；识别中进入画布页只显示识别状态；清空覆盖删除旧内容并应用最新结果；空间表格筛选与整层跳转；总览新增/改名楼层；识别中切层清理并返回续查；旧图纸地址重定向到总览。API 全部模拟。')
+  console.log('项目总览上传 UI 通过：时间线横向翻阅与隐藏恢复；项目参考图上传/回读/失败；页面空白处与按钮拖放上传且不重复创建任务；图片上传后手动点击识别、PDF 确认页码与失败续查；已有空间识别前确认覆盖、取消不开始识别；识别中进入画布页只显示识别状态；清空覆盖删除旧内容并应用最新结果；删除楼层平面图按钮显隐/权限/位置、取消/锁定拦截/失败保留/确认清空空间选品与图纸并跨刷新保持；空间表格筛选与整层跳转；总览新增/改名楼层；识别中切层清理并返回续查；旧图纸地址重定向到总览。API 全部模拟。')
 } finally {
   await browser?.close()
   if (app.exitCode === null) {

@@ -59,6 +59,7 @@
 | [未识别上传图片的画布底图](tasks/UPLOAD-005-canvas-local-underlay.md) | 已识别沿用方案底图、未识别展示本地上传图片、无图片不显示底图 |
 | [创建项目进入总览并下线旧图纸识别页](tasks/UPLOAD-006-project-create-overview-and-retire-drawing-page.md) | 旧图纸识别页退役、旧地址重定向、总览内上传与手动识别、楼层参考图空状态与新建侧栏调整 |
 | [识别图纸覆盖已有空间确认](tasks/UPLOAD-007-overwrite-zones-on-recognition.md) | 已有空间时识别开始前弹窗确认，确认后识别并清空全部空间及家具/泡泡图/设施/购物车再应用结果，取消不开始识别；锁定空间拒绝清空；失败/刷新保留任务重试但同事期间修改画布须重新确认；取消恢复旧识别绑定；识别中画布页只显示识别状态 |
+| [总览删除楼层平面图并清空空间](tasks/UPLOAD-008-overview-floor-drawing-delete.md) | 识别按钮下方入口（有图纸且有 EDIT 权限才显示）、二次确认后经画布与选品原子事务删除图纸并清空全部空间/内容/空间选品，锁定空间拒绝，保留参考图与撤销快照 |
 | [移除项目信息](tasks/WORKSPACE-001-remove-project-info.md) | 历史上传页精简、资料接口/表移除、设计数据保留与启动迁移 |
 | [项目创建与多楼层](tasks/WORKSPACE-003-project-floors.md) | 项目/需求/楼层规划、分层上传与工作区隔离、楼层树和需求备注 |
 | [项目空间规划树](tasks/WORKSPACE-008-project-space-plan.md) | 图纸上传前建立分区和房间、可选用途、保存和画布关联 |

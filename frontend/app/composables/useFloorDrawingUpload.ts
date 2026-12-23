@@ -31,6 +31,7 @@ export function useFloorDrawingUpload(options: {
   const state = reactive({
     isUploading: false,
     isApplying: false,
+    isDeletingDrawing: false,
     isParsing: false,
     uploadError: null as string | null,
     parseError: null as string | null,
@@ -116,7 +117,7 @@ export function useFloorDrawingUpload(options: {
   const canStopTracking = computed(() => options.canEdit.value && state.isParsing && hasPendingTask.value)
   const canResumeTracking = computed(() => !state.isParsing && hasPendingTask.value
     && (state.trackingPaused || !!state.parseError))
-  const busy = computed(() => state.isParsing || state.isUploading || state.isApplying)
+  const busy = computed(() => state.isParsing || state.isUploading || state.isApplying || state.isDeletingDrawing)
   const recognizeDisabled = computed(() => busy.value || hasPendingTask.value || auth.sessionChangePending.value
     || !currentFile.value || !isRecognizableDrawing(currentFile.value.name))
 
@@ -368,6 +369,52 @@ export function useFloorDrawingUpload(options: {
     }
   }
 
+  /** 删除当前楼层平面图并清空全部空间及其内容/对应购物车；成功后清理本地识别与原图缓存。 */
+  async function deleteDrawingAndSpaces(): Promise<{ ok: true } | { ok: false; error: string }> {
+    const drawing = currentFile.value
+    const floorId = api.projectId
+    const scope = auth.storageScope.value
+    if (!options.canEdit.value || !drawing || busy.value || !floorId || store.workspaceId !== floorId) {
+      return { ok: false, error: '当前图纸不可删除或正在处理中，请稍后重试' }
+    }
+    if (store.zones.some(zone => zone.locked)) {
+      const message = '存在已锁定空间，请先解锁后再删除平面图'
+      state.uploadError = message
+      return { ok: false, error: message }
+    }
+    state.isDeletingDrawing = true
+    state.uploadError = null
+    state.parseError = null
+    try {
+      const result = await store.clearFloorDrawingAndSpaces({ name: drawing.name, drawingId: drawing.drawingId })
+      if (!result.ok) {
+        if (!disposed && api.projectId === floorId && auth.storageScope.value === scope) state.uploadError = result.error
+        return result
+      }
+      if (disposed || api.projectId !== floorId || store.workspaceId !== floorId || auth.storageScope.value !== scope) {
+        return { ok: true }
+      }
+      forgetRecognitionTask()
+      resetRecognitionView()
+      for (const name of Object.keys(state.pdfPages)) delete state.pdfPages[name]
+      const raw = fileMap.get(fileKey(drawing)) ?? (drawing.mock ? null : await loadFloorFile(drawing.name, scope, floorId, drawing.drawingId))
+      fileMap.clear()
+      revokeLocalPreview()
+      // 原图移入覆盖撤销备份表，当前文件表立即清空；撤销恢复 files 后仍可回读原图。
+      if (raw && drawing.drawingId) {
+        try { await backupFloorFile(raw, scope, floorId, drawing.drawingId) } catch { /* 备份失败不影响已提交的删除 */ }
+      }
+      await deleteFloorFile(drawing.name, scope, floorId, drawing.drawingId)
+      return { ok: true }
+    } catch (error) {
+      const message = error instanceof Error && error.message ? error.message : '删除楼层平面图失败，请稍后重试'
+      if (!disposed && api.projectId === floorId && auth.storageScope.value === scope) state.uploadError = message
+      return { ok: false, error: message }
+    } finally {
+      state.isDeletingDrawing = false
+    }
+  }
+
   /** 已有空间时先确认覆盖，再开始识别；无空间时直接开始。 */
   function requestRecognition(file: ProjectFile) {
     if (options.uploadBlocked?.value) {
@@ -599,6 +646,7 @@ export function useFloorDrawingUpload(options: {
   return reactive({
     isUploading: computed(() => state.isUploading),
     isApplying: computed(() => state.isApplying),
+    isDeletingDrawing: computed(() => state.isDeletingDrawing),
     isParsing: computed(() => state.isParsing),
     uploadError: computed(() => state.uploadError),
     parseError: computed(() => state.parseError),
@@ -621,6 +669,7 @@ export function useFloorDrawingUpload(options: {
     acceptDrawing,
     onDrop,
     removeFile,
+    deleteDrawingAndSpaces,
     requestRecognition,
     recognizeFile,
     resumeRecognition,

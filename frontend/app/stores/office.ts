@@ -1322,6 +1322,86 @@ export const useOfficeStore = defineStore('office', {
       return deleted
     },
 
+    /** 总览删除楼层平面图并清空全部空间及其内容/对应购物车，提交一次画布与选品原子事务。 */
+    async clearFloorDrawingAndSpaces(targetDrawing: { name: string; drawingId?: string }): Promise<{ ok: true } | { ok: false; error: string }> {
+      if (!canEditFloor(this.workspaceId)) return { ok: false, error: '当前为只读查看模式，无法删除楼层平面图' }
+      const context = canvasSyncContext(this)
+      const floorId = context.workspaceId
+      if (!floorId || !canWriteCanvas(this, context)) return { ok: false, error: '当前无法连接画布服务，请连接后重试' }
+      if (this.canvasCartBusy) return { ok: false, error: '画布正在保存，请稍后重试' }
+      await this.waitForFloorSync(floorId)
+      if (!sameCanvasSyncContext(this, context) || this.canvasCartBusy) return { ok: false, error: '当前楼层已变化，请重试' }
+      if (persistTimer) {
+        if (!await this.flushPersistToApi(context) || !sameCanvasSyncContext(this, context)) {
+          return { ok: false, error: '当前画布尚未保存成功，请稍后重试' }
+        }
+        await this.waitForFloorSync(floorId)
+      }
+      if (this.canvasRevision > this.savedCanvasRevision) {
+        return { ok: false, error: '当前画布尚有未保存修改，请稍后重试' }
+      }
+
+      const api = useOfficeApi()
+      let loaded: [Awaited<ReturnType<typeof api.loadCanvas>>, CartItem[]] | null = null
+      try {
+        loaded = await Promise.all([api.loadCanvas(floorId), api.loadCart(floorId)])
+      } catch (error) {
+        return { ok: false, error: error instanceof Error && error.message ? error.message : '读取最新画布失败，请稍后重试' }
+      }
+      const remote = loaded[0]
+      const remoteCart = loaded[1]
+      if (!sameCanvasSyncContext(this, context)) return { ok: false, error: '当前楼层或登录账号已变化，请重试' }
+      const remoteDrawing = remote?.files[0]
+      const drawingMatches = !!remoteDrawing && remoteDrawing.name === targetDrawing.name
+        && (!targetDrawing.drawingId || remoteDrawing.drawingId === targetDrawing.drawingId)
+      if (!remote || !remoteDrawing || !drawingMatches) {
+        return { ok: false, error: '当前图纸已变更或已被删除，请刷新后核对' }
+      }
+      if (remote.objects.some(object => object.kind === 'zone' && object.locked)) {
+        return { ok: false, error: '存在已锁定空间，请先解锁后再删除平面图' }
+      }
+
+      const localRevisionAtPrepare = this.canvasRevision
+      const allZoneIds = new Set(remote.objects.filter(object => object.kind === 'zone').map(object => object.id))
+      const plan = planZoneDeletion(remote.objects, remoteCart, allZoneIds, createUuid)
+      const snapshot = canvasHistorySnapshot({
+        objects: remote.objects, cart: remoteCart, files: remote.files, blank: remote.blank,
+        floorPlan: drawingMatchesPlan(remoteDrawing, this.floorPlan) ? this.floorPlan : null,
+        spaceTemplate: this.spaceTemplateCurrent ? this.spaceTemplate : null, spaceTemplateDirty: true,
+      })
+      let localChanged = false
+      let commitError: unknown
+      const applied = await this.commitCanvasCart(() => {
+        if (this.canvasRevision !== localRevisionAtPrepare) {
+          localChanged = true
+          return null
+        }
+        const next: CanvasHistorySnapshot = {
+          ...snapshot,
+          files: [],
+          objects: plan.next.objects,
+          cart: plan.next.cart,
+          blank: false,
+          floorPlan: null,
+          spaceTemplate: null,
+          spaceTemplateDirty: true,
+        }
+        return { target: next, recordHistory: () => {
+          pushHistorySnapshot(this.undoStack, { ...snapshot, ...plan.undo, atomicCart: true })
+          this.redoStack = []
+        } }
+      }, {
+        forceOverview: true,
+        remote: { revision: remote.revision, version: remote.canvasVersion, schemeToken: remote.schemeToken, cart: remoteCart },
+        onError: error => { commitError = error },
+      })
+      if (applied) return { ok: true }
+      if (localChanged || isCanvasConflictError(commitError)) {
+        return { ok: false, error: '画布已被其他成员修改，请刷新核对后再删除' }
+      }
+      return { ok: false, error: this.syncError || '删除楼层平面图并清空空间失败，请稍后重试' }
+    },
+
     /** 总览和画布共用同一覆盖事务，提交的数据和撤销记录均来自已核对的远端快照。 */
     async replaceFloorWithRecognition(source: FloorPlanAnalysisResponse, task: StoredRecognitionTask,
       isCurrent: () => boolean): Promise<RecognitionCommitResult> {
