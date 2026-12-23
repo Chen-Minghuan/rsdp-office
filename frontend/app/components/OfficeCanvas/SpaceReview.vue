@@ -1460,6 +1460,12 @@ const clearSpacesButtonHint = computed(() => {
   return '清除当前楼层全部空间及其内容和关联购物车选品'
 })
 const lockedClearZones = computed(() => zones.value.filter(zone => zone.locked))
+const clearAllSpacesItems = computed(() => zones.value.map(zone => ({
+  id: zone.id,
+  name: zone.name?.trim() || '未命名空间',
+  locked: Boolean(zone.locked),
+  furnitureCount: store.furnitureForZone(zone.id).length,
+})))
 const canConfirmClearAllSpaces = computed(() => clearAllSpacesOpen.value && !clearAllSpacesBusy.value
   && !lockedClearZones.value.length && !clearSpacesButtonDisabled.value)
 function openClearAllSpacesDialog() {
@@ -2952,24 +2958,56 @@ onBeforeUnmount(() => {
         </div>
       </div>
     </div>
-    <div v-if="clearAllSpacesOpen" class="review-overlap-backdrop" role="presentation" @click.self="closeClearAllSpacesDialog">
-      <div class="review-overlap-dialog" role="dialog" aria-modal="true" aria-labelledby="clear-all-spaces-title" data-testid="clear-all-spaces-dialog">
-        <h3 id="clear-all-spaces-title">一键清除全部空间</h3>
-        <p class="review-overlap-desc" data-testid="clear-all-spaces-desc">
-          将删除当前楼层的全部 {{ zones.length }} 个空间，以及空间内的家具、泡泡图、建筑/设施/通道标注和空间绑定的购物车选品（含共享行扣减）。
-          楼层平面图底图与参考图保留，清除完成后可通过「撤销」（Ctrl+Z）恢复。
-        </p>
-        <p v-if="lockedClearZones.length" class="review-overlap-error" role="alert" data-testid="clear-all-spaces-locked">
-          存在已锁定空间（{{ lockedClearZones.map(zone => zone.name).join('、') }}），请先解锁后再清除空间。
-        </p>
-        <p v-if="clearAllSpacesError" class="review-overlap-error" role="alert" data-testid="clear-all-spaces-error">{{ clearAllSpacesError }}</p>
-        <div class="review-overlap-actions">
-          <button ref="clearAllSpacesCancelButton" type="button" class="review-overlap-cancel" data-testid="clear-all-spaces-cancel" :disabled="clearAllSpacesBusy" @click="closeClearAllSpacesDialog">取消</button>
-          <button type="button" class="review-overlap-confirm review-overlap-confirm-danger" data-testid="clear-all-spaces-confirm" :disabled="!canConfirmClearAllSpaces" @click="confirmClearAllSpaces">
+    <div v-if="clearAllSpacesOpen" class="clear-spaces-backdrop" role="presentation" @click.self="closeClearAllSpacesDialog">
+      <section class="clear-spaces-dialog" role="dialog" aria-modal="true" aria-labelledby="clear-all-spaces-title" aria-describedby="clear-all-spaces-desc" data-testid="clear-all-spaces-dialog">
+        <header class="clear-spaces-head">
+          <span class="clear-spaces-head-icon" aria-hidden="true"><AppIcon name="trash" size="5" /></span>
+          <div class="clear-spaces-head-text">
+            <h3 id="clear-all-spaces-title">一键清除全部空间</h3>
+            <p class="clear-spaces-floor-line">当前楼层：<strong data-testid="clear-all-spaces-floor">{{ workspace.currentFloorName }}</strong></p>
+          </div>
+          <button type="button" class="clear-spaces-close" aria-label="关闭" :disabled="clearAllSpacesBusy" @click="closeClearAllSpacesDialog">
+            <AppIcon name="close" size="4" />
+          </button>
+        </header>
+        <div class="clear-spaces-body">
+          <div>
+            <p class="clear-spaces-desc" data-testid="clear-all-spaces-desc">
+              将删除当前楼层的全部 {{ zones.length }} 个空间，以及空间内的家具、泡泡图、设施和关联购物车选品。
+            </p>
+            <p class="clear-spaces-keep">
+              <AppIcon name="checkCircle" size="4" />
+              <span>楼层底图与参考图保留，清除后可通过「撤销」（Ctrl+Z）恢复</span>
+            </p>
+          </div>
+          <div class="clear-spaces-list-section">
+            <div class="clear-spaces-list-header">
+              <span class="clear-spaces-list-title">待清除空间</span>
+              <span class="clear-spaces-count-badge" data-testid="clear-all-spaces-count">{{ clearAllSpacesItems.length }} 个空间</span>
+            </div>
+            <ul class="clear-spaces-list" data-testid="clear-all-spaces-list">
+              <li v-for="item in clearAllSpacesItems" :key="item.id" class="clear-spaces-item" data-testid="clear-all-spaces-item">
+                <span class="clear-spaces-item-name">
+                  <span class="clear-spaces-item-name-text">{{ item.name }}</span>
+                  <span v-if="item.locked" class="clear-spaces-item-locked">已锁定</span>
+                </span>
+                <span class="clear-spaces-item-furniture">{{ item.furnitureCount }} 件家具</span>
+              </li>
+            </ul>
+          </div>
+          <p v-if="lockedClearZones.length" class="clear-spaces-alert is-locked" role="alert" data-testid="clear-all-spaces-locked">
+            <AppIcon name="warning" size="4" />
+            <span>存在已锁定空间（{{ lockedClearZones.map(zone => zone.name).join('、') }}），请先解锁后再清除。</span>
+          </p>
+          <p v-if="clearAllSpacesError" class="clear-spaces-alert is-error" role="alert" data-testid="clear-all-spaces-error">{{ clearAllSpacesError }}</p>
+        </div>
+        <footer class="clear-spaces-footer">
+          <button ref="clearAllSpacesCancelButton" type="button" class="clear-spaces-btn is-cancel" data-testid="clear-all-spaces-cancel" :disabled="clearAllSpacesBusy" @click="closeClearAllSpacesDialog">取消</button>
+          <button type="button" class="clear-spaces-btn is-danger" data-testid="clear-all-spaces-confirm" :disabled="!canConfirmClearAllSpaces" @click="confirmClearAllSpaces">
             {{ clearAllSpacesBusy ? '正在清除…' : '确认清除' }}
           </button>
-        </div>
-      </div>
+        </footer>
+      </section>
     </div>
     <dialog ref="addCategoryDialog" data-testid="add-category-dialog" aria-labelledby="add-space-category-title" class="mx-auto my-auto w-96 max-w-[90vw] rounded-lg border border-line bg-white p-5 text-ink shadow-panel backdrop:bg-black/25" @close="resetAddCategoryDialog" @cancel="event => { if (addCategoryBusy) event.preventDefault() }">
       <form class="grid gap-3" @submit.prevent="submitAddCategory">

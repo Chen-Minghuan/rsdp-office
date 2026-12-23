@@ -165,7 +165,7 @@ function state(key: string): SpaceToolbarToolState {
           :disabled="clearSpaces.disabled" :inert="inert || undefined" aria-label="一键清除空间"
           :title="clearSpaces.hint || (!showToolbarLabels ? '一键清除空间' : '清除当前楼层全部空间及其内容和关联购物车选品')"
           @click="emit('clearSpaces')">
-          <AppIcon name="trash" size="5" /><span class="review-tool-label">一键清除空间</span>
+          <AppIcon name="trash" size="5" />
         </button>
       </template>
     </div>
