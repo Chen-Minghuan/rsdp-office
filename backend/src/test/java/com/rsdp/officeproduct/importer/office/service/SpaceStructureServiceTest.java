@@ -117,15 +117,16 @@ class SpaceStructureServiceTest {
             spaces.add(space);
             return 1;
         });
-        when(spaceMapper.updateTreeFields(any(), any(), any(), any(), any(), any())).thenAnswer(call -> {
+        when(spaceMapper.updateTreeFields(any(), any(), any(), any(), any(), any(), any())).thenAnswer(call -> {
             String spaceId = call.getArgument(0);
             OfficeProjectSpace space = spaces.stream().filter(item -> item.getSpaceId().equals(spaceId)).findFirst().orElse(null);
             if (space == null) return 0;
             space.setFloorId(call.getArgument(1));
             space.setZoneId(call.getArgument(2));
-            space.setName(call.getArgument(3));
-            space.setSortOrder(call.getArgument(4));
-            space.setUpdatedAt(call.getArgument(5));
+            space.setFunctionalZone(call.getArgument(3));
+            space.setName(call.getArgument(4));
+            space.setSortOrder(call.getArgument(5));
+            space.setUpdatedAt(call.getArgument(6));
             return 1;
         });
         when(spaceMapper.clearCanvasBinding(any(), any())).thenAnswer(call -> {

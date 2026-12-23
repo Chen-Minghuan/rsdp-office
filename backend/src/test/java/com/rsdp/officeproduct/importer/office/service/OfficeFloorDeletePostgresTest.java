@@ -34,6 +34,7 @@ import com.rsdp.officeproduct.importer.service.CadParseClient;
 import com.rsdp.officeproduct.importer.service.FloorPlanDesignCorrectionService;
 import com.rsdp.officeproduct.importer.service.FloorPlanDimensionService;
 import com.rsdp.officeproduct.importer.service.FloorPlanService;
+import com.rsdp.officeproduct.importer.service.SpaceFunctionalZoneClassifier;
 import com.rsdp.officeproduct.importer.service.RsdpCatalogGateway;
 import com.rsdp.officeproduct.importer.service.VisionRecognitionClient;
 import com.rsdp.officeproduct.importer.service.spatial.SpatialGeometryService;
@@ -317,7 +318,7 @@ class OfficeFloorDeletePostgresTest {
             sqlSession.getMapper(OfficeDesignFloorMapper.class), mock(OfficeProjectAccessService.class),
             mock(FloorPlanRoomMapper.class), mock(FloorPlanSceneRevisionMapper.class), assets,
             mock(CadParseClient.class), mock(VisionRecognitionClient.class), mock(FloorPlanDimensionService.class),
-            mock(FloorPlanDesignCorrectionService.class), new ObjectMapper(), new SpatialGeometryService());
+            mock(FloorPlanDesignCorrectionService.class), new ObjectMapper(), new SpatialGeometryService(), mock(SpaceFunctionalZoneClassifier.class));
         var transactions = new TransactionTemplate(new DataSourceTransactionManager(scoped));
         var jdbc = new JdbcTemplate(scoped);
         var uploadPid = new CompletableFuture<Integer>();

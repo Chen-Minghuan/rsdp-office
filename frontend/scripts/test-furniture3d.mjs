@@ -90,11 +90,15 @@ assert.ok(df.w <= 1200.01 && df.d <= 600.01, `桌子占地不得超出业务尺�
 assert.ok(df.minY >= -0.01, '底面落地')
 assert.ok(df.h > 750, '桌面+显示器总高应超过桌面高度')
 assert.ok(df.box3.max.z > 600 / 2 - 200, '显示器应在 +z 侧（画布 -y，与 2D 线稿座位侧相对）')
+const referenceDesk = buildProceduralFurniture({ kind: 'desk', w: 1200, d: 600, heightMm: 750, showMonitor: false })
+assert.ok(footprintOf(referenceDesk).h < 760, '导出参考保留桌体，不把示意显示器当成排版实体')
 
 const screenDesk = buildProceduralFurniture({ kind: 'desk', w: 1200, d: 600, heightMm: 750, screen: true })
 const sf = footprintOf(screenDesk)
 assert.ok(sf.w <= 1200.01 && sf.d <= 600.01, '屏风卡位占地不得超出业务尺寸')
 assert.ok(sf.box3.max.y >= 1100, '屏风应高出桌面')
+const referenceScreenDesk = buildProceduralFurniture({ kind: 'desk', w: 1200, d: 600, heightMm: 750, screen: true, showMonitor: false })
+assert.ok(footprintOf(referenceScreenDesk).h >= 1100, '导出仍保留家具模块自带的屏风')
 
 const chair = buildProceduralFurniture({ kind: 'chair', w: 650, d: 650, heightMm: 850 })
 const cf = footprintOf(chair)

@@ -4,14 +4,17 @@ import type { LayoutPreview, LayoutReferenceEditing, LayoutReferenceMark } from 
 import type { FurnitureObject } from '~/types/office'
 import type { OfficeModuleTemplate } from '~/types/officeModule'
 import type { ProductBundle, SchemeFurnitureTarget, SchemeSlot } from '~/types/productScheme'
-import { drawingMatchesPlan, recognitionRunning } from '~/utils/drawingContext'
+import { drawingMatchesPlan, drawingNotYetRecognized, recognitionRunning } from '~/utils/drawingContext'
+import { drawingFileKind } from '~/utils/drawingUpload'
+import { loadFloorFile } from '~/utils/floorFileStorage'
 import { sameOriginAssetUrl } from '~/utils/apiBase'
-import { projectDrawingRoute } from '~/utils/projectBenchRoutes'
+import { projectBenchPath, projectOverviewRoute } from '~/utils/projectBenchRoutes'
 import { furnitureById } from '~/utils/manualFurniture'
 import { catalogSelectionQuery, catalogSelectionSlots, slotItemBadge } from '~/utils/catalogSelection'
 import { isMeetingAutoLayoutPrimary } from '~/utils/autoLayoutPrimary'
 import { referenceFurniture } from '~/utils/mixedLayout'
 import { nextSchemeSlot, schemeStateSlots } from '~/utils/schemeSlots'
+import { clearRecognitionTask, readRecognitionTask, recognitionTaskMatchesDrawing, writeRecognitionTask } from '~/utils/recognitionTask'
 const store = useOfficeStore()
 const workspace = useWorkspaceStore()
 const route = useRoute()
@@ -216,8 +219,6 @@ const {
 } = useProductScheme(isProductScheme, schemeTarget)
 const canApplySingle = computed(() => canEditScheme.value && !designZoneLocked.value && !roomLayoutPasteActive.value && schemeLayoutReady.value && (!!schemeTarget.value || canApply.value))
 watch(showRenderPreview, open => { if (!open && isProductScheme.value) void refreshRenders() })
-const renderStyles = ['现代简约', '暖木自然', '深色商务']
-const renderStyle = ref(renderStyles[0])
 const renderFiles = useRenderPreviewApi()
 /** 画布单选家具所在槽位：提供「单独选品（仅此把）」入口，不影响同组其他家具。 */
 const inspectedSlot = computed(() => {
@@ -381,31 +382,91 @@ watch(() => store.canvasMode, (m, oldM) => {
 // 从 URL 加载户型图分析结果
 const analysisIdFromQuery = computed(() => route.query.analysisId as string | undefined)
 const drawing = computed(() => store.files[0])
-const legacyZoneAnalysisId = computed(() => store.zones.find(zone => zone.sourceAnalysisId)?.sourceAnalysisId)
-const canvasMatchesDrawing = computed(() => drawingMatchesPlan(drawing.value, store.floorPlan)
-  || (drawing.value?.mock && !!analysisIdFromQuery.value && analysisIdFromQuery.value === store.floorPlan?.analysisId))
-// 总览重新识别只生成待核对结果；没有显式 analysisId 时，进入画布不得借恢复流程覆盖已有设计。
-const protectedUnappliedDrawing = computed(() => {
+const auth = useAuth()
+// 识别任务在分析发起后写入 sessionStorage；本地文件缓存落后时仍据此识别当前图纸正在识别。
+const recognitionTask = computed(() => {
   const current = drawing.value
+  const floorId = workspace.currentFloorId || store.workspaceId
+  if (!current || current.mock || !floorId || store.workspaceId !== floorId) return null
+  const task = readRecognitionTask(auth.storageScope.value, floorId)
+  if (!task || current.appliedAnalysisId === task.analysisId || !recognitionTaskMatchesDrawing(task, current)) return null
+  return task
+})
+const effectiveDrawing = computed(() => {
+  const current = drawing.value
+  if (!current) return undefined
+  const task = recognitionTask.value
+  if (!task || current.analysisId === task.analysisId) return current
+  // 同一图纸重新识别进行中：任务分析标识覆盖可能落后或来自远端旧画布的绑定。
+  return { ...current, analysisId: task.analysisId, analysisPageNumber: task.pageNumber }
+})
+const legacyZoneAnalysisId = computed(() => store.zones.find(zone => zone.sourceAnalysisId)?.sourceAnalysisId)
+const canvasMatchesDrawing = computed(() => drawingMatchesPlan(effectiveDrawing.value, store.floorPlan)
+  || (drawing.value?.mock && !!analysisIdFromQuery.value && analysisIdFromQuery.value === store.floorPlan?.analysisId))
+// 仅上传图片未识别时，画布用本地上传原图作底图；已识别/描摹沿用方案底图，未上传则不显示底图。
+const localUnderlayUrl = ref('')
+let localUnderlayObjectUrl: string | null = null
+function revokeLocalUnderlay() {
+  if (localUnderlayObjectUrl) URL.revokeObjectURL(localUnderlayObjectUrl)
+  localUnderlayObjectUrl = null
+  localUnderlayUrl.value = ''
+}
+const localUnderlayCandidate = computed(() => {
+  const file = drawing.value
+  if (!import.meta.client || !file || !drawingNotYetRecognized(file) || recognitionTask.value || canvasMatchesDrawing.value) return null
+  if (drawingFileKind(file.name) !== 'IMAGE') return null
+  const floorId = workspace.currentFloorId || store.workspaceId
+  if (!floorId || store.workspaceId !== floorId) return null
+  return { name: file.name, drawingId: file.drawingId, floorId, scope: auth.storageScope.value }
+})
+watch(localUnderlayCandidate, async (candidate, _, onCleanup) => {
+  let cancelled = false
+  onCleanup(() => { cancelled = true })
+  revokeLocalUnderlay()
+  if (!candidate) return
+  const restored = await loadFloorFile(candidate.name, candidate.scope, candidate.floorId, candidate.drawingId)
+  if (cancelled || !restored) return
+  const current = localUnderlayCandidate.value
+  if (!current || current.name !== candidate.name || current.drawingId !== candidate.drawingId
+    || current.floorId !== candidate.floorId || current.scope !== candidate.scope) return
+  const url = URL.createObjectURL(restored)
+  localUnderlayObjectUrl = url
+  localUnderlayUrl.value = url
+}, { immediate: true })
+onBeforeUnmount(revokeLocalUnderlay)
+// 总览重新识别只生成待核对结果；没有显式 analysisId 时，进入画布不得借恢复流程覆盖已有设计。
+// 但识别进行中必须停留在识别状态页，不能提前显示旧画布。
+const protectedUnappliedDrawing = computed(() => {
+  const current = effectiveDrawing.value
   const id = current?.analysisId
   return !!current?.drawingId && !!id && current.appliedAnalysisId !== id
-    && !analysisIdFromQuery.value && !canvasMatchesDrawing.value
+    && !canvasMatchesDrawing.value
     && (store.objects.length > 0 || !!store.floorPlan || store.blank)
 })
 const targetAnalysisId = computed(() => {
-  if (protectedUnappliedDrawing.value) return undefined
+  if (recognitionTask.value) return recognitionTask.value.analysisId
   if (store.floorPlan?.inputMode === 'manual' && store.floorPlan.analysisId.startsWith('TRACE-') && canvasMatchesDrawing.value) return undefined
-  if (drawing.value?.drawingId) {
+  if (effectiveDrawing.value?.drawingId) {
     if (store.floorPlan?.inputMode === 'manual' && canvasMatchesDrawing.value && !analysisIdFromQuery.value) return undefined
-    return drawing.value.analysisId
+    return effectiveDrawing.value.analysisId
   }
-  return analysisIdFromQuery.value || (!canvasMatchesDrawing.value ? (drawing.value?.analysisId || legacyZoneAnalysisId.value) : undefined)
+  return analysisIdFromQuery.value || (!canvasMatchesDrawing.value ? (effectiveDrawing.value?.analysisId || legacyZoneAnalysisId.value) : undefined)
 })
 const entryResult = ref<FloorPlanAnalysisResponse | null>(null)
 const entryLoading = ref(false), entryError = ref(''), entryRetry = ref(0)
+const requestedFloorId = computed(() => typeof route.query.floorId === 'string' ? route.query.floorId : undefined)
+// 地址中的 floorId 必须就是当前已加载的楼层，楼层切换完成前不得渲染画布或误用其他楼层数据。
+const entryFloorMismatch = computed(() => !!requestedFloorId.value && (
+  workspace.loading || workspace.switching || !store.initialized
+  || workspace.currentFloorId !== requestedFloorId.value || store.workspaceId !== requestedFloorId.value
+))
+const entryDrawingUnrecognizedUpload = computed(() => !!drawing.value && !effectiveDrawing.value?.analysisId)
 const entryBlocked = computed(() => entryLoading.value || !!entryError.value
-  || (!canvasMatchesDrawing.value && !protectedUnappliedDrawing.value))
-watch([targetAnalysisId, () => store.initialized, () => drawing.value?.drawingId, entryRetry], ([id, initialized], _, onCleanup) => {
+  || (!entryDrawingUnrecognizedUpload.value && !canvasMatchesDrawing.value && !protectedUnappliedDrawing.value))
+watch([
+  targetAnalysisId, () => store.initialized, () => drawing.value?.drawingId, () => effectiveDrawing.value?.analysisId,
+  protectedUnappliedDrawing, entryRetry,
+], ([id, initialized], _, onCleanup) => {
   let cancelled = false
   let timer: ReturnType<typeof setTimeout> | undefined
   onCleanup(() => { cancelled = true; clearTimeout(timer) })
@@ -413,32 +474,67 @@ watch([targetAnalysisId, () => store.initialized, () => drawing.value?.drawingId
   entryError.value = ''
   entryLoading.value = false
   if (!initialized || !id || store.floorPlan?.analysisId === id && canvasMatchesDrawing.value) return
+  const protectedOnly = protectedUnappliedDrawing.value
+  const task = recognitionTask.value
+  const scope = auth.storageScope.value
+  const generation = auth.sessionGeneration.value
+  const isCurrent = () => !cancelled && targetAnalysisId.value === id
+    && auth.sessionGeneration.value === generation && !auth.sessionChangePending.value
+    && (!task || (store.workspaceId === task.projectId && recognitionTaskMatchesDrawing(task, drawing.value)))
   entryLoading.value = true
   async function load() {
     try {
       const snapshot = await useFloorPlanApi().getFloorPlan(id!)
-      if (cancelled || targetAnalysisId.value !== id) return
+      if (!isCurrent()) return
       if (snapshot.analysisId !== id) throw new Error('识别结果与当前图纸任务不一致，请重新识别')
       if (snapshot.projectId && snapshot.projectId !== store.workspaceId) throw new Error('识别结果不属于当前楼层，请返回对应楼层查看')
       if (drawing.value && !drawing.value.drawingId && !drawing.value.mock && snapshot.sourceName !== drawing.value.name) {
-        throw new Error('当前识别结果不属于 ' + drawing.value.name + '，请返回上传页识别当前图纸')
+        throw new Error('当前识别结果不属于 ' + drawing.value.name + '，请返回项目总览重新识别当前图纸')
       }
       entryResult.value = snapshot
-      if (snapshot.status === 'failed') throw new Error(snapshot.errorMessage || '当前图纸识别失败，请返回上传页重新识别')
+      if (snapshot.status === 'failed') {
+        if (!canvasReadOnly.value && task) clearRecognitionTask(scope, task.projectId)
+        throw new Error(snapshot.errorMessage || '当前图纸识别失败，请返回项目总览重新识别')
+      }
       if (recognitionRunning(snapshot)) { timer = setTimeout(load, 1000); return }
-      if (!snapshot.rooms?.length) throw new Error('当前图纸未识别出可用空间，请返回上传页重新识别')
-      if (canvasReadOnly.value) throw new Error('当前图纸尚未应用到空间，可返回图纸页查看识别结果')
+      if (task) {
+        if (canvasReadOnly.value || !task.autoApply || task.requiresConfirmation || task.overwriteZones === false) {
+          entryError.value = '识别已完成，请返回项目总览核对后应用。'
+        } else {
+          const result = await store.replaceFloorWithRecognition(snapshot, task, isCurrent)
+          if (result.ok) {
+            if (readRecognitionTask(scope, task.projectId)?.analysisId === task.analysisId) clearRecognitionTask(scope, task.projectId)
+            if (cancelled) return
+            entryResult.value = null
+          } else if (isCurrent()) {
+            if (result.conflict) writeRecognitionTask(scope, {
+              ...task, overwriteZones: false, requiresConfirmation: true, overwriteBaseline: result.remoteBaseline,
+              confirmationRooms: result.confirmationRooms,
+            })
+            entryError.value = result.error + '。请返回项目总览处理。'
+          }
+        }
+        if (!cancelled) entryLoading.value = false
+        return
+      }
+      if (protectedOnly) {
+        entryLoading.value = false
+        return
+      }
+      if (!snapshot.rooms?.length) throw new Error('当前图纸未识别出可用空间，请返回项目总览重新识别')
+      if (canvasReadOnly.value) throw new Error('当前图纸尚未应用到空间，可返回项目总览查看识别结果')
       // Preserve intentionally empty legacy drafts; a newly selected drawing is an explicit new import.
-      if (!store.blank || store.zones.length || drawing.value?.analysisId === id && drawing.value.appliedAnalysisId !== id) {
-        store.importFloorPlanToZones({ ...snapshot, sourceDrawingId: drawing.value?.analysisId === id ? drawing.value.drawingId : undefined })
+      if (!store.blank || store.zones.length || effectiveDrawing.value?.analysisId === id && effectiveDrawing.value.appliedAnalysisId !== id) {
+        store.importFloorPlanToZones({ ...snapshot, sourceDrawingId: effectiveDrawing.value?.analysisId === id ? effectiveDrawing.value.drawingId : undefined })
       } else {
-        store.setFloorPlan({ ...snapshot, sourceDrawingId: drawing.value?.drawingId })
+        store.setFloorPlan({ ...snapshot, sourceDrawingId: effectiveDrawing.value?.drawingId })
         store.saveLocal()
       }
       entryLoading.value = false
     } catch (error) {
       if (cancelled) return
       entryLoading.value = false
+      if (protectedOnly && !recognitionTask.value) return
       entryError.value = error instanceof Error ? error.message : '当前图纸加载失败'
     }
   }
@@ -503,7 +599,11 @@ watch(() => store.designZoneId && store.canEnterZoneLayout(store.designZoneId), 
 </script>
 
 <template>
-  <section v-if="entryBlocked" class="flex h-full flex-col gap-4 overflow-auto rounded-none border border-line bg-white p-6" data-testid="drawing-entry">
+  <section v-if="entryFloorMismatch" class="flex h-full flex-col gap-4 overflow-auto rounded-none border border-line bg-white p-6" data-testid="canvas-floor-pending">
+    <p class="text-sm text-muted">正在加载当前楼层画布，请稍候。</p>
+    <NuxtLink :to="projectBenchPath" class="w-fit rounded-none border border-line px-4 py-2 text-sm">返回项目工作台</NuxtLink>
+  </section>
+  <section v-else-if="entryBlocked" class="flex h-full flex-col gap-4 overflow-auto rounded-none border border-line bg-white p-6" data-testid="drawing-entry">
     <h1 class="text-xl font-bold">当前图纸：{{ drawing?.name || entryResult?.sourceName || '图纸' }}</h1>
     <p v-if="entryError" role="alert" class="text-sm text-red-700">{{ entryError }}</p>
     <p v-else-if="entryLoading" class="text-sm text-muted">正在准备当前图纸的空间，识别完成后进入编辑。</p>
@@ -511,11 +611,11 @@ watch(() => store.designZoneId && store.canEnterZoneLayout(store.designZoneId), 
     <RecognitionProgress v-if="entryLoading || entryResult?.processing" :progress="entryResult?.processing" :pending="entryLoading" />
     <img v-if="entryResult?.previewUrl" :src="sameOriginAssetUrl(entryResult.previewUrl)" alt="当前图纸预览" class="min-h-0 max-h-[60vh] w-full object-contain">
     <div class="flex gap-3">
-      <NuxtLink :to="projectDrawingRoute(workspace.currentFloorId)" class="rounded-none border border-line px-4 py-2 text-sm">返回图纸识别</NuxtLink>
+      <NuxtLink :to="projectOverviewRoute(workspace.currentFloorId)" class="rounded-none border border-line px-4 py-2 text-sm">返回项目总览</NuxtLink>
       <button v-if="entryError && targetAnalysisId" class="rounded-none border border-line px-4 py-2 text-sm" @click="entryRetry++">重试查询当前图纸</button>
     </div>
   </section>
-  <OfficeCanvasSpaceReview v-else-if="mode === 'overview'" />
+  <OfficeCanvasSpaceReview v-else-if="mode === 'overview'" :local-underlay-url="localUnderlayUrl" />
   <div v-else class="flex h-full min-w-0 flex-col" :data-testid="isProductScheme ? 'product-scheme' : undefined">
     <div v-if="workspace.currentProject?.auditView" class="flex-none border-b border-bronze/40 bg-cream px-4 py-1 text-[11px] font-semibold text-bronze-dark" data-testid="canvas-audit-badge">
       只读查看：{{ workspace.currentProject.workspaceName || '未归属工作区' }} · 管理员巡查视图，画布修改不会保存。
@@ -570,7 +670,7 @@ watch(() => store.designZoneId && store.canEnterZoneLayout(store.designZoneId), 
                 :class="canvasFeedback.warning ? 'border-red-200 text-red-700' : 'border-line text-muted'">{{ canvasFeedback.text }}</span>
             </p>
             <p v-if="sizeMessage" role="status" class="max-w-full border border-[#d8e6c8] bg-[#f3f9ee] px-2 py-1.5 text-[10px] text-[#4d713d]">{{ sizeMessage }}</p>
-            <NotifyHost :scope-ids="['canvas-board', 'design-layout', 'mixed-layout']" />
+            <NotifyHost :scope-ids="['canvas-board', 'design-layout', 'mixed-layout', 'rule-layout']" />
           </div>
         </div>
         <div v-if="designZoneLocked && mode === 'design' && !roomLayoutPasteActive" class="room-locked-banner" data-testid="room-locked-banner">
@@ -651,16 +751,13 @@ watch(() => store.designZoneId && store.canEnterZoneLayout(store.designZoneId), 
         </template>
       </OfficeCanvasDesignWorkflowSidebar>
       <footer v-if="isProductScheme" class="scheme-output" :inert="schemeBusy || undefined">
-        <div class="scheme-styles" aria-label="效果图风格">
-          <button v-for="style in renderStyles" :key="style" type="button" :aria-pressed="style === renderStyle" @click="renderStyle = style">{{ style }}</button>
-        </div>
         <button type="button" :disabled="!schemeRoom" @click="showWhiteModel = true">3D 白模</button>
         <button v-if="canEditScheme" type="button" @click="openRenderPreview()">AI 效果图</button>
         <button v-if="canEditScheme && currentConfirmation" class="scheme-generate" type="button" @click="openRenderPreview(undefined, true)">生成方案效果图</button>
         <NuxtLink v-else-if="canEditScheme" class="scheme-generate" :to="proposalRoute">去全案清单确认</NuxtLink>
         <button type="button" @click="openRenderPreview(undefined, true)">生成记录</button>
-        <button v-for="image in renders" :key="image.previewId" class="scheme-thumbnail" type="button" :aria-label="image.style + '效果图'" @click="openRenderPreview(image.previewId, true)">
-          <img :src="renderFiles.imageUrl(image.imageUrl)" :alt="image.style" :class="{ 'opacity-50': image.stale }">
+        <button v-for="image in renders" :key="image.previewId" class="scheme-thumbnail" type="button" :aria-label="image.decoration ? '软装概念图' : image.style + '效果图'" :title="image.decoration ? '软装概念图' : undefined" @click="openRenderPreview(image.previewId, true)">
+          <img :src="renderFiles.imageUrl(image.imageUrl)" :alt="image.decoration ? '软装概念图' : image.style" :class="{ 'opacity-50': image.stale }">
         </button>
       </footer>
     </div>
@@ -668,7 +765,7 @@ watch(() => store.designZoneId && store.canEnterZoneLayout(store.designZoneId), 
     <OfficeCanvasSchemeProductApplyDialog :dialog="applicationDialog" :busy="schemeBusy || applicationBusy" :error="schemeError"
       @close="closeApplicationDialog" @apply-preview="applyPreviewedProducts" />
     <OfficeCanvasRenderPreviewDialog v-model:show="showRenderPreview" :formal="renderFormal" :can-generate="canEditScheme"
-      :confirmation-id="renderFormal && canEditScheme ? currentConfirmation : undefined" :initial-style="isProductScheme ? renderStyle : undefined" :initial-preview-id="selectedRenderId" />
+      :confirmation-id="renderFormal && canEditScheme ? currentConfirmation : undefined" :initial-preview-id="selectedRenderId" />
     <OfficeCanvasWhiteModelPreview v-model:show="showWhiteModel" :readonly="canvasReadOnly || (isProductScheme && !canEditScheme)" @ai-render="openRenderPreview()" @locate="onLocateFrom3d" />
     <OfficeCanvasFurnitureSizeDialog v-if="store.designZoneId" v-model:show="showSizeDialog" :item="sizeDialogItem" :item-ids="sizeDialogItemIds" :anchor="sizeDialogAnchor"
       :can-edit-group="!!sizeDialogGroupTemplate" :reference-editing="sizeDialogReferenceIndex !== null ? referenceEditing : null" :reference-index="sizeDialogReferenceIndex"
@@ -754,8 +851,7 @@ watch(() => store.designZoneId && store.canEnterZoneLayout(store.designZoneId), 
 }
 
 .scheme-sources,
-.scheme-bundle,
-.scheme-styles {
+.scheme-bundle {
   display: flex;
   gap: .3rem;
   flex-wrap: wrap;

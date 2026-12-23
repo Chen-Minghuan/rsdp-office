@@ -22,10 +22,26 @@ public class QwenImageClient {
     private final RestTemplate http;
     private final RenderProperties properties;
 
-    public void requireConfigured() {
+    public static boolean supportsModel(String model) {
+        return "qwen-image-3.0".equals(model) || "qwen-image-3.0-pro".equals(model);
+    }
+
+    public boolean available() {
+        return properties.getApiKey() != null && !properties.getApiKey().isBlank() && validBaseUrl();
+    }
+
+    public void requireConfigured(String model) {
+        requireConnection();
+        if (!supportsModel(model)) throw new BusinessException("当前生图接口支持 qwen-image-3.0 和 qwen-image-3.0-pro");
+    }
+
+    private void requireConnection() {
         if (properties.getApiKey() == null || properties.getApiKey().isBlank()) throw new BusinessException("尚未配置生图密钥，请配置 DASHSCOPE_API_KEY 或 RSDP_RENDER_API_KEY 后重启后端");
-        if (properties.getBaseUrl() == null || !properties.getBaseUrl().startsWith("https://") || !properties.getBaseUrl().replaceAll("/+$", "").endsWith("/api/v1")) throw new BusinessException("生图地址须为百炼原生接口，末尾到 /api/v1");
-        if (properties.getModel() == null || !properties.getModel().matches("qwen-image-3\\.0(-pro)?")) throw new BusinessException("当前生图接口支持 qwen-image-3.0 和 qwen-image-3.0-pro");
+        if (!validBaseUrl()) throw new BusinessException("生图地址须为百炼原生接口，末尾到 /api/v1");
+    }
+
+    private boolean validBaseUrl() {
+        return properties.getBaseUrl() != null && properties.getBaseUrl().startsWith("https://") && base().endsWith("/api/v1");
     }
 
     public JsonNode submit(byte[] reference, String prompt) {
@@ -37,7 +53,11 @@ public class QwenImageClient {
     }
 
     public JsonNode submit(List<byte[]> references, String prompt, RenderGenerationOptions options) {
-        requireConfigured();
+        return submit(properties.getModel(),references,prompt,options);
+    }
+
+    public JsonNode submit(String model, List<byte[]> references, String prompt, RenderGenerationOptions options) {
+        requireConfigured(model);
         if (references == null || references.isEmpty() || references.size() > 3) throw new BusinessException("生成参考图数量须为 1 至 3 张");
         List<Map<String, String>> content = new ArrayList<>();
         for (byte[] reference : references) content.add(Map.of("image", "data:image/png;base64," + Base64.getEncoder().encodeToString(reference)));
@@ -45,14 +65,14 @@ public class QwenImageClient {
         java.util.LinkedHashMap<String,Object> parameters=new java.util.LinkedHashMap<>();parameters.put("n",1);parameters.put("size","1536*1024");parameters.put("prompt_extend",options.promptExtend());
         if(options.promptExtend())parameters.put("prompt_extend_mode","direct");if(options.seed()!=null)parameters.put("seed",options.seed());
         parameters.put("watermark",false);parameters.put("negative_prompt","低清晰度，粗糙建模，灰蒙，过曝，塑料质感，家具扭曲，家具断裂，部件悬空，重复家具，错误透视，二维平面图，正俯视彩色平面布置图，白模，图纸，展板，规格表，尺寸线，编号，文字，多视图拼贴，多面板，上下分栏，水印，白边");
-        var body = Map.of("model", properties.getModel(), "input", Map.of("messages", List.of(Map.of("role", "user", "content", content))),"parameters",parameters);
+        var body = Map.of("model", model, "input", Map.of("messages", List.of(Map.of("role", "user", "content", content))),"parameters",parameters);
         HttpHeaders headers = headers();
         headers.set("X-DashScope-Async", "enable");
         return exchange(base() + "/services/aigc/image-generation/generation", HttpMethod.POST, new HttpEntity<>(body, headers));
     }
 
     public JsonNode poll(String taskId, String submittedBaseUrl) {
-        requireConfigured();
+        requireConnection();
         if (!base().equals(submittedBaseUrl)) throw new BusinessException("生图服务地域配置已变化，请恢复提交任务时的 RSDP_RENDER_BASE_URL 后查询");
         if (taskId == null || !taskId.matches("[A-Za-z0-9_-]{1,128}")) throw new BusinessException("生图服务返回的任务 ID 无效");
         return exchange(submittedBaseUrl + "/tasks/" + taskId, HttpMethod.GET, new HttpEntity<>(headers()));

@@ -25,6 +25,7 @@ interface ApiResponse<T> {
 
 interface CanvasDto {
   canvasId: number
+  canvasVersion: string
   projectId: string
   revision: number
   schemeToken?: string | null
@@ -243,6 +244,7 @@ export function useOfficeApi() {
     const dto = await request<CanvasDto | null>('GET', `/api/v1/office/projects/${encodeURIComponent(floorId)}/canvas`)
     if (!dto) return null
     return {
+      canvasVersion: dto.canvasVersion,
       objects: dto.objects || [],
       files: dto.files || [],
       mode: dto.mode || 'overview',
@@ -263,6 +265,7 @@ export function useOfficeApi() {
     blank: boolean
     clearCart?: boolean
     expectedCanvasRevision?: number
+    expectedCanvasVersion?: string
   }, workspaceId?: string): Promise<CanvasDto | null> {
     // 调用方可能传入空字符串（尚未选择项目/楼层），此时回退到当前楼层；
     // 仍然为空则抛出明确提示，避免拼出 /projects//canvas 这类 404 地址。

@@ -10,6 +10,7 @@ import com.rsdp.officeproduct.importer.office.mapper.OfficeCartMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeWorkspaceLockMapper;
 import com.rsdp.officeproduct.importer.office.product.LocalProductReference;
 import lombok.RequiredArgsConstructor;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
@@ -31,6 +32,7 @@ public class OfficeModuleRecommendationService {
     private final OfficeCartMapper carts;
     private final ObjectMapper json;
     private final OfficeStyleRankingService styles;
+    private final ApplicationEventPublisher events;
 
     private record Context(CanvasDto canvas, List<JsonNode> objects, JsonNode module, List<JsonNode> sameModules) {}
     private record RoomProductContext(CanvasDto canvas, List<JsonNode> objects, JsonNode zone, List<JsonNode> available) {}
@@ -488,6 +490,10 @@ public class OfficeModuleRecommendationService {
         selection.put("cartLineId", lineId);
         selection.put("sourceCanvasRevision", revision);
         object.set("productSelection", selection);
+        var product = match.getProduct();
+        if (!LocalProductReference.isLocal(product.getRspuId()) && StringUtils.hasText(product.getImageUrl())) {
+            events.publishEvent(new RenderProductReferences.ProductBound(product.getId(),product.getRspuId(),product.getName(),product.getImageUrl()));
+        }
         CartItemDto dto = new CartItemDto();
         dto.setLineId(lineId);
         dto.setProjectId(projectId);

@@ -21,6 +21,19 @@ const zoneTypes = await moduleUrl('../app/utils/zoneTypes.ts')
 const spaceColors = await moduleUrl('../app/utils/spatial/spaceColors.ts')
 const spaceCategories = await moduleUrl('../app/utils/spatial/spaceCategories.ts', { './spaceColors.ts': spaceColors, '../zoneTypes.ts': zoneTypes })
 const white = await import(await moduleUrl('../app/utils/whiteModel.ts', { '~/utils/spatial/obstacles': obstacles, '~/utils/manualFurniture': manualFurniture, '~/utils/furniture3d/workstationSeating': workstationSeating, '~/utils/spatial/spaceCategories': spaceCategories }))
+const review = await moduleUrl('../app/utils/spatial/review.ts', { '~/utils/spatial/geometry': geometry, './obstacles': obstacles, './spaceCategories': spaceCategories })
+const layoutRegions = await moduleUrl('../app/utils/spatial/layoutRegions.ts', { 'polygon-clipping': import.meta.resolve('polygon-clipping'), './review': review })
+const layoutConstraints = await moduleUrl('../app/utils/layoutConstraints.ts', { './spatial/review': review })
+const yDeskGeometry = await moduleUrl('../app/utils/yDeskGeometry.ts')
+const footprints = await moduleUrl('../app/utils/furnitureFootprint.ts', {
+  '~/utils/manualFurniture': manualFurniture,
+  '~/utils/layoutConstraints': layoutConstraints,
+  './spatial/review': review,
+  '~/utils/furniture3d/workstationSeating': workstationSeating,
+  './yDeskGeometry': yDeskGeometry,
+  './lPairDeskGeometry': await moduleUrl('../app/utils/lPairDeskGeometry.ts'),
+})
+const { planRoomDecor } = await import(await moduleUrl('../app/utils/furniture3d/roomDecorPlan.ts', { '~/utils/furnitureFootprint': footprints, '~/utils/spatial/layoutRegions': layoutRegions, '~/utils/spatial/review': review }))
 const { buildWhiteModelScene, furnitureHeightMm, obstacleVolumeStyle, facilityKindLabel } = white
 
 // 家具高度：模板显式高度 > 类别默认 > 750
@@ -50,6 +63,8 @@ assert.deepEqual(windowScene.walls[0].openings, [{ startMm: 1000, endMm: 2200, b
 assert.ok(windowScene.walls.every(w => w.heightMm === 2800), '有窗与无窗的墙均保持同一完整高度')
 const noWindowScene = buildWhiteModelScene({ id: 'WIN-ROOM', reviewUnit: 'mm', x: 0, y: 0, w: 3000, h: 4000, obstacles: [] }, [])
 assert.deepEqual(windowScene.walls.map(w => w.heightMm), noWindowScene.walls.map(w => w.heightMm), '添加窗户不改变任何墙段高度')
+assert.equal(planRoomDecor(noWindowScene, [], 'oak', [], wallIndex => wallIndex === 2).panel?.wallIndex, 2, '墙饰改用可见墙面')
+assert.equal(planRoomDecor(noWindowScene, [], 'oak', [], () => false).panel, null, '无可用可见墙面时省略墙饰')
 assert.ok(windowScene.walls[0].heightMm > windowScene.walls[0].openings[0].topMm, '窗洞保持在墙体内部')
 assert.equal(JSON.stringify(legacyWindow), legacySnapshot, '投影仅用于 3D 渲染，不修改原标注')
 

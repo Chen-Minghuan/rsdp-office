@@ -281,13 +281,13 @@ try {
   assert.equal(await page.locator('[data-vertex-id], [data-edge-index]').count(), 0, '退出按钮清除顶点与补点')
   await page.getByRole('button', { name: '编辑轮廓', exact: true }).click()
   assert.equal(await page.locator('[data-vertex-id]').count(), 4, '只有选中空间展示顶点')
-  // Ctrl/Cmd + 拖角：按下锁定等比手势；原轮廓与临时提示只在拖拽期间显示，松手一次提交。
+  // Shift + 拖角：按下锁定等比手势；原轮廓与临时提示只在拖拽期间显示，松手一次提交。
   const tooltipVertex = page.locator('[data-vertex-id="ROOM-001-V-2"]')
   await tooltipVertex.hover()
   const scaleTooltip = page.getByTestId('contour-vertex-tooltip')
   await scaleTooltip.waitFor()
   assert.match(await scaleTooltip.textContent() || '', /拖动：微调顶点位置/)
-  assert.match(await scaleTooltip.textContent() || '', /Ctrl \/ ⌘ \+ 拖动：等比缩放/)
+  assert.match(await scaleTooltip.textContent() || '', /Shift \+ 拖动：等比缩放/)
   assert.equal(await tooltipVertex.locator('title').count(), 0, '角点使用即时自定义提示，不叠加延迟原生 tooltip')
   await page.getByTestId('edit-bar').getByText('拖动顶点可吸附横/纵辅助线；点击 ＋ 补转折点。', { exact: true }).click()
   assert.equal(await page.getByTestId('edit-bar').count(), 1, '点击操作栏不退出编辑轮廓')
@@ -299,8 +299,8 @@ try {
   const scaleHistory = () => page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').undoStack.length)
   const scaleHistoryBefore = await scaleHistory()
   const scaleVertex = page.locator('[data-vertex-id="ROOM-001-V-2"]')
-  await page.keyboard.down('Control')
-  assert.equal(await scaleVertex.getAttribute('data-scale-corner'), 'true', '按住 Ctrl 高亮矩形角点')
+  await page.keyboard.down('Shift')
+  assert.equal(await scaleVertex.getAttribute('data-scale-corner'), 'true', '按住 Shift 高亮矩形角点')
   assert.match(await scaleVertex.evaluate(element => getComputedStyle(element).cursor), /resize/, '角点显示方向匹配的双向箭头光标')
   const scaleBox = await scaleVertex.boundingBox()
   assert.ok(scaleBox)
@@ -310,13 +310,13 @@ try {
   await page.mouse.move(scaleScreenX + 36, scaleScreenY + 24, { steps: 5 })
   await page.getByTestId('contour-scale-hint').waitFor()
   await page.getByTestId('contour-scale-original').waitFor()
-  await captureReview('ctrl-uniform-scale')
+  await captureReview('shift-uniform-scale')
   assert.match(await page.getByTestId('contour-scale-hint').innerText(), /等比缩放 \d+% · [\d,]+ × [\d,]+ mm/)
   assert.match(await page.getByTestId('contour-scale-hint').innerText(), /Esc 取消本次拖拽/)
   assert.deepEqual((await stored()).objects.find(object => object.id === 'ROOM-001').polygon, scaleOriginal, '拖拽预览不改已保存轮廓')
-  await page.keyboard.up('Control')
+  await page.keyboard.up('Shift')
   await page.mouse.move(scaleScreenX + 48, scaleScreenY + 30, { steps: 3 })
-  assert.equal(await page.getByTestId('contour-scale-hint').count(), 1, '拖动途中松开 Ctrl 不改变本次手势')
+  assert.equal(await page.getByTestId('contour-scale-hint').count(), 1, '拖动途中松开 Shift 不改变本次手势')
   await page.mouse.up()
   const scaledRoom = (await stored()).objects.find(object => object.id === 'ROOM-001')
   assert.deepEqual(scaledRoom.polygon[0], scaleOriginal[0], '等比缩放固定对角')
@@ -327,25 +327,25 @@ try {
   assert.equal(await page.getByTestId('contour-scale-original').count(), 0)
   await page.getByRole('button', { name: '撤销', exact: true }).click()
   assert.deepEqual((await stored()).objects.find(object => object.id === 'ROOM-001').polygon, scaleOriginal)
-  await page.keyboard.down('Control')
+  await page.keyboard.down('Shift')
   await page.mouse.move(scaleScreenX, scaleScreenY)
   await page.mouse.down()
   await page.mouse.move(scaleScreenX + 30, scaleScreenY + 20, { steps: 4 })
   await page.getByTestId('contour-scale-hint').waitFor()
   await page.keyboard.press('Escape')
-  await page.keyboard.up('Control')
+  await page.keyboard.up('Shift')
   await page.mouse.up()
   assert.deepEqual((await stored()).objects.find(object => object.id === 'ROOM-001').polygon, scaleOriginal, 'Esc 取消本次等比拖拽')
   assert.equal(await scaleHistory(), scaleHistoryBefore, '取消拖拽不新增历史')
   assert.equal(await page.getByTestId('contour-scale-hint').count(), 0)
   const scaleAnchorBox = await page.locator('[data-vertex-id="ROOM-001-V-0"]').boundingBox()
   assert.ok(scaleAnchorBox)
-  await page.keyboard.down('Control')
+  await page.keyboard.down('Shift')
   await page.mouse.move(scaleScreenX, scaleScreenY)
   await page.mouse.down()
   await page.mouse.move(scaleAnchorBox.x + scaleAnchorBox.width / 2, scaleAnchorBox.y + scaleAnchorBox.height / 2, { steps: 5 })
   await page.mouse.up()
-  await page.keyboard.up('Control')
+  await page.keyboard.up('Shift')
   assert.deepEqual((await stored()).objects.find(object => object.id === 'ROOM-001').polygon, scaleOriginal, '有效预览后拖到零缩放终点也不提交')
   assert.equal(await scaleHistory(), scaleHistoryBefore, '非法缩放终点不新增保存与撤销记录')
   assert.ok(await page.locator('svg[aria-label="空间核对画布"]').evaluate(svg => {
@@ -621,10 +621,11 @@ try {
     assert.equal(calibratedRoom.reviewConfirmation?.confirmSource, 'SYSTEM_AUTO', '尺寸校准自动复核标记为 SYSTEM_AUTO')
     assert.equal(calibratedRoom.reviewConfirmation?.confirmedByUserId ?? null, null, '系统自动复核不记录人工确认账号')
   }
-  // 画布左上角用途下拉：直接保存到当前选中空间
-  await page.getByTestId('canvas-space-category').selectOption('OPEN_OFFICE')
-  assert.equal((await stored()).objects.find(o => o.id === 'TEST-ROOM').zoneType, 'OPEN_OFFICE', '画布左上角用途下拉直接保存')
-  await page.getByTestId('canvas-space-category').selectOption('MEETING_ROOM')
+  // 画布左上角功能分区下拉：直接保存到当前选中空间，不改标准用途
+  await page.getByTestId('review-display-category').selectOption('FUNC:OFFICE')
+  assert.equal((await stored()).objects.find(o => o.id === 'TEST-ROOM').displayCategory, 'FUNC:OFFICE', '画布左上角功能分区下拉直接保存')
+  assert.equal((await stored()).objects.find(o => o.id === 'TEST-ROOM').zoneType, 'MEETING_ROOM', '功能分区不写回标准用途')
+  await page.getByTestId('review-display-category').selectOption('FUNC:MEETING')
   const originalPolygon = (await stored()).objects.find(object => object.id === 'TEST-ROOM').sourcePolygon
   const beforeResize = (await stored()).objects
   await labelResize(5000)
@@ -697,8 +698,8 @@ try {
   const nonRectVertex = page.locator('[data-vertex-id="TEST-L-V-2"]')
   const nonRectBox = await nonRectVertex.boundingBox()
   assert.ok(nonRectBox)
-  await page.keyboard.down('Control')
-  assert.equal(await page.locator('[data-vertex-id][data-scale-corner="true"]').count(), 6, '按住 Ctrl 高亮任意多边形全部顶点')
+  await page.keyboard.down('Shift')
+  assert.equal(await page.locator('[data-vertex-id][data-scale-corner="true"]').count(), 6, '按住 Shift 高亮任意多边形全部顶点')
   assert.match(await nonRectVertex.evaluate(element => getComputedStyle(element).cursor), /resize/, '多边形顶点显示方向匹配的双向箭头')
   await page.mouse.move(nonRectBox.x + 4, nonRectBox.y + 4)
   await page.mouse.down()
@@ -709,10 +710,10 @@ try {
   assert.match(await page.getByTestId('contour-scale-hint').innerText(), /等比缩放 \d+% · [\d,]+ × [\d,]+ mm/)
   assert.deepEqual((await stored()).objects.find(object => object.id === 'TEST-L').polygon, nonRectBefore, '多边形缩放预览不改已保存轮廓')
   await page.mouse.up()
-  await page.keyboard.up('Control')
+  await page.keyboard.up('Shift')
   const nonRectAfter = (await stored()).objects.find(object => object.id === 'TEST-L').polygon
   assert.equal(nonRectAfter.length, 6, '多边形等比缩放保持顶点数量')
-  assert.notDeepEqual(nonRectAfter, nonRectBefore, '非矩形 Ctrl 拖拽成功缩放轮廓')
+  assert.notDeepEqual(nonRectAfter, nonRectBefore, '非矩形 Shift 拖拽成功缩放轮廓')
   const ringCenter = ring => {
     const xs = ring.map(point => point[0]), ys = ring.map(point => point[1])
     return [(Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...ys) + Math.max(...ys)) / 2]
@@ -848,8 +849,9 @@ try {
   assert.deepEqual(transformed.sourcePolygon, traced.sourcePolygon)
   assert.deepEqual((await stored()).objects.find(o => o.id === 'TEST-ROOM'), originalTransformObjects.find(o => o.id === 'TEST-ROOM'))
   await page.getByRole('button', { name: '撤销', exact: true }).click()
-  await page.getByRole('checkbox', { name: '锁定比例（角点 / Shift）' }).check()
+  await page.keyboard.down('Shift')
   await handleDrag('se', 40, 10)
+  await page.keyboard.up('Shift')
   transformed = (await stored()).objects.find(o => o.id === 'TEST-L')
   const scaleX = (transformed.polygon[1][0] - transformed.polygon[0][0]) / (baseRing[1][0] - baseRing[0][0])
   const scaleY = (transformed.polygon[5][1] - transformed.polygon[0][1]) / (baseRing[5][1] - baseRing[0][1])
@@ -1101,110 +1103,80 @@ try {
   await page.waitForTimeout(200)
   drawn = (await stored()).objects.filter(object => object.kind === 'zone' && object.geometrySource === 'manual_geometry')
   assert.equal(drawn.length, 4, '撤销移除 Enter 保存的空间')
-  // 已画空间旋转：绕质心、屏幕顺时针为正（存储环 Y 向下，正角即屏幕顺时针），逐顶点核对
+  // 已画空间拖拽旋转：绕包围盒中心、屏幕顺时针为正（存储环 Y 向下，正角即屏幕顺时针），逐顶点核对
   {
-    const centroid = ring => {
-      let twiceArea = 0, cx = 0, cy = 0
-      for (let i = 0; i < ring.length; i++) {
-        const [x0, y0] = ring[i], [x1, y1] = ring[(i + 1) % ring.length]
-        const cross = x0 * y1 - x1 * y0
-        twiceArea += cross; cx += (x0 + x1) * cross; cy += (y0 + y1) * cross
-      }
-      return { x: cx / (3 * twiceArea), y: cy / (3 * twiceArea) }
+    const boundsCenter = ring => {
+      const xs = ring.map(p => p[0]), ys = ring.map(p => p[1])
+      return { x: (Math.min(...xs) + Math.max(...xs)) / 2, y: (Math.min(...ys) + Math.max(...ys)) / 2 }
     }
     const rotate = (ring, angleDeg) => {
-      const c = centroid(ring), rad = angleDeg * Math.PI / 180, cos = Math.cos(rad), sin = Math.sin(rad)
+      const c = boundsCenter(ring), rad = angleDeg * Math.PI / 180, cos = Math.cos(rad), sin = Math.sin(rad)
       return ring.map(([x, y]) => [c.x + (x - c.x) * cos - (y - c.y) * sin, c.y + (x - c.x) * sin + (y - c.y) * cos])
     }
+    // 右下角手柄拖到左上角手柄位置 = 绕包围盒中心旋转 180°（180° 也是 15° 步进的整数倍）。
+    async function dragRotate180(shift = false, cancel = false) {
+      const se = await page.getByTestId('rotate-handle-se').boundingBox()
+      const nw = await page.getByTestId('rotate-handle-nw').boundingBox()
+      if (shift) await page.keyboard.down('Shift')
+      await page.mouse.move(se.x + se.width / 2, se.y + se.height / 2)
+      await page.mouse.down()
+      await page.mouse.move(nw.x + nw.width / 2, nw.y + nw.height / 2, { steps: 8 })
+      if (cancel) await page.keyboard.press('Escape')
+      await page.mouse.up()
+      if (shift) await page.keyboard.up('Shift')
+    }
     await page.locator('.review-rooms').getByRole('button', { name: '选择空间 手动空间 4', exact: true }).click()
-    await page.locator('[data-testid="rotate-form"]').waitFor()
+    await page.getByTestId('rotate-handle-se').waitFor()
     const before = drawn[3].polygon
     assert.equal(before.length, 6, '以六顶点 L 形验证任意多边形旋转')
-    await page.getByLabel('空间旋转角度（度，顺时针为正）').fill('30')
-    // 调整角度只预览不落库
+    // 拖拽预览不写库：move 后、up 前存盘几何不变
     {
+      const se = await page.getByTestId('rotate-handle-se').boundingBox()
+      const nw = await page.getByTestId('rotate-handle-nw').boundingBox()
+      await page.mouse.move(se.x + se.width / 2, se.y + se.height / 2)
+      await page.mouse.down()
+      await page.mouse.move(nw.x + nw.width / 2, nw.y + nw.height / 2, { steps: 8 })
       const during = (await stored()).objects.find(object => object.id === drawn[3].id)
       during.polygon.forEach(([px, py], i) => {
-        assert.ok(Math.abs(px - before[i][0]) < 1e-9 && Math.abs(py - before[i][1]) < 1e-9, '输入角度未应用前存盘几何不变')
+        assert.ok(Math.abs(px - before[i][0]) < 1e-9 && Math.abs(py - before[i][1]) < 1e-9, '拖拽预览未松手前存盘几何不变')
       })
+      await page.mouse.up()
     }
-    await page.locator('[data-testid="apply-rotation"]').click()
     await page.waitForTimeout(200)
     let rotated = (await stored()).objects.find(object => object.id === drawn[3].id)
-    const expected = rotate(before, 30)
+    const expected180 = rotate(before, 180)
     rotated.polygon.forEach(([px, py], i) => {
-      assert.ok(Math.abs(px - expected[i][0]) < 1e-6 && Math.abs(py - expected[i][1]) < 1e-6, '旋转后顶点 ' + i + ' 与质心旋转 30° 一致')
+      assert.ok(Math.abs(px - expected180[i][0]) < 1e-6 && Math.abs(py - expected180[i][1]) < 1e-6, '拖拽 180° 后顶点 ' + i + ' 与包围盒中心旋转一致')
     })
     assert.ok(rotated.actualWidthMm > 0 && rotated.actualDepthMm > 0, '旋转后尺寸派生自新轮廓')
-    // 再转 -30° 回到原轮廓（质心不动点，连续旋转不漂移）；Enter 热键应用
-    await page.getByLabel('空间旋转角度（度，顺时针为正）').fill('-30')
-    await page.getByLabel('空间旋转角度（度，顺时针为正）').press('Enter')
-    await page.waitForTimeout(200)
-    rotated = (await stored()).objects.find(object => object.id === drawn[3].id)
-    rotated.polygon.forEach(([px, py], i) => {
-      assert.ok(Math.abs(px - before[i][0]) < 1e-6 && Math.abs(py - before[i][1]) < 1e-6, '反向旋转 30° 恢复原轮廓')
-    })
     // 撤销恢复旋转前状态
-    await page.getByRole('button', { name: '撤销', exact: true }).click()
     await page.getByRole('button', { name: '撤销', exact: true }).click()
     await page.waitForTimeout(200)
     rotated = (await stored()).objects.find(object => object.id === drawn[3].id)
     rotated.polygon.forEach(([px, py], i) => {
       assert.ok(Math.abs(px - before[i][0]) < 1e-6 && Math.abs(py - before[i][1]) < 1e-6, '撤销恢复旋转前轮廓')
     })
-    // 点击空白处只是放弃预览，不会应用
-    await page.getByLabel('空间旋转角度（度，顺时针为正）').fill('15')
-    {
-      const box = await page.getByRole('img', { name: '空间核对画布', exact: true }).boundingBox()
-      await page.mouse.click(box.x + box.width * 0.05, box.y + box.height * 0.95)
-    }
+    // Esc 取消拖拽：不应用任何旋转
+    await dragRotate180(false, true)
     await page.waitForTimeout(200)
     rotated = (await stored()).objects.find(object => object.id === drawn[3].id)
     rotated.polygon.forEach(([px, py], i) => {
-      assert.ok(Math.abs(px - before[i][0]) < 1e-9 && Math.abs(py - before[i][1]) < 1e-9, '点击空白处不应用旋转')
+      assert.ok(Math.abs(px - before[i][0]) < 1e-9 && Math.abs(py - before[i][1]) < 1e-9, 'Esc 取消拖拽不应用旋转')
     })
-    // 预览放弃后「应用」仍按当前角度提交
+    // Shift 15° 步进：拖到对角仍是 180°（步进整数倍），逐顶点一致
     await page.locator('.review-rooms').getByRole('button', { name: '选择空间 手动空间 4', exact: true }).click()
-    await page.locator('[data-testid="apply-rotation"]').click()
-    await page.waitForTimeout(200)
-    rotated = (await stored()).objects.find(object => object.id === drawn[3].id)
-    const expected15 = rotate(before, 15)
-    rotated.polygon.forEach(([px, py], i) => {
-      assert.ok(Math.abs(px - expected15[i][0]) < 1e-6 && Math.abs(py - expected15[i][1]) < 1e-6, '点「应用」提交 15° 旋转')
-    })
-    // Esc 取消预览：之后点击画布同样不应用
-    await page.locator('.review-rooms').getByRole('button', { name: '选择空间 手动空间 4', exact: true }).click()
-    await page.getByLabel('空间旋转角度（度，顺时针为正）').fill('10')
-    await page.getByLabel('空间旋转角度（度，顺时针为正）').press('Escape')
-    {
-      const box = await page.getByRole('img', { name: '空间核对画布', exact: true }).boundingBox()
-      await page.mouse.click(box.x + box.width * 0.05, box.y + box.height * 0.95)
-    }
+    await page.getByTestId('rotate-handle-se').waitFor()
+    await dragRotate180(true)
     await page.waitForTimeout(200)
     rotated = (await stored()).objects.find(object => object.id === drawn[3].id)
     rotated.polygon.forEach(([px, py], i) => {
-      assert.ok(Math.abs(px - expected15[i][0]) < 1e-6 && Math.abs(py - expected15[i][1]) < 1e-6, 'Esc 取消后点击画布不应用')
+      assert.ok(Math.abs(px - expected180[i][0]) < 1e-6 && Math.abs(py - expected180[i][1]) < 1e-6, 'Shift 步进拖拽 180° 逐顶点一致')
     })
     await page.getByRole('button', { name: '撤销', exact: true }).click()
     await page.waitForTimeout(200)
     rotated = (await stored()).objects.find(object => object.id === drawn[3].id)
     rotated.polygon.forEach(([px, py], i) => {
-      assert.ok(Math.abs(px - before[i][0]) < 1e-6 && Math.abs(py - before[i][1]) < 1e-6, '撤销已应用的旋转')
-    })
-    // 一键旋转 90°：点击即应用，无需输入角度
-    await page.locator('.review-rooms').getByRole('button', { name: '选择空间 手动空间 4', exact: true }).click()
-    await page.locator('[data-testid="rotate-90"]').click()
-    await page.waitForTimeout(200)
-    rotated = (await stored()).objects.find(object => object.id === drawn[3].id)
-    const expected90 = rotate(before, 90)
-    rotated.polygon.forEach(([px, py], i) => {
-      assert.ok(Math.abs(px - expected90[i][0]) < 1e-6 && Math.abs(py - expected90[i][1]) < 1e-6, '一键旋转 90° 逐顶点一致')
-    })
-    await page.getByRole('button', { name: '撤销', exact: true }).click()
-    await page.waitForTimeout(200)
-    rotated = (await stored()).objects.find(object => object.id === drawn[3].id)
-    rotated.polygon.forEach(([px, py], i) => {
-      assert.ok(Math.abs(px - before[i][0]) < 1e-6 && Math.abs(py - before[i][1]) < 1e-6, '撤销一键 90° 旋转')
+      assert.ok(Math.abs(px - before[i][0]) < 1e-6 && Math.abs(py - before[i][1]) < 1e-6, '撤销 Shift 拖拽旋转')
     })
   }
   // 合并/剔除（GEOM-014）：两个相邻矩形合并为大矩形；重叠剔除收窄轮廓；拒绝分支与撤销
@@ -1538,13 +1510,13 @@ try {
   const inline = await openLabelEditor()
   await inline.getByLabel('画布空间名称').fill('画布改名区')
   await inline.getByTestId('label-category-trigger').click()
-  await inline.getByTestId('label-category-option-MEETING_ROOM').click()
+  await inline.getByTestId('label-category-option-FUNC:MEETING').click()
   await inline.getByTestId('label-width-input').fill('5200')
   await inline.getByRole('button', { name: '保存', exact: true }).click()
   const edited = (await stored()).objects.find(object => object.kind === 'zone' && object.name === '画布改名区')
   assert.ok(edited, '画布标签改名已保存')
-  assert.equal(edited.zoneType, 'MEETING_ROOM', '画布标签改用途已保存')
-  assert.equal(edited.displayCategory, 'MEETING_ROOM', '展示分类与标准用途同步保存')
+  assert.equal(edited.zoneType, 'OPEN_OFFICE', '功能分区不写回标准用途')
+  assert.equal(edited.displayCategory, 'FUNC:MEETING', '功能分区已保存')
   assert.equal(edited.actualWidthMm, 5200, '画布标签改宽度已保存并联动轮廓')
 
   // SPACE-SETTINGS 房间设置：10mm 步进、取消不落库、净高度与自定义分类。
@@ -1578,16 +1550,17 @@ try {
   await settings.getByRole('button', { name: '保存', exact: true }).click()
   const customized = (await stored()).objects.find(object => object.id === edited.id)
   assert.equal(customized.clearHeightMm, 3200, '净高度按空间保存')
-  assert.equal(customized.displayCategory, 'CUSTOM:贵宾接待', '自定义展示分类已保存')
-  assert.equal(customized.zoneType, 'OTHER', '自定义分类的标准用途落 OTHER，不改变排版语义')
+  assert.equal(customized.displayCategory, 'CUSTOM:贵宾接待', '自定义功能分区已保存')
+  assert.equal(customized.zoneType, 'OPEN_OFFICE', '自定义功能分区保留原标准用途')
   assert.equal(customized.actualWidthMm, 5200, '仅改分类与净高度不改变平面几何')
 
   await page.locator('.space-label-editable').click()
   await settings.getByTestId('label-category-trigger').click()
   await settings.getByTestId('label-category-option-CUSTOM:贵宾接待').waitFor()
-  await settings.getByTestId('label-category-option-MEETING_ROOM').click()
+  await settings.getByTestId('label-category-option-FUNC:MEETING').click()
   await settings.getByRole('button', { name: '保存', exact: true }).click()
-  assert.equal((await stored()).objects.find(object => object.id === edited.id).zoneType, 'MEETING_ROOM', '自定义分类可切回内置分类')
+  assert.equal((await stored()).objects.find(object => object.id === edited.id).displayCategory, 'FUNC:MEETING', '自定义功能分区可切回内置功能分区')
+  assert.equal((await stored()).objects.find(object => object.id === edited.id).zoneType, 'OPEN_OFFICE', '切换功能分区不改变标准用途')
   // 暂停中的结果提示跟随宿主卸载；用真实删除按钮触发 CanvasBoard 消息。
   await page.evaluate(zoneId => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
@@ -1647,9 +1620,9 @@ try {
     assert.equal(objects.find(item => item.id === 'CONFIRMED-DESK').layoutConfirmed, true, message)
     assert.deepEqual(await outlineHistory(), unchangedHistory, message)
   }
-  await page.keyboard.down('Meta')
+  await page.keyboard.down('Shift')
   await page.mouse.click(rotatedX, rotatedY)
-  await assertNoScaleCommit('Cmd 单击旋转矩形角点保留轮廓、修订、撤销记录与排版确认')
+  await assertNoScaleCommit('Shift 单击旋转矩形角点保留轮廓、修订、撤销记录与排版确认')
   await page.mouse.down()
   await page.mouse.move(rotatedX + 1, rotatedY)
   await page.mouse.up()
@@ -1660,12 +1633,12 @@ try {
   await page.getByTestId('contour-scale-hint').waitFor()
   await page.mouse.move(rotatedX, rotatedY, { steps: 5 })
   await page.mouse.up()
-  await page.keyboard.up('Meta')
+  await page.keyboard.up('Shift')
   await assertNoScaleCommit('有效预览后拖回起点也不提交')
 
   assert.ok(profileRequests.every(url => new URL(url).pathname === '/api/v1/office/projects'), '只调用新项目树接口，不调用已删除的项目资料详情接口')
   assert.deepEqual(errors, [])
-  console.log('空间核对 UI 回归通过：现行入房与重叠确认、设置菜单、校准、测距、空间树配色、普通顶点/补点/拖边、Ctrl/Cmd 矩形及任意多边形等比缩放（手势锁定、临时提示、Esc、非法终点保护、一次提交）、空白退出、自由变换、手画空间、旋转、合并/剔除、撤销与刷新恢复，以及既有设施/消息清理流程。使用模拟 API。')
+  console.log('空间核对 UI 回归通过：现行入房与重叠确认、设置菜单、校准、测距、空间树配色、普通顶点/补点/拖边、Shift 矩形及任意多边形等比缩放（手势锁定、临时提示、Esc、非法终点保护、一次提交）、空白退出、自由变换、手画空间、旋转、合并/剔除、撤销与刷新恢复，以及既有设施/消息清理流程。使用模拟 API。')
 } finally {
   try { await browser?.close() } finally {
     if (app.exitCode === null) { const exited = once(app, 'exit'); app.kill('SIGTERM'); await exited }

@@ -3,7 +3,7 @@ server:
 
 spring:
   config:
-    import: optional:file:./.env[.properties],optional:file:../.env[.properties]
+    import: optional:file:./.env[.properties],optional:file:../.env[.properties],optional:file:${user.home}/.config/rsdp-office/render-minimax.properties,optional:file:${user.home}/.config/rsdp-office/render-ttapi.properties
   application:
     name: office-product-import
   datasource:
@@ -42,6 +42,11 @@ rsdp:
     api-key: ${RSDP_RENDER_API_KEY:${DASHSCOPE_API_KEY:}}
     base-url: ${RSDP_RENDER_BASE_URL:https://dashscope.aliyuncs.com/api/v1}
     model: ${RSDP_RENDER_MODEL:qwen-image-3.0}
+    mini-max:
+      api-key: ${RSDP_RENDER_MINIMAX_API_KEY:}
+      base-url: ${RSDP_RENDER_MINIMAX_BASE_URL:https://api.minimax.cn/v1}
+    ttapi:
+      api-key: ${RSDP_RENDER_TTAPI_API_KEY:}
     storage-directory: ${RSDP_RENDER_STORAGE_DIRECTORY:uploads/render-previews}
     product-agent:
       enabled: ${RSDP_RENDER_PRODUCT_AGENT_ENABLED:true}

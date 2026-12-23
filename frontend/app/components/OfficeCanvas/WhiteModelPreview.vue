@@ -3,7 +3,7 @@ import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js'
 import type { FurnitureObject } from '~/types/office'
-import { buildWhiteModelScene, facilityKindLabel, obstacleKindLabel, WHITE_MODEL_FLOOR_THICKNESS_MM, WHITE_MODEL_WALL_HEIGHT_MM, type WhiteModelScene } from '~/utils/whiteModel'
+import { buildWhiteModelScene, facilityKindLabel, obstacleKindLabel, WHITE_MODEL_WALL_HEIGHT_MM, type WhiteModelScene } from '~/utils/whiteModel'
 import { furnitureById } from '~/utils/manualFurniture'
 import { reconcileSelection, shouldStartDrag } from '~/utils/furniture3d/selection'
 import { furnitureKeyboardDelta } from '~/utils/furniture3d/keyboard'
@@ -11,9 +11,9 @@ import { computeModelScale, resolveFurnitureModel } from '~/utils/furniture3d/mo
 import { disposeObjectTree, loadFurnitureModel, releaseFurnitureModelCache } from '~/utils/furniture3d/modelLoader'
 import { buildProceduralFurniture, furnitureSeed, setGroupEmissive } from '~/utils/furniture3d/procedural'
 import { buildWindowModel } from '~/utils/furniture3d/windowModel'
-import { buildWallGeometry } from '~/utils/furniture3d/wallGeometry'
 import { buildDoorModel } from '~/utils/furniture3d/doorModel'
-import { workstationSeatGeometry, type WorkstationSeat } from '~/utils/furniture3d/workstationSeating'
+import type { WorkstationSeat } from '~/utils/furniture3d/workstationSeating'
+import { buildWhiteModelFloor, buildWhiteModelFurniture, buildWhiteModelVolume, buildWhiteModelWall, polygonShape } from '~/utils/furniture3d/sceneGeometry'
 import { obstacleRing } from '~/utils/spatial/obstacles'
 import { planRoomDecor, roomDecorThemes, type RoomDecorTheme } from '~/utils/furniture3d/roomDecorPlan'
 import { buildRoomDecorMeshes } from '~/utils/furniture3d/roomDecorMeshes'
@@ -34,7 +34,7 @@ const props = withDefaults(defineProps<{
 }>(), { zoneId: '', readonly: false, inline: false })
 
 const show = defineModel<boolean>('show', { default: false })
-/** AI生成统一使用后端45°家具定位结构参考；3D预览仅负责打开发起入口。 */
+/** 生图弹窗负责保存布局并使用固定机位导出参考图。 */
 const emit = defineEmits<{ (event: 'ai-render'): void; (event: 'locate', id: string): void }>()
 
 const store = useOfficeStore()
@@ -287,13 +287,6 @@ function addWorkstationSeat(target: THREE.Object3D, seat: WorkstationSeat) {
   target.add(chair)
 }
 
-function polygonShape(ring: Array<[number, number]>) {
-  const shape = new THREE.Shape()
-  ring.forEach(([x, y], i) => (i === 0 ? shape.moveTo(x, y) : shape.lineTo(x, y)))
-  shape.closePath()
-  return shape
-}
-
 function rebuild() {
   if (!root || !sceneData.value) return
   for (const child of [...root.children]) disposeObjectTree(child, sharedMaterials)
@@ -305,24 +298,13 @@ function rebuild() {
   const data = sceneData.value
 
   // 地板与墙体
-  // ExtrudeGeometry 分组 0=顶/底面、1=侧面 → [木地板, 断面深色]
-  const floorGeo = new THREE.ExtrudeGeometry(polygonShape(data.floor), { depth: WHITE_MODEL_FLOOR_THICKNESS_MM, bevelEnabled: false })
-  const floor = new THREE.Mesh(floorGeo, [decorMeshes?.floor ?? MATERIALS.floor, decorMeshes?.floorEdge ?? MATERIALS.floorSide])
-  floor.geometry.rotateX(-Math.PI / 2)
-  floor.position.y = -WHITE_MODEL_FLOOR_THICKNESS_MM
-  floor.receiveShadow = true
-  root.add(floor)
+  root.add(buildWhiteModelFloor(data, [decorMeshes?.floor ?? MATERIALS.floor, decorMeshes?.floorEdge ?? MATERIALS.floorSide]))
   for (const [wallIndex, wall] of data.walls.entries()) {
     const length = Math.hypot(wall.b[0] - wall.a[0], wall.b[1] - wall.a[1])
     if (length < 1) continue
-    const geo = buildWallGeometry(wall)
-    const mesh = new THREE.Mesh(geo, decorMeshes?.wall ?? MATERIALS.wall)
+    const mesh = buildWhiteModelWall(wall, decorMeshes?.wall ?? MATERIALS.wall)
     mesh.userData.decorWallIndex = wallIndex
-    mesh.position.set(C.x(wall.a[0]), 0, C.z(wall.a[1]))
-    mesh.rotation.y = Math.atan2(wall.b[1] - wall.a[1], wall.b[0] - wall.a[0])
-    mesh.castShadow = true
-    mesh.receiveShadow = true
-    if (!decorated.value) edgeLines(mesh, geo)
+    if (!decorated.value) edgeLines(mesh, mesh.geometry)
     root.add(mesh)
   }
   for (const window of data.windows) {
@@ -359,20 +341,9 @@ function rebuild() {
   // 家具与障碍体积
   for (const volume of data.volumes) {
     if (decorated.value && (volume.tone === 'noPlacement' || volume.tone === 'doorClearance')) continue
-    let mesh: THREE.Mesh
-    if (volume.ring && volume.ring.length >= 3) {
-      const geo = new THREE.ExtrudeGeometry(polygonShape(volume.ring), { depth: volume.heightMm, bevelEnabled: false })
-      geo.rotateX(-Math.PI / 2)
-      mesh = new THREE.Mesh(geo, MATERIALS[volume.tone])
-      mesh.position.y = volume.baseMm
-    } else {
-      const geo = new THREE.BoxGeometry(volume.w, volume.heightMm, volume.d)
-      mesh = new THREE.Mesh(geo, volume.source === 'furniture' && volume.id === selectedId.value ? MATERIALS.furnitureSelected : MATERIALS[volume.tone])
-      mesh.position.set(C.x(volume.cx), volume.baseMm + volume.heightMm / 2, C.z(volume.cy))
-      // 画布 (x,y 向下) → three (x,z=-y) 的映射本身带镜像，顺时针画布角 = 正 rotation.y
-      // （与墙体 atan2(dy,dx) 同号）；取反会让 90/270° 的异形家具朝向反转。
-      mesh.rotation.y = (volume.rotDeg * Math.PI) / 180
-      if (!decorated.value) edgeLines(mesh, geo)
+    const mesh = buildWhiteModelVolume(volume, volume.source === 'furniture' && volume.id === selectedId.value ? MATERIALS.furnitureSelected : MATERIALS[volume.tone])
+    if (!volume.ring || volume.ring.length < 3) {
+      if (!decorated.value) edgeLines(mesh, mesh.geometry)
       if (!decorated.value && volume.source === 'furniture') {
         // 接地阴影板：让白色家具从地板中分离出来
         const pad = new THREE.Mesh(new THREE.BoxGeometry(volume.w + 90, 15, volume.d + 90), MATERIALS.contactShadow)
@@ -386,17 +357,8 @@ function rebuild() {
     if (volume.source === 'furniture') {
       // 类别示意模型优先于白模方块（真实 GLB 在 upgradeFurnitureModels 中再覆盖）
       const item = furniture.value.find(entry => entry.id === volume.id)
-      const kind = item?.moduleSnapshot?.kind || (item?.furnitureTemplateId ? furnitureById.get(item.furnitureTemplateId)?.kind : undefined)
-      const referenceL = item && kind && ['l-desk', 'rounded-l-desk'].includes(kind) && data.workstationSeats.some(seat => seat.deskId === item.id) ? workstationSeatGeometry(item, kind) : null
-      const model = kind ? buildProceduralFurniture({
-        kind, templateId: item?.moduleSnapshot?.glyphTemplateId || item?.furnitureTemplateId,
-        w: volume.w, d: volume.d, heightMm: volume.heightMm, screen: !!item?.furnitureTemplateId?.includes('screen'),
-        wingWidthMm: item?.wingWidthMm,
-        mirrorX: item?.mirrorX, mirrorY: item?.mirrorY, seed: furnitureSeed(item?.id), referenceL: referenceL || undefined,
-      }) : null
+      const model = buildWhiteModelFurniture(item, volume, data)
       if (model) {
-        model.position.set(C.x(volume.cx), 0, C.z(volume.cy))
-        model.rotation.y = mesh.rotation.y
         model.userData = { ...mesh.userData, procedural: true }
         root.remove(mesh)
         disposeObjectTree(mesh, sharedMaterials)

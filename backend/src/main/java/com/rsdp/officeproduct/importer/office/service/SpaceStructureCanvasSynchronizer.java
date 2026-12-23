@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.rsdp.officeproduct.importer.common.BusinessException;
+import com.rsdp.officeproduct.importer.office.dto.OfficeSpaceCategory;
 import com.rsdp.officeproduct.importer.office.entity.OfficeCanvas;
 import com.rsdp.officeproduct.importer.office.entity.OfficeDesignFloor;
 import com.rsdp.officeproduct.importer.office.entity.OfficeProjectSpace;
@@ -14,6 +15,7 @@ import com.rsdp.officeproduct.importer.office.mapper.OfficeDesignFloorMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeDesignProjectMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeProjectSpaceMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeWorkspaceLockMapper;
+import com.rsdp.officeproduct.importer.service.spatial.SpaceFunctionalZones;
 import com.rsdp.officeproduct.importer.util.IdGenerator;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -28,6 +30,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 
@@ -83,7 +86,7 @@ public class SpaceStructureCanvasSynchronizer {
         List<OfficeCanvas> latestList = canvasMapper.selectLatestByFloorIds(List.of(floorId));
         if (latestList == null || latestList.isEmpty()) return;
         OfficeCanvas latest = latestList.get(0);
-        List<CanvasZone> canvasZones = readCanvasZones(latest.getObjectsJson());
+        List<CanvasZone> canvasZones = readCanvasZones(floorId, latest.getObjectsJson());
         if (canvasZones == null) return;
         boolean changed = canvasZones.stream().anyMatch(CanvasZone::recognized)
             && floorModeService.markDrawingRecognition(floorId);
@@ -136,15 +139,21 @@ public class SpaceStructureCanvasSynchronizer {
                         spaceMapper.updateById(target);
                         changed = true;
                     }
+                    if (syncFunctionalZone(target, canvasZone, now)) changed = true;
                 }
                 continue;
             }
+            if (boundByCanvasId.containsKey(canvasZone.id())) {
+                if (syncFunctionalZone(boundByCanvasId.get(canvasZone.id()), canvasZone, now)) changed = true;
+                continue;
+            }
             if (SpaceFloorModeService.DOCUMENT_MANUAL.equals(floorMode)) continue;
-            if (boundByCanvasId.containsKey(canvasZone.id())) continue;
             String key = nameKey(canvasZone.name());
             OfficeProjectSpace match = unboundByName.remove(key);
             if (match != null) {
                 match.setCanvasZoneId(canvasZone.id());
+                String desired = desiredFunctionalZone(canvasZone);
+                match.setFunctionalZone(desired);
                 match.setUpdatedAt(now);
                 spaceMapper.updateById(match);
                 changed = true;
@@ -158,6 +167,7 @@ public class SpaceStructureCanvasSynchronizer {
             created.setProjectId(projectId);
             created.setFloorId(floorId);
             created.setZoneId(null);
+            created.setFunctionalZone(desiredFunctionalZone(canvasZone));
             created.setName(name);
             created.setSortOrder(nextSort++);
             created.setCanvasZoneId(canvasZone.id());
@@ -178,38 +188,79 @@ public class SpaceStructureCanvasSynchronizer {
         if (bumpRevision && changed) projectMapper.bumpSpaceStructureRevision(projectId, now);
     }
 
+    private String desiredFunctionalZone(CanvasZone zone) {
+        return zone.functionalZone() != null ? zone.functionalZone() : SpaceFunctionalZones.OTHER;
+    }
+
+    private boolean syncFunctionalZone(OfficeProjectSpace target, CanvasZone zone, LocalDateTime now) {
+        if (target == null || zone.functionalZone() == null) return false;
+        String desired = zone.functionalZone();
+        if (desired.equals(target.getFunctionalZone())) return false;
+        target.setFunctionalZone(desired);
+        target.setUpdatedAt(now);
+        spaceMapper.updateFunctionalZone(target.getSpaceId(), desired, now);
+        return true;
+    }
+
     // 调用方已取得楼层锁，改名和结构更新使用同一事务。
     void propagateZoneRenamesToCanvas(String floorId, Map<String, String> renames, LocalDateTime now) {
+        propagateZoneRenamesToCanvas(floorId, renames, Map.of(), now);
+    }
+
+    void propagateZoneRenamesToCanvas(String floorId, Map<String, String> renames,
+                                      Map<String, String> categories, LocalDateTime now) {
         OfficeCanvas latest = canvasMapper.selectLatestFullByFloor(floorId);
         if (latest == null || !StringUtils.hasText(latest.getObjectsJson())) return;
         try {
             JsonNode root = objectMapper.readTree(latest.getObjectsJson());
             if (!root.isArray()) return;
+            Map<String, OfficeSpaceCategory> rules = new HashMap<>();
+            if (categories.values().stream().anyMatch(code -> code.startsWith(SpaceFunctionalZones.CUSTOM_PREFIX))) {
+                for (OfficeSpaceCategory rule : floorMapper.spaceCategoryRulesForFloor(floorId)) rules.put(rule.name(), rule);
+            }
             boolean changed = false;
             for (JsonNode node : root) {
                 if (!(node instanceof ObjectNode zone) || !"zone".equals(zone.path("kind").asText())) continue;
-                String newName = renames.get(zone.path("id").asText());
+                String zoneId = zone.path("id").asText();
+                String newName = renames.get(zoneId);
                 if (newName != null && !newName.equals(zone.path("name").asText())) {
                     zone.put("name", newName);
                     changed = true;
                 }
+                String functional = categories.get(zoneId);
+                if (functional == null) continue;
+                OfficeSpaceCategory rule = functional.startsWith(SpaceFunctionalZones.CUSTOM_PREFIX)
+                    ? rules.get(functional.substring(SpaceFunctionalZones.CUSTOM_PREFIX.length())) : null;
+                if (rule != null && !rule.available()) throw new BusinessException(409, "功能分区已停用，请刷新后重新选择");
+                String generation = rule == null ? null : rule.generation();
+                boolean categoryChanged = !functional.equals(zone.path("displayCategory").asText(null));
+                if (categoryChanged || !Objects.equals(generation, zone.path("displayCategoryGeneration").asText(null))) {
+                    SpaceFunctionalZones.applyToCanvas(zone, functional, generation);
+                    if (categoryChanged) zone.remove("displayCategoryColor");
+                    zone.put("displayCategoryManual", true);
+                    changed = true;
+                }
             }
-            if (!changed) return;
-            OfficeCanvas clone = new OfficeCanvas();
-            clone.setProjectId(latest.getProjectId());
-            clone.setRevision((latest.getRevision() == null ? 1 : latest.getRevision()) + 1);
-            clone.setSchemeToken(UUID.randomUUID().toString());
-            clone.setMode(latest.getMode());
-            clone.setDesignZoneId(latest.getDesignZoneId());
-            clone.setObjectsJson(objectMapper.writeValueAsString(root));
-            clone.setFilesJson(latest.getFilesJson());
-            clone.setBlank(latest.getBlank());
-            clone.setCreatedAt(now);
-            if (canvasMapper.insert(clone) != 1) throw new BusinessException("空间改名未保存到画布");
-            canvasMapper.retireProposalConfirmations(floorId);
+            if (changed) appendCanvasRevision(canvasMapper, objectMapper, latest, root, now);
         } catch (JsonProcessingException error) {
             throw new BusinessException("空间改名同步到画布失败", error);
         }
+    }
+
+    static void appendCanvasRevision(OfficeCanvasMapper canvasMapper, ObjectMapper objectMapper,
+                                     OfficeCanvas latest, JsonNode objects, LocalDateTime now) throws JsonProcessingException {
+        OfficeCanvas clone = new OfficeCanvas();
+        clone.setProjectId(latest.getProjectId());
+        clone.setRevision((latest.getRevision() == null ? 1 : latest.getRevision()) + 1);
+        clone.setSchemeToken(UUID.randomUUID().toString());
+        clone.setMode(latest.getMode());
+        clone.setDesignZoneId(latest.getDesignZoneId());
+        clone.setObjectsJson(objectMapper.writeValueAsString(objects));
+        clone.setFilesJson(latest.getFilesJson());
+        clone.setBlank(latest.getBlank());
+        clone.setCreatedAt(now);
+        if (canvasMapper.insert(clone) != 1) throw new BusinessException("空间结构变更未保存到画布");
+        canvasMapper.retireProposalConfirmations(latest.getProjectId());
     }
 
     /** 清空楼层数据时解除结构空间与画布几何的绑定，并让楼层重新选择录入方式。 */
@@ -225,11 +276,12 @@ public class SpaceStructureCanvasSynchronizer {
         if (floor != null && (unbound || reset)) projectMapper.bumpSpaceStructureRevision(floor.getProjectId(), now);
     }
 
-    private List<CanvasZone> readCanvasZones(String objectsJson) {
+    private List<CanvasZone> readCanvasZones(String floorId, String objectsJson) {
         if (!StringUtils.hasText(objectsJson)) return List.of();
         try {
             JsonNode root = objectMapper.readTree(objectsJson);
             if (!root.isArray()) return null;
+            projectService.filterArchivedSpaceCategories(floorId, root);
             List<CanvasZone> zones = new ArrayList<>();
             for (JsonNode node : root) {
                 if (!"zone".equals(node.path("kind").asText())) continue;
@@ -240,10 +292,11 @@ public class SpaceStructureCanvasSynchronizer {
                     node.path("structureSpaceId").asText(null),
                     node.path("sourceAnalysisId").asText(null),
                     node.path("source").asText(null),
-                    node.path("geometrySource").asText(null)));
+                    node.path("geometrySource").asText(null),
+                    SpaceFunctionalZones.normalize(node.path("displayCategory").asText(null))));
             }
             return zones;
-        } catch (Exception error) {
+        } catch (JsonProcessingException error) {
             log.warn("读取画布空间失败，跳过同步: {}", error.getMessage());
             return null;
         }
@@ -309,7 +362,7 @@ public class SpaceStructureCanvasSynchronizer {
     private record BoundRename(OfficeProjectSpace space, String name) {}
 
     private record CanvasZone(String id, String name, String structureSpaceId, String sourceAnalysisId,
-                              String source, String geometrySource) {
+                              String source, String geometrySource, String functionalZone) {
         boolean recognized() {
             return StringUtils.hasText(sourceAnalysisId)
                 || "recognition".equals(source)

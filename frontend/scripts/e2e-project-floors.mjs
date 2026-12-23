@@ -35,6 +35,8 @@ try {
   let createRequestCount = 0
   let createGate = null
   let failNextCreate = false
+  const floorPlans = new Map()
+  const planWrites = []
   let projectDetailsCount = 0
   let projectDetailsGate = null
   const deletedFloorIds = []
@@ -73,6 +75,24 @@ try {
     const request = route.request()
     const path = new URL(request.url()).pathname
     const respond = data => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 200, data }) })
+    const planProjectId = path.match(/^\/api\/v1\/office\/projects\/([^/]+)\/space-plan$/)?.[1]
+    if (planProjectId) {
+      assert.equal(request.headers()['x-office-expected-user'], 'MOCK-USER')
+      const project = projects.find(item => item.projectId === planProjectId)
+      if (request.method() === 'PUT') {
+        const { floors } = request.postDataJSON()
+        planWrites.push(floors)
+        for (const change of floors) {
+          assert.ok(project.floors.some(floor => floor.floorId === change.floorId))
+          assert.equal(change.revision, floorPlans.get(change.floorId)?.revision ?? 0)
+          floorPlans.set(change.floorId, { ...change, revision: change.revision + 1 })
+        }
+      }
+      return respond(project.floors.map(floor => ({
+        floorId: floor.floorId, revision: 0, nodes: [], ...floorPlans.get(floor.floorId),
+        canvasSpaces: floor.floorId === 'OFLR-2' ? [{ id: 'ROOM-B', name: '办公室1' }] : [],
+      })))
+    }
     if (request.method() === 'GET' && path.endsWith('/room-scheme')) {
       if (new URL(request.url()).searchParams.get('zoneId') === 'PROJECT-A-ROOM') {
         return respond({ activeSlot: 'C', alternativeSaved: true, confirmedSlot: 'C', slots: ['A', 'B', 'C'] })
@@ -108,7 +128,7 @@ try {
       const floorIdPrefix = isSecondProject ? 'OFLR-SECOND-' : 'OFLR-'
       const project = {
         projectId, name: body.name, customerRequirements: body.customerRequirements, requirementsRevision: 1,
-        leader: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'LEADER' }, collaborators: [],
+        leader: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'LEADER', permissions: ['READ'] }, collaborators: [],
         floors: body.floors.map((floor, index) => ({ projectId, floorId: `${floorIdPrefix}${index + 1}`, name: floor.name, sortOrder: index + 1 })),
       }
       projects.push(project)
@@ -261,11 +281,15 @@ try {
   await createSidebar.waitFor()
   await restoreCreateButton.waitFor({ state: 'detached' })
   await page.waitForFunction(() => document.querySelector('[data-testid="project-create-sidebar"] [data-testid="leader-select"]')?.value === 'MOCK-USER')
+  assert.equal(await createSidebar.getByText('先规划项目与楼层', { exact: false }).count(), 0, '侧栏头部不再显示说明文字')
+  assert.equal(await createSidebar.getByRole('heading', { name: '楼层规划', exact: true }).count(), 0, '楼层规划区块不再显示标题')
+  assert.equal(await createSidebar.getByText('项目创建后，在「编辑 → 项目成员」中为成员勾选权限。', { exact: false }).count(), 0, '成员选择不再显示说明文字')
+  assert.equal(await createSidebar.getByText('仅主号和负责人可移出成员', { exact: false }).count(), 0, '项目成员编辑器不再显示说明段落')
   await createSidebar.getByRole('button', { name: '创建项目', exact: true }).click()
-  await createSidebar.getByRole('alert').filter({ hasText: '请输入项目名称' }).waitFor()
+  await createSidebar.locator('footer [role="alert"]').filter({ hasText: '请输入项目名称' }).waitFor()
   assert.equal(createRequestCount, 0, '项目名为空时不得发出创建请求')
   await createSidebar.getByPlaceholder('例如：深圳 XX 集团总部办公').fill('总部办公大楼')
-  await createSidebar.getByPlaceholder('记录客户偏好、工位数量、预算或其他需要持续提醒的事项').fill('保留开放办公区，控制预算')
+  assert.equal(await createSidebar.locator('textarea').count(), 0, '新建项目侧栏不再提供客户需求输入')
   await createSidebar.getByTestId('collaborator-search').fill('协作')
   const collaboratorOption = createSidebar.getByTestId('collaborator-option').filter({ hasText: '项目协作者' })
   await collaboratorOption.waitFor()
@@ -284,14 +308,17 @@ try {
   await createSidebar.getByRole('button', { name: '创建中…', exact: true }).waitFor()
   releaseCreate()
   createGate = null
-  await page.getByRole('heading', { name: '1F · 图纸与绘图', exact: true }).waitFor()
-  assert.equal(await createSidebar.count(), 0, '进入图纸页后不再显示创建侧栏')
+  await page.getByTestId('project-bench-overview').waitFor()
+  assert.equal(await createSidebar.count(), 0, '进入项目总览后不再显示创建侧栏')
   assert.equal(createRequestCount, 2, '创建请求失败后重试成功')
   assert.equal(createBodies.length, 1)
+  assert.equal(createBodies[0].customerRequirements, '', '侧栏创建项目不携带客户需求，可在项目内补充')
   assert.deepEqual(createBodies[0].collaboratorUserIds, ['USER-COLLABORATOR'])
   assert.equal(Object.hasOwn(createBodies[0], 'referenceImages'), false, '创建项目请求不再携带项目图片')
-  assert.equal(new URL(page.url()).pathname, workbenchPath)
-  assert.match(page.url(), /floorId=OFLR-1/)
+  const createdUrl = new URL(page.url())
+  assert.equal(createdUrl.pathname, workbenchPath)
+  assert.equal(createdUrl.searchParams.get('view'), 'overview', '创建项目后进入楼层项目总览')
+  assert.equal(createdUrl.searchParams.get('floorId'), 'OFLR-1', '总览 floorId 为当前创建的首个楼层')
 
   // 新侧栏结构：头部项目名 + 返回项目列表；空间结构树 / 项目需求上下对半分
   const treeSection = appSidebar.getByTestId('spatial-structure-tree')
@@ -301,10 +328,10 @@ try {
   const headName = appSidebar.locator('.sidebar-head strong')
   assert.equal((await headName.textContent()).trim(), '总部办公大楼', '侧栏头部显示当前项目名')
   assert.equal(await appSidebar.locator('.sidebar-head').getByRole('link', { name: '返回项目列表', exact: true }).count(), 1, '侧栏头部提供返回项目列表入口')
-  const drawingBack = page.getByTestId('project-bench-page').locator('.project-bench-back')
-  const drawingHeading = page.getByTestId('drawing-workbench-floor')
-  const [drawingBackBox, drawingHeadingBox] = await Promise.all([drawingBack.boundingBox(), drawingHeading.boundingBox()])
-  assert.ok(drawingBackBox && drawingHeadingBox && drawingBackBox.y + drawingBackBox.height <= drawingHeadingBox.y - 5, '图纸页返回按钮应上移并与楼层标题保持间距')
+  const overviewBack = page.getByTestId('project-bench-page').locator('.project-bench-back')
+  const overviewContent = page.getByTestId('project-bench-overview')
+  const [overviewBackBox, overviewContentBox] = await Promise.all([overviewBack.boundingBox(), overviewContent.boundingBox()])
+  assert.ok(overviewBackBox && overviewContentBox && overviewBackBox.y + overviewBackBox.height <= overviewContentBox.y - 5, '总览返回按钮应上移并与总览内容保持间距')
   const splitHandle = appSidebar.getByTestId('sidebar-split-handle')
   assert.equal(await splitHandle.count(), 1, '两个区块之间提供拖拽分隔条')
   const [initialTreeBox, initialReqBox] = await Promise.all([treeSection.boundingBox(), requirementsSection.boundingBox()])
@@ -367,12 +394,17 @@ try {
   await page.keyboard.press('Escape')
   await userMenu.waitFor({ state: 'hidden' })
 
-  // 项目需求：直接展示已保存的备注，不自动调用百炼生成要点
+  // 项目需求：侧栏创建时未填写，可在项目总览侧栏补充后直接展示，不自动调用百炼生成要点
   const checklistItems = requirementsSection.getByTestId('requirement-checklist-item')
+  await requirementsSection.getByRole('button', { name: '编辑项目需求', exact: true }).click()
+  await page.getByRole('heading', { name: '客户需求备注', exact: true }).waitFor()
+  await page.getByPlaceholder('填写客户需求与注意事项').fill('保留开放办公区，控制预算')
+  await page.getByRole('button', { name: '保存备注', exact: true }).click()
+  await page.getByRole('button', { name: '关闭客户需求', exact: true }).click()
   await checklistItems.first().waitFor()
   assert.equal(summaryRequests.length, 0, '进入页面不自动请求需求总结')
   assert.equal(await checklistItems.count(), 1, '已保存备注按行展示为需求要点')
-  assert.match(await checklistItems.first().innerText(), /^1、保留开放办公区，控制预算$/, '清单带编号')
+  assert.match(await checklistItems.first().innerText(), /^1\. 保留开放办公区，控制预算$/, '清单带编号')
   assert.equal(await requirementsSection.getByRole('checkbox').count(), 0, '清单不再提供勾选按钮')
   assert.equal(await checklistItems.first().locator('.box').count(), 0)
   // 需求搜索高亮与循环定位
@@ -382,7 +414,7 @@ try {
   assert.equal(await checklistItems.count(), 1, '搜索时保留全部需求条目')
   assert.equal(await requirementsSection.locator('mark.req-highlight').count(), 1, '命中关键词高亮显示')
   assert.equal(await checklistItems.nth(0).evaluate(el => el.classList.contains('current-match')), true, '自动定位到命中的需求')
-  assert.match(await checklistItems.nth(0).innerText(), /^1、保留开放办公区，控制预算$/, '高亮不改变原编号文本')
+  assert.match(await checklistItems.nth(0).innerText(), /^1\. 保留开放办公区，控制预算$/, '高亮不改变原编号文本')
   await reqSearch.fill('不存在的需求')
   assert.equal(await checklistItems.count(), 1, '无匹配时仍保留全部条目')
   await requirementsSection.getByTestId('requirement-search-empty').waitFor()
@@ -405,7 +437,7 @@ try {
   await editDialog.waitFor({ state: 'hidden' })
   await checklistItems.first().waitFor()
   assert.equal(await checklistItems.count(), 1)
-  assert.match(await checklistItems.first().innerText(), /^1、新增20个工位，保留会议室$/, '保存备注后直接显示新内容')
+  assert.match(await checklistItems.first().innerText(), /^1\. 新增20个工位，保留会议室$/, '保存备注后直接显示新内容')
   assert.equal(summaryRequests.length, 0, '修改备注不调用百炼生成要点')
 
   // 项目需求录入弹窗：多个文件保存时一并落库
@@ -422,8 +454,45 @@ try {
   assert.equal(requirementAttachments.length, 2, '保存弹窗时上传全部暂存文件')
   await checklistItems.first().waitFor()
   assert.equal(await checklistItems.count(), 1)
-  assert.match(await checklistItems.first().innerText(), /^1、新增20个工位，保留会议室$/)
+  assert.match(await checklistItems.first().innerText(), /^1\. 新增20个工位，保留会议室$/)
   assert.equal(summaryRequests.length, 0, '保存附件不改需求文本且不触发模型总结')
+
+  // 空间规划可以先于上传保存，分区和房间不会写入画布。
+  const openProjectEditor = () => appSidebar.getByRole('button', { name: '编辑项目设置', exact: true }).click()
+  await openProjectEditor()
+  const projectDialog = page.getByTestId('space-structure-dialog')
+  const plan = projectDialog.getByRole('region', { name: '项目空间规划', exact: true })
+  const savePlan = () => projectDialog.getByRole('button', { name: '保存', exact: true }).click()
+  await plan.getByRole('button', { name: /^1F/ }).click()
+  await plan.getByLabel('常用功能分区').selectOption('接待区')
+  await plan.getByLabel('功能分区', { exact: true }).fill('贵宾接待区')
+  await plan.getByRole('button', { name: '在分区新增房间' }).click()
+  await plan.getByLabel('房间', { exact: true }).fill('VIP 接待室')
+  assert.equal(await plan.getByLabel('标准用途').locator('option:checked').textContent(), '未指定')
+  await savePlan()
+  await plan.waitFor({ state: 'hidden' })
+  const firstPlan = planWrites[0][0]
+  assert.equal(firstPlan.floorId, 'OFLR-1')
+  assert.equal(firstPlan.nodes[1].parentId, firstPlan.nodes[0].id)
+  assert.equal(firstPlan.nodes[1].standardUse, null)
+
+  await openProjectEditor()
+  await plan.getByRole('button', { name: /^1F/ }).click()
+  assert.equal(await plan.getByLabel('房间', { exact: true }).inputValue(), 'VIP 接待室')
+  await plan.getByLabel('归属').selectOption({ label: '当前楼层' })
+  await plan.getByLabel('标准用途').selectOption('RECEPTION')
+  await plan.getByRole('button', { name: /^2F/ }).click()
+  assert.equal(await plan.getByLabel('房间', { exact: true }).count(), 0, '规划房间按楼层隔离')
+  await plan.getByRole('button', { name: '在楼层新增房间' }).click()
+  await plan.getByLabel('房间', { exact: true }).fill('办公室1')
+  await plan.getByRole('button', { name: '关联同名空间' }).click()
+  await savePlan()
+  await plan.waitFor({ state: 'hidden' })
+  const [updatedFirstPlan, secondPlan] = planWrites[1]
+  assert.equal(updatedFirstPlan.nodes[1].id, firstPlan.nodes[1].id)
+  assert.equal(updatedFirstPlan.nodes[1].parentId, null)
+  assert.equal(updatedFirstPlan.nodes[1].standardUse, 'RECEPTION')
+  assert.equal(secondPlan.nodes[0].canvasSpaceId, 'ROOM-B')
 
   // 铅笔编辑项目设置：改名（项目与楼层）
   await appSidebar.getByRole('button', { name: '编辑项目设置', exact: true }).click()
@@ -442,7 +511,7 @@ try {
   projectDetailsGate = null
   await page.getByRole('heading', { name: '编辑项目与楼层', exact: true }).waitFor({ state: 'hidden' })
   assert.equal(projectDetailsCount, detailsBeforeSave + 1, '修改项目与楼层名称发送一次保存请求')
-  await page.getByRole('heading', { name: '首层 · 图纸与绘图', exact: true }).waitFor()
+  await page.getByRole('navigation', { name: '项目总览楼层' }).getByRole('link', { name: '首层', exact: true }).waitFor()
   assert.equal((await headName.textContent()).trim(), '总部办公项目（已编辑）', '侧栏项目名随改名更新')
   await floorButton('OFLR-1').waitFor()
   assert.match(await floorButton('OFLR-1').innerText(), /首层/, '楼层树显示新楼层名')
@@ -453,7 +522,8 @@ try {
     const workspace = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('workspace')
     await workspace.addFloor('3F')
   })
-  await page.getByRole('heading', { name: '3F · 图纸与绘图', exact: true }).waitFor()
+  await page.waitForURL(url => url.searchParams.get('floorId') === 'OFLR-3' && url.searchParams.get('view') === 'overview')
+  await page.getByTestId('project-bench-overview').waitFor()
   await floorButton('OFLR-3').waitFor()
   const threeFloorNode = floorButton('OFLR-3').locator('..')
   const threeFloorSpaceHint = threeFloorNode.getByText('当前楼层暂无空间', { exact: true })
@@ -465,13 +535,13 @@ try {
   assert.equal(await floorButton('OFLR-3').getAttribute('aria-expanded'), 'false', '再次点击可收起空间')
   await floorButton('OFLR-3').click()
   await threeFloorSpaceHint.waitFor()
-  // 从图纸页切回首层（测试准备直接切换工作楼层）
+  // 从项目总览切回首层（测试准备直接切换工作楼层）
   await page.evaluate(async () => {
     const workspace = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('workspace')
     await workspace.activateFloor('OFLR-1')
   })
-  await page.getByRole('heading', { name: '首层 · 图纸与绘图', exact: true }).waitFor()
-  await page.waitForURL(/floorId=OFLR-1/)
+  await page.waitForURL(url => url.searchParams.get('floorId') === 'OFLR-1' && url.searchParams.get('view') === 'overview')
+  await page.getByTestId('project-bench-overview').waitFor()
 
   // 为楼层写入空间数据，验证树的搜索与点击空间跳转
   const floorFixtures = [

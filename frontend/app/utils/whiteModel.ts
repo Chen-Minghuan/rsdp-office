@@ -182,11 +182,20 @@ export function buildWhiteModelScene(zone: ZoneObject, furniture: FurnitureObjec
     const line = windowLinePoints(obstacle).map(([x, y]) => [x, y * factor])
     if (line.length !== 2) continue
     // 老矩形窗仅在渲染副本投影回墙，不改写原始标注或房间。
-    const choices = walls.map((wall, wallIndex) => projectWallLine(wall, wallIndex, line))
-      .filter((choice): choice is NonNullable<typeof choice> => !!choice
-        && (isWindow ? choice.end - choice.start >= 10 : validDoorOpeningLength(choice.end - choice.start)))
+    const candidates = (lines: number[][][]) => lines
+      .flatMap(points => walls.map((wall, wallIndex) => projectWallLine(wall, wallIndex, points)))
+      .filter((choice): choice is NonNullable<typeof choice> => !!choice && (isWindow
+        ? choice.end - choice.start >= 10 && choice.maxDistance <= WHITE_MODEL_WALL_THICKNESS_MM
+        : validDoorOpeningLength(choice.end - choice.start)))
       .sort((a, b) => a.distance - b.distance)
-    const match = choices[0]
+    let match = candidates([line])[0]
+    if (!match && isWindow) {
+      const [a, b, c, d] = obstacle.geometry.outer.map(([x, y]) => [x!, y! * factor])
+      if (a && b && c && d) {
+        const widthFirst = Math.hypot(a[0]! - b[0]!, a[1]! - b[1]!) >= Math.hypot(b[0]! - c[0]!, b[1]! - c[1]!)
+        match = candidates(widthFirst ? [[a, b], [d, c]] : [[a, d], [b, c]])[0]
+      }
+    }
     if (!match) continue
     const { wall, wallIndex, ux, uy, start, end } = match
     const style = obstacleVolumeStyle(obstacle.kind)
@@ -247,7 +256,7 @@ export function buildWhiteModelScene(zone: ZoneObject, furniture: FurnitureObjec
     volumes.push({
       id: item.id, source: 'furniture', label: item.label || '家具',
       cx: item.x + item.w / 2, cy: item.y + item.h / 2, w: item.w, d: item.h,
-      heightMm: furnitureHeightMm(item.furnitureTemplateId), baseMm: 0,
+      heightMm: item.heightMm != null && Number.isFinite(item.heightMm) && item.heightMm > 0 ? item.heightMm : furnitureHeightMm(item.furnitureTemplateId), baseMm: 0,
       rotDeg: item.rotation || 0, tone: 'furniture',
     })
   }

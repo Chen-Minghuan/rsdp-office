@@ -6,6 +6,7 @@ import type { OfficeArrangementPresetId, OfficeProductStyleId } from '~/types/of
 import { officeArrangementPreset, OFFICE_ARRANGEMENT_RULE_VERSION } from './officeArrangementPresets'
 import { canvasZoneBounds } from './officeCanvasView'
 import { rectOverlapsBlocker } from './layoutConstraints'
+import { fireClearanceBlockers } from '~/utils/spatial/fireClearance'
 
 type Rect = { x: number; y: number; w: number; h: number }
 const EPS = 0.001
@@ -32,9 +33,11 @@ export function edgeFillSlots(zone: ZoneObject, w: number, d: number, spacing: O
   const placed: LayoutRect[] = []
   const frontClearance = Math.max(seatOverhang, faceGapMm)
   const wallClearance = seatWallClearance(spacing, seatOverhang)
+  const fireBlockers = fireClearanceBlockers(zone)
   const fits = (slot: LayoutRect) =>
     layoutRectInsideRing(seatSideRect(slot, wallClearance, seatCorner), zone.polygon!)
     && !blockers.some(block => rectOverlapsBlocker(slot, block, spacing.aisleMm))
+    && !fireBlockers.some(block => rectOverlapsBlocker(slot, block, spacing.aisleMm))
     && !taken.some(other => overlaps(slot, other, spacing.gapMm))
     && !taken.some(other => overlaps(seatSideRect(slot, frontClearance, seatCorner), other)
       || overlaps(slot, seatSideRect(other, seatOverhang, seatCorner))
@@ -60,15 +63,24 @@ export function edgeFillSlots(zone: ZoneObject, w: number, d: number, spacing: O
   return placed
 }
 
+export interface AdaptiveArrangementOptions {
+  /** 是否在主网格评估和结果中包含沿墙补位；纯“桌岛”传 false，避免按补位选优后再丢弃补位导致容量倒挂。 */
+  allowEdgeFill?: boolean
+  /** 优先使用的横/竖朝向；仅在优先朝向完全放不下时才回退另一朝向。 */
+  preferTurned?: boolean
+}
+
 /** Repeat the smallest intact reference cell; the reference illustration is not a capacity limit. */
-export function planAdaptiveArrangement(zone: ZoneObject, w: number, d: number, style: OfficeProductStyleId, presetId: OfficeArrangementPresetId, input?: OfficeLayoutSpacing, blockers: Rect[] = [], target = 0): OfficeLayoutPlan {
+export function planAdaptiveArrangement(zone: ZoneObject, w: number, d: number, style: OfficeProductStyleId, presetId: OfficeArrangementPresetId, input?: OfficeLayoutSpacing, blockers: Rect[] = [], target = 0, options?: AdaptiveArrangementOptions): OfficeLayoutPlan {
   const empty = (problem: string): OfficeLayoutPlan => ({ slots: [], rows: 0, columns: 0, rotated: false, problem, presetId, productStyleId: style })
   const preset = officeArrangementPreset(presetId)
   if (!preset?.styleIds.includes(style) || presetId.startsWith('generic-') || style === 'meeting-table') return empty('请选择当前产品样式对应的排布方式')
   const spacing = { ...OFFICE_LAYOUT_SPACING, ...preset.defaults, ...(input || {}) }
   const gap = spacing.faceGapMm ?? preset.defaults.faceGapMm ?? 900
   if (zone.reviewUnit !== 'mm' || !zone.polygon?.length || ![w, d, spacing.wallMm, spacing.aisleMm, gap, target].every(v => Number.isFinite(v) && v >= 0) || w < 10 || d < 10 || !Number.isInteger(target)) return empty('请检查空间、毫米尺寸和间距')
+  const allowEdgeFill = options?.allowEdgeFill !== false
   const bounds = canvasZoneBounds(zone)
+  const allBlockers = [...blockers, ...fireClearanceBlockers(zone)]
   // Only the seat side owes the wall any clearance; panel sides may touch it.
   const spanX = bounds.maxX - bounds.minX, spanY = bounds.maxY - bounds.minY
   const motif: LayoutRect[] = []
@@ -97,50 +109,63 @@ export function planAdaptiveArrangement(zone: ZoneObject, w: number, d: number, 
   const seatWall = seatWallClearance(spacing, seatOverhang)
   const candidates: OfficeLayoutPlan[] = []
   let oversized = false
-  for (const turned of [false, true]) {
-    const width = turned ? spanY : spanX, height = turned ? spanX : spanY
-    const nx = fit(width, cellW, gapX), ny = fit(height, cellH, gapY)
-    if (!nx || !ny) continue
-    if (nx * ny * motif.length > MAX_MODULES) { oversized = true; continue }
-    const usedW = nx * cellW + (nx - 1) * gapX, usedH = ny * cellH + (ny - 1) * gapY
-    // Compare centered and wall-aligned grids; concave rooms and retained furniture
-    // may admit a different grid origin without changing the reference topology.
-    const offsetsX = [...new Set([(width - usedW) / 2, 0, width - usedW])]
-    const offsetsY = [...new Set([(height - usedH) / 2, 0, height - usedH])]
-    for (const ox of offsetsX) for (const oy of offsetsY) {
-      const slots: LayoutRect[] = []
-      for (let row = 0; row < ny; row++) for (let col = 0; col < nx; col++) {
-        if (target && slots.length >= target) continue
-        const clusterId = `${OFFICE_ARRANGEMENT_RULE_VERSION}:${row}:${col}`
-        const cell = motif.map(part => {
-          const x = ox + col * (cellW + gapX) + part.x, y = oy + row * (cellH + gapY) + part.y
-          return { ...part, clusterId,
-            x: bounds.minX + (turned ? spanX - y - part.h : x),
-            y: bounds.minY + (turned ? x : y),
-            w: turned ? part.h : part.w, h: turned ? part.w : part.h,
-            rotation: (part.rotation + (turned ? 90 : 0)) % 360,
+  const orientationPasses: boolean[][] = options?.preferTurned !== undefined
+    ? [[options.preferTurned], [!options.preferTurned]]
+    : [[false, true]]
+  for (const pass of orientationPasses) {
+    if (candidates.length) break
+    for (const turned of pass) {
+      const width = turned ? spanY : spanX, height = turned ? spanX : spanY
+      const nx = fit(width, cellW, gapX), nyRaw = fit(height, cellH, gapY)
+      if (!nx || !nyRaw) continue
+      // 同时评估预留双侧靠墙座席净空后的排数，避免按无净空多挤 1 排后两端整排被裁掉。
+      const nySafe = fit(Math.max(0, height - 2 * seatWall), cellH, gapY)
+      const nyCounts = nySafe > 0 && nySafe !== nyRaw ? [nyRaw, nySafe] : [nyRaw]
+      for (const ny of nyCounts) {
+        if (nx * ny * motif.length > MAX_MODULES) { oversized = true; continue }
+        const usedW = nx * cellW + (nx - 1) * gapX, usedH = ny * cellH + (ny - 1) * gapY
+        // Compare centered and wall-aligned grids; concave rooms and retained furniture
+        // may admit a different grid origin without changing the reference topology.
+        const offsetsX = [...new Set([(width - usedW) / 2, 0, width - usedW])]
+        const offsetsY = [...new Set([(height - usedH) / 2, 0, height - usedH])]
+        for (const ox of offsetsX) for (const oy of offsetsY) {
+          const slots: LayoutRect[] = []
+          for (let row = 0; row < ny; row++) for (let col = 0; col < nx; col++) {
+            if (target && slots.length >= target) continue
+            const clusterId = `${OFFICE_ARRANGEMENT_RULE_VERSION}:${row}:${col}`
+            const cell = motif.map(part => {
+              const x = ox + col * (cellW + gapX) + part.x, y = oy + row * (cellH + gapY) + part.y
+              return { ...part, clusterId,
+                x: bounds.minX + (turned ? spanX - y - part.h : x),
+                y: bounds.minY + (turned ? x : y),
+                w: turned ? part.h : part.w, h: turned ? part.w : part.h,
+                rotation: (part.rotation + (turned ? 90 : 0)) % 360,
+              }
+            })
+            // The seat illustration must stay inside the room as well: desks whose
+            // chair would cross a wall are dropped together with their cell.
+            const valid = cell.every(slot => layoutRectInsideRing(seatSideRect(slot, seatWall, seatCorner), zone.polygon!)
+              && !allBlockers.some(block => rectOverlapsBlocker(slot, block, spacing.aisleMm)))
+            // A facing pair/T pair/C/cross cell is either kept whole or skipped whole.
+            if (valid) slots.push(...cell)
           }
-        })
-        // The seat illustration must stay inside the room as well: desks whose
-        // chair would cross a wall are dropped together with their cell.
-        const valid = cell.every(slot => layoutRectInsideRing(seatSideRect(slot, seatWall, seatCorner), zone.polygon!)
-          && !blockers.some(block => rectOverlapsBlocker(slot, block, spacing.aisleMm)))
-        // A facing pair/T pair/C/cross cell is either kept whole or skipped whole.
-        if (valid) slots.push(...cell)
-      }
-      if (slots.length) {
-        // Second pass: fill the leftover wall strips with single modules.
-        const fillBudget = Math.max(0, Math.min(target ? target - slots.length : MAX_MODULES, MAX_MODULES - slots.length))
-        slots.push(...edgeFillSlots(zone, w, d, spacing, blockers, slots, fillBudget, seatOverhang, gap, seatCorner))
-        const mains = slots.filter(slot => !slot.fill)
-        candidates.push({ slots, rows: new Set(mains.map(s => Math.round(s.y * 1000))).size, columns: new Set(mains.map(s => Math.round(s.x * 1000))).size, rotated: turned, problem: null, presetId, productStyleId: style })
+          if (slots.length) {
+            if (allowEdgeFill) {
+              // Second pass: fill the leftover wall strips with single modules.
+              const fillBudget = Math.max(0, Math.min(target ? target - slots.length : MAX_MODULES, MAX_MODULES - slots.length))
+              slots.push(...edgeFillSlots(zone, w, d, spacing, allBlockers, slots, fillBudget, seatOverhang, gap, seatCorner))
+            }
+            const mains = slots.filter(slot => !slot.fill)
+            candidates.push({ slots, rows: new Set(mains.map(s => Math.round(s.y * 1000))).size, columns: new Set(mains.map(s => Math.round(s.x * 1000))).size, rotated: turned, problem: null, presetId, productStyleId: style })
+          }
+        }
       }
     }
   }
-  if (!candidates.length && !oversized) {
+  if (!candidates.length && !oversized && allowEdgeFill) {
     // The intact motif fits nowhere; fall back to wall-side singles instead of
     // reporting a dead end, so tight rooms still get an editable starter layout.
-    const fills = edgeFillSlots(zone, w, d, spacing, blockers, [], target || MAX_MODULES, seatOverhang, gap, seatCorner)
+    const fills = edgeFillSlots(zone, w, d, spacing, allBlockers, [], target || MAX_MODULES, seatOverhang, gap, seatCorner)
     if (fills.length) return { slots: fills, rows: new Set(fills.map(s => Math.round(s.y * 1000))).size, columns: new Set(fills.map(s => Math.round(s.x * 1000))).size, rotated: false, problem: null, presetId, productStyleId: style }
   }
   // On equal totals prefer the candidate whose main grid is more complete;

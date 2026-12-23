@@ -30,6 +30,14 @@
 | [登录后办公空间展厅](tasks/HOME-001-office-homepage.md) | 全屏封面、滚动案例、工作台入口和系统管理员内容管理 |
 | [Qwen 图片/PDF 配置](vision-configuration.md) | 后端密钥、模型、地域地址、PDF 页码及识别边界 |
 | [提示词 A/B/C/D 实验](tasks/RENDER-012-prompt-ab-experiment.md) | 完整/精简提示词、平面图贡献与 Prompt Extend 的对照实验 |
+| [MiniMax H3 空间效果图](tasks/RENDER-015-minimax-h3-image.md) | 多图生图、后台任务、历史记录兼容和本机验证 |
+| [TTAPI Nano Banana 3 效果图](tasks/RENDER-019-ttapi-nano-banana-3.md) | 生图模型选择、参考图、异步任务与联调记录 |
+| [单图软装预览](tasks/RENDER-021-decor-render.md) | 固定机位装修底图、软装选项与实景排版对照 |
+| [按已选规格准备效果图](tasks/RENDER-020-selected-product-input-cache.md) | 商品快照、参考图缓存、权限校验与目录超时回归 |
+| [Qwen 保留排版与逐件审核](tasks/RENDER-022-qwen-preserve-layout.md) | 固定机位、桌面分缝和成图结构审核 |
+| [效果图完整房间结构参考](tasks/RENDER-016-complete-room-guide.md) | 完整墙面、门窗贴墙和参考图核对 |
+| [实例级效果图场景](tasks/RENDER-017-instance-scene.md) | 实例选品、立体与平面参考、固定机位和回归核对 |
+| [共用白模与生图参考](tasks/RENDER-018-shared-three-reference.md) | Three.js 几何复用、固定机位导出和任务校验 |
 | [三图空间控制与几何审核](tasks/RENDER-011-spatial-layout-control.md) | F/P三图、地面坐标、两排直线描述与位置审核的实验边界 |
 | [底图先行与后台并行识别](tasks/RECOG-007-progressive-recognition.md) | 预览先到、模型并行、真实进度和标准图缓存 |
 | [原图墙线约束](tasks/RECOG-004-local-wall-contours.md) | 原图墙线与封闭区域校正、来源坐标映射和异常保留 |
@@ -47,8 +55,13 @@
 | [单张图纸上传](tasks/UPLOAD-001-single-drawing.md) | 单图选择/拖放、更换与旧识别预览清理 |
 | [当前图纸进入对应空间](tasks/UPLOAD-002-drawing-canvas-handoff.md) | 上传 ID/识别绑定、后台空间入口、旧底图/模板/家具隔离与空稿恢复 |
 | [图纸工作台与垫图描摹](tasks/UPLOAD-003-drawing-workbench-redesign.md) | 上传与手绘入口、描摹坐标与保存、识别进度续查 |
+| [仅上传未识别的画布入口与楼层匹配](tasks/UPLOAD-004-canvas-entry-guard.md) | 未识别时正常显示画布并保留编辑、楼层匹配、旧远端画布覆盖与识别中入口状态页 |
+| [未识别上传图片的画布底图](tasks/UPLOAD-005-canvas-local-underlay.md) | 已识别沿用方案底图、未识别展示本地上传图片、无图片不显示底图 |
+| [创建项目进入总览并下线旧图纸识别页](tasks/UPLOAD-006-project-create-overview-and-retire-drawing-page.md) | 旧图纸识别页退役、旧地址重定向、总览内上传与手动识别、楼层参考图空状态与新建侧栏调整 |
+| [识别图纸覆盖已有空间确认](tasks/UPLOAD-007-overwrite-zones-on-recognition.md) | 已有空间时识别开始前弹窗确认，确认后识别并清空全部空间及家具/泡泡图/设施/购物车再应用结果，取消不开始识别；锁定空间拒绝清空；失败/刷新保留任务重试但同事期间修改画布须重新确认；取消恢复旧识别绑定；识别中画布页只显示识别状态 |
 | [移除项目信息](tasks/WORKSPACE-001-remove-project-info.md) | 历史上传页精简、资料接口/表移除、设计数据保留与启动迁移 |
 | [项目创建与多楼层](tasks/WORKSPACE-003-project-floors.md) | 项目/需求/楼层规划、分层上传与工作区隔离、楼层树和需求备注 |
+| [项目空间规划树](tasks/WORKSPACE-008-project-space-plan.md) | 图纸上传前建立分区和房间、可选用途、保存和画布关联 |
 | [五入口导航与项目总览](tasks/WORKSPACE-005-project-overview-navigation.md) | 工作台总览、固定封面、房间进度、图纸和兼容旧上传地址 |
 | [项目总览空间选择与批删](tasks/PROJECT-008-overview-space-batch-actions.md) | 整行/复选框选择、取消、原子批删与固定空间编辑入口 |
 | [项目总览固定参考图](tasks/PROJECT-006-fixed-project-reference-cover.md) | 项目级图片上传退役、前端固定封面、楼层参考图兼容与验证 |
@@ -166,16 +179,16 @@ pnpm dev --port 3001
 
 ## 页面与流程
 
-顶部导航为「产品库、项目工作台、空间编辑、提案册、全案清单」，右侧为用户信息入口；顶栏不显示项目/楼层上下文、图纸文件名、空间模板入口或项目导航展开按钮。工作台进入当前项目总览，可返回列表切换项目。创建项目后进入首层上传与识别。侧栏保留项目与楼层树、导入记录和按权限显示的账号操作，窄屏可折叠。
+顶部导航为「产品库、项目工作台、空间编辑、提案册、全案清单」，右侧为用户信息入口；顶栏不显示项目/楼层上下文、图纸文件名、空间模板入口或项目导航展开按钮。工作台进入当前项目总览，可返回列表切换项目。创建项目后进入首层项目总览并上传识别图纸。侧栏保留项目与楼层树、导入记录和按权限显示的账号操作，窄屏可折叠。
 
 | 步骤 | 页面 | 路由 | 说明 |
 |---|---|---|---|
-| 1 | 项目工作台 | `/workspace/project-bench`、`?view=overview&floorId=…`、`?floorId=…` | 分别进入项目列表、当前楼层总览和图纸识别。CAD/PDF/PNG 仍逐层上传，PDF 可选页 |
-| 2 | 空间设计 | `/canvas?floorId=…` | 空间核对、毫米编辑、比例校准、空间模板及排版入口 |
-| 3 | 产品选型 | `/canvas?mode=design&view=products&floorId=…&zoneId=…` | 通过复核门禁后复用设计画布，已确认排版打开款式推荐，其余打开产品选型 |
-| 4 | 项目清单 | `/proposal?floorId=…` | 查看当前楼层的家具配置、数量与报价，核对选品后确认方案 |
+| 1 | 项目工作台 | `/workspace/project-bench`、`?view=overview&floorId=…` | 分别进入项目列表和当前楼层总览；带楼层 `floorId` 的旧 `?floorId=…`、`?view=drawing` 地址重定向到对应楼层总览，仅 `?view=drawing` 回到项目列表。CAD/PDF/PNG 在总览逐层上传，默认手动点击「识别图纸」，PDF 可选页 |
+| 2 | 空间编辑 | `/canvas?floorId=…` | 空间核对、毫米编辑、比例校准、空间模板及排版入口；楼层图纸识别进行中只显示识别状态，不显示画布；产品选型复用 `/canvas?mode=design&view=products&floorId=…&zoneId=…` |
+| 3 | 提案册 | `/proposal-book?floorId=…` | 查看当前楼层方案与提案内容 |
+| 4 | 全案清单 | `/proposal?floorId=…` | 查看当前楼层的家具配置、数量与报价，核对选品后确认方案 |
 
-旧上传地址 `/` 会跳转到项目工作台的上传界面，保留链接中的楼层 ID。空间总览与布局选品共用 `pages/canvas.vue`，通过 `mode` 查询参数切换工作模式。旧 `/spatial-canvas` 地址转到 `/canvas`。
+旧地址 `/` 会跳转到项目工作台项目列表；携带 `floorId` 时进入对应楼层总览。空间总览与布局选品共用 `pages/canvas.vue`，通过 `mode` 查询参数切换工作模式。旧 `/spatial-canvas` 地址转到 `/canvas`。
 
 切换项目或楼层后，顶部三个设计入口使用新楼层 ID。界面在新楼层加载完成后显示空间和清单。旧的无 `floorId` 地址继续使用当前选中楼层。
 
@@ -226,6 +239,14 @@ pnpm e2e:space-review
 
 覆盖底图/轮廓同变换、缩放不改几何、毫米编辑/撤销、图层开关、两点校准、L 形顶点拖动、刷新恢复、CAD Y 轴与偏移、复核确认门禁（未确认拦截/一键复核/徽标统一/确认后刷新恢复排版）、比例与非法轮廓校验及移动布局。截图位于 `screenshots/space-review/`，均为演示或模拟数据。实际验证结果及剩余边界见 [GEOM-003 记录](../docs/tasks/GEOM-003-space-review-workbench.md)。
 
+多边形泡泡图草稿专项（先 `pnpm build`，自动启动/关闭独立生产预览，拦截全部 API）：
+
+```bash
+pnpm e2e:annotation-polygon
+```
+
+覆盖空间核对页与产品选型页共用的闭合半透明预览、最近边插点、8px 顶点命中、3px 拖动阈值、move/grabbing 光标、非法拖动提示且保持最后有效位置、越界恢复按下点位并提示、拖动后精确撤点，以及新建/重绘期间 Ctrl+Z 只撤点不触发全局撤销、完成后恢复全局撤销和保存/刷新/取消重绘。该脚本不生成截图，属于模拟 UI 回归，不代表真实后端或业务验收。详见 [GEOM-016](tasks/GEOM-016-layout-boundary.md)。
+
 空间模板：校准实际比例后，在画布底部点击“生成空间模板”，查看彩色分区、名称与面积。可命名后保存到项目、选择历史模板、导出 JSON，或基于模板进入排版。改动草稿会提示模板需要更新；使用历史模板会创建独立布局副本，当前草稿可撤销。直接进入排版先捕获本地模板，只有明确保存成功才显示远端已保存。数据库迁移见 [GEOM-004](../docs/tasks/GEOM-004-space-template.md)。
 
 ```bash
@@ -242,13 +263,13 @@ pnpm e2e:dimensions
 
 右侧“图中尺寸自动校准”支持读取/重新读取、点击标注对照底图、切换无单位标注的 mm/cm/m 解释及确认应用。候选不会自动改变尺寸；应用后可直接进入家具排版，复核疑点按需修改。测试覆盖确认/撤销/重复应用、编辑保留/刷新、冲突及异步过期保护。截图位于 `screenshots/dimension-calibration/`；真实调用结果与剩余边界见 [RECOG-003](../docs/tasks/RECOG-003-dimension-calibration.md)。
 
-图片/PDF 上传页专项测试（先执行 `pnpm build`，脚本自动启动并关闭独立测试预览服务，使用模拟接口）：
+项目总览图片/PDF 上传专项测试（先执行 `pnpm build`，脚本自动启动并关闭独立测试预览服务，使用模拟接口）：
 
 ```bash
 pnpm e2e:vision
 ```
 
-覆盖识别预览、待校准显示、置信度、PDF 指定页码及识别失败反馈；不调用真实百炼。
+覆盖单图选择、批量拖放拒绝、格式校验、换图/刷新与 IndexedDB 持久化、PDF 指定页码、已有空间识别前覆盖确认/取消、识别结果应用及识别失败反馈；不调用真实百炼。
 
 构建：
 

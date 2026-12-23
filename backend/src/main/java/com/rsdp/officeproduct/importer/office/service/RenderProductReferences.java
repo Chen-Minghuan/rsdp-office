@@ -2,17 +2,21 @@ package com.rsdp.officeproduct.importer.office.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.*;
+import com.rsdp.officeproduct.importer.common.AccessDeniedException;
 import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.config.RsdpMainProperties;
 import com.rsdp.officeproduct.importer.dto.response.ProductDetailDto;
 import com.rsdp.officeproduct.importer.office.dto.OfficeProductDto;
 import com.rsdp.officeproduct.importer.office.product.LocalProductReference;
 import com.rsdp.officeproduct.importer.office.product.LocalProductService;
+import com.rsdp.officeproduct.importer.service.RenderInputCache;
 import com.rsdp.officeproduct.importer.service.RsdpCatalogGateway;
 import com.rsdp.officeproduct.importer.service.VisionImagePreparer;
+import jakarta.annotation.PreDestroy;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.event.TransactionalEventListener;
 import org.springframework.web.client.RestTemplate;
 
 import javax.imageio.ImageIO;
@@ -21,8 +25,12 @@ import java.awt.image.BufferedImage;
 import java.io.*;
 import java.net.URI;
 import java.nio.file.*;
+import java.time.Duration;
 import java.util.*;
 import java.util.List;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -37,6 +45,13 @@ public class RenderProductReferences {
     private final RsdpMainProperties mainProperties;
     private final ProductVisualUnderstandingService understanding;
     private final LocalProductService localProducts;
+    private final RenderInputCache<String, List<ProductDetailDto.Image>> publicGalleries =
+        new RenderInputCache<>(Duration.ofMinutes(5), 128, ignored -> 1);
+    private final RenderInputCache<ImageKey, CandidateImage> referencePhotos =
+        new RenderInputCache<>(Duration.ofMinutes(5), 64 * 1024 * 1024,
+            photo -> photo.source().png().length + photo.image().getWidth() * photo.image().getHeight() * 4);
+    private final ThreadPoolExecutor warmups = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS,
+        new ArrayBlockingQueue<>(8), Thread.ofVirtual().name("render-reference-").factory(), new ThreadPoolExecutor.DiscardPolicy());
 
     public record Prepared(List<byte[]> images, ArrayNode manifest, String prompt,ObjectNode understanding) {
         public Prepared(List<byte[]> images,ArrayNode manifest,String prompt) { this(images,manifest,prompt,emptyUnderstanding()); }
@@ -44,9 +59,11 @@ public class RenderProductReferences {
         private static ObjectNode emptyUnderstanding() { return JsonNodeFactory.instance.objectNode().put("status","NOT_REQUIRED"); }
     }
     private record CandidateImage(ProductVisualUnderstandingService.SourceImage source,BufferedImage image) { }
-    private record ProductGroupImage(String referenceId,BufferedImage image) { }
+    private record ImageKey(String productId, String url) { }
+    record ProductBound(String productId, String rspuId, String name, String imageUrl) { }
+    private record ProductGroupImage(String referenceId,List<String> instanceRefs,BufferedImage image) { }
     private record PreparedView(ProductVisualUnderstandingService.SourceImage source,BufferedImage image,RenderSubjectCropper.Result isolation) { }
-    private record CandidateProduct(OfficeProductDto product,String referenceId,List<RenderFurnitureBindings.Binding> bindings,
+    private record CandidateProduct(OfficeProductDto product,String name,String variant,String referenceId,List<RenderFurnitureBindings.Binding> bindings,
                                     List<CandidateImage> images,List<String> warnings,int availableImageCount) { }
 
     public Prepared prepare(JsonNode scene) { return prepare(scene,RenderFurnitureBindings.from(scene)); }
@@ -61,47 +78,57 @@ public class RenderProductReferences {
         int furnitureIndex=0;
         for(JsonNode item:scene.path("furniture")) { furnitureIndex++;furnitureById.put(item.path("id").asText(),item);furnitureNumbers.put(item.path("id").asText(),furnitureIndex); }
         LinkedHashMap<String,List<RenderFurnitureBindings.Binding>> chosen=new LinkedHashMap<>();
+        Map<String,JsonNode> selections=new HashMap<>();
         for(var binding:bindings.items()) {
             if(binding.productId().isBlank()) continue;
             JsonNode item=furnitureById.get(binding.furnitureId());
             if(item==null || !binding.productId().equals(item.path("productId").asText())) throw new BusinessException("家具商品绑定关系已变化，请重新保存排版后生成");
-            String selectedId=item.path("productSelection").path("product").path("id").asText(binding.productId());
+            JsonNode selected=item.path("productSelection").path("product");
+            String selectedId=selected.path("id").asText(binding.productId());
             if(!binding.productId().equals(selectedId)) throw new BusinessException("模块绑定商品与选品记录不一致，请重新选品");
+            JsonNode prior=selections.putIfAbsent(binding.productId(),selected);
+            if(prior!=null) {
+                String parent=selected.path("rspuId").asText("");
+                String priorParent=prior.path("rspuId").asText("");
+                if(!parent.isBlank()&&!priorParent.isBlank()&&!parent.equals(priorParent)) {
+                    throw new BusinessException("同一规格的商品主档不一致，请重新选品");
+                }
+                if(priorParent.isBlank()&&!parent.isBlank()) selections.put(binding.productId(),selected);
+            }
             chosen.computeIfAbsent(binding.productId(),key->new ArrayList<>()).add(binding);
         }
         if(chosen.isEmpty()) return Prepared.empty();
         if(chosen.size()>12) throw new BusinessException("三图空间控制模式单次最多支持 12 种商品，请分空间生成");
-        Map<String,OfficeProductDto> catalog=office.listOfficeProducts().stream().collect(Collectors.toMap(OfficeProductDto::getId,Function.identity(),(a,b)->a));
-
         List<CandidateProduct> candidates=new ArrayList<>();
-        for(var choice:chosen.entrySet()) candidates.add(candidates(choice.getKey(),choice.getValue(),catalog));
+        for(var choice:chosen.entrySet()) candidates.add(candidates(choice.getKey(),choice.getValue(),selections.get(choice.getKey())));
         var batch=understanding.understandAll(candidates.stream().map(this::request).toList());
 
         ArrayNode manifest=JsonNodeFactory.instance.arrayNode();
         List<ProductGroupImage> photos=new ArrayList<>();
         StringBuilder prompt=new StringBuilder("\n商品外观约束：图1和图2只负责空间与布局；图3为带P编号的所选商品外观参考板，不提供数量、位置或房间设计。参考板中的商品组按从左到右、从上到下排列；每件商品可能包含多视角照片，所有视角属于同一个商品，不得按照片数增加家具。主视角决定整体轮廓，其他角度补充侧面、背面及细节。按照片保留各商品的轮廓、桌腿/扶手/屏风结构、柜体位置、颜色和材质，不得用通用家具或装修风格替换所选款式。不要把参考板、编号、商品文字或照片背景绘入成品。未绑定商品的模块仍按类型表达。\n"
-            + "多视角与家具结构约束：参考板中图片的左右位置、大小和排列顺序不表示家具的正面、背面或侧面。参考所有视角理解同一件家具的完整外观，根据图1的空间视角和家具朝向，只自然呈现当前可见的一侧；不可见部分不得翻到可见面，不得同时暴露商品所有方向，不得把多张参考照片拼贴或融合成一件扭曲家具。优先生成结构完整、稳定、可正常使用的家具，再赋予商品外观特征。每件家具必须是一个连贯的三维实体，各部件具有合理的连接和支撑关系；水平受力面保持连续和平稳，竖向支撑合理连接；柜体、挡板、开放格、桌腿或扶手只能位于其所属面。不得出现部件重复、交叉、悬空、断裂、翻面或正反结构叠加。\n");
+            + "多视角与家具结构约束：参考板中图片的左右位置、大小和排列顺序不表示家具的正面、背面或侧面。参考所有视角理解同一件家具的完整外观，根据成图机位和参考布局中的家具朝向，只自然呈现当前可见的一侧；不可见部分不得翻到可见面，不得同时暴露商品所有方向，不得把多张参考照片拼贴或融合成一件扭曲家具。优先生成结构完整、稳定、可正常使用的家具，再赋予商品外观特征。每件家具必须是一个连贯的三维实体，各部件具有合理的连接和支撑关系；水平受力面保持连续和平稳，竖向支撑合理连接；柜体、挡板、开放格、桌腿或扶手只能位于其所属面。不得出现部件重复、交叉、悬空、断裂、翻面或正反结构叠加。\n");
         int productIndex=0;
         for(CandidateProduct candidate:candidates) {
             int imageNumber=3,groupNumber=productIndex+1;productIndex++;
             OfficeProductDto product=candidate.product();String referenceId=candidate.referenceId();
             var agentResult=batch.forProduct(product.getId());
             if(agentResult!=null && "INVALID_RESPONSE".equals(agentResult.status()))
-                throw new BusinessException("商品参考图构成或目标未通过校验，请上传清晰单品图或核对套组目标："+product.getName());
+                throw new BusinessException("商品参考图构成或目标未通过校验，请上传清晰单品图或核对套组目标："+candidate.name());
             ObjectNode profile=agentResult!=null && agentResult.usable()?agentResult.profile():null;
             var sources=candidate.images().stream().map(CandidateImage::source).toList();
-            var selection=RenderReferencePlanner.select(sources,profile,product.getName());
+            var selection=RenderReferencePlanner.select(sources,profile,candidate.name());
             Map<String,CandidateImage> decodedById=candidate.images().stream().collect(Collectors.toMap(image->image.source().imageId(),Function.identity()));
             List<PreparedView> views=new ArrayList<>();
             for(var source:selection.images()) {
                 CandidateImage sourceImage=decodedById.get(source.imageId());
-                var isolation=RenderSubjectCropper.prepare(sourceImage.image(),profileView(profile,source),product.getName(),profile!=null);
+                var isolation=RenderSubjectCropper.prepare(sourceImage.image(),profileView(profile,source),candidate.name(),profile!=null);
                 views.add(new PreparedView(source,isolation.image(),isolation));
             }
-            photos.add(new ProductGroupImage(referenceId,productViews(views.stream().map(PreparedView::image).toList())));
+            photos.add(new ProductGroupImage(referenceId,candidate.bindings().stream().map(RenderFurnitureBindings.Binding::referenceId).toList(),
+                productViews(views.stream().map(PreparedView::image).toList())));
 
             ObjectNode entry=manifest.addObject();
-            entry.put("referenceId",referenceId).put("productId",product.getId()).put("name",product.getName()).put("variant",product.getVariant());
+            entry.put("referenceId",referenceId).put("productId",product.getId()).put("name",candidate.name()).put("variant",candidate.variant());
             entry.put("agentStatus",agentResult==null?"UNAVAILABLE":agentResult.status());
             if(profile!=null) entry.set("visualProfile",profile);
             ArrayNode allImages=entry.putArray("candidateImages");candidate.images().forEach(image->imageMetadata(allImages,image.source()));
@@ -125,39 +152,101 @@ public class RenderProductReferences {
         return new Prepared(images,manifest,prompt.toString(),batch.manifest(understanding.maxNewProductsPerRender()));
     }
 
-    private CandidateProduct candidates(String productId,List<RenderFurnitureBindings.Binding> bindings,Map<String,OfficeProductDto> catalog) {
-        OfficeProductDto product=catalog.get(productId);
-        if(product==null) throw new BusinessException("所选商品已不可用，请重新核对选品后生成："+productId);
+    private CandidateProduct candidates(String productId,List<RenderFurnitureBindings.Binding> bindings,JsonNode selected) {
+        OfficeProductDto product=checkedProduct(productId,selected);
+        String name=selected.path("name").asText(product.getName());
+        String variant=selected.path("variant").asText(product.getVariant());
         String referenceId=bindings.get(0).productReferenceId();
         LinkedHashSet<String> urls=new LinkedHashSet<>();
         if(product.getImageUrl()!=null && !product.getImageUrl().isBlank()) urls.add(product.getImageUrl());
+        List<String> warnings=new ArrayList<>();
         if (LocalProductReference.isLocal(product.getRspuId())) {
             var detail = localProducts.detail(LocalProductReference.productId(product.getRspuId()));
             detail.images().forEach(asset -> urls.add(LocalProductReference.imagePath(asset.id())));
         } else if(product.getRspuId()!=null) {
-            List<ProductDetailDto.Image> assets=catalogGateway.getProductDetail(product.getRspuId()).getImages();
+            List<ProductDetailDto.Image> assets;
+            try { assets=publicGallery(product.getRspuId()); }
+            catch(BusinessException unavailable) {
+                if(unavailable.getCode()==401 || unavailable.getCode()==403 || unavailable.getCode()==404 || urls.isEmpty()) {
+                    throw new BusinessException(503,"暂时无法读取商品参考图，请稍后重试："+name);
+                }
+                assets=List.of();warnings.add("商品图库暂不可用，使用可读取的主图");
+            }
             if(assets!=null) for(var asset:assets) {
                 if(asset.getVariantId()!=null && !asset.getVariantId().isBlank() && !Objects.equals(asset.getVariantId(),product.getVariantId())) continue;
                 if(asset.getStorageUrl()!=null && !asset.getStorageUrl().isBlank()) urls.add(asset.getStorageUrl());
             }
         }
-        List<CandidateImage> images=new ArrayList<>();List<String> warnings=new ArrayList<>();Set<String> hashes=new HashSet<>();
+        String savedImage=selected.path("imageUrl").asText("");
+        if(urls.remove(savedImage)) urls.addFirst(savedImage);
+        List<CandidateImage> images=new ArrayList<>();Set<String> hashes=new HashSet<>();
         for(String url:urls) {
             if(images.size()>=4) break;
             try {
-                byte[] bytes=readImage(url,product.getName());String hash=VisionImagePreparer.sha256(bytes);
-                if(!hashes.add(hash)) continue;
-                BufferedImage decoded=decode(bytes,product.getName());String imageId="IMG-"+hash.substring(0,16);
-                images.add(new CandidateImage(new ProductVisualUnderstandingService.SourceImage(imageId,url,hash,png(decoded,product.getName())),decoded));
+                var photo=photo(new ImageKey(productId,url),name);
+                if(hashes.add(photo.source().imageSha256())) images.add(photo);
             } catch(BusinessException unavailable) { warnings.add("一张商品图片不可读，已尝试其他可用图片"); }
         }
-        if(images.isEmpty()) throw new BusinessException("所选商品没有可用图片，请补齐 PNG/JPG 图片后生成："+product.getName());
-        return new CandidateProduct(product,referenceId,bindings,images,warnings,urls.size());
+        if(images.isEmpty()) throw new BusinessException("所选商品没有可用图片，请核对参考图后生成："+name);
+        return new CandidateProduct(product,name,variant,referenceId,bindings,images,warnings,urls.size());
     }
+
+    private OfficeProductDto checkedProduct(String productId, JsonNode selected) {
+        String description=selected.path("name").asText(productId);
+        String variant=selected.path("variant").asText("");
+        if(!variant.isBlank()) description+="（"+variant+"）";
+        OfficeProductDto product;
+        try {
+            product=office.renderProductVariant(selected.path("rspuId").asText(null),productId);
+        } catch(AccessDeniedException denied) {
+            throw new BusinessException(403,"当前工作区无权使用所选商品："+description);
+        } catch(BusinessException unavailable) {
+            if(unavailable.getCode()==404 && unavailable.getMessage().startsWith("该款式由 Office 本地商品提供")) {
+                throw new BusinessException(409,"所选公共商品已由本地同款覆盖，请重新选品："+description);
+            }
+            throw new BusinessException(503,"暂时无法核验所选商品，请稍后重试："+description);
+        }
+        if(product==null) throw new BusinessException(409,"当前目录中没有此有效商品规格，请核对选品："+description);
+        return product;
+    }
+
+    private List<ProductDetailDto.Image> publicGallery(String rspuId) {
+        var cached=publicGalleries.get(rspuId);
+        if(cached!=null) return cached;
+        var gallery=List.copyOf(catalogGateway.renderProductImages(rspuId));
+        publicGalleries.put(rspuId,gallery);
+        return gallery;
+    }
+
+    private CandidateImage photo(ImageKey key,String name) {
+        var cached=referencePhotos.get(key);
+        if(cached!=null) return cached;
+        byte[] bytes=readImage(key.url(),name);
+        String hash=VisionImagePreparer.sha256(bytes);
+        BufferedImage decoded=decode(bytes,name);
+        var prepared=new CandidateImage(new ProductVisualUnderstandingService.SourceImage(
+            "IMG-"+hash.substring(0,16),key.url(),hash,png(decoded,name)),decoded);
+        referencePhotos.put(key,prepared);
+        return prepared;
+    }
+
+    /** The approved public primary image can be prepared after the binding commits. */
+    @TransactionalEventListener
+    public void warmPublicReference(ProductBound event) {
+        if(event.rspuId()==null||LocalProductReference.isLocal(event.rspuId())||!isMainImageUrl(event.imageUrl())) return;
+        var key=new ImageKey(event.productId(),event.imageUrl());
+        if(referencePhotos.get(key)!=null) return;
+        warmups.execute(()->{
+            try { photo(key,event.name()); }
+            catch(BusinessException unavailable) { /* A later render can retry or use an auxiliary image. */ }
+        });
+    }
+
+    @PreDestroy void stopWarmups() { warmups.shutdownNow(); }
 
     private ProductVisualUnderstandingService.Request request(CandidateProduct candidate) {
         OfficeProductDto product=candidate.product();
-        return new ProductVisualUnderstandingService.Request(product.getId(),product.getRspuId(),product.getVariantId(),product.getName(),
+        return new ProductVisualUnderstandingService.Request(product.getId(),product.getRspuId(),product.getVariantId(),candidate.name(),
             candidate.images().stream().map(CandidateImage::source).toList());
     }
     private static void imageMetadata(ArrayNode target,ProductVisualUnderstandingService.SourceImage image) {
@@ -201,7 +290,7 @@ public class RenderProductReferences {
 
     private boolean isMainImageUrl(String url) {
         String base=mainProperties.getBaseUrl();if(base==null || base.isBlank()) return false;
-        return url.startsWith(base.replaceAll("/+$","")+"/api/v1/images/");
+        return url!=null && url.startsWith(base.replaceAll("/+$","")+"/api/v1/images/");
     }
     Path imageDirectory() { return Path.of(System.getProperty("user.dir"),"uploads","images"); }
 
@@ -246,12 +335,31 @@ public class RenderProductReferences {
             for(int i=0;i<photos.size();i++) {
                 int x=i%columns*cellW,y=i/columns*cellH;ProductGroupImage group=photos.get(i);BufferedImage photo=group.image();
                 g.setColor(new Color(35,55,65));g.setFont(new Font(Font.SANS_SERIF,Font.BOLD,30));g.drawString(group.referenceId(),x+16,y+38);
-                double scale=Math.min((cellW-32.0)/photo.getWidth(),(cellH-70.0)/photo.getHeight());int w=(int)(photo.getWidth()*scale),h=(int)(photo.getHeight()*scale);
-                g.drawImage(photo,x+(cellW-w)/2,y+54+(cellH-70-h)/2,w,h,null);
+                int captionHeight=drawInstanceCaption(g,group.instanceRefs(),x+16,y+61,cellW-32);
+                int photoTop=54+captionHeight;
+                double scale=Math.min((cellW-32.0)/photo.getWidth(),(cellH-photoTop-16.0)/photo.getHeight());int w=(int)(photo.getWidth()*scale),h=(int)(photo.getHeight()*scale);
+                g.drawImage(photo,x+(cellW-w)/2,y+photoTop+(cellH-photoTop-16-h)/2,w,h,null);
             }
         } finally { g.dispose(); }
         try { var output=new ByteArrayOutputStream();ImageIO.write(board,"png",output);return output.toByteArray(); }
         catch(IOException e) { throw new BusinessException("商品外观参考图无法生成"); }
+    }
+
+    private int drawInstanceCaption(Graphics2D graphics,List<String> refs,int x,int y,int width) {
+        graphics.setFont(new Font(Font.SANS_SERIF,Font.PLAIN,19));
+        var metrics=graphics.getFontMetrics();
+        String prefix="×"+refs.size()+"  ";
+        String line=prefix;
+        int lines=1;
+        for(String ref:refs) {
+            String next=line+ref+" ";
+            if(metrics.stringWidth(next)>width) {
+                graphics.drawString(line,x,y+(lines-1)*22);
+                line=ref+" ";lines++;
+            } else line=next;
+        }
+        graphics.drawString(line,x,y+(lines-1)*22);
+        return 10+lines*22;
     }
 
 }

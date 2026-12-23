@@ -8,8 +8,8 @@ const workspace = useWorkspaceStore()
 const showProjectActivity = computed(() => route.path === projectBenchPath
   && !auth.isDataEntry.value && (!authEnabled || !!auth.user.value && auth.user.value.role !== 'ADMIN')
   && workspace.projects.length > 0)
-const { isProjectBench, isProjectOverview, isProjectDrawing } = useWorkspaceNavigation()
-const isProjectList = computed(() => isProjectBench.value && !isProjectOverview.value && !isProjectDrawing.value)
+const { isProjectBench, isProjectOverview } = useWorkspaceNavigation()
+const isProjectList = computed(() => isProjectBench.value && !isProjectOverview.value)
 const props = defineProps<{ collapsible?: boolean }>()
 const isCanvasPage = computed(() => route.name === 'canvas' || route.path.replace(/\/$/, '') === '/canvas')
 const mobileOpen = ref(false)
@@ -222,7 +222,7 @@ onBeforeUnmount(() => {
             <ProjectRequirementsSection class="split-pane split-pane-req" :class="{ 'is-collapsed': isCollapsed('requirements') }" />
           </template>
         </div>
-        <ProjectActivitySidebar v-if="showProjectActivity" class="sidebar-activity flex-none" />
+        <ProjectActivitySidebar v-if="showProjectActivity" class="flex-none" />
       </template>
     </div>
     <div
@@ -263,7 +263,6 @@ onBeforeUnmount(() => {
 .sidebar-admin-nav { gap: 4px 12px; padding: 6px 14px; border-bottom: 1px solid #e8e5e5; }
 .sidebar-admin-nav a { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 600; color: #5b2a80; }
 .sidebar-admin-nav a:hover { text-decoration: underline; }
-.sidebar-activity { border-bottom: 1px solid #e8e5e5; }
 
 .sidebar-resize-handle {
   position: absolute;

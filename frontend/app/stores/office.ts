@@ -13,7 +13,7 @@ import type {
   ProductCombo,
   CustomerComment,
 } from '~/types/office'
-import type { FloorPlanAnalysisResponse, FloorPlanDrawingBounds } from '~/types/floorPlan'
+import type { FloorPlanAnalysisResponse } from '~/types/floorPlan'
 import { useFloorPlanApi } from '~/composables/useFloorPlanApi'
 import {
   PRODUCTS as SAMPLE_PRODUCTS,
@@ -23,6 +23,7 @@ import {
 import { uid, money } from '~/utils/helpers'
 import { createFurnitureObjects } from '~/utils/layout'
 import type { OfficeLayoutMode, OfficeLayoutSpacing } from '~/utils/officeAutoLayout'
+import { restoreBackedUpFloorFile } from '~/utils/floorFileStorage'
 import { furnitureById } from '~/utils/manualFurniture'
 import { createTemplateFurniture } from '~/utils/officeFurniture'
 import type { CustomOfficeModule, OfficeModuleInput } from '~/types/officeModule'
@@ -32,7 +33,7 @@ import { furnitureChannelProblem, identifyManualFurniture, manualOfficeFurniture
 import type { OfficeFurniturePlacement } from '~/utils/officeManualPlacement'
 import { OFFICE_LAYOUT_SPACING } from '~/utils/officeAutoLayout'
 import { normalizePolygon, polygonBoundsMm, mapRoomType } from '~/utils/floorPlan'
-import { geometryForZone, planScaleMm, ringProblem, ringsOverlap, zoneRing, zoneLayoutProblem } from '~/utils/spatial/review'
+import { geometryForZone, resolveReviewDrawingBasis, ringProblem, ringsOverlap, zoneRing, zoneLayoutProblem } from '~/utils/spatial/review'
 import { inferRectangleFrame, polygonCentroid, resizeRectangle, rotateRing } from '~/utils/spatial/geometry'
 import { intersectRings, planColumnCutouts, subtractRings, unionRings } from '~/utils/spatial/boolean'
 import { planSplitGeometry, planSplitReassignment, type SplitPiece } from '~/utils/spatial/splitReassign'
@@ -40,19 +41,25 @@ import type { SpaceTemplate } from '~/types/spaceTemplate'
 import { captureSpaceTemplate, templateMatches, templateLayoutProblem, zonesFromTemplate, templatePlan } from '~/utils/spatial/spaceTemplate'
 import { applyDesignCorrections } from '~/utils/spatial/designCorrections'
 import { drawingMatchesPlan, recognitionRunning } from '~/utils/drawingContext'
-import { canKeepTraceGeometry, tracePlanForFile, tracePreviewUrl, traceSourceMatches, validTraceBounds } from '~/utils/drawingTrace'
+import { shouldAdoptRemoteCanvas } from '~/utils/canvasCacheSync'
+import { tracePlanForFile } from '~/utils/drawingTrace'
+import { canvasSnapshotFingerprint } from '~/utils/overwriteGuard'
+import { recognitionTaskMatchesDrawing, type StoredRecognitionTask } from '~/utils/recognitionTask'
+import { drawingFileKind } from '~/utils/drawingUpload'
 import { createUuid } from '~/utils/uuid'
 import type { LayoutChannel, LayoutPreferences, LayoutProposal } from '~/types/layoutPlanning'
 import type { LayoutRegion, SpatialFacility, SpatialObstacle } from '~/types/spatial'
 import { MIN_DOOR_OPENING_LENGTH_MM, doorOpeningHasMinimumLength, migrateLegacyDoorClearances, migrateLayoutExclusions, obstacleRing } from '~/utils/spatial/obstacles'
 import { layoutRegionProblem, layoutRegionRing, measureLayoutRegionWallOffsets, transformLayoutRegionGeometry } from '~/utils/spatial/layoutRegions'
 import { facilityCanvasPoints, facilityProblem, migrateLegacyPointOutlets } from '~/utils/spatial/facilities'
+import { fireClearanceBindingSignature } from '~/utils/spatial/fireClearance'
 import { layoutSourceKey, furnitureSeatCount, confirmedLayoutProblem, confirmedLayoutWarning } from '~/utils/layoutPlanning'
 import { mixedOfficeSeats, mixedOfficeUnits, mixedPlacementProblem } from '~/utils/mixedLayout'
 import { clampChannelsToZone } from '~/utils/layoutChannels'
 import { detectTranslation, shiftZoneOwnedObjects, translateZonePatch } from '~/utils/spatial/zoneTranslation'
 import { MAX_SPACE_NAME_LENGTH, planZoneRenames } from '~/utils/spatial/spaceBatchRename'
-import { clearDisplayCategory, isCustomDisplayCategory, normalizeLegacyDisplayCategory } from '~/utils/spatial/spaceCategories'
+import { preserveManualFunctionalZones } from '~/utils/spatial/recognitionFunctionalZones'
+import { DEFAULT_FUNCTIONAL_ZONE, clearDisplayCategory, isCustomDisplayCategory, normalizeLegacyDisplayCategory } from '~/utils/spatial/spaceCategories'
 import { proposalFurnitureCartMismatches, type ProposalFurnitureCartMismatch } from '~/utils/proposalFurnitureGate'
 import { normalizeCustomerComment } from '~/utils/proposalCustomerComment'
 import { planCartLineReduction, planZoneCartRestore, planZoneContentClear, planZoneDeletion } from '~/utils/cartLineReduction'
@@ -309,6 +316,7 @@ type ReviewGeometryEdit = {
   reviewAll?: boolean
 }
 type CanvasHistorySnapshot = Pick<CanvasHistoryState, 'objects' | 'blank' | 'floorPlan' | 'spaceTemplate' | 'cart'> & {
+  files?: ProjectFile[]
   traceDrawingId?: string
   trace?: ProjectFile['trace']
   spaceTemplateDirty?: boolean
@@ -316,6 +324,10 @@ type CanvasHistorySnapshot = Pick<CanvasHistoryState, 'objects' | 'blank' | 'flo
 }
 type CanvasSyncState = Pick<OfficeState, 'workspaceId' | 'schemeToken'>
 type CanvasSyncContext = CanvasSyncState & { storageScope: string }
+type RecognitionCommitResult =
+  | { ok: true }
+  | { ok: false; error: string; conflict?: boolean; remoteBaseline?: string; confirmationRooms?: StoredRecognitionTask['confirmationRooms'] }
+
 type SpaceReviewSource = 'MANUAL' | 'SYSTEM_AUTO'
 type ReviewApi = ReturnType<typeof useOfficeApi>
 type SpaceReviewResult = Awaited<ReturnType<ReviewApi['confirmSpaceReview']>>
@@ -334,6 +346,13 @@ function canWriteCanvas(state: OfficeState, context: CanvasSyncContext) {
   return !!context.workspaceId && state.apiReady && sameCanvasSyncContext(state, context) && canEditFloor(context.workspaceId)
 }
 
+function isCanvasConflictError(error: unknown) {
+  const candidate = error as { statusCode?: number; status?: number; data?: { code?: number; message?: string }; message?: string } | null
+  if (candidate?.statusCode === 409 || candidate?.status === 409 || candidate?.data?.code === 409) return true
+  const message = typeof candidate?.data?.message === 'string' ? candidate.data.message : candidate?.message || ''
+  return /画布已变化|画布或房间方案已变化|画布版本已过期/.test(message)
+}
+
 function canvasSavePayload(state: OfficeState) {
   const { objects, files, canvasMode: mode, designZoneId, canvasRevision: revision, schemeToken, blank } = state
   return { objects, files, mode, designZoneId, revision, schemeToken, blank }
@@ -349,10 +368,24 @@ function reviewGeometryKey(zones: ZoneObject[]) {
     zone.actualWidthMm, zone.actualDepthMm, zone.polygon, zone.x, zone.y, zone.w, zone.h]))
 }
 
+function cloneProjectFiles(files: ProjectFile[]): ProjectFile[] {
+  return files.map(file => ({ ...file, ...(file.trace ? { trace: { ...file.trace } } : {}) }))
+}
+
+/** 将图纸绑定还原为指定识别结果，避免撤销后旧画布再次被新识别结果导入覆盖。 */
+function restoreDrawingFiles(files: ProjectFile[], floorPlan: FloorPlanAnalysisResponse | null): ProjectFile[] {
+  const restored = cloneProjectFiles(files)
+  if (!floorPlan?.analysisId || floorPlan.inputMode === 'manual') return restored
+  return restored.map((file) => {
+    if (floorPlan.sourceDrawingId && file.drawingId && floorPlan.sourceDrawingId !== file.drawingId) return file
+    return { ...file, analysisId: floorPlan.analysisId, appliedAnalysisId: floorPlan.analysisId }
+  })
+}
+
 function canvasHistorySnapshot(state: CanvasHistoryState, traceDrawingId = state.files[0]?.drawingId): CanvasHistorySnapshot {
-  const { objects, blank, floorPlan, spaceTemplate, spaceTemplateDirty, cart } = state
-  const trace = state.files[0]?.trace
-  return { objects, blank, floorPlan: trace?.id === floorPlan?.analysisId ? null : floorPlan,
+  const { objects, files, blank, floorPlan, spaceTemplate, spaceTemplateDirty, cart } = state
+  const trace = files[0]?.trace
+  return { objects, files: cloneProjectFiles(files), blank, floorPlan: trace?.id === floorPlan?.analysisId ? null : floorPlan,
     spaceTemplate, spaceTemplateDirty, cart, traceDrawingId, trace }
 }
 
@@ -559,6 +592,7 @@ function recognizedZones(plan: FloorPlanAnalysisResponse): ZoneObject[] {
       h: bounds ? bounds.maxY - bounds.minY : 0,
       name: room.label || '未命名空间',
       zoneType: mapRoomType(room.roomType),
+      displayCategory: room.functionalZone || DEFAULT_FUNCTIONAL_ZONE,
       seats: 0,
       note: '',
       tone,
@@ -608,6 +642,9 @@ function loadLocalState(workspaceId: string): Partial<OfficeState> {
     // 旧示例底图已下线，已保存的空间和来源标记继续保留。
     if (parsed.floorPlan?.previewUrl === '/examples/office-review.svg') delete parsed.floorPlan.previewUrl
     parsed.files = singleDrawing(parsed.files, parsed.floorPlan?.sourceName)
+    // 旧缓存未记录服务端确认修订号时按已同步处理，避免旧草稿永久压住远端新版本；
+    // 本地修订领先远端的情况仍由 canvasCacheSync 保护。
+    if (!Number.isFinite(parsed.savedCanvasRevision)) parsed.savedCanvasRevision = parsed.canvasRevision || 1
     const objects = parsed.objects ?? []
     const changedLayoutZones = migrateLegacyCanvasObjects(objects)
     if (changedLayoutZones.length) {
@@ -621,7 +658,7 @@ function loadLocalState(workspaceId: string): Partial<OfficeState> {
     } else if (workspaceId === LEGACY_WORKSPACE_ID && !authEnabled) {
       localStorage.removeItem(LEGACY_STORAGE_KEY)
     }
-    const { undoStack, redoStack, workspaceId: storedWorkspaceId, initialized, loading, apiReady, products, catalogStatus, savedCanvasRevision, canvasCartBusy, annotationLockedZoneId, ...rest } = parsed
+    const { undoStack, redoStack, workspaceId: storedWorkspaceId, initialized, loading, apiReady, products, catalogStatus, canvasCartBusy, annotationLockedZoneId, ...rest } = parsed
     return { ...rest, customModules: restoreCustomModules(rest.customModules), furniturePlacement: null, furnitureClipboard: null, roomLayoutClipboard: null, pendingRoomLayoutPaste: null, channelClipboard: null, channelPlacement: null, obstacleClipboard: null, obstaclePlacement: null }
   } catch {
     return {}
@@ -774,14 +811,22 @@ export const useOfficeStore = defineStore('office', {
 
         this.apiReady = canvasResult.available
         const canvas = canvasResult.canvas
-        this.savedCanvasRevision = canvas?.revision ?? 1
-        const schemeChanged = canvas != null && canvas.schemeToken !== this.schemeToken
-        if (canvas && Array.isArray(canvas.objects) && (schemeChanged || canvas.revision >= this.canvasRevision)) {
+        const remoteFiles = canvas ? singleDrawing(canvas.files, this.floorPlan?.sourceName) : []
+        const adoptRemoteCanvas = canvas != null && shouldAdoptRemoteCanvas({
+          localRevision: this.canvasRevision,
+          localSavedRevision: this.savedCanvasRevision,
+          localSchemeToken: this.schemeToken,
+          remoteRevision: canvas.revision,
+          remoteSchemeToken: canvas.schemeToken,
+          remoteObjects: canvas.objects,
+        })
+        if (canvas && adoptRemoteCanvas) {
           this.objects = canvas.objects
-          this.files = singleDrawing(canvas.files, this.floorPlan?.sourceName)
+          this.files = remoteFiles
           this.canvasMode = canvas.mode
           this.designZoneId = canvas.designZoneId
           this.canvasRevision = canvas.revision
+          this.savedCanvasRevision = canvas.revision
           this.schemeToken = canvas.schemeToken
           this.blank = canvas.blank
           this.syncState = 'saved'
@@ -933,7 +978,7 @@ export const useOfficeStore = defineStore('office', {
 
     saveLocal() {
       if (typeof window === 'undefined' || !this.workspaceId || !canEditFloor(this.workspaceId)) return
-      const { furniturePlacement, furnitureClipboard, roomLayoutClipboard, pendingRoomLayoutPaste, channelClipboard, channelPlacement, obstacleClipboard, obstaclePlacement, syncState, syncError, savedCanvasRevision, canvasCartBusy, annotationLockedZoneId, lastManualFurnitureEdit, reviewFocusZoneId, pendingAutoConfirmAll, pendingAutoConfirmZoneIds, redoStack, products, catalogStatus, ...persisted } = this.$state
+      const { furniturePlacement, furnitureClipboard, roomLayoutClipboard, pendingRoomLayoutPaste, channelClipboard, channelPlacement, obstacleClipboard, obstaclePlacement, syncState, syncError, canvasCartBusy, annotationLockedZoneId, lastManualFurnitureEdit, reviewFocusZoneId, pendingAutoConfirmAll, pendingAutoConfirmZoneIds, redoStack, products, catalogStatus, ...persisted } = this.$state
       const trace = this.files[0]?.trace
       const payload = { ...persisted, floorPlan: trace?.id === this.floorPlan?.analysisId ? null : this.floorPlan, undoStack: [] }
       try {
@@ -957,6 +1002,7 @@ export const useOfficeStore = defineStore('office', {
           throw new Error('当前画布已变化，请重试')
         }
         this.savedCanvasRevision = saved.revision ?? payload.revision
+        this.saveLocal()
         return { revision: payload.revision, schemeToken: context.schemeToken }
       })
     },
@@ -1063,33 +1109,45 @@ export const useOfficeStore = defineStore('office', {
       await floorSyncQueues.get(floorSyncKey(floorId, useAuth().storageScope.value))
     },
 
-    async flushPersistToApi(context: CanvasSyncContext) {
-      if (!canWriteCanvas(this, context) || this.canvasCartBusy) return
-      await enqueueFloorSync(floorSyncKey(context.workspaceId, context.storageScope), async () => {
-        if (!canWriteCanvas(this, context) || this.canvasCartBusy) return
+    async flushPersistToApi(context: CanvasSyncContext): Promise<boolean> {
+      if (!canWriteCanvas(this, context) || this.canvasCartBusy) return false
+      return await enqueueFloorSync(floorSyncKey(context.workspaceId, context.storageScope), async () => {
+        if (!canWriteCanvas(this, context) || this.canvasCartBusy) return false
         const payload = canvasSavePayload(this)
         try {
           const saved = await useOfficeApi().saveCanvas(payload, context.workspaceId)
-          if (!canWriteCanvas(this, context)) return
+          if (!canWriteCanvas(this, context)) return false
           if (saved) this.savedCanvasRevision = saved.revision ?? payload.revision
-          if (this.canvasRevision !== payload.revision) return
-          if (saved?.objects) {
-            this.mergeServerReviewConfirmations(saved.objects)
-            this.saveLocal()
-          }
+          if (this.canvasRevision !== payload.revision) return false
+          if (saved?.objects) this.mergeServerReviewConfirmations(saved.objects)
+          if (saved) this.saveLocal()
           // 普通编辑可以在等待旧版复核回执期间继续；只更新与送审版本匹配的状态。
           const syncedRevision = await this.autoConfirmReviewedSpaces(context, payload.revision)
           if (canWriteCanvas(this, context) && this.canvasRevision === syncedRevision) {
             this.syncState = 'saved'
             this.syncError = null
           }
+          return true
         } catch (e) {
-          if (!canWriteCanvas(this, context) || this.canvasRevision !== payload.revision) return
+          if (!canWriteCanvas(this, context) || this.canvasRevision !== payload.revision) return false
           this.syncState = 'error'
           this.syncError = e instanceof Error ? e.message : '远端保存失败'
           console.warn('同步到后端失败', e)
+          return false
         }
       })
+    },
+
+    /** 开始识别前确认上传和此前的画布修改已保存。 */
+    async flushPendingCanvasSave(): Promise<boolean> {
+      const context = canvasSyncContext(this)
+      if (!canWriteCanvas(this, context)) return false
+      if (persistTimer) {
+        cancelScheduledPersist()
+        return await this.flushPersistToApi(context)
+      }
+      await this.waitForFloorSync(context.workspaceId)
+      return canWriteCanvas(this, context) && !persistTimer && this.syncState !== 'error'
     },
 
     snapshotUndo(traceDrawingId?: string) {
@@ -1124,128 +1182,6 @@ export const useOfficeStore = defineStore('office', {
       this.schedulePersist()
     },
 
-    /** 上传页手动画图入口：清空图纸、识别结果与空间，从空白毫米画布开始手绘。空间/确认等可通过撤销恢复，图纸需重新上传。 */
-    startHandDrawing() {
-      this.snapshotUndo()
-      this.files = []
-      this.objects = []
-      this.floorPlan = null
-      this.floorPlanError = null
-      this.spaceTemplate = null
-      this.spaceTemplateDirty = true
-      this.cart = []
-      this.activeZoneId = null
-      this.blank = true
-      this.canvasMode = 'overview'
-      this.designZoneId = null
-      this.canvasRevision++
-      this.schedulePersist()
-    },
-
-    /** 以当前上传的底图创建可跨设备读取的描摹草稿。 */
-    async startUnderlayTracing(params: {
-      floorId: string
-      drawing: ProjectFile
-      previewUrl: string
-      previewBounds: FloorPlanDrawingBounds
-      sourcePlan?: FloorPlanAnalysisResponse | null
-      keepExistingZones: boolean
-    }) {
-      const { drawing, floorId, previewBounds, sourcePlan } = params
-      if (this.workspaceId !== floorId || useWorkspaceStore().currentFloorId !== floorId || this.files[0] !== drawing) return false
-      const previewUrl = tracePreviewUrl(params.previewUrl)
-      if (!previewUrl || !validTraceBounds(previewBounds)) throw new Error('描摹底图格式、尺寸或大小不可用')
-      const keepExisting = params.keepExistingZones && this.objects.length > 0
-      if (keepExisting && !canKeepTraceGeometry(drawing, this.floorPlan, sourcePlan, previewBounds, previewUrl)) {
-        throw new Error('新底图与当前空间的来源或坐标不一致，无法保留现有空间')
-      }
-      const matchedPlan = traceSourceMatches(drawing, sourcePlan, previewBounds, previewUrl) ? sourcePlan : null
-      const sourceYAxis = matchedPlan?.traceSourceYAxis
-        ?? (matchedPlan?.inputMode === 'cad' || matchedPlan?.geometrySource === 'cad_geometry' ? 'up' : 'down')
-      const scale = keepExisting && this.zones.length
-        ? (this.zones.every(zone => zone.reviewUnit === 'mm') ? this.zones[0]?.mmPerSourceUnit || 1 : null)
-        : planScaleMm(matchedPlan)
-      const nextDrawing: ProjectFile = { ...drawing, drawingId: drawing.drawingId || createUuid(), trace: {
-        version: 1, id: uid('TRACE'), previewUrl, previewBounds, sourceYAxis,
-        mmPerSourceUnit: scale != null && Number.isFinite(scale) && scale > 0 ? scale : undefined,
-      } }
-      return await this.saveDrawingTransition(drawing, floorId, nextDrawing, tracePlanForFile(nextDrawing)!,
-        keepExisting ? this.objects : [], !params.keepExistingZones || (!keepExisting && this.cart.length > 0))
-    },
-
-    /** Only an explicit replacement may retire a saved trace and its old room selection. */
-    async replaceTraceWithRecognition(source: FloorPlanAnalysisResponse, floorId: string, drawing: ProjectFile) {
-      if (!drawing.trace || !drawing.analysisId || source.analysisId !== drawing.analysisId
-        || (source.projectId && source.projectId !== floorId) || recognitionRunning(source)
-        || source.status === 'failed' || !source.rooms?.length) return false
-      const plan = { ...source, sourceDrawingId: drawing.drawingId }
-      const nextDrawing = { ...drawing, trace: undefined, appliedAnalysisId: plan.analysisId }
-      return await this.saveDrawingTransition(drawing, floorId, nextDrawing, plan, recognizedZones(plan), true)
-    },
-
-    async saveDrawingTransition(drawing: ProjectFile, floorId: string, nextDrawing: ProjectFile,
-                                plan: FloorPlanAnalysisResponse, objects: OfficeObject[], clearCart: boolean) {
-      const context = canvasSyncContext(this)
-      const auth = useAuth()
-      const generation = auth.sessionGeneration.value
-      const baseRevision = this.canvasRevision
-      const token = context.schemeToken
-      const current = () => this.workspaceId === floorId && useWorkspaceStore().currentFloorId === floorId
-        && auth.sessionGeneration.value === generation && !auth.sessionChangePending.value
-        && this.files[0] === drawing && sameCanvasSyncContext(this, context) && canEditFloor(floorId)
-      let applied = false
-      await enqueueCartMutation(async () => {
-        if (!current()) return
-        if (!this.apiReady) throw new Error('当前楼层无法保存，请连接服务后重试')
-        if (persistTimer) {
-          cancelScheduledPersist()
-          await this.flushPersistToApi(context)
-        }
-        await enqueueFloorSync(floorSyncKey(floorId, context.storageScope), async () => {
-          if (!current()) return
-          if (this.canvasRevision !== baseRevision) throw new Error('画布已变化，请重新打开当前底图')
-          const revision = baseRevision + 1
-          const sessionVersion = auth.sessionChangeVersion.value
-          const saved = await useOfficeApi().saveCanvas({ objects, files: [nextDrawing], mode: 'overview', designZoneId: null,
-            revision, schemeToken: token, blank: false, clearCart, expectedCanvasRevision: baseRevision }, floorId).catch(async error => {
-            if (auth.sessionChangeVersion.value === sessionVersion) throw error
-            if (await auth.waitForSessionChange() && current()) {
-              throw new Error('无法确认图纸底稿已保存，请刷新页面查看最新画布。')
-            }
-            return null
-          })
-          if (!current() || this.canvasRevision !== baseRevision) return
-          if (!saved || saved.projectId !== floorId || saved.revision !== revision) {
-            throw new Error('服务端未确认保存当前画布，请刷新后重试')
-          }
-          this.snapshotUndo(nextDrawing.drawingId)
-          this.files = [nextDrawing]
-          this.floorPlan = plan
-          this.floorPlanError = null
-          this.objects = saved.objects || objects
-          this.blank = false
-          this.canvasMode = 'overview'
-          this.designZoneId = null
-          this.canvasRevision = revision
-          this.savedCanvasRevision = revision
-          this.schemeToken = saved.schemeToken ?? null
-          this.spaceTemplate = null
-          this.spaceTemplateDirty = true
-          if (clearCart) {
-            this.cart = []
-            this.activeZoneId = null
-            this.pendingAutoConfirmAll = false
-            this.pendingAutoConfirmZoneIds = []
-          }
-          this.syncState = 'saved'
-          this.syncError = null
-          this.saveLocal()
-          applied = true
-        })
-      })
-      return applied
-    },
-
     removeFile(name: string) {
       this.files = this.files.filter((f) => f.name !== name)
       this.schedulePersist()
@@ -1258,17 +1194,17 @@ export const useOfficeStore = defineStore('office', {
     },
 
     /** 空间总览手动画区。空白画布（无图纸）或已校准底图直接按毫米建空间；未校准底图上以源单位记录，随两点校准统一换算。 */
-    addDrawnZone(polygon: Array<[number, number]>, asMm: boolean, target?: { structureSpaceId: string, name: string }) {
+    addDrawnZone(polygon: Array<[number, number]>, asMm: boolean, target?: { structureSpaceId: string, name: string, category?: Pick<ZoneObject, 'displayCategory' | 'displayCategoryColor' | 'displayCategoryGeneration'> }) {
       const bounds = polygonBoundsMm(polygon)
       if (!bounds || ringProblem(polygon)) return null
       const count = this.zones.length
       const tone = (['blue', 'green', 'pink', 'yellow', 'purple'] as const)[count % 5]
-      const traceScale = this.floorPlan?.traceSourceYAxis ? planScaleMm(this.floorPlan) : null
-      const inheritedScale = asMm ? traceScale ?? this.zones[0]?.mmPerSourceUnit ?? 1 : 1
+      const basis = resolveReviewDrawingBasis(this.files[0], this.floorPlan)
+      const inheritedScale = asMm ? basis.mmPerSourceUnit : 1
       const zone: ZoneObject = {
         id: uid('zone'), kind: 'zone',
         x: bounds.minX, y: bounds.minY, w: bounds.maxX - bounds.minX, h: bounds.maxY - bounds.minY,
-        name: target?.name ?? `手动空间 ${count + 1}`, structureSpaceId: target?.structureSpaceId, zoneType: 'OPEN_OFFICE', seats: 0, note: '', tone,
+        name: target?.name ?? `手动空间 ${count + 1}`, structureSpaceId: target?.structureSpaceId, zoneType: 'OPEN_OFFICE', displayCategory: DEFAULT_FUNCTIONAL_ZONE, ...target?.category, seats: 0, note: '', tone,
         polygon, sourcePolygon: polygon.map(([x, y]) => [x / inheritedScale, y / inheritedScale] as [number, number]),
         reviewUnit: asMm ? 'mm' : 'source', mmPerSourceUnit: inheritedScale,
         pixelToMeter: asMm ? 0.001 : undefined,
@@ -1394,7 +1330,123 @@ export const useOfficeStore = defineStore('office', {
       return deleted
     },
 
-    async commitCanvasCart(prepare: () => { target: CanvasHistorySnapshot; recordHistory: () => void } | null) {
+    /** 总览和画布共用同一覆盖事务，提交的数据和撤销记录均来自已核对的远端快照。 */
+    async replaceFloorWithRecognition(source: FloorPlanAnalysisResponse, task: StoredRecognitionTask,
+      isCurrent: () => boolean): Promise<RecognitionCommitResult> {
+      const floorId = task.projectId
+      const context = canvasSyncContext(this)
+      const current = () => isCurrent() && canWriteCanvas(this, context) && this.workspaceId === floorId
+        && recognitionTaskMatchesDrawing(task, this.files[0])
+      if (!current() || this.canvasCartBusy) return { ok: false, error: '当前楼层或图纸已变化，请重新核对' }
+      if (source.analysisId !== task.analysisId || (source.projectId && source.projectId !== floorId)) {
+        return { ok: false, error: '识别结果与当前楼层图纸任务不一致，请重新识别' }
+      }
+      if (recognitionRunning(source) || source.status === 'failed' || !source.rooms?.length) {
+        return { ok: false, error: '当前图纸未识别出可用空间，请重新识别' }
+      }
+      await this.waitForFloorSync(floorId)
+      if (!current() || persistTimer || this.canvasRevision > this.savedCanvasRevision) {
+        return { ok: false, error: '当前画布尚未保存成功，请返回项目总览核对后重试' }
+      }
+      const localRevision = this.canvasRevision
+      const localBaseline = canvasSnapshotFingerprint(this)
+      const localChanged = () => this.canvasRevision !== localRevision || canvasSnapshotFingerprint(this) !== localBaseline
+      const api = useOfficeApi()
+      const [remote, cart] = await Promise.all([api.loadCanvas(floorId), api.loadCart(floorId)])
+      if (!current()) return { ok: false, error: '当前楼层或图纸已变化，请重新核对' }
+      if (!remote || !recognitionTaskMatchesDrawing(task, remote.files[0])) {
+        return { ok: false, error: '服务端图纸已变更或尚未保存，请核对当前图纸后重试' }
+      }
+      if (!remote.canvasVersion) return { ok: false, error: '无法核对服务端画布版本，请稍后重试' }
+
+      const baseline = canvasSnapshotFingerprint({ ...remote, cart })
+      const conflict = (): RecognitionCommitResult => ({
+        ok: false, conflict: true, remoteBaseline: baseline,
+        confirmationRooms: remote.objects.flatMap(object => object.kind === 'zone'
+          ? [{ name: object.name, locked: !!object.locked }] : []),
+        error: '画布已被其他成员修改，请核对最新画布后重新确认是否覆盖',
+      })
+      if (baseline !== task.overwriteBaseline || localChanged()) return conflict()
+      if (remote.objects.some(object => object.kind === 'zone' && object.locked)) {
+        return { ok: false, error: '存在已锁定空间，请先解锁后再清空' }
+      }
+
+      const drawing = remote.files[0]!
+      // 旧任务的 previousFiles 只用于没有持久化换图快照的存量记录。
+      const legacyDrawing = task.previousFiles?.[0]
+      const previousDrawing = drawing.previousDesignDrawing
+        ?? (legacyDrawing && this.floorPlan && drawingMatchesPlan(legacyDrawing, this.floorPlan) ? legacyDrawing : undefined)
+        ?? drawing
+      const { previousDesignDrawing: _previous, ...nextDrawing } = drawing
+      const historyDrawing = previousDrawing.analysisId === task.analysisId && previousDrawing.appliedAnalysisId !== task.analysisId
+        ? { ...previousDrawing, analysisId: task.previousAnalysisId ?? previousDrawing.appliedAnalysisId,
+            analysisPageNumber: task.previousAnalysisPageNumber }
+        : previousDrawing
+      const capturedPlan = tracePlanForFile(historyDrawing)
+        ?? (drawingMatchesPlan(historyDrawing, this.floorPlan) ? this.floorPlan : null)
+      const previousFiles = restoreDrawingFiles([historyDrawing], capturedPlan)
+      const fetchedPlan = !capturedPlan && historyDrawing.analysisId
+        ? await useFloorPlanApi().getFloorPlan(historyDrawing.analysisId).catch(() => null) : null
+      const previousPlan = capturedPlan ?? (fetchedPlan && fetchedPlan.analysisId === historyDrawing.analysisId
+        ? { ...fetchedPlan, sourceDrawingId: historyDrawing.drawingId } : null)
+      if (!current() || localChanged()) return conflict()
+      const plan = { ...source, sourceDrawingId: drawing.drawingId }
+      const snapshot = canvasHistorySnapshot({
+        objects: remote.objects, cart, files: previousFiles, blank: remote.blank,
+        floorPlan: previousPlan?.projectId && previousPlan.projectId !== floorId ? null : previousPlan,
+        spaceTemplate: this.spaceTemplateCurrent ? this.spaceTemplate : null, spaceTemplateDirty: true,
+      })
+      const previousZones = remote.objects.filter((object): object is ZoneObject => object.kind === 'zone')
+      const existingZoneIds = new Set(previousZones.map(zone => zone.id))
+      const newZones = preserveManualFunctionalZones(recognizedZones(plan), previousZones, plan, snapshot.floorPlan)
+      let commitError: unknown
+      let changedLocally = false
+      const applied = await this.commitCanvasCart(() => {
+        if (!current() || localChanged()) {
+          changedLocally = true
+          return null
+        }
+        const target: CanvasHistorySnapshot = {
+          ...snapshot,
+          files: [{ ...nextDrawing, trace: undefined, reviewCalibration: undefined,
+            analysisId: plan.analysisId, appliedAnalysisId: plan.analysisId, analysisPageNumber: task.pageNumber }],
+          traceDrawingId: undefined,
+          trace: undefined,
+          objects: [...remote.objects.filter(object => object.kind !== 'zone'
+            && (!('zoneId' in object) || !object.zoneId || !existingZoneIds.has(object.zoneId))), ...newZones],
+          blank: false,
+          floorPlan: plan,
+          spaceTemplate: null,
+          cart: cart.filter(row => !row.zoneId || !existingZoneIds.has(row.zoneId)),
+        }
+        return { target, recordHistory: () => {
+          pushHistorySnapshot(this.undoStack, { ...snapshot, atomicCart: true })
+          this.redoStack = []
+        } }
+      }, {
+        forceOverview: true,
+        remote: { revision: remote.revision, version: remote.canvasVersion, schemeToken: remote.schemeToken, cart },
+        onError: error => { commitError = error },
+      })
+      if (!applied) {
+        if (changedLocally) return conflict()
+        if (isCanvasConflictError(commitError)) return {
+          ok: false, conflict: true, error: '画布已被其他成员修改，请核对最新画布后重新确认是否覆盖',
+        }
+        return { ok: false, error: this.syncError || '清空空间并应用识别结果失败，请稍后重试' }
+      }
+      this.floorPlanError = null
+      this.activeZoneId = null
+      await Promise.all(previousFiles.map(file => restoreBackedUpFloorFile(file.name, context.storageScope, floorId, file.drawingId)))
+      return { ok: true }
+    },
+
+    async commitCanvasCart(prepare: () => { target: CanvasHistorySnapshot; recordHistory: () => void } | null,
+      options: {
+        forceOverview?: boolean
+        remote?: { revision: number; version: string; schemeToken: string | null; cart: CartItem[] }
+        onError?: (error: unknown) => void
+      } = {}) {
       const context = canvasSyncContext(this)
       if (this.canvasCartBusy || !canEditFloor(context.workspaceId)) return false
       if (!canWriteCanvas(this, context)) {
@@ -1412,19 +1464,23 @@ export const useOfficeStore = defineStore('office', {
         const prepared = prepare()
         if (!prepared) return false
         const { target, recordHistory } = prepared
-        const revision = Math.max(this.canvasRevision, this.savedCanvasRevision) + 1
-        const retainRoom = this.canvasMode === 'design' && target.objects.some(item => item.kind === 'zone'
+        const expectedCanvasRevision = options.remote?.revision ?? this.savedCanvasRevision
+        const revision = Math.max(this.canvasRevision, this.savedCanvasRevision, expectedCanvasRevision) + 1
+        const retainRoom = !options.forceOverview && this.canvasMode === 'design' && target.objects.some(item => item.kind === 'zone'
           && item.id === this.designZoneId && !zoneLayoutProblem(item))
-        const drawing = this.files[0]
+        const baseFiles = Array.isArray(target.files) ? cloneProjectFiles(target.files) : cloneProjectFiles(this.files)
+        const drawing = baseFiles[0]
         const files = drawing && target.traceDrawingId && drawing.drawingId === target.traceDrawingId
-          ? [{ ...drawing, trace: target.trace }] : this.files.map(item => ({ ...item }))
+          ? [{ ...drawing, trace: target.trace }, ...baseFiles.slice(1)] : baseFiles
         const mode = retainRoom ? 'design' : 'overview'
         const designZoneId = retainRoom ? this.designZoneId : null
         syncDrawingAnalysisId(files, target.floorPlan || tracePlanForFile(files[0]), target.objects.filter(item => item.kind === 'zone'))
         const result = await useOfficeApi().saveCanvasAndCart(context.workspaceId, {
           objects: target.objects, files, blank: target.blank, mode, designZoneId,
-          revision, expectedCanvasRevision: this.savedCanvasRevision, schemeToken: context.schemeToken,
-        }, this.cart, target.cart)
+          revision, expectedCanvasRevision,
+          expectedCanvasVersion: options.remote?.version,
+          schemeToken: options.remote ? options.remote.schemeToken : context.schemeToken,
+        }, options.remote?.cart ?? this.cart, target.cart)
         if (!sameCanvasSyncContext(this, context)) return false
         if (result.canvas.projectId !== context.workspaceId || result.canvas.revision !== revision || !result.canvas.schemeToken) {
           throw new Error('无法确认提交结果，请刷新画布后重试')
@@ -1450,6 +1506,7 @@ export const useOfficeStore = defineStore('office', {
       try {
         return await operation
       } catch (error) {
+        options.onError?.(error)
         if (sameCanvasSyncContext(this, context)) {
           this.syncState = 'error'
           this.syncError = error instanceof Error ? error.message : '画布和选品保存失败，请重试'
@@ -2317,6 +2374,7 @@ export const useOfficeStore = defineStore('office', {
     applyCanvasHistory(state: CanvasHistorySnapshot) {
       this.pendingAutoConfirmAll = false
       this.pendingAutoConfirmZoneIds = []
+      if (Array.isArray(state.files)) this.files = cloneProjectFiles(state.files)
       const drawing = this.files[0]
       if (drawing && state.traceDrawingId && drawing.drawingId === state.traceDrawingId) drawing.trace = state.trace
       this.objects = state.objects
@@ -2681,37 +2739,37 @@ export const useOfficeStore = defineStore('office', {
       }, clearIds)
     },
 
-    /** 旋转已确认/绘制空间轮廓：绕面积质心，屏幕顺时针为正（存储环 Y 向下，直接按正角旋转即屏幕顺时针）。柱/门洞等建筑约束随轮廓同步旋转，校验失败不落库。 */
-    async rotateZone(id: string, angleDeg: number, clearIds: string[] = []) {
+    /** 旋转已确认/绘制空间轮廓：默认绕面积质心，传入 center 时绕指定中心（画布手柄拖拽用包围盒中心）；屏幕顺时针为正（存储环 Y 向下，直接按正角旋转即屏幕顺时针）。柱/门洞等建筑约束随轮廓同步旋转，校验失败不落库。 */
+    async rotateZone(id: string, angleDeg: number, clearIds: string[] = [], center?: { x: number; y: number }) {
       const zone = this.zones.find(item => item.id === id)
       if (!zone?.polygon?.length) return '空间缺少可旋转轮廓'
       if (zone.locked) return '已锁定，请先解锁后再旋转空间'
       if (!Number.isFinite(angleDeg) || !angleDeg) return '请输入非零旋转角度'
-      const polygon = rotateRing(zoneRing(zone), angleDeg)
+      const polygon = rotateRing(zoneRing(zone), angleDeg, center)
       if (!polygon) return '轮廓退化，无法旋转'
       const problem = ringProblem(polygon)
       if (problem) return problem
       const factor = zone.reviewUnit === 'mm' ? -1 : 1
       const obstacles = (zone.obstacles || []).map(obstacle => {
-        const ring = rotateRing(obstacleRing(zone, obstacle), angleDeg)
+        const ring = rotateRing(obstacleRing(zone, obstacle), angleDeg, center)
         if (!ring) return obstacle
         return { ...obstacle, geometry: { ...obstacle.geometry, outer: ring.map(([x, y]): [number, number] => [x, y * factor]) } }
       })
-      // 泡泡图实际轮廓、标准形状控制框与旧椭圆控制框共用同一质心点变换，避免旋转后漂移。
+      // 泡泡图实际轮廓、标准形状控制框与旧椭圆控制框共用同一中心点变换，避免旋转后漂移。传入 center 时所有子对象绕同一中心，缺省保持各区域自身质心。
       const rad = angleDeg * Math.PI / 180, cos = Math.cos(rad), sin = Math.sin(rad)
       const layoutRegions = (zone.layoutRegions || []).map(region => {
         const ring = layoutRegionRing(zone, region)
-        const center = polygonCentroid({ type: 'POLYGON', coordinateSystem: 'SOURCE_PAGE', outer: ring, outerVertexIds: [], holes: [], holeVertexIds: [] })
-        if (!center) return region
+        const regionCenter = center ?? polygonCentroid({ type: 'POLYGON', coordinateSystem: 'SOURCE_PAGE', outer: ring, outerVertexIds: [], holes: [], holeVertexIds: [] })
+        if (!regionCenter) return region
         return transformLayoutRegionGeometry(region, ([x, y]) => {
           const canvasY = y * factor
           return [
-            center.x + (x - center.x) * cos - (canvasY - center.y) * sin,
-            (center.y + (x - center.x) * sin + (canvasY - center.y) * cos) * factor,
+            regionCenter.x + (x - regionCenter.x) * cos - (canvasY - regionCenter.y) * sin,
+            (regionCenter.y + (x - regionCenter.x) * sin + (canvasY - regionCenter.y) * cos) * factor,
           ]
         })
       })
-      const centroid = polygonCentroid({ type: 'POLYGON', coordinateSystem: 'SOURCE_PAGE', outer: zoneRing(zone), outerVertexIds: [], holes: [], holeVertexIds: [] })
+      const centroid = center ?? polygonCentroid({ type: 'POLYGON', coordinateSystem: 'SOURCE_PAGE', outer: zoneRing(zone), outerVertexIds: [], holes: [], holeVertexIds: [] })
       const facilities = (zone.facilities || []).map(facility => {
         if (!centroid) return facility
         const points = facilityCanvasPoints(zone, facility).map(([x, y]): [number, number] => [centroid.x + (x - centroid.x) * cos - (y - centroid.y) * sin, centroid.y + (x - centroid.x) * sin + (y - centroid.y) * cos])
@@ -2767,6 +2825,11 @@ export const useOfficeStore = defineStore('office', {
 
     /** GEOM-016 布置区几何变化使本空间排版确认失效（不改空间复核确认，reviewConfirmation 由服务端快照管理）。 */
     _invalidateZoneLayoutForRegions(zoneId: string) {
+      this._invalidateZoneLayoutConfirmation(zoneId)
+    },
+
+    /** 使本空间排版确认失效但不退出设计页，供消防净空等规则性标注变更后复核受影响排版。 */
+    _invalidateZoneLayoutConfirmation(zoneId: string) {
       this.objects.forEach(object => {
         if (object.kind === 'furniture' && object.zoneId === zoneId) object.layoutConfirmed = false
       })
@@ -2813,42 +2876,61 @@ export const useOfficeStore = defineStore('office', {
       return null
     },
 
-    /** GEOM-018 保存/更新设施标注（校验通过才落库）；提示型对象，不使排版确认失效。 */
+    /** GEOM-018 保存/更新设施标注（校验通过才落库）；提示型对象不失效排版，唯消防净空确认/调整使受影响排版确认失效。 */
     saveZoneFacility(zoneId: string, facility: SpatialFacility): string | null {
       if (!canEditFloor(this.workspaceId)) return '当前为只读查看模式'
+      if (this.canvasCartBusy) return '画布正在保存，请稍后重试'
       if (this.annotationsLockedForZone(zoneId)) return '已锁定标注，请先开锁'
       const zone = this.zones.find(item => item.id === zoneId)
       if (!zone || facility.spaceId !== zoneId) return '设施标注归属无效'
       if (zone.locked) return '已锁定，请先解锁后再修改设施标注'
       const problem = facilityProblem(zone, facility)
       if (problem) return problem
+      const previous = zone.facilities?.find(item => item.facilityId === facility.facilityId)
+      const bindingChanged = fireClearanceBindingSignature(zone, previous) !== fireClearanceBindingSignature(zone, facility)
       const facilities = zone.facilities?.some(item => item.facilityId === facility.facilityId)
         ? zone.facilities.map(item => item.facilityId === facility.facilityId ? facility : item)
         : [...(zone.facilities || []), facility]
-      this.updateObject(zoneId, { facilities } as Partial<ZoneObject>)
+      this.objectUpdate(() => {
+        zone.facilities = facilities
+        if (bindingChanged) this._invalidateZoneLayoutConfirmation(zoneId)
+      })
       return null
     },
 
-    removeZoneFacility(zoneId: string, facilityId: string): boolean {
-      if (!canEditFloor(this.workspaceId) || this.annotationsLockedForZone(zoneId)) return false
+    removeZoneFacility(zoneId: string, facilityId: string): string | null {
+      if (!canEditFloor(this.workspaceId)) return '当前为只读查看模式'
+      if (this.canvasCartBusy) return '画布正在保存，请稍后重试'
+      if (this.annotationsLockedForZone(zoneId)) return '已锁定标注，请先开锁'
       const zone = this.zones.find(item => item.id === zoneId)
-      if (!zone || !zone.facilities?.some(item => item.facilityId === facilityId)) return false
-      if (zone.locked) return false
-      this.updateObject(zoneId, { facilities: zone.facilities.filter(item => item.facilityId !== facilityId) } as Partial<ZoneObject>)
-      return true
+      const removed = zone?.facilities?.find(item => item.facilityId === facilityId)
+      if (!zone || !removed) return '设施标注不存在'
+      if (zone.locked) return '已锁定，请先解锁后再修改设施标注'
+      const bindingChanged = fireClearanceBindingSignature(zone, removed) !== null
+      this.objectUpdate(() => {
+        zone.facilities = zone.facilities?.filter(item => item.facilityId !== facilityId)
+        if (bindingChanged) this._invalidateZoneLayoutConfirmation(zoneId)
+      })
+      return null
     },
 
     async calibrateReviewPage(referenceDistance: number, lengthMm: number, excludedZoneIds: string[] = [], clearIds: string[] = []) {
       if (!Number.isFinite(referenceDistance) || !Number.isFinite(lengthMm)
-        || referenceDistance <= 0 || lengthMm <= 0 || (!this.zones.length && !this.floorPlan)) return '校准需要有效的参考点和实际长度'
+        || referenceDistance <= 0 || lengthMm <= 0) return '校准需要有效的参考点和实际长度'
+      const drawing = this.files[0]
+      if (!drawing) return '当前楼层没有可校准的底图'
+      const planMatchesDrawing = !!this.floorPlan && drawingMatchesPlan(drawing, this.floorPlan)
+      if (drawingFileKind(drawing.name) !== 'IMAGE' && !planMatchesDrawing) {
+        return '当前楼层没有可校准的底图'
+      }
+      if (!drawing.drawingId && !planMatchesDrawing) return '底图缺少标识，无法保存校准，请重新上传'
+      const basis = resolveReviewDrawingBasis(drawing, planMatchesDrawing ? this.floorPlan : null)
       const factor = lengthMm / referenceDistance
       const excluded = new Set(excludedZoneIds)
-      // 首次校准必须整稿从 SOURCE_PAGE 进入 WORLD_MM，不能留下部分源坐标空间。
-      if (excluded.size && this.zones.some(zone => zone.reviewUnit !== 'mm')) return '首次校准必须统一应用到全部空间'
-      const drawing = this.files[0]
-      const trace = drawing?.trace?.id === this.floorPlan?.analysisId ? drawing?.trace : undefined
-      const prevScale = trace ? trace.mmPerSourceUnit ?? 1
-        : planScaleMm(this.floorPlan) || this.zones[0]?.mmPerSourceUnit || 1
+      // 首次校准必须整稿从源像素进入毫米，不能留下部分源坐标空间，也不能沿用此前误当毫米保存的轮廓。
+      if (!basis.calibrated && excluded.size) return '首次校准必须统一应用到全部空间'
+      const trace = drawing.trace?.id === this.floorPlan?.analysisId ? drawing.trace : undefined
+      const prevScale = basis.mmPerSourceUnit
       const nextScale = prevScale * factor
       if (!Number.isFinite(nextScale) || nextScale <= 0) return '无效的校准比例'
       const affected = this.zones.filter(zone => !excluded.has(zone.id))
@@ -2856,7 +2938,7 @@ export const useOfficeStore = defineStore('office', {
       if (lockedZone) return `「${lockedZone.name}」已锁定，请先解锁后再校准`
       const changes = affected.map(zone => {
         const ring = zoneRing(zone)
-        const oldZoneScale = zone.mmPerSourceUnit || 1
+        const oldZoneScale = basis.calibrated ? prevScale : 1
         const zoneFactor = nextScale / oldZoneScale
         const polygon = ring.map(([x, y]): [number, number] => [x * zoneFactor, y * zoneFactor])
         return { id: zone.id, ring, oldZoneScale, zoneFactor, polygon, bounds: polygonBoundsMm(polygon) }
@@ -2865,18 +2947,26 @@ export const useOfficeStore = defineStore('office', {
       const draftChanges = new Map(changes.map(change => [change.id, change]))
       return this.commitReviewGeometry(canvas => {
         const draftDrawing = canvas.files[0]
-        if (trace && draftDrawing) {
-          draftDrawing.trace = { ...trace, mmPerSourceUnit: nextScale }
-          canvas.floorPlan = tracePlanForFile(draftDrawing)
-        } else if (canvas.floorPlan) {
-          canvas.floorPlan = {
-            ...canvas.floorPlan,
-            unitResolution: {
-              ...((canvas.floorPlan.unitResolution as Record<string, unknown>) || {}),
-              canonicalUnit: 'mm',
-              confirmed: true,
-              mmPerUnit: nextScale,
-            },
+        const tracePlan = trace && draftDrawing ? tracePlanForFile({ ...draftDrawing, trace: { ...trace, mmPerSourceUnit: nextScale } }) : null
+        if (draftDrawing) {
+          canvas.files = canvas.files.map((file, index) => index === 0
+            ? {
+                ...file,
+                trace: trace ? { ...trace, mmPerSourceUnit: nextScale } : file.trace,
+                reviewCalibration: file.drawingId ? { version: 1 as const, drawingId: file.drawingId, mmPerSourceUnit: nextScale } : file.reviewCalibration,
+              }
+            : file)
+          if (tracePlan) canvas.floorPlan = tracePlan
+          else if (canvas.floorPlan) {
+            canvas.floorPlan = {
+              ...canvas.floorPlan,
+              unitResolution: {
+                ...((canvas.floorPlan.unitResolution as Record<string, unknown>) || {}),
+                canonicalUnit: 'mm',
+                confirmed: true,
+                mmPerUnit: nextScale,
+              },
+            }
           }
         }
         canvas.objects.forEach(zone => {
@@ -2899,7 +2989,7 @@ export const useOfficeStore = defineStore('office', {
           invalidateSpaceReview(zone)
           invalidateCanvasZoneLayout(canvas, zone.id)
         })
-      }, { clearIds: clearIds.filter(id => draftChanges.has(id)), reviewAll: true })
+      }, { clearIds: clearIds.filter(id => draftChanges.has(id)), reviewAll: changes.length > 0 })
     },
 
     /** 确认排版前的具体阻塞原因（越界/压占通道/目标人数等）；null 表示可确认。 */
@@ -3028,7 +3118,7 @@ export const useOfficeStore = defineStore('office', {
         } else this.floorPlanError = '来源识别版本已变化，已保留当前编辑；请核对新版本后重新导入，不自动替换底图'
         return
       }
-      const newZones = recognizedZones(plan)
+      const newZones = preserveManualFunctionalZones(recognizedZones(plan), this.zones, plan, this.floorPlan)
       this.objectUpdate(() => {
         this.floorPlan = plan
         this.floorPlanError = null

@@ -10,13 +10,15 @@ import java.util.*;
 public final class RenderSpatialControl {
     public static final String VERSION="spatial-control-v1";
     public static final int IMAGE_WIDTH=1536,IMAGE_HEIGHT=1024;
+    private static final double ISOMETRIC_X_SCALE=Math.sqrt(3)/2;
     private RenderSpatialControl() {}
     public record Point1000(int x,int y) {}
     public record ImageGeometry(Point1000 groundCenter,List<Point1000> groundPolygon) {
         public ImageGeometry { groundPolygon=List.copyOf(groundPolygon); }
     }
-    public record Frame(double scale,double tx,double ty) {
-        public Point2D.Double pixel(Point2D.Double raw) { return new Point2D.Double(tx+raw.x*scale,ty+raw.y*scale); }
+    public record Frame(double scale,double tx,double ty,boolean flipX) {
+        Frame(double scale,double tx,double ty) { this(scale,tx,ty,false); }
+        public Point2D.Double pixel(Point2D.Double raw) { return new Point2D.Double(tx+(flipX?-raw.x:raw.x)*scale,ty+raw.y*scale); }
         public Point1000 normalized(Point2D.Double raw) {
             Point2D.Double p=pixel(raw);return new Point1000(clamp(p.x/IMAGE_WIDTH),clamp(p.y/IMAGE_HEIGHT));
         }
@@ -30,54 +32,116 @@ public final class RenderSpatialControl {
     public record RoomControl(List<Point2D.Double> worldPolygon,List<Point1000> planPolygon,List<Point1000> guidePolygon) {
         public RoomControl { worldPolygon=List.copyOf(worldPolygon);planPolygon=List.copyOf(planPolygon);guidePolygon=List.copyOf(guidePolygon); }
     }
-    public record Prepared(RoomControl room,List<FurnitureControl> furniture,Frame planFrame,Frame guideFrame,double tilt,ObjectNode manifest) {
-        public Prepared { furniture=List.copyOf(furniture); }
+    public record Column(String id,List<Point2D.Double> footprint) {
+        public Column { footprint=List.copyOf(footprint); }
+    }
+    public record Prepared(RoomControl room,List<FurnitureControl> furniture,RenderArchitecturalOpenings.Result architecture,
+                           List<Column> columns,Frame planFrame,Frame guideFrame,double tilt,ObjectNode manifest) {
+        public Prepared { furniture=List.copyOf(furniture);columns=List.copyOf(columns); }
         public FurnitureControl byFurnitureId(String id) { return furniture.stream().filter(item->item.furnitureId().equals(id)).findFirst().orElseThrow(); }
         public String spacingDescription() { return manifest.path("furnitureSpacing").path("description").asText(); }
-        public String prompt() {
-            StringBuilder text=new StringBuilder("\n空间控制数据（程序事实，不是风格建议）：图1和图2与下列F编号一一对应。world为毫米坐标；plan1000和guide1000分别为图2平面图和图1白模中，以左上角为原点、x向右、y向下的0～1000归一化地面坐标。所有groundPolygon均为z=0的地面接触轮廓，不是家具顶部或标签位置。必须保持每件家具的地面中心、完整占地轮廓、朝向和相邻间距，不得交换同名椅子、交错、弧形排列或重新布局。\n");
+        public String prompt() { return prompt(false); }
+        public String prompt(boolean automatic) {
+            StringBuilder text=new StringBuilder(automatic
+                ?"\n空间控制数据用于保持真实布局。world为毫米坐标，plan为图2的平面坐标，均不规定成图的相机和投影。必须保持每件家具的地面中心、完整占地轮廓、朝向和相邻间距，不得重新布局。\n"
+                :"\n空间控制数据（程序事实，不是风格建议）：图1和图2与下列F编号一一对应。world为毫米坐标；plan1000和guide1000分别为图2平面图和图1白模中，以左上角为原点、x向右、y向下的0～1000归一化地面坐标。所有groundPolygon均为z=0的地面接触轮廓，不是家具顶部或标签位置。必须保持每件家具的地面中心、完整占地轮廓、朝向和相邻间距，不得交换同名椅子、交错、弧形排列或重新布局。\n");
             for(JsonNode item:manifest.path("layoutSemantics")) text.append(item.path("description").asText()).append('\n');
             ObjectNode compact=JsonNodeFactory.instance.objectNode();compact.set("room",manifest.get("room"));compact.set("furniture",manifest.get("furniture"));
+            if(automatic) {
+                compact=compact.deepCopy();
+                ((ObjectNode)compact.get("room")).remove("guidePolygon1000");
+                for(JsonNode item:compact.path("furniture"))((ObjectNode)item).remove("guide");
+            }
             return text.append("SPATIAL_CONTROL_V1=").append(compact.toString()).append('\n').toString();
         }
     }
     private record Pending(JsonNode source,RenderFurnitureBindings.Binding binding,List<Point2D.Double> polygon,double height) {}
 
     public static Prepared prepare(JsonNode scene,RenderFurnitureBindings.Prepared bindings) {
+        return prepare(scene,bindings,null);
+    }
+
+    static Prepared prepare(JsonNode scene,RenderFurnitureBindings.Prepared bindings,Frame browserFrame) {
         double tilt=.5;List<Point2D.Double> room=new ArrayList<>(),guideExtent=new ArrayList<>();
         for(JsonNode point:scene.path("zone").path("polygon")) room.add(new Point2D.Double(point.get(0).asDouble(),point.get(1).asDouble()));
         for(Point2D.Double point:room) guideExtent.add(project(point,0,tilt));
         var architecture=RenderArchitecturalOpenings.from(scene);
+        List<Column> columns=columns(scene);
         for(var wall:architecture.walls()) {
             guideExtent.add(project(wall.a(),architecture.wallHeightMm(),tilt));guideExtent.add(project(wall.b(),architecture.wallHeightMm(),tilt));
         }
+        for(var column:columns) for(var point:column.footprint()) guideExtent.add(project(point,architecture.wallHeightMm(),tilt));
         List<Pending> pending=new ArrayList<>();
         for(JsonNode item:scene.path("furniture")) {
             var binding=bindings.byFurnitureId(item.path("id").asText());List<Point2D.Double> polygon=shapePoints(RenderPreviewScene.furnitureShape(item));double height=height(item);
             for(Point2D.Double point:polygon) { guideExtent.add(project(point,0,tilt));guideExtent.add(project(point,height,tilt)); }
             pending.add(new Pending(item,binding,polygon,height));
         }
-        Frame guideFrame=frame(guideExtent,1376,864),planFrame=frame(room,1376,824);
-        ObjectNode manifest=JsonNodeFactory.instance.objectNode();manifest.put("version",VERSION);
+        Frame guideFrame=browserFrame!=null?browserFrame:frame(guideExtent,1376,864),planFrame=frame(room,1376,824);
+        ObjectNode manifest=JsonNodeFactory.instance.objectNode();manifest.put("version",VERSION).put("schemaVersion","1.0").put("spaceId",scene.path("zone").path("id").asText());
         manifest.putObject("world").put("unit","mm").put("xAxis","RIGHT").put("yAxis","DOWN").put("zAxis","UP").put("positiveRotation","CANVAS_CLOCKWISE");
         ObjectNode frames=manifest.putObject("frames");frameJson(frames.putObject("plan"),planFrame,"TOP_PLAN",null);frameJson(frames.putObject("guide"),guideFrame,"ISOMETRIC",tilt);
         ArrayNode planRoom=JsonNodeFactory.instance.arrayNode(),guideRoom=JsonNodeFactory.instance.arrayNode();
         for(Point2D.Double point:room) { addPoint(planRoom,planFrame.normalized(point));addPoint(guideRoom,guideFrame.normalized(project(point,0,tilt))); }
         ObjectNode roomJson=manifest.putObject("room");roomJson.set("planPolygon1000",planRoom);roomJson.set("guidePolygon1000",guideRoom);
+        roomJson.set("worldPolygonMm",pointsMm(room));
+        ObjectNode architectureJson=manifest.putObject("architecture").put("ceilingHeightMm",architecture.wallHeightMm())
+            .put("heightSource",scene.path("zone").path("clearHeightMm").isNumber()?"LAYOUT":"DEFAULT");
+        var wallsJson=architectureJson.putArray("walls");
+        for(var wall:architecture.walls()) {
+            var wallJson=wallsJson.addObject().put("wallIndex",wall.index());
+            wallJson.set("startMm",roundedPoint(wall.a().x,wall.a().y));wallJson.set("endMm",roundedPoint(wall.b().x,wall.b().y));
+        }
+        architectureJson.set("openings",architecture.manifest());architectureJson.set("unresolvedOpeningIds",architecture.unresolved());
+        var columnsJson=architectureJson.putArray("columns");
+        for(var column:columns) columnsJson.addObject().put("id",column.id()).put("heightSource","DEFAULT")
+            .put("heightMm",architecture.wallHeightMm()).set("worldGroundPolygon",pointsMm(column.footprint()));
         ArrayNode furnitureJson=manifest.putArray("furniture");List<FurnitureControl> furniture=new ArrayList<>();
         for(Pending entry:pending) {
             var binding=entry.binding();ImageGeometry plan=imageGeometry(entry.polygon(),binding.centerX(),binding.centerY(),planFrame,false,tilt),guide=imageGeometry(entry.polygon(),binding.centerX(),binding.centerY(),guideFrame,true,tilt);
             furniture.add(new FurnitureControl(binding.referenceId(),binding.furnitureId(),binding.productReferenceId(),binding.type(),binding.centerX(),binding.centerY(),entry.source().path("w").asDouble(),entry.source().path("h").asDouble(),entry.height(),binding.rotation(),entry.polygon(),plan,guide,entry.source()));
             ObjectNode item=furnitureJson.addObject();item.put("F",binding.referenceId()).put("furnitureId",binding.furnitureId()).put("P",binding.productReferenceId());
+            item.put("instanceId",binding.furnitureId()).put("category",binding.type()).put("selectionStatus",binding.selected()?"SELECTED":"UNSELECTED");
+            if(binding.selected())item.put("productId",binding.productId());
+            else item.putNull("productId").put("appearanceSource","GENERIC");
             item.set("worldCenterMm",roundedPoint(binding.centerX(),binding.centerY()));item.putArray("worldSizeMm").add(entry.source().path("w").asDouble()).add(entry.source().path("h").asDouble());
-            item.put("rotation",binding.rotation()).put("heightMm",entry.height());item.set("worldGroundPolygon",pointsMm(entry.polygon()));item.set("plan",imageJson(plan));item.set("guide",imageJson(guide));
+            item.put("rotation",binding.rotation()).put("heightMm",entry.height()).put("heightSource",entry.source().hasNonNull("heightMm")?"LAYOUT":"DEFAULT");
+            item.put("rotationDegrees",entry.source().path("rotation").asDouble()).put("mirrored",entry.source().path("mirrorX").asBoolean());
+            item.set("worldGroundPolygon",pointsMm(entry.polygon()));item.set("plan",imageJson(plan));item.set("guide",imageJson(guide));
         }
-        Prepared prepared=new Prepared(new RoomControl(room,room.stream().map(planFrame::normalized).toList(),room.stream().map(point->guideFrame.normalized(project(point,0,tilt))).toList()),furniture,planFrame,guideFrame,tilt,manifest);
+        var inventory=manifest.putObject("inventory").put("totalInstances",bindings.items().size());
+        var unselected=inventory.putArray("unselectedInstanceIds");
+        for(var binding:bindings.items()) if(!binding.selected())unselected.add(binding.furnitureId());
+        inventory.put("unselectedInstances",unselected.size()).put("selectedInstances",bindings.items().size()-unselected.size());
+        var selectedProducts=inventory.putArray("products");
+        bindings.selectedProducts().forEach((ref,group)->{
+            var ids=selectedProducts.addObject().put("productId",group.get(0).productId()).put("productReferenceId",ref)
+                .put("quantity",group.size()).putArray("instanceIds");
+            group.forEach(item->ids.add(item.furnitureId()));
+        });
+        Prepared prepared=new Prepared(new RoomControl(room,room.stream().map(planFrame::normalized).toList(),room.stream().map(point->guideFrame.normalized(project(point,0,tilt))).toList()),furniture,architecture,columns,planFrame,guideFrame,tilt,manifest);
         manifest.set("furnitureSpacing",RenderFurnitureSpacingTool.measure(furniture));
         manifest.set("layoutSemantics",RenderLayoutSemantics.manifest(prepared));return prepared;
     }
-    public static Point2D.Double project(Point2D.Double point,double z,double tilt) { return new Point2D.Double((point.x-point.y)*.866,(point.x+point.y)*tilt-z); }
-    public static double height(JsonNode item) { return item.path("heightMm").asDouble(item.path("furnitureTemplateId").asText().startsWith("chair-")?500:740); }
+    private static List<Column> columns(JsonNode scene) {
+        List<Column> columns=new ArrayList<>();
+        for(var obstacle:scene.path("zone").path("obstacles")) {
+            if(!"COLUMN".equals(obstacle.path("kind").asText()))continue;
+            List<Point2D.Double> footprint=new ArrayList<>();
+            for(var point:obstacle.path("geometry").path("outer")) {
+                if(point.isArray()&&point.size()==2&&point.get(0).isNumber()&&point.get(1).isNumber()) {
+                    footprint.add(new Point2D.Double(point.get(0).asDouble(),-point.get(1).asDouble()));
+                }
+            }
+            if(footprint.size()>=3) columns.add(new Column(obstacle.path("obstacleId").asText(),footprint));
+        }
+        return columns;
+    }
+    public static Point2D.Double project(Point2D.Double point,double z,double tilt) { return new Point2D.Double((point.x-point.y)*ISOMETRIC_X_SCALE,(point.x+point.y)*tilt-z); }
+    public static double height(JsonNode item) {
+        String template=item.path("moduleSnapshot").path("glyphTemplateId").asText(item.path("furnitureTemplateId").asText());
+        return item.path("heightMm").asDouble(template.startsWith("chair-")||template.startsWith("seat-")?850:740);
+    }
     private static ImageGeometry imageGeometry(List<Point2D.Double> polygon,double cx,double cy,Frame frame,boolean projected,double tilt) {
         List<Point1000> points=polygon.stream().map(point->frame.normalized(projected?project(point,0,tilt):point)).toList();
         Point2D.Double center=new Point2D.Double(cx,cy);return new ImageGeometry(frame.normalized(projected?project(center,0,tilt):center),points);
@@ -93,7 +157,8 @@ public final class RenderSpatialControl {
     private static void addPoint(ArrayNode target,Point1000 point) { target.addArray().add(point.x()).add(point.y()); }
     private static void frameJson(ObjectNode target,Frame frame,String view,Double tilt) {
         target.put("width",IMAGE_WIDTH).put("height",IMAGE_HEIGHT).put("coordinateRange",1000).put("view",view);
-        target.put("scale",frame.scale()).put("tx",frame.tx()).put("ty",frame.ty());if(tilt!=null)target.put("tilt",tilt);
+        target.put("scale",frame.scale()).put("tx",frame.tx()).put("ty",frame.ty()).put("flipX",frame.flipX());
+        if(tilt!=null)target.put("tilt",tilt).put("projection","ORTHOGRAPHIC").putArray("cameraDirection").add(1).add(1).add(2*tilt);
     }
     private static Frame frame(List<Point2D.Double> points,double maxWidth,double maxHeight) {
         Rectangle2D bounds=path(points).getBounds2D();double scale=Math.min(maxWidth/Math.max(1,bounds.getWidth()),maxHeight/Math.max(1,bounds.getHeight()));

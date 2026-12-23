@@ -1,6 +1,8 @@
 # WORKSPACE-003 项目创建与多楼层工作区
 
-更新日期：2026-10-26。
+更新日期：2026-12-18。
+
+> 2026-12-18 调整：新建项目侧栏（`ProjectCreateSidebar.vue`）不再提供客户需求输入，创建时仅填写项目名称、成员与楼层规划；客户需求在项目创建后从项目总览左侧栏「项目需求」编辑并保存。见 [UPLOAD-006](UPLOAD-006-project-create-overview-and-retire-drawing-page.md)。
 
 ## 目标
 

@@ -1,12 +1,13 @@
 <script setup lang="ts">
-import { projectBenchPath } from '~/utils/projectBenchRoutes'
+import { projectBenchPath, projectOverviewRoute } from '~/utils/projectBenchRoutes'
 
 definePageMeta({
-  middleware: to => navigateTo({
-    path: projectBenchPath,
-    query: typeof to.query.floorId === 'string' ? to.query : { ...to.query, view: 'drawing' },
-    hash: to.hash,
-  }, { replace: true }),
+  middleware: to => navigateTo(
+    typeof to.query.floorId === 'string'
+      ? { ...projectOverviewRoute(to.query.floorId), hash: to.hash }
+      : { path: projectBenchPath, query: to.query, hash: to.hash },
+    { replace: true },
+  ),
 })
 </script>
 

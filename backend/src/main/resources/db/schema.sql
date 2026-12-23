@@ -109,6 +109,12 @@ create table if not exists office_design_floor (
 create index if not exists idx_office_design_floor_project on office_design_floor(project_id, sort_order, created_at);
 create unique index if not exists uk_office_design_floor_name on office_design_floor(project_id, lower(name));
 
+create table if not exists office_floor_space_plan (
+    floor_id varchar(64) primary key references office_design_floor(floor_id) on delete cascade,
+    revision integer not null check (revision > 0),
+    nodes jsonb not null check (jsonb_typeof(nodes) = 'array')
+);
+
 create table if not exists office_project_requirement_attachment (
     attachment_id varchar(64) primary key,
     project_id varchar(64) not null references office_design_project(project_id) on delete cascade,

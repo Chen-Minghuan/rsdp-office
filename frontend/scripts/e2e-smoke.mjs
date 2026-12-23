@@ -71,11 +71,15 @@ async function shot(name) {
   console.log(`  screenshot: ${file}`)
 }
 
-// 1. 上传页
-console.log('Step 1: upload page')
+// 1. 项目列表（旧上传页已下线，根路径进入项目工作台）
+console.log('Step 1: project list')
 await page.goto(`${baseUrl}/`, { waitUntil: 'networkidle' })
-await page.getByRole('heading', { name: /图纸与绘图$/ }).waitFor({ timeout: 10000 })
-await shot('01-upload')
+await page.getByTestId('project-bench-page').waitFor({ timeout: 10000 })
+if (mockApi) {
+  await page.getByRole('region', { name: '项目列表', exact: true })
+    .getByRole('button', { name: '进入项目 默认办公项目', exact: true }).waitFor({ timeout: 10000 })
+}
+await shot('01-project-list')
 
 // 2. 空间总览
 console.log('Step 2: overview')
@@ -87,7 +91,7 @@ await shot('02-overview')
 
 if (mockApi) {
   const canvas = page.getByRole('img', { name: '空间核对画布', exact: true })
-  const outside = page.locator('.contour-edit-bar')
+  const outside = page.getByTestId('enter-room')
   const selectButton = page.getByRole('button', { name: '选择', exact: true })
   const panButton = page.getByRole('button', { name: '拖动', exact: true })
   const selectHint = page.locator('#review-select-shortcut')
@@ -205,6 +209,16 @@ if (mockApi) {
   const zoomBeforeButton = (await reviewZoomStatus.textContent())?.trim()
   await reviewZoomControl.getByRole('button', { name: '放大画布' }).click()
   assert.notEqual((await reviewZoomStatus.textContent())?.trim(), zoomBeforeButton, '放大按钮更新当前缩放读数')
+  await canvas.dispatchEvent('wheel', { deltaY: -4000 })
+  assert.equal((await reviewZoomStatus.textContent())?.trim(), '500%', '滚轮可以到达缩放上限')
+  await reviewZoomControl.getByRole('button', { name: '放大画布' }).click()
+  assert.equal((await reviewZoomControl.getByRole('status').textContent())?.trim(), '500%', '按钮放大不越过缩放上限')
+  await canvas.dispatchEvent('wheel', { deltaY: -120 })
+  assert.equal((await reviewZoomControl.getByRole('status').textContent())?.trim(), '500%', '滚轮放大不越过缩放上限')
+  await canvas.dispatchEvent('wheel', { deltaY: 4000 })
+  assert.equal((await reviewZoomControl.getByRole('status').textContent())?.trim(), '10%', '滚轮缩小不越过缩放下限')
+  await canvas.dispatchEvent('wheel', { deltaY: -120 })
+  assert.equal((await reviewZoomControl.getByRole('status').textContent())?.trim(), '12%', '到达下限后滚轮可以反向放大')
   await reviewZoomControl.getByRole('button', { name: '适屏', exact: true }).click()
 
   const fit = page.getByRole('button', { name: '适屏', exact: true })

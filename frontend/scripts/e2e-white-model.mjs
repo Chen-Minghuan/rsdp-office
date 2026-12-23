@@ -52,6 +52,7 @@ try {
     if (path === '/api/v1/products/R1/local-replacements') {
       return respond(hasConfirmedReplacement ? [{ localProductId: 'L1', localVariantId: 'LOCAL-V1' }] : [])
     }
+    if (path.endsWith('/render-previews/models')) return respond({ defaultModel: 'qwen-image-3.0', models: ['qwen-image-3.0'] })
     if (path.endsWith('/render-previews') && request.method() === 'POST') {
       const body = request.postDataJSON()
       renderSubmissions.push(body)
@@ -392,19 +393,20 @@ try {
   await page.screenshot({ path: '/tmp/rsdp-uniform-wall-height.png', animations: 'disabled' })
   await page.screenshot({ path: '/tmp/rsdp-door-low-angle.png', animations: 'disabled' })
 
-  // AI 入口与工具栏一致：使用后端45°家具定位结构图，不上传白模相机截图
+  // AI 入口与工具栏一致，按保存的排版自动构图。
   await page.getByRole('button', { name: 'AI 概念效果图' }).click()
   const renderDialog = page.getByRole('dialog', { name: '单空间效果预览' })
   await renderDialog.waitFor()
-  await page.getByText('观察视角：45° 斜俯视 · 家具定位结构参考', { exact: true }).waitFor()
+  await renderDialog.getByRole('combobox', { name: '生成模型' }).locator('option[value="qwen-image-3.0"]').waitFor({ state: 'attached' })
   assert.equal(await page.getByTestId('render-view-image').count(), 0)
-  assert.equal(await page.getByLabel('效果图视角').count(), 0, '统一45°结构参考，不再选择观察视角')
+  assert.equal(await renderDialog.getByText(/观察视角/).count(), 0)
   await page.getByRole('button', { name: '生成效果预览', exact: true }).click()
   await page.getByRole('button', { name: '当前布局正在生成…', exact: true }).waitFor()
 
   assert.equal(renderSubmissions.length, 1)
   assert.equal(renderSubmissions[0].viewImage, undefined, '白模入口不应上传相机截图')
-  assert.equal(renderSubmissions[0].view, 'ISOMETRIC')
+  assert.equal(renderSubmissions[0].view, 'AUTO')
+  assert.equal(renderSubmissions[0].style, undefined)
   assert.equal(renderSubmissions[0].zoneId, 'GROUP')
   await page.keyboard.press('Escape')
   await renderDialog.waitFor({ state: 'hidden' })

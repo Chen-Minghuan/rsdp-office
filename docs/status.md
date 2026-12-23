@@ -10,8 +10,58 @@
 
 2026-12-22 [LAYOUT-008 选品画布家具长按菜单](tasks/LAYOUT-008-multi-furniture-selection.md#2026-12-22-选品画布家具长按菜单)。长按家具 1 秒打开固定尺寸紫色菜单，中心可拖动，外圈仅占位。保留左拖家具和右键尺寸编辑。前端构建及菜单模拟断言通过，选品和多选完整回归分别停在基线同样的模板 ID 与「拖动」文案断言。未做真实服务和业务验收。
 
+2026-12-22 合并 PR #133 并修复旋转与等比缩放。旋转绑定按下手柄的空间，切换选中取消手势，小于 3 个屏幕像素时保留轮廓。Shift 拖角启动等比缩放，提示同步更新。前端构建、定向模拟 UI 和主流程通过。[GEOM-023 验证记录](tasks/GEOM-023-space-rotate-handle.md#pr-133-合并评审修复)。
+
+2026-12-22 合并 PR #129 并修复功能分区保存。旧项目改名保留原分区绑定，项目级改名拒绝过期画布提交，重建同名分区后同步当前代次，同名空间重新识别时仅在同一图纸页的原始轮廓唯一匹配时继承手动分区，AI 预览取消后无分区写入。结构保存拒绝停用分区，画布同步过滤旧代次。前端构建、定向模拟 UI 和隔离 PostgreSQL 测试通过，三个全流程脚本在合并基线复现的失败已记录。[SPACE-002 验证记录](tasks/SPACE-002-functional-zone-unification.md#pr-129-合并评审修复)。
+
+2026-12-22 [PR #135 多边形泡泡图复审修复](tasks/GEOM-016-layout-boundary.md#2026-12-22-pr-135-复审修复)。双击退点仅改变草稿，撤点结束当前顶点拖动，越界加点在两个画布立即拒绝。
+
+2026-12-22 本地 `main` 合入 PR #132 并修复 [SE-R08 三项复审问题](tasks/SE-R08-fire-clearance.md#2026-12-22-pr-132-复审修复)。净空变化后旧 Plan 可作为待复核草稿切入，办公转椅通用居中和网格可使用净空内位置，事务忙时设施标注提示重试。前端构建、9 个纯函数入口、Chromium 模拟专项及隔离 PostgreSQL Java 全量通过，真实浏览器联调和人工业务验收待执行。
+
+2026-12-21 [PR #123 复审修复](tasks/UPLOAD-007-overwrite-zones-on-recognition.md#2026-12-21-pr-123-复审修复)。识别启动独立记录任务，总览和画布共用受版本保护的覆盖事务。重新确认按远端最新画布核验房间锁定并保留楼层备注。换图后刷新仍可撤销恢复原图和原设计，历史描摹稿可确认替换。前端构建、模拟专项及隔离 PostgreSQL 验证通过。
+
+2026-12-21 本地 `main` 合入效果图与白模、[项目空间规划](tasks/WORKSPACE-008-project-space-plan.md)及配套配置、文档和画布缩放。保留主线自定义分类与净高、独立门洞和 L 型对桌侧翼规则。前端生产构建、白模和家具 3D 纯函数、项目楼层、白模、效果图预览、方案出图入口和主工作流模拟回归通过，滚轮缩放上下限也已单独复测。隔离 PostgreSQL 上 Java 全量 1,094 项通过。前后端已重启并验证本地 HTTP。全套模拟冒烟仍停在空间选择工具的旧提示文案断言。
+
+2026-12-21 [SE-R08 消防净空禁放规则与贯通校验](tasks/SE-R08-fire-clearance.md) 消防设施新增人工确认净空字段 `clearanceConfirmed`：仅确认且正数净空对非座椅类受限家具构成禁放硬规则，可移动座椅允许；历史提示型（存量净空未确认）与无可信尺寸仅提示不阻断，新建设施不再自动写入 300mm。手动放置、自动排版（通用/自适应/规则/组合与混合）与后端确认贯通同一规则；确认净空的值/位置或状态变化会使本空间已确认排版失效并提示待复核，属性卡明确显示「已确认 / 历史提示型 / 未设置可信净空尺寸」。验证：`test:fire-clearance`、相关前端纯函数测试与 `pnpm build` 通过，Java 全量 1065 项（0 失败、0 错误、137 跳过）通过；浏览器 UI 回归、真实后端/数据库联调与人工业务验收待补。
+
+2026-12-22 将远程 `origin/main`（`39536508`）合入 `zwx/fix-paopao-polygon`，解决 1 处冲突：`docs/status.md` 两侧进度条目并存保留并去除重复的「旧版项目分类兼容」条目。验证通过：前端 `pnpm build`、`test:layout-regions`（30 组）、`test:rule-layouts`（1932/1932）、`e2e:annotation-polygon` 与 `git diff --check`；真实后端/数据库、Java/CAD、`e2e:workflows` 与人工业务验收未执行。
+
+2026-12-22 [GEOM-016 两个页面统一多边形泡泡图草稿](tasks/GEOM-016-layout-boundary.md#2026-12-22-两个页面统一多边形泡泡图草稿)。空间核对与产品选型共用最近边插点、8px 顶点命中、3px 拖拽阈值、即时非法轮廓保护和精确撤点；新增（含第三点）与拖动均经几何规则拒绝非法轮廓并提示失败原因，顶点越出当前空间时恢复本次按下点位、结束拖动并复用现有越界提示，回退后可继续拖动；创建和重绘中的 Ctrl+Z 只撤回上一个草稿点，不触发全局撤销，完成后恢复全局撤销。产品页新建/重绘补齐闭合预览、顶点光标与操作条；锁定/只读与 pointercancel/窗口失焦清理或结束草稿，平移光标优先于顶点光标。前端构建、30 组布置区/11 组轮廓纯逻辑、新增双画布聚焦模拟 UI 和工作流回归通过；完整布置区与空间核对脚本分别停在既有旧弹层选择器和旧新建房间描点断言（main 同文），未计通过。功能提交位于任务分支 `zwx/fix-paopao-polygon`，评审补测与文档在工作区；未推送或部署。真实账号/后端/数据库及人工业务验收未执行。
+
+2026-12-21 [GEOM-023 空间旋转手柄与轮廓编辑条收口](tasks/GEOM-023-space-rotate-handle.md) 删除空间编辑页导航栏下方的紫色轮廓编辑条（锁定比例勾选 + 数值旋转表单），旋转改为飞书式画布手柄：选中空间右下角常显双向弧形箭头、四角与可见图标均支持旋转热区（hover 显示箭头），拖拽绕包围盒中心旋转，默认自由角度、Shift 按 15° 步进、仅可编辑单选时显示，拖拽实时预览并附角度气泡、松手经几何守卫落库、Esc 取消；锁定比例只认 Shift。旋转中心贯通轮廓/建筑约束/泡泡图/设施。前端构建、`test-layout-facilities`、`test-auto-layout`、`e2e-geometry-content-guard` 两处拖拽旋转断言通过；`e2e-geometry-content-guard` 后续校准场景、`e2e-smoke` 选择工具提示文案断言与 `e2e-space-review` 第 798 段 `[data-resize-handle]` 均停在无关既有问题，详见任务记录。真实后端、Java/CAD、统一 CI 与人工验收未执行。
+
+2026-12-21 [LAYOUT-059 自动布局与规则排版优化](tasks/LAYOUT-059-auto-layout-rule-panel.md) 右侧栏旧版「方案一」9 宫格替换为规则排版入口，点击切换为仅显示规则排版的子视图（默认 `360px` 适配笔记本与大屏、带 `← 返回`）；进入房间默认展开「自动布局」，房间内导航栏接入已有「测距」工具（`tool-measure`）。职员空间移除重复的「弧形 L 桌」与 4 个休闲模块组合，默认 `工位+椅` 并生成独立办公转椅（`chair-office`），修正 `背靠背` 排布旋转朝向；所有家具下拉/弹窗去重为无示意椅单桌模板（`*-desk-only`，保留参考草稿兼容），去掉规则面板桌类图标小椅子。修复桌岛沿墙补位参与评分与外排净空裁切导致的容量倒挂（`16000 × 10000` 实测 `266` 组倒挂由 `10` 降为 `0`），并锁定三档主朝向避免切档整屋旋转 90°。前端构建、`test-rule-layouts.mjs`（1932/1932 含桌岛单调性与带椅/无椅断言）、`e2e-auto-layout-rules.mjs` 及相关纯函数测试通过；真实后端、Java/CAD、`e2e:workflows` 与人工业务验收未执行。
+
+2026-12-21 将远程 `origin/main`（`a091f60d`）合入 `zwx/feat-Create-Strategy`，解决 2 处冲突：`docs/status.md` 两侧进度条目并存保留；`e2e-workflows.mjs` 保留当前分支旧图纸页下线后的重定向与无手动绘图入口断言，并采用主线含「产品画布」的 6 项顶部导航断言。验证通过：前端 `pnpm build`、纯函数测试（`test:space-categories`、`test:space-structure`、`test:layout-planning`、`test:space-boolean`）、模拟 UI 回归（`e2e:topbar-nav`、`e2e:workflows`，本地开发服务上以 `BASE_URL=http://localhost:3000` 运行）、Java 全量测试（1,069 项，0 失败、0 错误、138 项跳过）与 `git diff --check`；真实后端/数据库联调与人工验收未执行。
+
 2026-12-21 [旧版项目分类兼容](tasks/SPACE-001-room-settings-panel.md#2026-12-21-旧版项目分类兼容)。当前分类管理可读取旧版画布、草稿和模板上的分类名称及代次，项目候选覆盖各楼层。旧版数据库允许新建分类使用空代次。
 
+2026-12-21 将远程 `origin/main`（`5320ab57`）合入 `zwx/feat-Create-Strategy`，解决 2 处冲突：`docs/status.md` 两侧进度条目并存保留；`e2e-space-structure.mjs` 保留主线新增的 `tool-sketch` 激活等待断言。前端 `pnpm build`、相关纯函数测试（`test:space-structure`、`test:split-reassign`、`test:cart-line-reduction`、`test:proposal-zone-grouping`、`test:zone-content-clear`）与 Java 全量测试（1,061 项，0 失败、0 错误、136 项跳过）通过；UI 模拟回归、真实后端/数据库联调与人工验收未执行。
+
+2026-12-18 [UPLOAD-004 画布缓存只保护未同步草稿](tasks/UPLOAD-004-canvas-entry-guard.md#2026-12-18-已同步本地缓存可被远端新版本更新)。修复其他浏览器换图并保存后，旧浏览器刷新仍显示旧图纸/旧房间的问题：画布初始化不再以“本地图纸 ID 不在远端”阻断整份远端画布，改为持久化服务端确认修订号并只在本地确有未同步草稿（本地修订大于已确认修订或领先远端）时保护本地缓存；服务端保存路径与模块选品写回同步确认修订号。新增 `canvasCacheSync` 纯函数测试并扩展 `e2e:canvas-entry-guard` 覆盖已同步缓存采纳远端新版本与未同步草稿保护。实际通过：`pnpm build`、`pnpm test:canvas-cache-sync`、`pnpm e2e:canvas-entry-guard`、`pnpm e2e:overview-upload`、`pnpm e2e:workflows`、`pnpm test:product-application-state`；均为模拟 API，未做真实后端/数据库联调、人工验收或独立 lint/typecheck。
+
+2026-12-18 [UPLOAD-007 覆盖识别撤销恢复图纸绑定与旧设计](tasks/UPLOAD-007-overwrite-zones-on-recognition.md)。修复覆盖识别后撤销、重新进入画布又被新识别结果覆盖的问题：撤销/重做快照新增图纸绑定 `files`，保存/恢复时与空间、家具、选品、旧 `floorPlan` 一起提交到本地与远端，使撤销后图纸 `analysisId`/`appliedAnalysisId`、旧识别记录和旧设计一致，画布入口不再重复请求或导入新结果；识别开始前通过任务持久化覆盖前图纸绑定，上传替换旧图纸时原图暂存 `floorFileBackups` 备份表，覆盖成功后转回 `floorFiles` 供撤销恢复，当前楼层文件表在上传后仍只含当前图纸。验证通过：`pnpm build`、`pnpm e2e:overwrite-recognition`（新增撤销/重做同步绑定、替换旧图纸撤销恢复原图与旧设计、重新进入画布不重复导入断言）、`pnpm e2e:vision`、`pnpm e2e:canvas-entry-guard`、`pnpm e2e:overview-upload`、`pnpm e2e:workflows`、`git diff --check`；均为模拟 API，未做真实后端数据库联调与人工验收。
+
+2026-12-18 [UPLOAD-007 覆盖识别重试前的画布内容基线校验](tasks/UPLOAD-007-overwrite-zones-on-recognition.md)。修复覆盖保存失败后刷新自动重试可能删除同事新房间的问题：确认覆盖时记录画布内容基线（对象、购物车、图纸身份，剔除服务端维护字段）并随 `sessionStorage` 任务保存；`applyOverwriteRecognition`/阶段后确认提交前先落盘本地待存改动，再读取最新远端画布与购物车比对基线，一致才用最新远端修订号作为 `expectedCanvasRevision` 提交事务；内容变化或服务端 409 冲突时停止自动覆盖、保留旧设计与任务绑定并重新弹窗提示，用户再次显式确认且期间远端未再变化才提交。新增模拟 API 回归场景：同事保存新房间后刷新不自动提交、重新确认后才覆盖；阶段后确认期间远端变化首次点击仅提示冲突。通过：`pnpm build`、`pnpm e2e:overwrite-recognition`、`pnpm e2e:overview-upload`、`pnpm e2e:vision`、`pnpm e2e:canvas-entry-guard`、`git diff --check`。均为模拟 API 回归，未做真实后端数据库联调与人工验收；普通自动保存的相等修订覆盖属既有并发限制，本次未改。
+
+2026-12-18 [UPLOAD-007/UPLOAD-004 识别覆盖边界修复与回归补全](tasks/UPLOAD-007-overwrite-zones-on-recognition.md)。对照任务验收修复：① 存在已锁定空间时在入口与 composable 双重拒绝清空（提示先解锁），不调用分析接口；② `recognizeFile` 记录旧 `analysisId`/页码，覆盖确认与阶段后确认分支在提交成功前保留 sessionStorage 任务，保存失败或刷新后可自动重试，成功后才清除；阶段后取消恢复旧绑定与页码；③ 画布入口按任务分析标识覆盖可能落后的旧绑定，覆盖应用成功在 watch 重跑前无条件清任务；提取 `recognizeDisabled` 消除面板/总览重复禁用逻辑；修正主线合并后的旧文案与「新建房间」弹窗提示。新增模拟 API 回归 `e2e:overwrite-recognition` 并修复合并主线 PR #110 影响的 `e2e:canvas-entry-guard`、`e2e:project-floors`、`e2e:space-structure` 选择器/编号断言。实际通过（最终构建）：`pnpm build`、`test:drawing-context`、`test:cart-line-reduction`、`test:zone-content-clear`、`test:space-structure`、`test:space-boolean`、`test:layout-references`、`e2e:overwrite-recognition`、`e2e:canvas-entry-guard`、`e2e:project-floors`、`e2e:space-structure`、`e2e:overview-upload`、`e2e:vision`、`e2e:project-create-overview`、`e2e:project-refresh`、`e2e:workspace-isolation`、`e2e:space-review-race`、`e2e:floor-references`、`e2e:sidebar-collapse`、`e2e:project-status`、`e2e:workflows`（并行批量运行曾出现规格尺寸断言竞态，单独重跑通过）。任务文档 `UPLOAD-004/005/006/007` 已按模板补全页头与验收/决策/验证/交付结构；`docs/README.md`、`frontend/README.md`、`docs/architecture.md`、`docs/product-requirements.md` 同步。所有 UI 均为拦截 API 的 Chromium headless 模拟，未执行真实后端/数据库联调、真实识别样本、人工业务验收、Java/CAD 测试与独立 lint/typecheck/CI；`git diff --check` 通过。
+
+2026-12-18 将远程 `origin/main`（`abe138f9`，PR #110/#120/#121/#122 等）合入 `zwx/feat-Create-Strategy`，解决 4 处冲突：`docs/status.md` 两侧进度条目并存保留；`SpaceReview.vue` 保留当前分支的 `projectOverviewRoute` 与空间模板弹窗导入；`project-bench.vue` 保留已下线旧图纸识别页的当前分支结构；`office.ts` 同时保留 `replaceFloorWithRecognition`、`commitCanvasCart` 的 `forceOverview` 选项与主线 `prepare` 返回 `null` 的守卫。前端 `pnpm build` 通过；UI 模拟回归、Java/CAD 测试与人工验收未执行。
+
+2026-12-18 [UPLOAD-007/UPLOAD-004 识别前覆盖确认与识别中画布入口](tasks/UPLOAD-007-overwrite-zones-on-recognition.md)。项目总览点击「识别图纸」时，如当前楼层画布已有空间，在识别开始前弹窗询问是否全部删除并使用最新识别结果：清空会开始识别并在完成后一次性删除当前楼层全部空间及其中家具、泡泡图、设施、购物车等内容再应用最新识别结果；取消不开始识别且不改动画布。识别进行中进入 `/canvas` 只显示当前图纸识别状态（`drawing-entry` + 进度轮询）而不渲染画布，支持 sessionStorage 任务回填识别标识；识别完成后未确认覆盖仍保留原设计。新增 `replaceFloorWithRecognition` 走画布与选品事务并保留撤销快照，存在已锁定空间时拒绝清空。验证：`pnpm build`、`pnpm e2e:overview-upload`（识别前确认/取消断言与识别中画布状态断言）、`pnpm e2e:vision`、`pnpm e2e:canvas-entry-guard`、`pnpm e2e:workflows`、`pnpm test:drawing-context`、`pnpm test:cart-line-reduction`、`pnpm test:zone-content-clear` 通过；均为模拟 API，未做真实后端/数据库联调与人工验收。
+
+2026-12-18 [UPLOAD-006 测试补全与旧图纸识别页脚本退役](tasks/UPLOAD-006-project-create-overview-and-retire-drawing-page.md)。围绕本分支 `79dff65d`（新建项目侧栏精简）、`d0e5362f`（楼层参考图空状态布局）、`69f9144f`（总览入口与本地底图）完成模拟 UI 回归与文档同步：修复受影响的 `e2e:workflows`、`MOCK_API=1 e2e:smoke`、`e2e:workspace-isolation`、`e2e:project-refresh`、`e2e:admin-audit`、`e2e:space-structure`、`e2e:space-review-race`、`e2e:project-floors`、`e2e:floor-references`（新增空状态布局断言）等脚本；`e2e:vision` 改为项目总览上传校验；退役仅覆盖已删除旧图纸页的 `e2e:drawing-entry`、`e2e:drawing-trace`、`e2e:recognition-progress`、`e2e:upload-hmr` 并从 `package.json` 移除入口；新增 `test:drawing-context` 纯函数用例。实际通过：`pnpm build`、`e2e:workflows`、`MOCK_API=1 e2e:smoke`、`e2e:project-floors`、`e2e:overview-upload`、`e2e:canvas-entry-guard`、`e2e:project-create-overview`、`e2e:project-permissions`、`e2e:project-teams`、`e2e:requirements-entry`、`e2e:workspace-isolation`、`e2e:project-refresh`、`e2e:admin-audit`、`e2e:space-structure`、`e2e:space-review-race`、`e2e:floor-references`、`e2e:vision`、`e2e:topbar-nav`、`e2e:batch-delete`、`e2e:project-status`、`e2e:sidebar-collapse`、`e2e:review-measure`、`e2e:scheme-render-entries`、`test:drawing-context`，均为拦截 API 的 Chromium headless 模拟回归，不代表真实后端、真实图纸/AI 或人工验收。既有失败未计为通过：`e2e:space-review` 停在基线同样的「去校准」旧按钮断言，`e2e:product-scheme` 停在模板 ID 轮换断言，`e2e:module-recommendations` 等待不存在的 `#canvas-selection-help`；未执行 Java/CAD 测试、独立 lint/typecheck 与统一 CI。文档同步更新 `docs/README.md`、`frontend/README.md`、`docs/product-requirements.md`、`docs/architecture.md`、`PROJECT-007`、`WORKSPACE-003`、`UPLOAD-004/006` 的任务与验证记录；审查发现的本地底图比例校准与旧画布合并保护风险待后续处理。
+
+2026-12-18 [UPLOAD-006 创建项目进入总览并下线旧图纸识别页](tasks/UPLOAD-006-project-create-overview-and-retire-drawing-page.md)。创建项目成功后进入首个楼层的 `?view=overview&floorId=…` 项目总览；删除旧 `?floorId=…` / `?view=drawing` 图纸识别页及无调用方法，旧地址重定向到同楼层总览或项目列表。前端构建、新增 `e2e:project-create-overview` 与 `e2e:overview-upload` 通过；`e2e:project-floors` 停在既有已移除「客户需求」输入框断言，真实后端与人工验收未执行。
+
+2026-12-18 [UPLOAD-005 未识别上传图片的画布底图](tasks/UPLOAD-005-canvas-local-underlay.md)。已识别/描摹沿用方案底图；仅上传图片未识别时画布读取 IndexedDB 本地上传原图作底图并可继续画区；未上传图片不显示底图。前端构建与扩展后的 `e2e:canvas-entry-guard` 通过，未执行真实后端联调与人工验收。
+
+2026-12-18 [UPLOAD-004 仅上传未识别时的画布入口与楼层匹配](tasks/UPLOAD-004-canvas-entry-guard.md)。上传新图纸推进本地画布修订并阻止未同步的本地图纸被旧远端画布覆盖；仅上传未识别时直接显示画布并保留已有空间与方案编辑；`/canvas` 增加 `floorId` 与当前楼层一致性校验，避免任意楼层值在加载或重定向期间渲染画布。前端构建、新增 `e2e:canvas-entry-guard`、`git diff --check` 通过；既有图纸入口、上传、楼层、复核竞态、审计脚本因当前分支 UI 文案/结构差异停在无关的旧断言或选择器。真实后端联调与人工验收未执行。
+
+2026-12-21 [SPACE-002 功能分区统一](tasks/SPACE-002-functional-zone-unification.md) 空间编辑「自定义分类」改名「功能分区」并移除沿用原分类，固定办公区/会议区/接待区/后勤区/其他区五类，支持项目级自定义功能分区（重名内置或已有自定义时提示换个名字）。识别完成后由大模型自动匹配五类，失败/超时/非法值落其他区；手动选择不被自动识别覆盖，手动画和未识别默认其他区。图二房间信息显示功能分区；图三不显示项目级功能分区管理面板，恢复为楼层下按功能分区树状分组（新增自定义功能分区空分组也展示），每层「＋新增功能分区」与「＋新增空间」并排、每个功能分区下可直接新增空间（内置或已存在重名提示），自定义功能分区支持原地改名并同步房间表/结构/画布（新增后端改名接口），手画空间继承目标空间功能分区；图四标题改功能分区并按功能分区分组且空间仍按楼层。前端纯逻辑、构建、房间设置/功能分区/全案清单/空间结构/弹窗交互/解析分组模拟回归及后端改名 Postgres 定向测试通过；旧识别结果默认不回填功能分区（本地 test3 1F 已做测试数据回填，后续旧项目需重新识别）；真实大模型、真实 PostgreSQL 迁移与联调未执行，旧数据映射待确认。
+
+
+2026-12-21 [WORKSPACE-011 工作台顶部空间编辑入口守卫](tasks/WORKSPACE-011-requirements-decision-card.md#2026-12-21-工作台顶部空间编辑入口守卫) 项目工作台总览顶部「空间编辑」对有编辑权限的成员先弹「请先完成空间问答」，确认后仅高亮、脉冲并聚焦右下角「直接跳转到空间编辑」按钮和「请点这里」气泡，再点该按钮才打开需求问答卡；只读/审计成员仍直接进入画布。`pnpm build`、`e2e:decision-card`、`e2e:project-status` 通过，真实页面两状态截图核对通过；`e2e:project-floors` 停在既有需求编号断言、`e2e:workflows` reload networkidle 超时，未计为通过。
 2026-12-18 [SE-020 从空间编辑进入产品画布](tasks/SE-020-enter-product-canvas.md) 产品画布暂为占位页：整层画布右下角、进入房间选品步骤右下角和顶部导航「产品画布」均跳转到 `/product-canvas`，两处按钮共用同一条样式。顶部导航升至 6 项并同步模拟回归断言。前端构建与 `e2e:topbar-nav` 通过；产品画布实际功能、四态阻断、刷新直达、只读验收和后端正式推荐核验留待后续任务。
 
 2026-12-18 [PR #127 职员桌扩展评审修复](tasks/LAYOUT-058-four-person-desk-module.md#pr-127-合并与评审修复)。自定义桌对向扩展保留两件原规格模块。纵向 L 型对桌改尺寸时，图例、白模及前后端碰撞校验共用对应的侧翼尺寸规则，柜体贴边可摆放，进入桌板占地时拦截。
@@ -81,6 +131,11 @@
 2026-12-16 [GEOM-016 泡泡图样式与边线拖拽](tasks/GEOM-016-layout-boundary.md#2026-12-16-填充边框透明度描边粗细与边线拖拽续) / [GEOM-007 任意多边形等比缩放与即时提示](tasks/GEOM-007-free-contour-transform.md#2026-12-16-任意多边形等比缩放与即时角点提示续) 已完成本轮前端续改。泡泡图新增填充/边框独立透明度、实线虚线、1–12px 屏幕像素描边；标准矩形/圆角/正圆支持拖边固定对边、正圆绕中心等比；样式只影响二维、不失效排版，白模统一材质。空间轮廓矩形继续固定对角，任意凹多边形改为包围盒中心固定等比，普通拖顶点仍单点吸附，零缩放/翻转/非法终点不提交；角点原生 tooltip 换成即时两行提示，Ctrl/Cmd 下所有多边形顶点高亮并显示方向光标。前端构建、`test:bubble-contour` 11 组、`test:layout-regions` 24 组、`test:space-boolean` 10 项及白模纯函数通过；`e2e:layout-regions`、`e2e:space-review`、`e2e:white-model` 及隔离生产服务的 `e2e:workflows` 通过，浮层完成 768/1024/1600 px 三档边界与窄屏内部滚动断言。真实后端/PostgreSQL、人工业务验收、Java/CAD、独立 lint/typecheck 与统一 CI 未执行；当前在 `hxy/bubble`，未提交、推送或部署，等待用户实测。
 
 2026-12-16 [FLOW-009 空间编辑入房与方案回归](tasks/FLOW-009-room-editing-regressions.md) 合入 PR #106，在房间右侧栏恢复方案切换、新建 Plan B 和清空选品。项目清单允许确认边界重叠的空间。原图摆位只核验当前房间，切换到待复核的房间时显示原因。前端构建、四项模拟 API 专项和 Java 全量重跑通过。三个既有 UI 脚本停在旧控件断言，详见任务记录。
+2026-12-17 [RENDER-022 材质精修样图](tasks/RENDER-022-qwen-preserve-layout.md#材质精修样图) 沿用「手动空间 9」第 433 版尺寸和位置，依据所选商品照片搭建带材质的七桌底图。Qwen Image 3.0 单图精修成功。人工核对两排各三张职员桌及一张主管桌，前排独立桌面、分缝、柜体和斜腿可见。整图与局部视觉审核仍有误判。本次为样图复测。
+
+2026-12-17 [RENDER-022 Qwen 保留排版](tasks/RENDER-022-qwen-preserve-layout.md) 接入固定机位、实例编号图与盲审逐件核对。用「手动空间 9」第 433 版七桌和真实 Qwen 实测。新审核识别旧图前排残桌，真生图仍会合并，审核失败时以已保存的 3D 几何和 AI 色调给出完整排版预览。前排三桌分缝与支撑已目视核对。本机更新，Java、前端构建及两项模拟 UI 回归通过。
+
+2026-12-17 `codex/render-decor-preview` 快进至远程 `main` 的 `2303f3e1`。恢复本地改动时解决 8 处冲突，接入主线空间结构树和独立成员管理入口，保留本地空间规划与自定义分类，并同步白模测试的 Y 型桌几何依赖。前端生产构建、项目楼层、空间结构、自定义分类、效果图预览和批量删除模拟 UI 通过。隔离 PostgreSQL 上关闭本机后台商品同步后，Java 全量 1022 项通过。主工作流与模拟冒烟仍停在主线既有旧控件断言。
 
 2026-12-17 [PR #107 合并后修复](tasks/WORKSPACE-009-space-structure-tree.md#2026-12-17-pr-107-合并后修复) 统一空间树与画布的楼层锁顺序和过期写入校验。已绑定空间走画布删除事务，解绑后可删除树节点，同批删除与同名替换可保存。清空后的空间模式跨重复迁移保留。恢复右栏空间树配色与独立成员管理入口。隔离 PostgreSQL Java 999 项通过，前端构建及相关模拟专项通过。主工作流、冒烟和房间编辑仍停在主线基线同一断言，真实模型与人工业务验收待执行。
 
@@ -101,6 +156,16 @@
 2026-12-16 [WORKSPACE-009 顶部导航图标化与提案册入口](tasks/WORKSPACE-009-overall-plan-topbar.md) 顶部导航改为图标在上、文字在下，普通账号按「产品库 → 项目工作台 → 空间编辑 → 提案册 → 全案清单」排序，新增提案册占位页，原项目清单相关页面/提示/测试文案统一改名全案清单；数据录入员顶部只保留产品库、登录默认落到产品库，本地商品管理仍从产品库进入。前端构建、顶部导航/数据录入员/侧栏折叠/报价模拟回归、选品纯函数与后端编译通过；真实业务验收未执行。
 
 2026-12-16 [LAYOUT-057 职员桌手动成组摆放](tasks/LAYOUT-057-manual-desk-groups.md) 手动职员桌目录定稿为直线、弧形 L、L、Y 四款，旧屏风实例只读兼容。直线/L 支持同排、对桌和完整组矩阵；L「+」默认镜像并可切换同向，各方向支持批量，对桌后仍按实际轮廓保留各件后续扩展入口，新增件独立建单元；Y 臂及直线链末端可选直线对桌或 Y 型桌并填写数量，新增 Y 的已连接臂关闭、剩余臂开放；目录上下共边放置自动识别 pair 单元；扩展弹层删除说明并将数量、取消、新增同行；L 对桌每件补齐逐件复制入口，显式子集拖动不再带动整组，桌间净距始终不自动显示，L/Y 弹层仅保留选项、数量和操作按钮，选项选中态为主紫色白字；直线上下对桌与 Y 同组双桌均沿实际拼缝镜像，直线左右仍保持同向，L 按点击边逐次镜像。Y 按 CAD 1000/1200mm 比例及标称 2312×2010mm 外包绘制，每臂新增两张打横叠放的 1200×600mm 对桌，后续长串与组变换后继续扩展均保持完整双桌。主续按共享桌腿连通分量计算：直线/L 默认左端/上端、仅头尾可改标，Y 默认 Y 桌；逐张向上形成三列矩阵时，上排和下排各为 1 主 + 2 续。连续目录贴边放置自动成组，矩阵手柄由真实候选碰撞决定。整组拖动、共同中心旋转/镜像、复制/删除、单件编辑、一次原子撤销及识别门禁已接通；普通选中恢复蓝色。最新前端构建、扩展纯函数和真实鼠标专项通过，相关几何/3D/选品回归及 Java 全量 945 项此前通过（123 项环境跳过），1024/768px 弹层可用并留存截图。旧 UI 脚本失败详见任务记录，未记为通过。真实账号与人工业务验收待执行，本任务未提交、未推送、未部署。
+
+2026-12-17 [03 空间编辑 21 项实现核查](tasks/SPACE-EDIT-20261216-backlog.md#2026-12-17-实现核查) 对照远端 `main@6d0c440d` 与本地工作区逐项核查，已实现 1 项、部分实现 14 项、未实现 6 项。两份前端快照构建通过，定向模拟浏览器确认强排、跨底图框选与复制等能力及拆分、独立产品画布的占位状态。Java 113 项通过，含 2 项隔离 PostgreSQL 用例。旧 UI 脚本停点及桌组 Cmd 点选复测结果见任务记录，待真实图纸及正式环境验收。
+
+2026-12-16 [03 空间编辑任务认领清单](tasks/SPACE-EDIT-20261216-backlog.md) 已根据飞书画板便签、截图和评论整理 21 项认领任务。关联已有实现及验证记录，开发、专项复测与业务验收待认领后执行。
+
+2026-12-16 [RENDER-021 单图软装预览](tasks/RENDER-021-decor-render.md) 核实「手动空间 9」的主管桌款式被模型混用，快照及商品绑定正确。装修出图补发同机位家具编号图，按画面编号绑定商品，固定机位审图先核位置和朝向再核结构。前端构建、两项模拟 UI 和 46 项 Java 定向测试通过。本机后端已更新。真实成图人工核对通过，F7 为双侧柜主管桌，F1–F3 和 F4–F6 分别对应所选浅色和深色职员桌。
+
+2026-12-16 [RENDER-020 按已选规格准备效果图](tasks/RENDER-020-selected-product-input-cache.md) 生图按快照绑定核验规格，缓存核验和参考图，区分目录异常、规格失效和同款覆盖。本机 Java 已更新。真实公共职员台三件合成复测中只读取一次规格，全量目录请求为零，参考图准备由冷读 1.71 秒降至缓存命中 0.10 秒；未提交计费生图。Java 全量通过，124 项按环境跳过。
+
+2026-12-16 [RENDER-019 TTAPI Nano Banana 3](tasks/RENDER-019-ttapi-nano-banana-3.md) 接入概念与正式效果图的模型选择、参考图异步提交和成图保存。本机 Java 后端已更新，合成会议室经真实 TTAPI 和隔离 PostgreSQL 生成并下载 1248 × 832 PNG。Java、前端构建和效果图入口模拟专项通过。主工作流及冒烟分别停在旧导航和旧控件断言，真实账号、商品及正式方案验收待完成。
 
 2026-12-16 [PR #108 空间删除与共享选品](tasks/GEOM-010-delete-spaces.md#2026-12-16-pr-108-原子删除与共享选品修复) 合入批量选择与删除。单删、批删、撤销和重做在同一事务提交画布与选品，失败保留画布、清单、勾选和历史。共享行按实际保留房间转移或拆分并更新家具引用，撤销恢复有效复核凭据。前端构建、选品纯函数、批量删除、模块删除、房间编辑模拟回归及 Java 通过。独立 PostgreSQL 专项验证回滚、版本冲突和操作后的方案确认，人工业务验收待执行。
 
@@ -127,6 +192,7 @@
 
 2026-12-16 [PR #84 一次性测距与斜转家具净距](bug-records/BUG-084-measurement-review.md#2026-12-16-合并与斜转家具净距复验) 合并至统一工具栏。家具测距使用旋转后的实际占地轮廓，45° 家具相隔约 27.8 mm 时显示 28 mm，旋转视图后读数一致。构建、测距纯函数及模拟专项通过。
 
+
 2026-12-16 [PR #102 门洞贴墙与柱形剔除修复](bug-records/BUG-002-space-review-design-save-gate.md#2026-12-16-合并与评审修复) 合并时保留单房间进入规则、统一工具栏和价格权限。柱形剔除只取消实际修改房间的排版确认，斜墙外开门可保存，墙角换向失败保留原标注并提示。Java、前端构建、几何纯函数与模拟专项通过。两套旧版 UI 脚本停在已移除的排版入口。
 
 2026-12-16 [FLOW-009 空间编辑入房与方案回归](tasks/FLOW-009-room-editing-regressions.md) 合入 PR #106，在房间右侧栏恢复方案切换、新建 Plan B 和清空选品。项目清单允许确认边界重叠的空间。原图摆位只核验当前房间，切换到待复核的房间时显示原因。前端构建、四项模拟 API 专项和 Java 全量重跑通过。三个既有 UI 脚本停在旧控件断言，详见任务记录。
@@ -148,6 +214,9 @@
 2026-12-15 [PROJECT-007 项目总览图纸卡片](tasks/PROJECT-007-project-overview-drawing-cards.md) 合并 `origin/main`（`4bec9861`）并解决总览页面与 E2E 冲突：保留总览隐藏滚动条、图纸卡片和「上传楼层图纸」入口，接纳主线移除总览右侧需求栏（需求面板保留在应用左侧栏）和「图纸与绘图」标题；同步修正管理员巡查、隔离与渐进识别脚本选择器。前端构建及主工作流、管理员巡查、项目楼层、楼层参考图、账号隔离、渐进识别模拟 UI 通过；真实后端、真实账号/图纸与人工业务验收未执行。
 
 2026-12-15 整合「空间设计」与「产品选型」为「空间编辑」：顶部导航合并为四项（项目工作台、产品库、空间编辑、项目清单）；全层态与单房间态通过左上角「进入房间 / 退出房间」切换，按 6 区统一工具栏排布（含自定义矢量图标及置灰态），并将家具镜像与旋转 90° 提至顶部工具栏、移除单房间冗余顶部信息栏。进入房间与后端保存/推荐改为按当前选中空间独立校核，允许空间重叠并增加进入前确认弹窗。拆分空间与进入产品画布按钮已就位并提示开发中。Java 928 项通过（0 失败、0 错误、122 项按环境跳过），前端生产构建通过；端到端模拟脚本与真实前后端联调未执行。
+
+
+2026-12-15 [WORKSPACE-008 项目空间规划树](tasks/WORKSPACE-008-project-space-plan.md) 项目编辑支持先建楼层下的自定义功能分区和房间，再选填标准用途或关联画布空间。保存按楼层修订核对，批量修改原子提交。前端构建、楼层、权限和工作流模拟回归、Java 全量及隔离 PostgreSQL 专项通过，真实业务验收待执行。
 
 2026-12-14 将远程主分支 `a0fdaac1` 合入 `codex/project-member-permissions`。方案清单的 CSV 预览与下载使用项目计价，项目创建侧栏沿用小组指派与负责人权限。管理员通过[经销区监管](tasks/TENANT-008-dealer-oversight.md)查看业务详情，报价保持隐藏。前端构建、工作流及冒烟、两级系数、清单报价、成员与小组、账号隔离和监管模拟回归通过。隔离 PostgreSQL 上 929 项 Java 测试通过。
 
@@ -342,6 +411,12 @@
 
 2026-12-08 [PR #75 商品浏览缓存复审](tasks/CAT-023-local-product-shelf.md#2026-12-08-pr-75-浏览缓存复审) 本地商品列表按账号恢复并后台刷新，选品请求匹配当前查询，搜款过期后提示重新提交。生产构建、模拟 UI 回归和 Java 商品查询专项通过，真实账号和服务联调待验证。
 
+2026-12-08 [DEPLOY-008 Jenkins 私有仓库 SSH 拉取](tasks/DEPLOY-008-jenkins-private-repo-ssh.md) 已切换专用 SSH 部署密钥，测试任务第 30 次构建 SUCCESS 并部署 ff9b042f960c；Java 647 通过、67 项数据库环境门控跳过，镜像与备份校验、五容器健康和公网匿名鉴权通过。真实登录因引导密码与现有账号不匹配未验证通过；部署前后 13 个账号身份/密码哈希/状态一致，未重置密码。正式环境容器不变，原有本地未提交改动保留。
+
+2026-12-08 [DEPLOY-005 测试项目复用](tasks/DEPLOY-005-test-environment.md) 将指定的「中山目鹿 / 1F」独立复制到第 2、3 组，保留 15 个空间、图纸、比例及建筑标注，不带家具布局或选品。8 个账号真实 API 访问、跨组隔离、几何一致性及两个负责人真实只读浏览器验证通过；各组 lead 任负责人，designer/factory 任协作者。已备份，原项目浏览器会话并发清空选品的记录见任务；未改应用代码、推送或重启服务。
+
+2026-12-08 [DEPLOY-005 测试账号扩充](tasks/DEPLOY-005-test-environment.md#2026-12-08-增加第-23-组测试账号) 在已部署测试站新增后缀 2、3 的两组账号，共 8 人，加上原组共三组；新组各有独立工作区，沿用原角色和用户指定密码。测试库备份、8 个账号真实 HTTPS 登录/身份/项目隔离/退出验证通过，原账号数据保留；未改应用代码、推送或重启服务。
+
 2026-12-08 [CAT-024 经销商共用商品库](tasks/CAT-024-shared-dealer-catalog.md) 已发布测试站 `363be5110a51`，Jenkins #32 SUCCESS。三组 12 个账号共用原 23 件商品（22 上架、1 下架），跨账号新增、修改参考价、上下架、版本及维护权限校验通过；项目仍按组隔离。原商品/规格/图片、项目和账号数据摘要保持一致。Java 本机全量 723 项、0 失败、7 项旧存储环境门控跳过，69 项 PostgreSQL 用例实跑；前端构建、工作流/冒烟模拟 UI 和真实浏览器通过。正式环境未发布，[PR #85](https://github.com/Chen-Minghuan/rsdp-office/pull/85) 待合并；本地测试使用最新 test 分支并重启。
 
 2026-12-10 [CAT-013 PR #65 合并修复](tasks/CAT-013-catalog-selection-tray.md#2026-12-10-pr-65-合并修复) 适配推荐复用已保存的画布修订，较新草稿才写入。详情返回保留浏览模式、分类和家具目标。推荐卡补齐组合及两类收藏入口。前端构建、选品与楼层竞态、筛选、组合、主流程和冒烟模拟 UI 通过。
@@ -421,6 +496,20 @@
 2026-12-04 [HOME-001 案例和图片统一编辑](tasks/HOME-001-office-homepage.md#案例和图片统一编辑) 已实现。管理员按缩略图选择案例，在一处编辑和保存图文与色板，可新增和确认删除，图库与风格区同步更新。前端构建、模拟 UI 回归、Java 全量与隔离 PostgreSQL 专项通过，隔离环境真实登录验证旧资料读取、案例增删和权限拦截。生产未发布。
 
 2026-12-04 [HOME-001 登录后办公空间展厅](tasks/HOME-001-office-homepage.md) 已实现。默认登录进入展厅，15 个案例滚动渐显，工作台与新建项目复用既有流程。系统管理员编辑文案、风格与图片并保存至 PostgreSQL。构建、工作流及模拟冒烟、Java 全量和新增数据库专项通过，隔离环境验证真实登录、跨角色读取和非管理员写入拒绝。生产环境未发布。
+
+2026-12-04 [空间设计缩放边界](tasks/GEOM-007-free-contour-transform.md#2026-12-04-空间设计缩放边界) 滚轮、滑条和加减按钮统一遵守适屏倍率的 10%–500%，滚轮保留鼠标位置作为缩放锚点。前端构建和 Chrome 模拟 API 冒烟通过。本机已使用最新产物重启：3001/8082 PID 74706/74705，画布与静态资源 HTTP 200、后端健康 UP，原后端日志持续追加。
+
+2026-12-04 [RENDER-018 共用白模与生图参考](tasks/RENDER-018-shared-three-reference.md) 交互白模与 MiniMax 固定机位参考共用 Three.js 几何，Java 保留布局版本校验和简化备份。客厅快照完成浏览器导出和 Java 投影校验。Java 628 项通过、49 项跳过，前端构建、白模与家具单测、三组模拟 UI 回归通过。本机已更新。
+
+2026-12-04 [RENDER-017 实例级效果图场景](tasks/RENDER-017-instance-scene.md) 修复未选款椅子继承同排商品，MiniMax 常规任务使用固定机位的立体场景和带编号的平面实例图，商品板按实例绑定。客厅快照重放、Java 626 项、前端构建和生图模拟 UI 回归通过，本机已更新。真实成图对照待执行。
+
+2026-12-04 [RENDER-016 效果图完整房间结构参考](tasks/RENDER-016-complete-room-guide.md) 修正两侧墙截断及门窗悬空。按保存轮廓画完整墙面，近侧透视家具，门窗留在标注墙段。已重绘客厅快照核对两扇窗和一个门洞，Java 625 项通过、49 项跳过，本机后端已更新。外部生图画面待核对。
+
+2026-12-04 [效果图自动选择风格与机位](tasks/RENDER-015-minimax-h3-image.md#自动选择风格与机位) 移除效果图风格与视角设置，模型按现有布局和商品参考自行选择构图。Java 623 项通过、49 项跳过，前端构建和四组模拟 UI 回归通过。真实 MiniMax 合成房间出图成功，本机前后端已更新。
+
+2026-12-04 [效果图模型选择](tasks/RENDER-015-minimax-h3-image.md#空间效果图模型选择) 单空间和正式效果图弹窗可切换 Qwen 与 MiniMax，任务按实际所选模型提交，旧记录保留实际模型。Java 621 项通过、49 项跳过，前端构建和效果图专项模拟验证通过。本机 3001/8082 已更新，默认 MiniMax H3。
+
+2026-12-04 [RENDER-015 MiniMax H3 空间效果图](tasks/RENDER-015-minimax-h3-image.md) 接入 H3 多参考图，沿用现有效果图入口与快照。临时 PostgreSQL 和真实 MiniMax 验证任务去重、后台生成和 PNG 保存。Java 619 项通过、49 跳过，前端构建及两项效果图模拟回归通过。本机 3001/8082 已更新，真实办公方案的画面还原待验收。
 
 2026-12-04 [图层位置调整本机更新](tasks/LAYOUT-012-layout-dimensions.md#2026-12-04-图层位置调整本机运行更新)：沿用本轮成功构建产物更新 3001/8082，PID 79273/79272；画布与 11 项新版资源 HTTP 200，健康检查 UP。新后端日志保存在 `output/local-runtime/layer-menu-20261204.nHDgTv5U/backend.log`，旧日志保留，日志窗由用户接入；既有代码与其他监听进程保留。
 

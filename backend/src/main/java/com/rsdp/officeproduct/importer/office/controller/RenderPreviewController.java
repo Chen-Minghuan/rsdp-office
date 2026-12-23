@@ -26,6 +26,11 @@ public class RenderPreviewController {
         access.requireFloorAccess(projectId);
         return Result.ok(service.list(projectId, zoneId));
     }
+    @GetMapping("/models")
+    public Result<RenderPreviewService.ModelOptions> models(@PathVariable String projectId) {
+        access.requireFloorAccess(projectId);
+        return Result.ok(service.modelOptions());
+    }
     @GetMapping("/layout-spacing")
     public Result<ObjectNode> layoutSpacing(@PathVariable String projectId, @RequestParam String zoneId,
                                             @RequestParam(required = false) String confirmationId) {
@@ -35,5 +40,10 @@ public class RenderPreviewController {
     public Result<ObjectNode> get(@PathVariable String projectId,@PathVariable String previewId) {
         access.requireFloorAccess(projectId);
         return Result.ok(service.get(projectId, previewId));
+    }
+    @PostMapping("/{previewId}/instance-audit")
+    public Result<ObjectNode> reviewInstances(@PathVariable String projectId,@PathVariable String previewId) {
+        access.requireFloorPermission(projectId, OfficeProjectPermission.EDIT);
+        return Result.ok(service.reviewInstances(projectId,previewId));
     }
 }

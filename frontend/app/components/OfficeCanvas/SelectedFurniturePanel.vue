@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { FurnitureObject, Product, ProductCatalogStatus, ZoneObject } from '~/types/office'
-import { furnitureById, furnitureCatalogTemplates } from '~/utils/manualFurniture'
+import { furnitureById, furnitureCatalogSeatlessTemplates } from '~/utils/manualFurniture'
 import { furnitureHeightMm } from '~/utils/whiteModel'
 import { sameOriginAssetUrl } from '~/utils/apiBase'
 import { money } from '~/utils/helpers'
@@ -71,7 +71,7 @@ const specText = computed(() => {
 })
 
 const templateOptions = computed(() => [
-  ...furnitureCatalogTemplates.map(item => ({ id: item.id, name: item.name, size: `${item.widthMm}×${item.depthMm}` })),
+  ...furnitureCatalogSeatlessTemplates.map(item => ({ id: item.id, name: item.name, size: `${item.widthMm}×${item.depthMm}` })),
   ...store.customModules.map(item => ({ id: item.id, name: `${item.name}（自定义）`, size: `${item.widthMm}×${item.depthMm}` })),
 ])
 

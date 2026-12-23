@@ -355,6 +355,7 @@ try {
       }
       return ok(confirmation)
     }
+    if (path.endsWith('/render-previews/models')) return ok({ defaultModel: 'qwen-image-3.0', models: ['qwen-image-3.0'] })
     if (path.endsWith('/render-previews')) {
       if (method === 'GET') return ok([])
       const body = request.postDataJSON()
@@ -916,6 +917,7 @@ try {
   await schemeOutput.getByRole('button', { name: 'AI 效果图', exact: true }).click()
   const conceptDialog = page.getByRole('dialog', { name: '单空间效果预览' })
   await conceptDialog.waitFor()
+  await conceptDialog.getByRole('combobox', { name: '生成模型' }).locator('option[value="qwen-image-3.0"]').waitFor({ state: 'attached' })
   const conceptGenerate = conceptDialog.getByRole('button', { name: '生成效果预览', exact: true })
   assert.equal(await conceptGenerate.isDisabled(), false, '方案确认前概念预览应可生成')
   await conceptGenerate.click()
@@ -1523,13 +1525,15 @@ try {
   await csvSuccessDialog.getByRole('button', { name: '关闭', exact: true }).click()
   await csvSuccessDialog.waitFor({ state: 'hidden' })
   await page.goto(schemeUrl)
-  await page.getByRole('button', { name: '暖木自然', exact: true }).click()
   await page.getByRole('button', { name: '生成方案效果图', exact: true }).click()
   const render = page.getByRole('dialog', { name: '方案效果图' })
-  assert.equal(await render.getByLabel('效果图风格').inputValue(), '暖木自然')
+  await render.waitFor()
+  assert.equal(await render.getByLabel('效果图风格').count(), 0)
   await render.getByRole('button', { name: '生成方案效果图', exact: true }).click()
   await render.getByText('测试供应商响应', { exact: true }).waitFor()
   assert.equal(submitted.confirmationId, confirmation.confirmationId)
+  assert.equal(submitted.view, 'AUTO')
+  assert.equal(submitted.style, undefined)
   await render.getByRole('button', { name: '关闭效果预览' }).click()
   // 未摆家具的房间也应能打开 3D 白模：3D 只依赖已校准房间，不依赖家具数量
   await page.evaluate(() => {
