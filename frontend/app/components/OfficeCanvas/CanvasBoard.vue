@@ -1357,15 +1357,40 @@ watch(selectedFurnitureIds, ids => {
   commitRotateSelection()
 })
 const rotatePreviewAngle = computed(() => rotatePreview.value?.scope === rotateScope.value && rotatePreview.value.ids.length && typeof rotateAngle.value === 'number' && Number.isFinite(rotateAngle.value) && rotateAngle.value ? rotateAngle.value : null)
+function productGroupRotatePreview(ids: string[], angle: number | null) {
+  const preview = new Map<string, FurnitureObject>()
+  if (angle == null || !Number.isFinite(angle) || !angle || !zoneProductGroups.value.length) return preview
+  const expanded = new Set(expandWithProductGroups(ids))
+  for (const group of zoneProductGroups.value) {
+    const members = furniture.value.filter(item => expanded.has(item.id) && group.includes(item.id))
+    if (members.length < 2) continue
+    for (const item of rotateManualFurnitureItems(members, angle)) preview.set(item.id, item)
+  }
+  return preview
+}
+const sizeGroupRotatePreview = computed(() => {
+  const preview = props.sizeRotationPreview
+  return preview && Number.isFinite(preview.angle) ? productGroupRotatePreview([preview.id], preview.angle) : new Map<string, FurnitureObject>()
+})
+const angleGroupRotatePreview = computed(() => {
+  const ids = rotatePreview.value?.scope === rotateScope.value ? rotatePreview.value.ids : []
+  return productGroupRotatePreview(ids, rotatePreviewAngle.value)
+})
 const manualGroupRotatePreview = computed(() => {
   if (rotatePreviewAngle.value == null || !selectedWholeManualGroup.value) return null
   return new Map(rotateManualFurnitureItems(selectedFurnitureItems.value, rotatePreviewAngle.value).map(item => [item.id, item]))
 })
 function rotatePreviewItem(item: FurnitureObject) {
   const sizePreview = props.sizeRotationPreview
-  if (sizePreview?.id === item.id && Number.isFinite(sizePreview.angle)) {
-    return { ...item, rotation: ((item.rotation + sizePreview.angle) % 360 + 360) % 360 }
+  if (sizePreview && Number.isFinite(sizePreview.angle)) {
+    const groupPreview = sizeGroupRotatePreview.value.get(item.id)
+    if (groupPreview) return groupPreview
+    if (sizePreview.id === item.id) {
+      return { ...item, rotation: ((item.rotation + sizePreview.angle) % 360 + 360) % 360 }
+    }
   }
+  const productGroupPreview = angleGroupRotatePreview.value.get(item.id)
+  if (productGroupPreview) return productGroupPreview
   const groupPreview = manualGroupRotatePreview.value?.get(item.id)
   if (groupPreview) return groupPreview
   return rotatePreviewAngle.value !== null && rotatePreview.value?.ids.includes(item.id)

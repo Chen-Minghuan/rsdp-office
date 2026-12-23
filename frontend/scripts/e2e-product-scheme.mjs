@@ -505,6 +505,7 @@ try {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     return store.objects.filter(object => object.kind === 'furniture').map(object => ({
       id: object.id, x: object.x, y: object.y, rotation: object.rotation,
+      mirrorX: object.mirrorX, mirrorY: object.mirrorY,
     }))
   })
   const openWheelAt = async locator => {
@@ -541,8 +542,8 @@ try {
     }
   }, [productGroupPrefix, productLockPrefix])
   const groupFurniture = [
-    { ...furniture, id: 'DESK-A', x: 500, y: 500, label: '桌A', layoutConfirmed: true },
-    { ...furniture, id: 'DESK-B', x: 2300, y: 500, label: '桌B', layoutConfirmed: true },
+    { ...furniture, id: 'DESK-A', x: 500, y: 1400, label: '桌A', layoutConfirmed: true },
+    { ...furniture, id: 'DESK-B', x: 2300, y: 1400, label: '桌B', layoutConfirmed: true },
     { ...furniture, id: 'DESK-C', x: 4100, y: 500, label: '桌C', layoutConfirmed: true },
   ]
   canvas = { ...initialCanvas, objects: [zone, ...groupFurniture] }
@@ -578,6 +579,43 @@ try {
   })
   const rotated = await readFurniture()
   assert.equal(rotated.find(item => item.id === 'DESK-C')?.rotation, 0, '旋转组合不应影响组外家具')
+
+  // 右键尺寸弹窗只传单件 ID，也应联动整个产品组合旋转/镜像，且不影响组外家具。
+  await deskA.click({ button: 'right' })
+  const sizeDialog = page.getByTestId('furniture-size-dialog')
+  await sizeDialog.waitFor({ timeout: 3000 })
+  await page.getByTestId('size-dialog-rotate-90').click()
+  await page.waitForFunction(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return ['DESK-A', 'DESK-B'].every(id => store.objects.find(object => object.id === id)?.rotation === 120)
+      && store.objects.find(object => object.id === 'DESK-C')?.rotation === 0
+  })
+  const dialogAngle = page.getByTestId('size-dialog-rotate-angle')
+  await dialogAngle.fill('-90')
+  await dialogAngle.press('Enter')
+  await page.waitForFunction(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return ['DESK-A', 'DESK-B'].every(id => store.objects.find(object => object.id === id)?.rotation === 30)
+  })
+  await page.getByTestId('size-dialog-mirror').click()
+  await page.waitForFunction(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return ['DESK-A', 'DESK-B'].every(id => {
+      const item = store.objects.find(object => object.id === id)
+      return item?.rotation === 330 && item?.mirrorX === true
+    })
+  })
+  const dialogMirrored = await readFurniture()
+  assert.equal(dialogMirrored.find(item => item.id === 'DESK-C')?.mirrorX, undefined, '镜像组合不应影响组外家具')
+  await page.getByTestId('size-dialog-mirror').click()
+  await page.waitForFunction(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return ['DESK-A', 'DESK-B'].every(id => {
+      const item = store.objects.find(object => object.id === id)
+      return item?.rotation === 30 && item?.mirrorX === false
+    })
+  })
+  await sizeDialog.getByRole('button', { name: '关闭' }).click()
 
   await deskA.click()
   await page.getByText('已选 2 件模块', { exact: true }).waitFor()
