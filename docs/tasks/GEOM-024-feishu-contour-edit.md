@@ -31,4 +31,20 @@
 
 ## 未执行
 
-完整 `e2e:workflows` / `e2e:space-review`、真实后端/数据库联调、Java/CAD 测试、独立 lint/typecheck 与人工业务验收。
+- 完整 `e2e:workflows`、真实后端/数据库联调、Java/CAD 测试、独立 lint/typecheck 与人工业务验收。
+
+## PR #141 评审修复
+
+1. **非矩形自由缩放跟手**：`scalePolygonContourFree` 改为按被拖顶点相对固定对侧包围盒边的实际投影计算 `sx/sy`，确保凹顶点（如 L 形 `V2(4000,1000) -> (4000,2000)`）精确跟手；补齐横向、纵向、斜向拖动与零高/零宽拒绝用例。
+2. **显式 `rectangleFrame` 与稳定 ID**：`resizeEdgeFromVertex`、`SpatialCanvas.vue`（`editDimension` 事件与 `data-dimension-edge-start/end`）及 `SpaceReview.vue`（`dimensionEditing` / `openDimensionEdit` / `applyDimensionEdit`）改为使用稳定顶点 ID 与边端点 ID；仅在显式存在有效 `rectangleFrame` 且为四点矩形时传播对边，四点多边形模式（`rectangleFrame = null`）只移动选中顶点。
+3. **最短边长下限对齐规则**：尺寸输入下限由硬编码 `10 mm` 改为与 `docs/spatial/geometry-rules.md` 一致的 `> 1 mm`（导出 `MIN_VALID_EDGE_LENGTH_MM = 1`），输入框改为 `min="1" step="any"`，单测补充 `1 mm` 拒绝与 `1.5 mm` 放行。
+4. **同步 `e2e-space-review.mjs`**：将第 740–755 行旧单点拖动与 `axis-guide` 断言更新为飞书式非矩形自由缩放断言（保持 6 顶点、跟手同向移动、显示缩放提示与原轮廓、不显示旧辅助线、单次保存），并将末尾旋转矩形角点测试的 `Shift` 同步为 `Alt`。
+5. **文档同步与 `Alt` 手势锁定**：同步更新 `docs/architecture.md`、`docs/product-requirements.md` 与本任务记录；按 `architecture.md` 既有约定将 `Alt` 在 `pointerdown` 时锁定（拖动中途按/松 `Alt` 不切换手势），并在 `e2e-space-rotate-handle.mjs` 补充中途按 `Alt` 不切换断言。
+
+### 修复后验证
+
+- `node frontend/scripts/test-bubble-contour.mjs`：12 组断言全部通过。
+- `corepack pnpm build`（`frontend/`）：通过（18.6s）。
+- `BASE_URL=http://localhost:3001 node frontend/scripts/e2e-space-rotate-handle.mjs`（模拟 API）：全部通过。
+- `node frontend/scripts/e2e-space-review.mjs`：在既有基线第 227 行颜色断言（`#dcd2f3` ≠ `#f4c2d4`，与 GEOM-023 记录一致）提前停止，未到达后续轮廓编辑段；未修改无关基线断言。
+- `git diff --check`：无空白错误。

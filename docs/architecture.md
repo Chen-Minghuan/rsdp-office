@@ -369,6 +369,8 @@ RSDP 商品详情的 `GET /api/v1/products/{rspuId}` 返回主档 `materialTags`
 
 2026-12-22 空间旋转与等比缩放（GEOM-023）。手柄按下时绑定空间 ID 与包围盒中心，切换选中空间取消预览。旋转与轮廓缩放共用 3 个屏幕像素的拖动阈值，阈值内松手不改动轮廓。编辑轮廓时使用 Shift 启动等比缩放，矩形固定对角，任意多边形固定包围盒中心。见 [GEOM-023](tasks/GEOM-023-space-rotate-handle.md#pr-133-合并评审修复)。
 
+2026-12-23 飞书式编辑轮廓、边框双箭头光标与点击角点改边长（GEOM-024）。编辑轮廓模式下角点默认拖动改为自由缩放（矩形固定对角并保持直角与旋转角；任意多边形固定对侧包围盒边并按被拖顶点相对固定边的实际投影计算比例，确保被拖顶点跟手），`Alt` 在 `pointerdown` 时锁定为等比缩放（拖动途中按/松 `Alt` 不切换手势）。悬停边框显示法线方向双箭头、悬停角点显示斜向双箭头、悬停 `＋` 补点保持十字光标；`＋` 新插入转折点保留单点即拖与辅助线。点击角点高亮相邻两条边的尺寸标签，点击标签弹出 mm 数值输入框（遵循 `geometry-rules.md` 的 `> 1 mm` 最短有效边规则），使用稳定顶点与边端点 ID 定位，仅在显式存在有效 `rectangleFrame` 时按矩形传播对边，否则按多边形仅移动选中顶点。见 [GEOM-024](tasks/GEOM-024-feishu-contour-edit.md)。
+
 2026-10-30 设施/点位标注（GEOM-018）：ZoneObject 增加可选 `facilities` 数组（`SpatialFacility`：facilityId/kind/spaceId/shape/pointsMm/sizeMm/clearanceMm/visible 等），与障碍分开建模——点位型（POWER_OUTLET/DATA_OUTLET）、线型（SKIRTING）、占用型（FIRE_FACILITY/ELECTRICAL_BOX），不混入矩形障碍模型。默认语义全部为标注与提示：不扣净面积、不进入 `zoneLayoutExclusions`、不参与排版硬阻断；占用型操作净空 `clearanceMm` 必须来自人工标注（净空环为占地包围盒外扩，诚实标注），缺省只提示；需要实际禁放时另建 NO_PLACEMENT 障碍。pointsMm 为世界毫米 Y 向上；`saveZoneFacility` 校验通过才落库且不失效排版确认；`facilityLayoutHints` 提供提示级排版提醒（踢脚线只承担全局提醒）。服务端无改动（jsonb 透传、不参与确认核验），无数据库迁移。见 [GEOM-018](tasks/GEOM-018-spatial-facilities.md)。
 
 2026-12-01 单空间设计画布支持沿墙拖绘踢脚线，电源和弱电使用 50–600 mm 的等比缩放矩形标记。读取本地草稿、服务器画布或 Plan A/B 时兼容旧单点。点位格式转换保留画布修订与排版确认，转换结果随正常保存写回。建筑约束在单空间设计画布显示，仍参与原有的面积和排版计算。详见 [GEOM-018](tasks/GEOM-018-spatial-facilities.md#2026-12-01-pr-41-合并修复)。
