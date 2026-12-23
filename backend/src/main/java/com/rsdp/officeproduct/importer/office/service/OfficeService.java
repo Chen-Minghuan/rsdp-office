@@ -194,6 +194,10 @@ public class OfficeService {
         // 用降级值会把"已在排版模式内的继续保存"误判为进入转换而误拦。
         OfficeCanvas latestRow = latestCanvas(projectId);
         CanvasDto latest = latestRow == null ? null : toCanvasDto(latestRow, false);
+        if (request.getExpectedCanvasVersion() != null
+            && !request.getExpectedCanvasVersion().equals(latestRow == null ? "0" : String.valueOf(latestRow.getCanvasId()))) {
+            throw new BusinessException(409, "画布已变化，请刷新后重试");
+        }
         int revision = request.getRevision() != null ? request.getRevision() : 1;
         String currentToken = latest == null ? null : latest.getSchemeToken();
         if (!Objects.equals(currentToken, request.getSchemeToken())) {
@@ -701,6 +705,20 @@ public class OfficeService {
         return rsdpCatalogGateway.currentVariant(sharedCatalogService.resolveViewMode(), rspuId, variantId);
     }
 
+    OfficeProductDto renderProductVariant(String rspuId, String variantId) {
+        if (LocalProductReference.isLocal(variantId)) {
+            var local = currentLocalProductVariant(variantId);
+            return local != null && (rspuId == null || rspuId.equals(local.getRspuId())) ? local : null;
+        }
+        if (LocalProductReference.isLocal(rspuId)) return null;
+        String viewMode = sharedCatalogService.resolveViewMode();
+        if ("none".equals(viewMode)) throw new AccessDeniedException("当前工作区无权使用公共商品");
+        String parent = StringUtils.hasText(rspuId) ? rspuId : rsdpCatalogGateway.renderVariantParent(variantId);
+        if (parent == null) return null;
+        links.requirePublicProduct(parent);
+        return rsdpCatalogGateway.renderVariant(viewMode, parent, variantId);
+    }
+
     OfficeProductDto currentLocalProductVariant(String variantId) {
         if (!LocalProductReference.isLocal(variantId)) return null;
         return localCatalog.byVariantReferences(Set.of(variantId)).get(variantId);
@@ -728,6 +746,7 @@ public class OfficeService {
     private CanvasDto toCanvasDto(OfficeCanvas c, boolean projectForRead) {
         CanvasDto dto = new CanvasDto();
         dto.setCanvasId(c.getCanvasId());
+        dto.setCanvasVersion(String.valueOf(c.getCanvasId()));
         dto.setProjectId(c.getProjectId());
         dto.setRevision(c.getRevision());
         dto.setSchemeToken(c.getSchemeToken());

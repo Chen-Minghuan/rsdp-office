@@ -11,6 +11,8 @@ public class FloorPlanRoomResponse {
 
     private String roomId;
     private String roomType;
+    /** 功能分区编码（FUNC:* 或 CUSTOM:名称）。 */
+    private String functionalZone;
     private String label;
 
     /** 房间外环顶点，毫米坐标 [[x,y],...]。 */

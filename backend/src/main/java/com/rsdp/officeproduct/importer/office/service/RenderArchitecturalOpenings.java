@@ -9,7 +9,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 
-/** Backend projection of the same WINDOW/DOOR_CLEARANCE rules used by the 3D white model. */
+/** Attaches manual window and door markings to the room perimeter for the rendering guide. */
 public final class RenderArchitecturalOpenings {
     public static final double WALL_HEIGHT_MM=2800,WALL_THICKNESS_MM=120,DOOR_HEIGHT_MM=2100,WINDOW_BASE_MM=900,WINDOW_HEIGHT_MM=1200;
     private RenderArchitecturalOpenings() { }
@@ -22,7 +22,7 @@ public final class RenderArchitecturalOpenings {
     public record Result(List<Wall> walls,ArrayNode manifest,ArrayNode unresolved,double wallHeightMm) {
         public boolean known() { return !manifest.isEmpty(); }
     }
-    private record Choice(Wall wall,double start,double end,double distance,double maxDistance) { }
+    private record Choice(Wall wall,double start,double end,double distance) { }
 
     /** 净高度由设计师在房间设置中填写；旧快照缺字段时回退默认示意高度。 */
     public static double wallHeightMm(JsonNode scene) {
@@ -56,8 +56,23 @@ public final class RenderArchitecturalOpenings {
     }
 
     private static boolean window(List<Wall> walls,JsonNode obstacle,String id,double wallHeight) {
-        List<Point2D.Double> line=OfficeOpeningGeometry.wallLine(obstacle.path("geometry").path("outer"));if(line.isEmpty()) return false;
-        Choice choice=choices(walls,line,"WINDOW").stream().min(Comparator.comparingDouble(Choice::distance)).orElse(null);
+        JsonNode outer = obstacle.path("geometry").path("outer");
+        List<Point2D.Double> line = OfficeOpeningGeometry.wallLine(outer);
+        if (line.isEmpty()) return false;
+        var closest = choices(walls, line, "WINDOW").stream().min(Comparator.comparingDouble(Choice::distance));
+        List<Point2D.Double> ring = points(outer);
+        if (closest.isEmpty() && ring.size() == 4) {
+            var a = ring.get(0);
+            var b = ring.get(1);
+            var c = ring.get(2);
+            var d = ring.get(3);
+            var edges = a.distance(b) >= b.distance(c)
+                ? List.of(List.of(a, b), List.of(d, c))
+                : List.of(List.of(a, d), List.of(b, c));
+            closest = edges.stream().flatMap(edge -> choices(walls, edge, "WINDOW").stream())
+                .min(Comparator.comparingDouble(Choice::distance));
+        }
+        Choice choice = closest.orElse(null);
         if(choice==null) return false;
         double start=Math.max(.1,choice.start()),end=Math.min(choice.wall().length()-.1,choice.end());if(end-start<10) return false;
         return addOpening(choice.wall(), id, "WINDOW", start, end, WINDOW_BASE_MM, WINDOW_HEIGHT_MM, wallHeight);
@@ -89,7 +104,7 @@ public final class RenderArchitecturalOpenings {
     }
 
     private static List<Choice> choices(List<Wall> walls,List<Point2D.Double> line,String kind) {
-        boolean door="DOOR_CLEARANCE".equals(kind),doorOpening="DOOR_OPENING".equals(kind);
+        boolean doorOpening="DOOR_OPENING".equals(kind);
         List<Choice> result=new ArrayList<>();
         for(Wall wall:walls) {
             double dx=wall.b().x-wall.a().x,dy=wall.b().y-wall.a().y,ux=dx/wall.length(),uy=dy/wall.length();
@@ -99,7 +114,7 @@ public final class RenderArchitecturalOpenings {
                 distances[i]=Math.hypot(p.x-wall.a().x-ts[i]*ux,p.y-wall.a().y-ts[i]*uy);
             }
             double start=Math.min(ts[0],ts[1]),end=Math.max(ts[0],ts[1]),max=Math.max(distances[0],distances[1]);
-            if((doorOpening ? OfficeOpeningGeometry.validDoorOpeningLength(end-start) : end-start>=10) && (!door || max<=WALL_THICKNESS_MM)) result.add(new Choice(wall,start,end,distances[0]+distances[1],max));
+            if((doorOpening ? OfficeOpeningGeometry.validDoorOpeningLength(end-start) : end-start>=10) && (doorOpening || max<=WALL_THICKNESS_MM)) result.add(new Choice(wall,start,end,distances[0]+distances[1]));
         }
         return result;
     }

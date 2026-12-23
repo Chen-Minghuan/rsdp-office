@@ -27,8 +27,14 @@ const loadError = ref('')
 const initialStructureSignature = ref('')
 const saving = ref(false)
 const uploadBusy = ref(false)
+const spacePlan = ref<{ saveChanges: () => Promise<void> } | null>(null)
+const plannedFloors = computed(() => draft.value.floors.flatMap(({ floorId, floorName }) =>
+  floorId ? [{ floorId, floorName }] : []))
 const error = ref('')
 const busy = computed(() => saving.value || uploadBusy.value)
+const treeEditor = ref<{
+  flushCategoryEdits: () => Promise<boolean>
+} | null>(null)
 
 watch(() => workspace.currentProjectId, (id) => {
   if (project && id !== project.projectId) emit('close')
@@ -111,6 +117,34 @@ function applyParsed(parsed: SpaceStructureDraft) {
   draft.value = mergeParsedDraft(draft.value, parsed)
 }
 
+let categoryRenameRefresh: Promise<void> | undefined
+
+function refreshRenamedCategory(oldCode: string, newCode: string) {
+  const before = loadedStructure.value
+  const current = workspace.currentProject
+  const floorId = workspace.currentFloorId
+  if (!before || !current) return
+  categoryRenameRefresh = (async () => {
+    const latest = await workspace.loadSpaceStructure(current.projectId, true)
+    if (!latest || current.projectId !== workspace.currentProjectId || loadedStructure.value !== before) return
+    const rename = (space: SpaceStructure['floors'][number]['ungroupedSpaces'][number]) =>
+      space.functionalZone === oldCode ? { ...space, functionalZone: newCode } : space
+    const expectedFloors = before.floors.map(floor => ({
+      ...floor,
+      zones: floor.zones.map(zone => ({ ...zone, spaces: zone.spaces.map(rename) })),
+      ungroupedSpaces: floor.ungroupedSpaces.map(rename),
+    }))
+    const changed = JSON.stringify(expectedFloors) !== JSON.stringify(before.floors)
+    if ((latest.revision ?? 0) === (before.revision ?? 0) + Number(changed)
+      && JSON.stringify(latest.floors) === JSON.stringify(expectedFloors)) {
+      loadedStructure.value = latest
+      initialStructureSignature.value = JSON.stringify(toSpaceStructurePayload(
+        toDraftStructure(latest, current.floors), current.projectId, structureSaveOptions()))
+    }
+    if (floorId) await office.refreshCanvasAfterStructureRename(floorId)
+  })()
+}
+
 function structureSaveOptions() {
   return { revision: loadedStructure.value?.revision ?? 0, original: loadedStructure.value }
 }
@@ -137,23 +171,34 @@ async function save() {
   }
   saving.value = true
   try {
+    if (treeEditor.value) {
+      const categoryOk = await treeEditor.value.flushCategoryEdits()
+      if (!categoryOk) return
+      await categoryRenameRefresh
+    }
     const projectId = current.projectId
+    await spacePlan.value?.saveChanges()
     if (trimmedName !== current.projectName) await workspace.updateProjectName(projectId, trimmedName)
     if (!loadError.value) {
       const payload = toSpaceStructurePayload(draft.value, projectId, structureSaveOptions())
       const signature = JSON.stringify(payload)
       if (signature !== initialStructureSignature.value) {
         const floorId = workspace.currentFloorId
-        const previousFloor = loadedStructure.value?.floors.find(floor => floor.floorId === floorId)
-        const previousSpaces = [...(previousFloor?.ungroupedSpaces ?? []), ...(previousFloor?.zones.flatMap(zone => zone.spaces) ?? [])]
+        const flatten = (floor?: SpaceStructure['floors'][number]) => [
+          ...(floor?.ungroupedSpaces ?? []), ...(floor?.zones.flatMap(zone => zone.spaces) ?? []),
+        ]
+        const previousSpaces = flatten(loadedStructure.value?.floors.find(floor => floor.floorId === floorId))
         const saved = await workspace.saveSpaceStructure(projectId, payload)
         loadedStructure.value = saved
         draft.value = toDraftStructure(saved, current.floors)
         initialStructureSignature.value = JSON.stringify(toSpaceStructurePayload(draft.value, projectId, structureSaveOptions()))
         const updatedFloor = saved.floors.find(floor => floor.floorId === floorId)
-        const updatedSpaces = [...(updatedFloor?.ungroupedSpaces ?? []), ...(updatedFloor?.zones.flatMap(zone => zone.spaces) ?? [])]
-        const previousNames = new Map(previousSpaces.filter(space => space.canvasZoneId).map(space => [space.spaceId, space.name]))
-        if (updatedSpaces.some(space => previousNames.has(space.spaceId) && previousNames.get(space.spaceId) !== space.name)) {
+        const updatedSpaces = flatten(updatedFloor)
+        const previousByName = new Map(previousSpaces.filter(space => space.canvasZoneId).map(space => [space.spaceId, { name: space.name, functionalZone: space.functionalZone || '' }]))
+        if (updatedSpaces.some(space => {
+          const previous = previousByName.get(space.spaceId)
+          return previous && (previous.name !== space.name || previous.functionalZone !== (space.functionalZone || ''))
+        })) {
           await office.refreshCanvasAfterStructureRename(floorId)
         }
         await workspace.refreshProjects()
@@ -190,7 +235,6 @@ async function save() {
               <label class="field-label">项目名称
                 <input v-model="projectName" :disabled="!canEdit || saving" maxlength="200" class="name-input" aria-label="编辑项目名称">
               </label>
-              <p class="field-hint">修改楼层名称不会改变楼层 ID；删除楼层会在保存后同时删除该楼层设计数据。</p>
             </div>
             <SpaceStructureUploadPanel
               :project-id="project?.projectId || ''"
@@ -206,7 +250,9 @@ async function save() {
             {{ loadError }}
             <button type="button" class="retry-btn" @click="reloadStructure">重试</button>
           </p>
-          <SpaceStructureTreeEditor v-else v-model:draft="draft" :can-edit="canEdit" :saving="saving" />
+          <SpaceStructureTreeEditor v-else ref="treeEditor" v-model:draft="draft" :can-edit="canEdit" :saving="saving" @category-renamed="refreshRenamedCategory" />
+          <ProjectFloorPlanEditor v-if="project && canEdit" ref="spacePlan" :project-id="project.projectId"
+            :floors="plannedFloors" :editable="canEdit" :saving="saving" />
         </div>
 
         <footer class="dialog-foot">
@@ -234,7 +280,6 @@ async function save() {
 .top-grid { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 24px; align-items: start; }
 .project-caption { margin: 0 0 10px; color: #8d8a8a; font-size: 20px; }
 .field-label { display: grid; gap: 6px; font-size: 12px; font-weight: 600; color: #5f5765; }
-.field-hint { margin: 8px 0 0; font-size: 11px; line-height: 1.6; color: #8d8a8a; }
 .name-input { min-width: 0; padding: 8px 10px; border: 1px solid #e4e0e2; border-radius: 6px; background: #fff; font: inherit; font-size: 13px; color: #2f2a2f; outline: none; }
 .name-input:focus { border-color: #9a5ac2; }
 .tree-hint { margin: 0; padding: 16px 4px; color: #8d8a8a; font-size: 12px; }

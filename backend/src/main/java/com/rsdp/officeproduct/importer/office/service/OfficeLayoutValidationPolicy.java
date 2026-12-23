@@ -68,6 +68,8 @@ public final class OfficeLayoutValidationPolicy {
                 String obstacleKind = obstacle.path("kind").asText();
                 if (!"WINDOW".equals(obstacleKind) && !"DOOR_OPENING".equals(obstacleKind)) exclusions.add(obstacleArea);
             }
+            // SE-R08：仅人工确认的消防净空构成禁放硬规则；历史提示型/无可信尺寸保持仅提示。
+            List<Area> fireClearances = fireClearanceBounds(zone).stream().map(Area::new).toList();
             // 通道禁放带：语义对齐前端 channelRects（宽度+2×净距、包围盒裁剪、「仅从二排起」按 firstBlockDepthMm 豁免首排）。
             List<Rectangle2D.Double> channelBands = channelBands(points, preferences, furniture);
             JsonNode mixedSpacing = preferences.path("mixed").path("spacing");
@@ -86,6 +88,10 @@ public final class OfficeLayoutValidationPolicy {
                 if (outsidePlacement(paths, room, outsideTolerance)) throw new BusinessException("已确认家具超出空间轮廓");
                 // 座椅侧净空与椅子活动区仅作前端复核提示，不阻止确认保存。
                 for (Area area : exclusions) if (blocksIntersectArea(paths, area, tolerantGeometry.get(i))) throw new BusinessException("已确认家具占用了入口或禁放区");
+                // 消防净空禁放只限制非座椅类家具（大型不便移动家具），可移动座椅允许进入。
+                if (isFireRestrictedFurniture(item)) {
+                    for (Area area : fireClearances) if (blocksIntersectArea(paths, area, tolerantGeometry.get(i))) throw new BusinessException("已确认家具占用了消防净空禁放范围，请调整家具或净空");
+                }
                 for (Rectangle2D.Double band : channelBands) if (blocksIntersectArea(paths, new Area(band), tolerantGeometry.get(i))) throw new BusinessException("已确认家具压占通道，请调整家具或通道位置");
                 for (int j = 0; j < furniture.size(); j++) {
                     boolean exact = preciseGeometry.get(i) || preciseGeometry.get(j);
@@ -289,6 +295,50 @@ public final class OfficeLayoutValidationPolicy {
         path.closePath();
         if (path.getBounds2D().getWidth() <= 0 || path.getBounds2D().getHeight() <= 0) throw new BusinessException("建筑约束尺寸无效");
         return new Area(path);
+    }
+
+    /**
+     * 与前端 fireClearance.ts/facilityClearanceRing 同口径：人工确认且有正数净空的消防设备，
+     * 按占地包围盒外扩 clearanceMm 生成禁放区（设施坐标 WORLD_MM Y 向上，转为画布 Y 向下）。
+     */
+    static List<Rectangle2D.Double> fireClearanceBounds(JsonNode zone) {
+        List<Rectangle2D.Double> bounds = new ArrayList<>();
+        JsonNode facilities = zone.path("facilities");
+        if (!facilities.isArray()) return bounds;
+        for (JsonNode facility : facilities) {
+            if (!"FIRE_FACILITY".equals(facility.path("kind").asText())) continue;
+            if (!"polygon".equals(facility.path("shape").asText())) continue;
+            if (!facility.path("clearanceConfirmed").asBoolean(false)) continue;
+            JsonNode clearanceNode = facility.path("clearanceMm");
+            if (!clearanceNode.isNumber() || !Double.isFinite(clearanceNode.asDouble()) || clearanceNode.asDouble() <= 0) continue;
+            double clearance = clearanceNode.asDouble();
+            JsonNode points = facility.path("pointsMm");
+            if (!points.isArray() || points.size() < 3) continue;
+            double minX = Double.MAX_VALUE, minY = Double.MAX_VALUE, maxX = -Double.MAX_VALUE, maxY = -Double.MAX_VALUE;
+            for (JsonNode point : points) {
+                if (!point.isArray() || point.size() != 2 || !point.get(0).isNumber() || !point.get(1).isNumber()) throw new BusinessException("消防净空标注坐标无效");
+                double x = point.get(0).asDouble(), y = -point.get(1).asDouble();
+                if (!Double.isFinite(x) || !Double.isFinite(y)) throw new BusinessException("消防净空标注坐标无效");
+                minX = Math.min(minX, x); maxX = Math.max(maxX, x);
+                minY = Math.min(minY, y); maxY = Math.max(maxY, y);
+            }
+            if (maxX - minX <= 0 || maxY - minY <= 0) throw new BusinessException("消防净空标注尺寸无效");
+            bounds.add(new Rectangle2D.Double(minX - clearance, minY - clearance,
+                maxX - minX + 2 * clearance, maxY - minY + 2 * clearance));
+        }
+        return bounds;
+    }
+
+    /** 与前端 isFireClearanceRestrictedFurniture 一致：仅座椅类家具（可移动）允许进入消防净空。 */
+    private static boolean isFireRestrictedFurniture(JsonNode item) {
+        if ("seat".equals(item.path("layoutRole").asText())) return false;
+        JsonNode snapshot = item.path("moduleSnapshot");
+        String templateId = item.path("furnitureTemplateId").asText("");
+        if (templateId.isBlank()) templateId = snapshot.path("glyphTemplateId").asText("");
+        if (templateId.startsWith("chair-")) return false;
+        String kind = snapshot.path("kind").asText("");
+        if ("chair".equals(kind) || "seat".equals(kind)) return false;
+        return !"座椅".equals(snapshot.path("category").asText());
     }
     /** 与前端一致：L 型桌拆成主台面和侧翼，Y 型桌使用三臂凹弧轮廓，占地绕家具中心旋转。 */
     private static List<List<Point>> footprints(JsonNode item, double margin) {

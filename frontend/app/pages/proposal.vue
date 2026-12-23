@@ -23,7 +23,8 @@ import { productSchemeRoute } from '~/utils/projectBenchRoutes'
 import { zoneLayoutProblem } from '~/utils/spatial/review'
 import { customerCommentMentionNumber, hasCustomerComment, normalizeCustomerComment } from '~/utils/proposalCustomerComment'
 import { proposalSpaceCategory } from '~/utils/proposalSpaceCategory'
-import { buildProposalZoneGrouping, orderProposalZoneGroupsByContent, PROPOSAL_UNZONED_GROUP_ID, PROPOSAL_UNZONED_GROUP_NAME } from '~/utils/proposalZoneGrouping'
+import { DEFAULT_FUNCTIONAL_ZONE, displayCategoryLabel } from '~/utils/spatial/spaceCategories'
+import { buildFunctionalZoneGrouping, orderProposalZoneGroupsByContent } from '~/utils/proposalZoneGrouping'
 import { isSchemeSlot, schemeSlotFurniture, schemeStateSlots } from '~/utils/schemeSlots'
 
 
@@ -467,7 +468,7 @@ async function loadRoomRecords<T>(reads: ReturnType<typeof createRoomReads<T>>, 
 function loadRenderPreviews(zoneId?: string) {
   return loadRoomRecords(renderReads, roomIds.value, async (floorId, id) => {
     const jobs = await useRenderPreviewApi(floorId).list(id)
-    const rank = (job: RenderPreview) => job.purpose === 'CONFIRMED_SCHEME' && !job.stale ? 0 : job.stale ? 2 : 1
+    const rank = (job: RenderPreview) => job.purpose === 'CONFIRMED_SCHEME' && !job.decoration && !job.stale ? 0 : job.stale ? 2 : 1
     return (jobs || []).slice().sort((left, right) => rank(left) - rank(right))
   }, '效果图记录读取失败', zoneId)
 }
@@ -654,19 +655,16 @@ const groups = computed<ProposalGroup[]>(() => {
     }
     return Array.from(map.values())
   }
-  const grouping = buildProposalZoneGrouping(
-    currentStructureFloor.value,
-    store.zones.map(zone => ({ id: zone.id, structureSpaceId: zone.structureSpaceId })),
-  )
+  const grouping = buildFunctionalZoneGrouping(store.zones)
   const zonedGroups = new Map(grouping.groups.map(group => [group.id, { id: group.id, floorLabel: floor, name: group.name, spaces: [] as ProposalSpace[] }]))
-  const unzonedGroup: ProposalGroup = { id: PROPOSAL_UNZONED_GROUP_ID, floorLabel: floor, name: PROPOSAL_UNZONED_GROUP_NAME, spaces: [] }
+  const fallbackGroup: ProposalGroup = { id: 'functional:' + DEFAULT_FUNCTIONAL_ZONE, floorLabel: floor, name: displayCategoryLabel(DEFAULT_FUNCTIONAL_ZONE), spaces: [] }
   for (const space of spaces.value) {
     const groupId = grouping.groupIdByCanvasZoneId.get(space.zoneId)
-    const group = (groupId && zonedGroups.get(groupId)) || unzonedGroup
+    const group = (groupId && zonedGroups.get(groupId)) || fallbackGroup
     group.spaces.push(space)
   }
   const result = [...zonedGroups.values()].filter(group => group.spaces.length > 0)
-  if (unzonedGroup.spaces.length) result.push(unzonedGroup)
+  if (fallbackGroup.spaces.length) result.push(fallbackGroup)
   return result
 })
 
@@ -796,7 +794,6 @@ async function loadSpaceSearchIndex() {
   const indexKey = spaceSearchIndexKey.value
   if (!project || !indexKey || spaceSearchLoading.value || spaceSearchLoadedKey === indexKey) return
   const floors = [...project.floors].sort((left, right) => left.sortOrder - right.sortOrder)
-  const structureFloors = workspace.spaceStructureProjectId === project.projectId ? workspace.spaceStructure?.floors ?? [] : []
   const loadVersion = ++spaceSearchLoadVersion
   spaceSearchLoading.value = true
   spaceSearchError.value = ''
@@ -806,9 +803,7 @@ async function loadSpaceSearchIndex() {
         ? store.zones
         : (await catalogApi.loadCanvas(floor.floorId))?.objects || []
       const zones = objects.filter((object): object is ZoneObject => object.kind === 'zone')
-      const floorStructure = structureFloors.find(item => item.floorId && item.floorId === floor.floorId)
-        || structureFloors.find(item => item.floorName === floor.floorName)
-      const grouping = buildProposalZoneGrouping(floorStructure, zones)
+      const grouping = buildFunctionalZoneGrouping(zones)
       const groupNameById = new Map(grouping.groups.map(group => [group.id, group.name]))
       return zones.map((zone, spaceOrder) => {
         const groupId = grouping.groupIdByCanvasZoneId.get(zone.id)
@@ -819,7 +814,7 @@ async function loadSpaceSearchIndex() {
           spaceOrder,
           zoneId: zone.id,
           name: zone.name,
-          groupName: (groupId && groupNameById.get(groupId)) || PROPOSAL_UNZONED_GROUP_NAME,
+          groupName: (groupId && groupNameById.get(groupId)) || displayCategoryLabel(DEFAULT_FUNCTIONAL_ZONE),
         }
       })
     }))
@@ -1302,7 +1297,7 @@ function detailTitle(detail: Detail | null) {
 
 <template>
   <div class="proposal-page">
-    <header class="proposal-heading"><div><div class="proposal-title-line"><h1>整体方案与清单</h1><span class="proposal-file">{{ store.drawingName }}</span></div><p>按楼层、空间类别和具体空间逐级核对方案，确认后进入正式交付。</p></div><span class="heading-status" :class="{ 'is-confirmed': confirmed }"><span></span>{{ confirmed ? '已确认' : '待最终确认' }}</span></header>
+    <header class="proposal-heading"><div><div class="proposal-title-line"><h1>整体方案与清单</h1><span class="proposal-file">{{ store.drawingName }}</span></div><p>按楼层、功能分区和具体空间逐级核对方案，确认后进入正式交付。</p></div><span class="heading-status" :class="{ 'is-confirmed': confirmed }"><span></span>{{ confirmed ? '已确认' : '待最终确认' }}</span></header>
     <div v-if="previewMode" class="preview-banner"><AppIcon name="info" size="3.5" /><span>界面预览数据：同一张演示户型图归入 {{ floorLabel() }}，下面按空间类别分组，不会写入项目草稿。</span></div>
     <div v-else-if="workspace.currentProject?.auditView" class="preview-banner" data-testid="proposal-audit-banner"><AppIcon name="info" size="3.5" /><span>只读查看：{{ workspace.currentProject.workspaceName || '未归属工作区' }} · 管理员巡查视图，方案确认与报价操作不可用。</span></div>
 
@@ -1460,8 +1455,8 @@ function detailTitle(detail: Detail | null) {
                         <div class="preset-panel-title"><span>效果图</span><AppIcon name="arrowRight" size="3" /></div>
                         <div class="render-stack">
                           <button v-for="(job, index) in renderJobsFor(space)" :key="job.previewId" type="button" class="render-slot" @click="openDetail({ kind: 'render', space: space })">
-                            <img v-if="job.status === 'SUCCEEDED' && job.imageUrl" :src="assetUrl(job.imageUrl)" :alt="space.name + '效果图' + (index + 1)">
-                            <span v-else>效果图{{ index + 1 }}<small>{{ renderStatus(job) }}</small></span>
+                            <img v-if="job.status === 'SUCCEEDED' && job.imageUrl" :src="assetUrl(job.imageUrl)" :alt="space.name + (job.decoration ? '软装概念图' : '效果图') + (index + 1)" :title="job.decoration ? '软装概念图' : undefined">
+                            <span v-else>{{ job.decoration ? '软装概念图' : '效果图' }}{{ index + 1 }}<small>{{ renderStatus(job) }}</small></span>
                           </button>
                         </div>
                         <div class="preset-panel-foot"><span>{{ renderJobsFor(space).length }} 条效果图记录</span><small>查看生成状态</small></div>
@@ -1545,7 +1540,7 @@ function detailTitle(detail: Detail | null) {
           <div class="layout-plan-detail"><OfficeCanvasLayoutPlanPreview :zone="selectedDetail.space.zone" :furniture="selectedDetail.space.layoutObjects" :products="products" /></div>
         </template>
         <template v-else>
-          <div v-if="latestRender(selectedDetail.space)?.status === 'SUCCEEDED' && latestRender(selectedDetail.space)?.imageUrl" class="drawer-render drawer-render-image"><img :src="assetUrl(latestRender(selectedDetail.space)?.imageUrl)" :alt="`${selectedDetail.space.name}效果图`"><span>真实生成结果 · {{ latestRender(selectedDetail.space)?.sourceType === 'whiteModelView' ? '白模视角引导' : latestRender(selectedDetail.space)?.view === 'INTERIOR' ? '室内透视' : '鸟瞰' }}</span></div>
+          <div v-if="latestRender(selectedDetail.space)?.status === 'SUCCEEDED' && latestRender(selectedDetail.space)?.imageUrl" class="drawer-render drawer-render-image"><img :src="assetUrl(latestRender(selectedDetail.space)?.imageUrl)" :alt="`${selectedDetail.space.name}效果图`"><span>{{ latestRender(selectedDetail.space)?.decoration ? '软装概念图' : '真实生成结果' }} · {{ latestRender(selectedDetail.space)?.sourceType === 'whiteModelView' ? '白模视角引导' : latestRender(selectedDetail.space)?.view === 'INTERIOR' ? '室内透视' : '鸟瞰' }}</span></div>
           <div v-else class="drawer-render"><span>CONCEPT PREVIEW</span><strong>{{ renderStatus(latestRender(selectedDetail.space)) }}</strong><p>{{ latestRender(selectedDetail.space)?.errorMessage || '该空间尚未生成效果图；生成后会在这里显示真实结果，并绑定当前家具快照。' }}</p></div>
         </template>
         <button type="button" class="proposal-primary full" @click="closeDetail">返回方案确认</button>

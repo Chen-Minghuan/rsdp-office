@@ -1,0 +1,122 @@
+package com.rsdp.officeproduct.importer.service;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.rsdp.officeproduct.importer.config.VisionProperties;
+import com.rsdp.officeproduct.importer.service.spatial.SpaceFunctionalZones;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.stereotype.Service;
+import org.springframework.util.StringUtils;
+import org.springframework.web.client.RestClientException;
+import org.springframework.web.client.RestTemplate;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+/** 图纸识别完成后由大模型把每个空间归入固定五个功能分区之一；失败或无法判断统一归其他区。 */
+@Slf4j
+@Service
+public class SpaceFunctionalZoneClassifier {
+    public record RoomBrief(String label, String roomType) {}
+
+    private static final String PROMPT = """
+        你是办公空间功能分区分类器。根据每个空间的房间名称和标准用途，为每个空间从且仅从下面五个功能分区中选择一个：
+        办公区、会议区、接待区、后勤区、其他区。
+        判断原则：按该空间在办公场景中主要承担的功能归类；空间名称和用途不充分、互相冲突或无法确定时一律选「其他区」。
+        不允许输出五个名称以外的值，不要解释原因。
+        只输出 JSON：{"zones":[{"index":0,"functionalZone":"办公区"}]}，index 必须与输入空间序号一一对应；不得遗漏或重复。
+        """;
+
+    private final RestTemplate restTemplate;
+    private final VisionProperties properties;
+    private final ObjectMapper objectMapper;
+
+    public SpaceFunctionalZoneClassifier(@Qualifier("functionalZoneRestTemplate") RestTemplate restTemplate,
+                                         VisionProperties properties, ObjectMapper objectMapper) {
+        this.restTemplate = restTemplate;
+        this.properties = properties;
+        this.objectMapper = objectMapper;
+    }
+
+    public List<String> classify(List<RoomBrief> rooms) {
+        if (rooms == null || rooms.isEmpty()) return List.of();
+        List<String> fallback = new ArrayList<>();
+        for (int i = 0; i < rooms.size(); i++) fallback.add(SpaceFunctionalZones.OTHER);
+        if (!StringUtils.hasText(properties.getApiKey()) || !StringUtils.hasText(properties.getBaseUrl()) || !StringUtils.hasText(properties.getModel())) {
+            log.warn("功能分区自动分类未执行：模型配置为空，空间默认归其他区");
+            return fallback;
+        }
+        try {
+            ObjectNode payload = objectMapper.createObjectNode();
+            payload.put("model", properties.getModel().trim())
+                .put("stream", false)
+                .put("enable_thinking", false)
+                .put("temperature", 0)
+                .put("max_tokens", Math.min(8192, Math.max(1024, rooms.size() * 40)));
+            payload.putObject("response_format").put("type", "json_object");
+            ArrayNode messages = payload.putArray("messages");
+            messages.addObject().put("role", "system").put("content", PROMPT);
+            messages.addObject().put("role", "user").put("content", buildInput(rooms));
+            HttpHeaders headers = new HttpHeaders();
+            headers.setContentType(MediaType.APPLICATION_JSON);
+            headers.setBearerAuth(properties.getApiKey().trim());
+            String endpoint = properties.getBaseUrl().trim().replaceAll("/+$", "") + "/chat/completions";
+            String body = restTemplate.postForObject(endpoint, new HttpEntity<>(payload.toString(), headers), String.class);
+            JsonNode response = objectMapper.readTree(body == null ? "" : body);
+            JsonNode choice = response.path("choices").path(0);
+            if (!"stop".equals(choice.path("finish_reason").asText())) throw new IllegalArgumentException("模型输出不完整");
+            JsonNode content = choice.path("message").path("content");
+            if (!content.isTextual()) throw new IllegalArgumentException("模型没有返回文本结果");
+            JsonNode parsed = objectMapper.readTree(stripFence(content.asText()));
+            if (parsed == null || !parsed.isObject() || !parsed.path("zones").isArray()) throw new IllegalArgumentException("模型结果格式无效");
+            Map<Integer, String> byIndex = new HashMap<>();
+            for (JsonNode entry : parsed.path("zones")) {
+                if (!entry.isObject()) continue;
+                int index = entry.path("index").asInt(-1);
+                String raw = entry.path("functionalZone").asText("");
+                String normalized = SpaceFunctionalZones.normalize(raw);
+                if (index >= 0 && index < rooms.size() && normalized != null && SpaceFunctionalZones.isBuiltinCode(normalized)) {
+                    byIndex.put(index, normalized);
+                }
+            }
+            for (int i = 0; i < fallback.size(); i++) fallback.set(i, byIndex.getOrDefault(i, SpaceFunctionalZones.OTHER));
+            return fallback;
+        } catch (RestClientException | java.io.IOException | IllegalArgumentException failure) {
+            log.warn("功能分区自动分类失败，空间默认归其他区: {}", failure.getClass().getSimpleName());
+            return fallback;
+        }
+    }
+
+    private String buildInput(List<RoomBrief> rooms) {
+        ArrayNode array = objectMapper.createArrayNode();
+        for (int i = 0; i < rooms.size(); i++) {
+            RoomBrief room = rooms.get(i);
+            ObjectNode item = array.addObject();
+            item.put("index", i);
+            item.put("label", room == null || room.label() == null ? "" : room.label());
+            item.put("roomType", room == null || room.roomType() == null ? "OTHER" : room.roomType());
+        }
+        try {
+            return objectMapper.writeValueAsString(array);
+        } catch (Exception error) {
+            return "[]";
+        }
+    }
+
+    private String stripFence(String text) {
+        String value = text == null ? "" : text.trim();
+        if (value.startsWith("```")) {
+            int lineEnd = value.indexOf('\n');
+            if (lineEnd >= 0 && value.endsWith("```")) value = value.substring(lineEnd + 1, value.length() - 3).trim();
+        }
+        return value;
+    }
+}

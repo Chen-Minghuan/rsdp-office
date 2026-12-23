@@ -57,6 +57,16 @@ class RenderProductAuditServiceTest {
         raw=passRaw();((ObjectNode)raw.path("items").get(0)).remove("productReferenceId");
         assertEquals("UNCERTAIN",service.normalize(raw,bindings()).path("status").asText());
     }
+
+    @Test void automaticCompositionDistinguishesPossibleOcclusionFromExtraFurniture() throws Exception {
+        var raw=passRaw();
+        var count=(ObjectNode)raw.path("furnitureCount");
+        count.put("observed",1).put("status","UNCERTAIN");
+        assertEquals("UNCERTAIN",service.normalize(raw,bindings(),null,true).path("furnitureCount").path("status").asText());
+        assertEquals("FAIL",service.normalize(raw,bindings()).path("furnitureCount").path("status").asText());
+        count.put("observed",3);
+        assertEquals("FAIL",service.normalize(raw,bindings(),null,true).path("furnitureCount").path("status").asText());
+    }
     @Test void auditIncludesArchitecturalFactsAndProductVisualProfiles() throws Exception {
         var products=json.createArrayNode();var product=products.addObject().put("productId","SKU-1");product.putArray("candidateImages").addObject().put("imageUrl","/uploads/images/private.png");product.putObject("visualProfile").put("appearancePrompt","保持单侧柜体").putArray("views").addObject().put("imageId","P1-V1");
         var facts=json.createObjectNode().put("openingsKnown",true);facts.putArray("openings").addObject().put("kind","WINDOW");
@@ -69,7 +79,9 @@ class RenderProductAuditServiceTest {
     @Test void auditUsesResultGuideAndProductBoardWithoutRetryingGeneration() throws Exception {
         when(vision.auditRender(anyString(),anyList())).thenReturn(passRaw());
         var result=service.audit(new byte[]{1},new byte[]{2},List.of(new byte[]{3}),bindings(),json.createArrayNode());
-        assertEquals("PASS",result.path("status").asText());verify(vision,times(1)).auditRender(contains("家具绑定"),argThat(images->images.size()==3));
+        assertEquals("PASS",result.path("status").asText());
+        verify(vision,times(1)).auditRender(argThat(prompt->prompt.contains("应沿用图2的机位")
+            && prompt.contains("仅看见同款出现在其他位置不能给通过")),argThat(images->images.size()==3));
         assertEquals("UNAVAILABLE",service.unavailable().path("status").asText());
     }
 }

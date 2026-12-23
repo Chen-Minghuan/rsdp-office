@@ -1,9 +1,8 @@
 <script setup lang="ts">
 import type { ZoneObject } from '~/types/office'
-import { ZONE_TYPES } from '~/utils/sample'
 import { ringProblem, zoneMeasurements, zoneGeometryProblem, zoneOverlapNames, zoneReviewMessage } from '~/utils/spatial/review'
 import { SPACE_ERROR_COLOR, type SpaceColorPair } from '~/utils/spatial/spaceColors'
-import { zoneSpaceColor } from '~/utils/spatial/spaceCategories'
+import { assignedDisplayCategory, displayCategoryLabel, zoneSpaceColor } from '~/utils/spatial/spaceCategories'
 import { composeBatchRenameItems, type BatchRenameKind, type ZoneRenameItem } from '~/utils/spatial/spaceBatchRename'
 
 const props = withDefaults(defineProps<{
@@ -91,9 +90,9 @@ watch(checkedZoneIds, ids => {
   if (!ids.length) resetBatchRename()
 })
 
-/** 用途区域标签（开放办公区/会议室等），未知类型回退原始值。 */
-function zoneTypeLabel(type: string | undefined) {
-  return ZONE_TYPES.find(([value]) => value === type)?.[1] || type || '未设置用途'
+/** 房间信息第二行统一显示功能分区，未设置时归其他区。 */
+function functionalZoneLabel(zone: ZoneObject) {
+  return displayCategoryLabel(assignedDisplayCategory(zone))
 }
 function dimensions(zone: ZoneObject) {
   if (zone.reviewUnit !== 'mm') return '尺寸待校准'
@@ -275,7 +274,7 @@ function commitRoomRename(zoneId: string) {
           </span>
           <span class="review-badge" :class="statusClass(zone)" :data-review-confirm="zone.reviewConfirmation?.status || null" :data-review-source="reviewSource(zone)">{{ status(zone) }}</span>
         </div>
-        <div><small class="review-room-use">{{ zoneTypeLabel(zone.zoneType) }}</small><small class="review-room-dims" :title="dimensions(zone)">{{ dimensions(zone) }}</small><small class="review-room-area">{{ area(zone) }}</small></div>
+        <div><small class="review-room-use">{{ functionalZoneLabel(zone) }}</small><small class="review-room-dims" :title="dimensions(zone)">{{ dimensions(zone) }}</small><small class="review-room-area">{{ area(zone) }}</small></div>
         <small v-if="reviewHint(zone)" class="review-room-hint" :title="reviewHint(zone) || undefined">{{ reviewHint(zone) }}</small>
         <button v-if="!batchMode && canConfirmReview(zone)" class="review-confirm-button" type="button" :disabled="reviewActionBlocked" :aria-label="reviewActionLabel(zone)" :data-tip="confirmingReviewId === zone.id ? '确认中…' : '确认该空间轮廓、尺寸与比例已人工核对'" :data-testid="'confirm-review-' + zone.id" @click.stop="emit('confirm', zone)"><AppIcon name="check" size="3" /></button>
         <button v-if="allowSingleDelete && !readonly && !batchMode" class="review-room-delete" type="button" :disabled="deleteDisabled" :aria-label="'删除空间 ' + zone.name" data-tip="删除空间" @click.stop="emit('delete', zone.id)"><AppIcon name="close" size="3" /></button>

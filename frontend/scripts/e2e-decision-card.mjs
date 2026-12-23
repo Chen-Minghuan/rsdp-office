@@ -111,6 +111,39 @@ try {
   }
   const progressText = async () => (await page.getByTestId('decision-progress').innerText()).replace(/\s+/g, ' ').trim()
 
+  // 0. 工作台总览顶部「空间编辑」不直接跳转：先提示，确认后只高亮右下角按钮，用户再点它才进入问答卡。
+  await openOverview()
+  const mainNav = page.getByRole('navigation', { name: '主导航' })
+  const spaceNav = mainNav.getByRole('link', { name: '空间编辑', exact: true })
+  const editButton = page.getByTestId('overview-open-canvas-edit')
+  await spaceNav.click()
+  await page.getByTestId('space-edit-guard-dialog').waitFor()
+  assert.equal(new URL(page.url()).pathname, '/workspace/project-bench', '工作台点顶部空间编辑先提示不跳转')
+  assert.equal(await page.getByTestId('decision-card-dialog').count(), 0, '提示框不直接弹出问答卡')
+  assert.equal(await editButton.isDisabled(), true, '提示框打开时右下角按钮禁用')
+  assert.equal(await page.getByTestId('overview-open-canvas-guide').count(), 0, '确认前不显示按钮高亮气泡')
+  await page.getByTestId('space-edit-guard-cancel').click()
+  await page.getByTestId('space-edit-guard-dialog').waitFor({ state: 'detached' })
+  assert.equal(await editButton.isDisabled(), false, '取消提示后右下角按钮恢复可用')
+  await spaceNav.click()
+  await page.getByTestId('space-edit-guard-dialog').waitFor()
+  await page.getByTestId('space-edit-guard-confirm').click()
+  await page.getByTestId('space-edit-guard-dialog').waitFor({ state: 'detached' })
+  const guide = page.getByTestId('overview-open-canvas-guide')
+  await guide.waitFor()
+  assert.equal((await guide.innerText()).trim(), '请点这里')
+  assert.equal(await page.getByTestId('decision-card-dialog').count(), 0, '确认提示后不直接弹出问答卡')
+  assert.equal(new URL(page.url()).pathname, '/workspace/project-bench', '确认提示后仍留在项目工作台')
+  assert.equal(await editButton.isDisabled(), false, '确认提示后右下角按钮恢复可用')
+  assert.equal(await editButton.evaluate(el => getComputedStyle(el).outlineStyle), 'solid', '确认后右下角按钮显示高亮外圈')
+  await page.waitForFunction(() => document.activeElement?.getAttribute('data-testid') === 'overview-open-canvas-edit')
+  assert.equal(await editButton.evaluate(el => document.activeElement === el), true, '确认后焦点移到右下角按钮')
+  await editButton.click()
+  await page.getByTestId('decision-card-dialog').waitFor()
+  assert.equal(await guide.count(), 0, '点击高亮按钮后引导气泡消失')
+  await page.getByTestId('decision-close').click()
+  await page.getByTestId('decision-card-dialog').waitFor({ state: 'detached' })
+
   // 1. AI 识别出 2 题：6 题全部出现，无答案的 4 题在前，有答案的 2 题在后并预选，用户可改。
   currentAnswers = {
     delivery: { value: { tier: '30_45' }, source: 'ai' },
@@ -402,6 +435,10 @@ try {
   // Read-only members can enter the canvas without generating or saving a decision card.
   readOnly = true
   const beforeReadOnly = { extractCalls, saves: savePayloads.length }
+  await openOverview()
+  await mainNav.getByRole('link', { name: '空间编辑', exact: true }).click()
+  await page.waitForURL(url => url.pathname === '/canvas')
+  assert.equal(await page.getByTestId('space-edit-guard-dialog').count(), 0, '只读成员无需完成空间问答，顶部入口直接进入画布')
   await openOverview()
   await page.getByTestId('overview-open-canvas-edit').click()
   await page.waitForURL(url => url.pathname === '/canvas')

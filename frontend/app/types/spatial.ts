@@ -200,6 +200,11 @@ export interface SpatialFacility {
   rotationDeg?: number
   /** 人工标注的操作净空毫米（仅占用型）；缺省仅提示不阻断，不得虚构消防规范数值。 */
   clearanceMm?: number
+  /**
+   * 消防净空经人工确认后才对受限家具（非座椅类家具）生效，手动放置、自动排版与后端确认共用。
+   * 缺失/false 的存量净空按历史提示型标注处理：仅提示不阻断；无可信正数尺寸时明确标记为未设置。
+   */
+  clearanceConfirmed?: boolean
   /** 显隐只影响渲染。 */
   visible: boolean
   source?: 'MANUAL' | 'CAD_GEOMETRY' | 'AI_VISION'

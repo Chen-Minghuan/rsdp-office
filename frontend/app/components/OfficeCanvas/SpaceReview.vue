@@ -19,19 +19,19 @@ import type { LayoutRegion } from '~/types/layoutPlanning'
 import type { SpatialFacility, SpatialFacilityKind, SpatialObstacleKind } from '~/types/spatial'
 import { snapPointToAxisGuides, transformContour, scalePolygonContourUniform, scaleRectangleContourUniform } from '~/utils/spatial/contourTransform'
 import type { AxisGuides, ContourOperation, ContourPoint } from '~/utils/spatial/contourTransform'
-import { polygonBounds, polygonCentroid, rotateRing, sketchShapePolygon } from '~/utils/spatial/geometry'
+import { polygonBounds, polygonCentroid, rotateRing, ringBoundsCenter, sketchShapePolygon } from '~/utils/spatial/geometry'
 import { measureText, snapAxisPoint } from '~/utils/spatial/reviewMeasure'
 import { doorClearanceObstacle, lineOnZoneWall, obstacleLabel, rectangleObstacle, windowOnWall } from '~/utils/spatial/obstacles'
-import { constrainSquareEnd, ellipseRingFromBounds, layoutRegionsForZone, nextLayoutRegionName } from '~/utils/spatial/layoutRegions'
-import { FIRE_FACILITY_DEFAULT_CLEARANCE_MM, facilityLabel, fixedFacilityRingMm, isFixedIconFacility, snapPointToNearestZoneWall } from '~/utils/spatial/facilities'
+import { constrainSquareEnd, ellipseRingFromBounds, layoutRegionDraftProblem, layoutRegionsForZone, nextLayoutRegionName } from '~/utils/spatial/layoutRegions'
+import { useAnnotationPolygonSketch } from '~/composables/useAnnotationPolygonSketch'
+import { facilityLabel, fixedFacilityRingMm, isFixedIconFacility, snapPointToNearestZoneWall } from '~/utils/spatial/facilities'
 import { uid } from '~/utils/helpers'
-import { standardZoneType, ZONE_TYPES } from '~/utils/zoneTypes'
 import { spaceCategoryColor } from '~/utils/spatial/spaceColors'
 import {
-  ADD_DISPLAY_CATEGORY, MAX_DISPLAY_CATEGORY_NAME_LENGTH, ORIGINAL_DISPLAY_CATEGORY, SPACE_DISPLAY_CATEGORIES,
+  ADD_DISPLAY_CATEGORY, DEFAULT_FUNCTIONAL_ZONE, MAX_DISPLAY_CATEGORY_NAME_LENGTH, SPACE_DISPLAY_CATEGORIES,
   allocateCustomCategoryColor, assignedDisplayCategory, clearDisplayCategory, clearHeightOrDefault,
   customDisplayCategory, displayCategoryLabel, displayCategoryOptions,
-  isCustomDisplayCategory, savedCustomCategoryColor, zoneDisplayCategory, zoneTypeForDisplayCategory,
+  isCustomDisplayCategory, savedCustomCategoryColor, validateFunctionalZoneName,
 } from '~/utils/spatial/spaceCategories'
 import type { ProjectSpaceCategory } from '~/utils/spatial/spaceCategories'
 import { spaceStructureColors } from '~/utils/spaceStructureDraft'
@@ -139,23 +139,24 @@ const measureError = ref('')
 const measureResume = ref(false)
 let measureErrorTimer: ReturnType<typeof setTimeout> | null = null
 const calibrationLength = ref(1200), calibrationInput = ref<HTMLInputElement | null>(null)
-const drag = ref<{ zoneId: string; index: number; polygon: Array<[number, number]>; initial?: Array<[number, number]>; start?: ContourPoint; operation?: ContourOperation; inserted?: boolean; uniformScale?: boolean; uniformScaleInvalid?: boolean } | null>(null)
+const drag = ref<{ zoneId: string; index: number; polygon: Array<[number, number]>; initial?: Array<[number, number]>; start?: ContourPoint; operation?: ContourOperation; inserted?: boolean; uniformScale?: boolean; uniformScaleInvalid?: boolean; rotation?: { center: ContourPoint; startAngle: number; angle: number } } | null>(null)
 const selectedVertex = ref<{ zoneId: string; index: number } | null>(null)
 const axisGuides = ref<AxisGuides | null>(null)
-const keepAspect = ref(false)
-const rotateAngle = ref(90)
-const rotateDirty = ref(false)
-watch(selectedId, () => { rotateDirty.value = false; selectedVertex.value = null; axisGuides.value = null })
-/** 仅「应用」/Enter 保存旋转；点击画布、选中空间、拖动或失焦只丢弃预览，不应用。 */
-function discardRotatePreview() { rotateDirty.value = false }
-function onRotateInput() { rotateDirty.value = true }
-function onRotateEsc() { rotateDirty.value = false }
-function onRotateBlur() { rotateDirty.value = false }
 // Stays false while the camera is only auto-fitted; manual pan/zoom disables resize refit.
 const cameraTouched = ref(false)
 const shiftPressed = ref(false)
-const scaleModifierPressed = ref(false)
 const scalePointer = ref<ContourPoint | null>(null)
+const rotatePointer = ref<ContourPoint | null>(null)
+watch(selectedId, () => {
+  selectedVertex.value = null
+  axisGuides.value = null
+  if (drag.value?.rotation) cancelRotationDrag()
+}, { flush: 'sync' })
+
+function cancelRotationDrag() {
+  drag.value = null
+  rotatePointer.value = null
+}
 const tracing = ref<{ zoneId: string; points: Array<{ x: number; y: number }> } | null>(null)
 const sketching = ref<{ points: Array<{ x: number; y: number }> } | null>(null)
 const labelEditing = ref(false)
@@ -181,10 +182,10 @@ const sketchTarget = computed(() => {
   if (!floor || floor.spaceMode !== 'DOCUMENT_MANUAL') return null
   for (const zone of floor.zones) {
     const space = zone.spaces.find(space => space.spaceId === spaceId && !space.canvasZoneId)
-    if (space) return { spaceId, name: space.name }
+    if (space) return { spaceId, name: space.name, functionalZone: space.functionalZone || DEFAULT_FUNCTIONAL_ZONE }
   }
   const space = floor.ungroupedSpaces.find(space => space.spaceId === spaceId && !space.canvasZoneId)
-  return space ? { spaceId, name: space.name } : null
+  return space ? { spaceId, name: space.name, functionalZone: space.functionalZone || DEFAULT_FUNCTIONAL_ZONE } : null
 })
 const sketchTargetColor = computed(() => {
   const target = sketchTarget.value
@@ -220,16 +221,8 @@ watch(() => store.reviewFocusZoneId, id => {
   focusSelectedSpace()
 }, { immediate: true })
 
-/** 旋转角度调整中的实时预览：仅渲染层覆盖，应用/Enter 后才落库。 */
-const rotatePreviewRing = computed(() => {
-  const zone = store.zones.find(item => item.id === selectedId.value)
-  if (!rotateDirty.value || drag.value || !zone?.polygon?.length) return null
-  if (!Number.isFinite(rotateAngle.value) || !rotateAngle.value) return null
-  return rotateRing(zone.polygon, rotateAngle.value)
-})
 const zones = computed(() => store.zones.map(zone => {
   if (drag.value?.zoneId === zone.id) return { ...zone, polygon: drag.value.polygon }
-  if (rotatePreviewRing.value && zone.id === selectedId.value) return { ...zone, polygon: rotatePreviewRing.value }
   return zone
 }))
 const scene = computed(() => reviewScene(zones.value, usingLocalUnderlay.value ? null : store.floorPlan, pixelBounds.value,
@@ -269,7 +262,24 @@ const openSketchPopover = ref(false)
 const toolbarRoot = ref<HTMLElement | null>(null)
 const openAnnotationPopover = ref<AnnotationPopoverKind | null>(null)
 const annotationDrag = ref<{ zoneId: string; start: { x: number; y: number }; current: { x: number; y: number } } | null>(null)
-const annotationPolyPoints = ref<Array<{ x: number; y: number }>>([])
+const {
+  points: annotationPolyPoints,
+  cursor: annotationPolyCursor,
+  reset: resetAnnotationPolyPoints,
+  undoPoint: undoAnnotationPolyPoint,
+  pointerDown: annotationPolyPointerDown,
+  pointerMove: annotationPolyPointerMove,
+  pointerUp: annotationPolyPointerUp,
+  pointerLeave: annotationPolyPointerLeave,
+} = useAnnotationPolygonSketch({
+  active: computed(() => tool.value === 'region-poly'),
+  zoom: computed(() => camera.value.zoom),
+  boundaryProblem: candidate => {
+    const zone = selected.value
+    return zone ? layoutRegionDraftProblem(zone, candidate.map(point => [point.x, point.y])) : null
+  },
+  onProblem: message => notify(message, { type: 'error' }),
+})
 const isAnnotationTool = computed(() => tool.value.startsWith('constraints-') || tool.value.startsWith('region-') || tool.value.startsWith('facility-'))
 const activeConstraintKind = computed<SpatialObstacleKind>(() => tool.value.startsWith('constraints-') ? tool.value.slice('constraints-'.length) as SpatialObstacleKind : 'NO_PLACEMENT')
 const activeFacilityKind = computed<SpatialFacilityKind>(() => {
@@ -335,7 +345,7 @@ watch(selectedId, () => {
   openSketchPopover.value = false
   openAnnotationPopover.value = null
   annotationDrag.value = null
-  annotationPolyPoints.value = []
+  resetAnnotationPolyPoints()
   if (isAnnotationTool.value) tool.value = 'select'
 })
 function toggleSketchPopover() {
@@ -351,7 +361,7 @@ function startSketchWithShape(shape: 'rect' | 'poly') {
 }
 function cancelAnnotationTool() {
   annotationDrag.value = null
-  annotationPolyPoints.value = []
+  resetAnnotationPolyPoints()
   openAnnotationPopover.value = null
   if (isAnnotationTool.value) tool.value = 'select'
 }
@@ -366,7 +376,7 @@ function toggleAnnotationPopover(kind: AnnotationPopoverKind) {
 function startAnnotationConstraint(kind: 'COLUMN' | 'DOOR_OPENING' | 'DOOR_CLEARANCE' | 'WINDOW' | 'NO_PLACEMENT') {
   if (readOnly.value || !selected.value || !calibrated.value) return
   cancelCalibration(); cancelTrace(); if (sketching.value) cancelSketch()
-  drag.value = null; annotationDrag.value = null; annotationPolyPoints.value = []
+  drag.value = null; annotationDrag.value = null; resetAnnotationPolyPoints()
   openSketchPopover.value = false
   openAnnotationPopover.value = null
   tool.value = 'constraints-' + kind
@@ -374,7 +384,7 @@ function startAnnotationConstraint(kind: 'COLUMN' | 'DOOR_OPENING' | 'DOOR_CLEAR
 function startAnnotationRegion(shape: 'rect' | 'ellipse' | 'poly') {
   if (readOnly.value || !selected.value || !calibrated.value) return
   cancelCalibration(); cancelTrace(); if (sketching.value) cancelSketch()
-  drag.value = null; annotationDrag.value = null; annotationPolyPoints.value = []
+  drag.value = null; annotationDrag.value = null; resetAnnotationPolyPoints()
   openSketchPopover.value = false
   openAnnotationPopover.value = null
   tool.value = 'region-' + shape
@@ -388,7 +398,7 @@ function openCeilingHeight() {
 function startAnnotationFacility(kind: SpatialFacilityKind, subKind?: 'floor' | 'wall') {
   if (readOnly.value || !selected.value || !calibrated.value) return
   cancelCalibration(); cancelTrace(); if (sketching.value) cancelSketch()
-  drag.value = null; annotationDrag.value = null; annotationPolyPoints.value = []
+  drag.value = null; annotationDrag.value = null; resetAnnotationPolyPoints()
   openSketchPopover.value = false
   openAnnotationPopover.value = null
   tool.value = subKind ? `facility-${kind}:${subKind}` : `facility-${kind}`
@@ -430,6 +440,7 @@ watch(readOnly, value => {
   cancelSketch()
   cancelBoolean()
   cancelInteraction()
+  resetAnnotationPolyPoints()
   tool.value = 'select'
 })
 watch(pointCollecting, collecting => {
@@ -468,6 +479,12 @@ const labelNameSuggestions = computed(() => {
 const categoryApi = useWorkspaceApi()
 const categoryRules = ref(new Map<string, ProjectSpaceCategory>())
 const categoryManager = ref<HTMLDialogElement | null>(null)
+const addCategoryDialog = ref<HTMLDialogElement | null>(null)
+const addCategoryInput = ref<HTMLInputElement | null>(null)
+const addCategoryName = ref('')
+const addCategoryError = ref('')
+const addCategoryBusy = ref(false)
+const addCategoryTargetZoneId = ref('')
 const categoryToRemove = ref('')
 const categoryError = ref('')
 const categoryLoading = ref(false), archivingCategory = ref(false), savingCategory = ref(false)
@@ -515,6 +532,7 @@ async function loadProjectCategories() {
     const rules = await categoryApi.listSpaceCategories(projectId)
     if (request !== categoryRequest || context !== categoryContext.value) return
     categoryRules.value = new Map(rules.map(rule => [rule.name, rule]))
+    categoryError.value = ''
     discardArchivedCategories()
   } catch (error) {
     if (request === categoryRequest) categoryError.value = error instanceof Error ? error.message : '分类列表加载失败'
@@ -562,24 +580,19 @@ async function archiveCategory() {
     const rule = await categoryApi.archiveSpaceCategory(projectId, name)
     if (context !== categoryContext.value) return
     applyProjectCategoryRule(rule)
-    if (labelCategory.value === customDisplayCategory(name)) chooseLabelCategory(ORIGINAL_DISPLAY_CATEGORY)
+    if (labelCategory.value === customDisplayCategory(name)) chooseLabelCategory(DEFAULT_FUNCTIONAL_ZONE)
     categoryManager.value?.close()
-    notify(`已删除分类「${name}」`, { type: 'success' })
+    notify(`已删除功能分区「${name}」，相关空间已回到「其他区」`, { type: 'success' })
   } catch (error) {
-    if (context === categoryContext.value) categoryError.value = error instanceof Error ? error.message : '删除分类失败'
+    if (context === categoryContext.value) categoryError.value = error instanceof Error ? error.message : '删除功能分区失败'
   } finally {
     archivingCategory.value = false
   }
 }
 
-const labelCategoryOptions = computed(() => [
-  { value: ORIGINAL_DISPLAY_CATEGORY, label: `沿用原分类 · ${displayCategoryLabel(labelTargetSpace.value?.category)}` },
-  ...displayCategoryOptions([], labelCategory.value).filter(option => option.value !== ORIGINAL_DISPLAY_CATEGORY && !isCustomDisplayCategory(option.value)),
-  ...projectCategories.value.map(rule => ({ value: customDisplayCategory(rule.name), label: rule.name, color: rule.color || undefined })),
-])
+const labelCategoryOptions = computed(() => displayCategoryOptions(projectCategories.value, labelCategory.value))
 
 function displayCategoryPatch(value: string, color?: string | null): Partial<ZoneObject> {
-  if (value === ORIGINAL_DISPLAY_CATEGORY) return { displayCategory: undefined, displayCategoryColor: undefined, displayCategoryGeneration: undefined }
   const projectCategory = projectCategories.value.find(rule => customDisplayCategory(rule.name) === value)
   return {
     displayCategory: value,
@@ -592,22 +605,9 @@ function labelSwatchStyle(value: string) {
     ? (value === labelCategory.value ? labelCategoryColor.value : null) || savedCustomCategoryColor(value, store.zones)
       || projectCategories.value.find(rule => customDisplayCategory(rule.name) === value)?.color || null
     : null
-  const colors = spaceCategoryColor(value === ORIGINAL_DISPLAY_CATEGORY ? labelTargetSpace.value?.category || 'OTHER' : value, base)
+  const colors = spaceCategoryColor(value, base)
   return { background: colors.fill, borderColor: colors.stroke }
 }
-/** 已加入功能分区的房间，画布与列表按既有契约优先使用分区色，需在面板明确提示。 */
-const labelStructureZoneName = computed(() => {
-  const floor = structureFloor.value
-  const zoneId = labelZoneId.value
-  if (!floor || !zoneId) return null
-  const zone = store.zones.find(item => item.id === zoneId)
-  for (const group of floor.zones ?? []) {
-    const hit = (group.spaces ?? []).some(space => space.canvasZoneId === zoneId
-      || (!!zone?.structureSpaceId && space.spaceId === zone.structureSpaceId))
-    if (hit) return group.name || '未命名分区'
-  }
-  return null
-})
 const labelEditAnchor = computed(() => {
   if (!labelEditing.value || !labelTargetSpace.value) return null
   const center = polygonCentroid(labelTargetSpace.value.designGeometry)
@@ -636,6 +636,7 @@ let reviewContextVersion = 0
 watch([() => router.currentRoute.value.fullPath, () => workspace.currentFloorId, () => store.workspaceId, () => store.schemeToken, storageScope, readOnly, canBatchEdit], () => {
   reviewContextVersion++
   cancelGeometryGuard()
+  if (drag.value?.rotation) cancelRotationDrag()
   advancingLayout.value = false
   confirmingAll.value = false
   confirmingReviewId.value = null
@@ -980,6 +981,21 @@ const scaleDragHint = computed(() => {
 })
 const scaleOriginalRing = computed(() => drag.value?.uniformScale && scalePointer.value ? drag.value.initial || null : null)
 
+/** 拖拽旋转时跟随指针的角度气泡（飞书式）。 */
+const rotateDragHint = computed(() => {
+  const draft = drag.value
+  if (!draft?.rotation || !rotatePointer.value) return null
+  const screen = toScreen(rotatePointer.value, scene.value.workingCoordinateSystem, camera.value)
+  const angle = Math.round(draft.rotation.angle * 100) / 100
+  return {
+    text: `${angle}°${shiftPressed.value ? ' · 15° 步进' : ''}`,
+    style: {
+      left: Math.max(8, Math.min(screen.x + 16, Math.max(8, viewport.value.width - 120))) + 'px',
+      top: Math.max(8, Math.min(screen.y + 16, Math.max(8, viewport.value.height - 40))) + 'px',
+    },
+  }
+})
+
 watch(tool, (value, previous) => {
   if (value !== 'select') clearMarqueeSelection()
   if (value === 'edit' && selected.value?.locked) {
@@ -1060,15 +1076,14 @@ function onViewport(size: { width: number; height: number }) {
   else if (!cameraTouched.value && !drag.value && size.width * size.height > previous.width * previous.height * 1.4) fit()
   else camera.value = { ...camera.value, panX: camera.value.panX + (size.width - previous.width) / 2, panY: camera.value.panY + (size.height - previous.height) / 2 }
 }
-function zoom(factor: number) {
+function zoom(factor: number, anchor = { x: viewport.value.width / 2, y: viewport.value.height / 2 }) {
   if (drag.value) return
   closeLabelEdit()
   cameraTouched.value = true
-  const center = { x: viewport.value.width / 2, y: viewport.value.height / 2 }
   // 缩放范围与共享滑块统一：适屏倍率的 10%–500%（PR #41 评审）
   const next = Math.max(Math.max(0.00001, fittedZoom.value * CANVAS_ZOOM_MIN_PERCENT / 100), Math.min(fittedZoom.value * CANVAS_ZOOM_MAX_PERCENT / 100, camera.value.zoom * factor))
   const ratio = next / camera.value.zoom
-  camera.value = { zoom: next, panX: center.x - (center.x - camera.value.panX) * ratio, panY: center.y - (center.y - camera.value.panY) * ratio }
+  camera.value = { zoom: next, panX: anchor.x - (anchor.x - camera.value.panX) * ratio, panY: anchor.y - (anchor.y - camera.value.panY) * ratio }
 }
 function setZoomPercent(percent: number) {
   if (!fittedZoom.value) return
@@ -1079,7 +1094,6 @@ function selectSpace(id: string) {
   if (isBooleanTool.value) { pickBooleanZone(id); return }
   clearMarqueeSelection()
   openAnnotationPopover.value = null
-  discardRotatePreview()
   selectedId.value = id
 }
 /** 画布拖框松手：只接受仍存在且未锁定的空间。 */
@@ -1090,7 +1104,6 @@ function onMarqueeSelect(ids: string[]) {
   const skipped = store.zones.filter(zone => zone.locked && enclosed.has(zone.id)).length
   marqueeSelectedIds.value = selected
   closeLabelEdit()
-  discardRotatePreview()
   selectedId.value = selected.length === 1 ? selected[0]! : null
   if (skipped && !readOnly.value) notify(`框选已跳过 ${skipped} 个锁定空间`, { type: 'warning' })
 }
@@ -1123,9 +1136,9 @@ function cancelBoolean() {
 function exitEditMode() {
   drag.value = null
   scalePointer.value = null
+  rotatePointer.value = null
   selectedVertex.value = null
   axisGuides.value = null
-  rotateDirty.value = false
   if (tool.value === 'edit') tool.value = 'select'
 }
 
@@ -1445,31 +1458,64 @@ function notify(value: string, opts?: { type?: NotifyType; duration?: number; pl
     className: 'review-toast',
   })
 }
-function category(value: string) {
-  if (readOnly.value || !selectedId.value) return
-  const zone = store.zones.find(item => item.id === selectedId.value)
-  if (!zone) return
-  if (zone.locked) { notify('已锁定，请先解锁后再修改空间用途', { type: 'warning' }); return }
-  const zoneType = standardZoneType(value)
-  if (!zoneType || zoneType === zone.zoneType) return
-  const patch: Partial<ZoneObject> = { zoneType }
-  // 自定义展示分类保留，其余随标准用途同步。
-  if (!isCustomDisplayCategory(zoneDisplayCategory(zone))) patch.displayCategory = zoneType
-  store.updateObject(zone.id, patch)
-}
-
 function changeReviewDisplayCategory(event: Event) {
   const input = event.target as HTMLSelectElement
   const zone = selected.value
   if (!zone || !canBatchEdit.value || zone.locked || store.canvasCartBusy) return
   if (input.value === ADD_DISPLAY_CATEGORY) {
     input.value = assignedDisplayCategory(zone)
-    openRoomSettings(zone)
-    labelCategoryOpen.value = true
-    labelCustomAdding.value = true
+    openAddCategoryDialog(zone)
     return
   }
-  store.updateObject(zone.id, displayCategoryPatch(input.value))
+  store.updateObject(zone.id, { ...displayCategoryPatch(input.value), displayCategoryManual: true })
+}
+function openAddCategoryDialog(zone: ZoneObject) {
+  addCategoryTargetZoneId.value = zone.id
+  addCategoryName.value = ''
+  addCategoryError.value = ''
+  void loadProjectCategories()
+  void nextTick(() => {
+    addCategoryDialog.value?.showModal()
+    addCategoryInput.value?.focus()
+  })
+}
+function resetAddCategoryDialog() {
+  if (addCategoryBusy.value) return
+  addCategoryName.value = ''
+  addCategoryError.value = ''
+  addCategoryTargetZoneId.value = ''
+}
+async function submitAddCategory() {
+  if (addCategoryBusy.value) return
+  const validation = validateFunctionalZoneName(addCategoryName.value, projectCategories.value.map(rule => rule.name))
+  if (validation) { addCategoryError.value = validation; return }
+  const projectId = workspace.currentProjectId
+  if (!projectId) { addCategoryError.value = '请先选择项目'; return }
+  const name = addCategoryName.value.trim()
+  const context = categoryContext.value
+  addCategoryBusy.value = true
+  addCategoryError.value = ''
+  try {
+    const rule = await categoryApi.activateSpaceCategory(projectId, name)
+    if (context !== categoryContext.value) return
+    applyProjectCategoryRule(rule)
+    const target = store.zones.find(zone => zone.id === addCategoryTargetZoneId.value)
+    if (target && canBatchEdit.value && !target.locked && !store.canvasCartBusy) {
+      store.updateObject(target.id, {
+        displayCategory: customDisplayCategory(rule.name),
+        displayCategoryColor: rule.color || allocateCustomCategoryColor(store.zones),
+        displayCategoryGeneration: rule.generation ?? undefined,
+        displayCategoryManual: true,
+      })
+    }
+    addCategoryBusy.value = false
+    addCategoryDialog.value?.close()
+    notify(`已新增功能分区「${rule.name}」`, { type: 'success' })
+  } catch (error) {
+    addCategoryError.value = error instanceof Error ? error.message : '新增功能分区失败'
+  } finally {
+    addCategoryBusy.value = false
+  }
 }
 function startCalibration() {
   if (readOnly.value) return
@@ -1597,7 +1643,6 @@ function pointerDown(point: { x: number; y: number }) {
   if (drag.value && !drag.value.operation && drag.value.index >= 0 && !drag.value.start) {
     drag.value.start = { x: point.x, y: drag.value.uniformScale && calibrated.value ? -point.y : point.y }
   }
-  discardRotatePreview()
   closeLabelEdit()
   if (measuring.value) {
     // 未校准只有源像素比例未知，采点给不出真实尺寸：保留引导，不收集点。
@@ -1619,8 +1664,7 @@ function pointerDown(point: { x: number; y: number }) {
   }
   if (isAnnotationTool.value && selected.value) {
     if (tool.value === 'region-poly') {
-      const prev = annotationPolyPoints.value.at(-1)
-      if (!prev || Math.hypot(point.x - prev.x, point.y - prev.y) * camera.value.zoom > 3) annotationPolyPoints.value.push(point)
+      annotationPolyPointerDown(point)
     } else if (tool.value.startsWith('facility-') && isFixedIconFacility(activeFacilityKind.value)) {
       const zone = selected.value
       const kind = activeFacilityKind.value
@@ -1637,7 +1681,6 @@ function pointerDown(point: { x: number; y: number }) {
         spaceId: zone.id,
         shape: 'polygon',
         pointsMm: fixedFacilityRingMm(centerMm, kind),
-        clearanceMm: kind === 'FIRE_FACILITY' ? FIRE_FACILITY_DEFAULT_CLEARANCE_MM : undefined,
         visible: true,
         source: 'MANUAL',
       }
@@ -1681,14 +1724,13 @@ function startTrace() {
   showUnderlay.value = true
   tracing.value = { zoneId: selected.value.id, points: [] }
 }
-/** 旋转选中空间：绕质心，屏幕顺时针为正；柱/门洞随轮廓同步旋转，可撤销。 */
-async function rotateSelectedSpace(angle: number) {
-  if (readOnly.value || store.canvasCartBusy || geometryGuard.value) return
-  const selectedZone = selected.value
-  if (!selectedZone?.polygon?.length || !Number.isFinite(angle) || !angle) return
-  const zone = store.zones.find(item => item.id === selectedZone.id)
+/** 按手柄绑定的空间和中心旋转，柱和门洞随轮廓同步更新。 */
+async function rotateSpace(zoneId: string, angle: number, center: ContourPoint) {
+  if (readOnly.value || store.canvasCartBusy || geometryGuard.value || !Number.isFinite(angle) || !angle) return
+  const zone = store.zones.find(item => item.id === zoneId)
   if (!zone?.polygon?.length) return
-  const rotated = rotateRing(zoneRing(zone), angle)
+  if (zone.locked) { notify('已锁定，请先解锁后再旋转空间', { type: 'warning' }); return }
+  const rotated = rotateRing(zoneRing(zone), angle, center)
   if (!rotated) { notify('旋转未应用：轮廓退化，无法旋转', { type: 'error' }); return }
   const problem = ringProblem(rotated)
   if (problem) { notify('旋转未应用：' + problem, { type: 'error' }); return }
@@ -1702,20 +1744,10 @@ async function rotateSelectedSpace(angle: number) {
   if (context !== reviewContextVersion) return
   if (decisions === null) { notify('已取消本次旋转，空间与对象保持不变'); return }
   const decision = decisions[zone.id]
-  if (decision === 'undo') { rotateDirty.value = false; notify('已撤销本次旋转，空间与对象保持不变'); return }
-  const result = await store.rotateZone(zone.id, angle, decision === 'clear' ? [zone.id] : [])
+  if (decision === 'undo') { notify('已撤销本次旋转，空间与对象保持不变'); return }
+  const result = await store.rotateZone(zone.id, angle, decision === 'clear' ? [zone.id] : [], center)
   if (result) { notify('旋转未应用：' + result, { type: 'error' }); return }
-  rotateDirty.value = false
-  notify(`已绕中心顺时针旋转 ${angle}°，尺寸标注随轮廓更新${decision === 'clear' ? '；已清空该空间的结构类对象' : ''}；可撤销`, { type: 'success' })
-}
-function applyRotate() {
-  return rotateSelectedSpace(rotateAngle.value)
-}
-
-/** 一键顺时针 90°：显式按钮动作，点击即应用（丢弃未提交的角度预览）。 */
-function rotate90() {
-  rotateDirty.value = false
-  return rotateSelectedSpace(90)
+  notify(`已绕中心顺时针旋转 ${Math.round(angle * 100) / 100}°，尺寸标注随轮廓更新${decision === 'clear' ? '；已清空该空间的结构类对象' : ''}；可撤销`, { type: 'success' })
 }
 
 function cancelTrace() {
@@ -1789,7 +1821,21 @@ function saveSketchRing(raw: Array<[number, number]>, snapMm: boolean) {
   const problem = ringProblem(ring)
   if (problem) { notify(problem + '，请调整后再保存', { type: 'error' }); return }
   const target = sketchTarget.value
-  const zone = store.addDrawnZone(ring, asMm, target ? { structureSpaceId: target.spaceId, name: target.name } : undefined)
+  const category = target?.functionalZone || DEFAULT_FUNCTIONAL_ZONE
+  if (target && isCustomDisplayCategory(category)) {
+    if (categoryLoading.value || categoryError.value) {
+      notify('请等待功能分区加载后再保存空间', { type: 'warning' })
+      if (!categoryLoading.value) void loadProjectCategories()
+      return
+    }
+    if (categoryRules.value.get(displayCategoryLabel(category))?.available === false) {
+      notify('该功能分区已停用，请刷新空间结构后再绘制', { type: 'warning' })
+      return
+    }
+  }
+  const zone = store.addDrawnZone(ring, asMm, target ? {
+    structureSpaceId: target.spaceId, name: target.name, category: displayCategoryPatch(category),
+  } : undefined)
   if (!zone) { notify('空间未保存，请重新绘制', { type: 'error' }); return }
   if (target) {
     sketchTargetSpaceId.value = null
@@ -1836,6 +1882,7 @@ function openRoomSettings(zone: ZoneObject) {
   labelCustomName.value = ''
   pendingCategoryName.value = ''
   labelEditing.value = true
+  void loadProjectCategories()
 }
 function closeLabelEdit() {
   labelEditing.value = false
@@ -1862,11 +1909,9 @@ function chooseLabelCategory(value: string) {
   labelCustomName.value = ''
 }
 function confirmCustomCategory() {
+  const validation = validateFunctionalZoneName(labelCustomName.value, projectCategories.value.map(rule => rule.name))
+  if (validation) { notify(validation, { type: 'warning' }); return }
   const name = labelCustomName.value.trim()
-  if (!name) { notify('请输入自定义分类名称', { type: 'warning' }); return }
-  if (Array.from(name).length > MAX_DISPLAY_CATEGORY_NAME_LENGTH) { notify('自定义分类名称最多 40 个字符', { type: 'warning' }); return }
-  const duplicate = labelCategoryOptions.value.some(option => option.label === name)
-  if (duplicate) { notify(`分类「${name}」已存在，请直接选择`, { type: 'warning' }); return }
   labelCategory.value = customDisplayCategory(name)
   labelCategoryColor.value = allocateCustomCategoryColor(store.zones)
   pendingCategoryName.value = name
@@ -1948,7 +1993,7 @@ async function applyLabelEdit() {
       if (reviewContext !== reviewContextVersion || labelZoneId.value !== zoneId || labelCategory.value !== category) return
       pendingCategoryName.value = ''
     } catch (error) {
-      if (context === categoryContext.value) notify(error instanceof Error ? error.message : '自定义分类未保存', { type: 'error' })
+      if (context === categoryContext.value) notify(error instanceof Error ? error.message : '功能分区未保存', { type: 'error' })
       return
     } finally {
       savingCategory.value = false
@@ -1961,12 +2006,10 @@ async function applyLabelEdit() {
   if (name !== current.name) attributes.name = name
   if (assignedDisplayCategory(current) !== category) {
     if (isCustomDisplayCategory(category) && categoryRules.value.get(displayCategoryLabel(category))?.available === false) {
-      notify('此自定义分类已删除，请重新选择', { type: 'warning' })
+      notify('此功能分区已删除，请重新选择', { type: 'warning' })
       return
     }
-    Object.assign(attributes, displayCategoryPatch(category, labelCategoryColor.value))
-    const zoneType = zoneTypeForDisplayCategory(category, current.zoneType)
-    if (zoneType !== current.zoneType) attributes.zoneType = zoneType
+    Object.assign(attributes, displayCategoryPatch(category, labelCategoryColor.value), { displayCategoryManual: true })
   }
   if (labelHeight.value !== clearHeightOrDefault(current)) attributes.clearHeightMm = labelHeight.value
 
@@ -2021,12 +2064,16 @@ function insertVertex(zoneId: string, index: number) {
 function traceKey(event: KeyboardEvent) {
   if (store.canvasCartBusy) return
   shiftPressed.value = event.shiftKey
-  scaleModifierPressed.value = event.ctrlKey || event.metaKey
   // 模板等弹层打开时不响应画布快捷键，避免在弹层内撤销或删除底层空间。
   if (event.defaultPrevented || document.querySelector('[aria-modal="true"], dialog:modal')) return
   if (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'z') {
     const target = event.target instanceof HTMLElement ? event.target : null
     if (target?.isContentEditable || target?.closest('input, textarea, select, [contenteditable], [role="textbox"], [role="combobox"], [role="spinbutton"]')) return
+    if (tool.value === 'region-poly') {
+      event.preventDefault()
+      if (!event.repeat) undoAnnotationPolyPoint()
+      return
+    }
     if (undoDisabled.value) return
     event.preventDefault()
     undoEdit()
@@ -2076,11 +2123,13 @@ function traceKey(event: KeyboardEvent) {
   if (event.key === 'Escape' && labelEditing.value) { event.preventDefault(); event.stopPropagation(); closeLabelEdit(); return }
   if (event.key === 'Escape' && drag.value) {
     event.preventDefault()
+    const isRotate = !!drag.value.rotation
     drag.value = null
     scalePointer.value = null
+    rotatePointer.value = null
     selectedVertex.value = null
     axisGuides.value = null
-    notify('已取消本次轮廓调整')
+    notify(isRotate ? '已取消本次旋转' : '已取消本次轮廓调整')
     return
   }
   if (event.key === 'Escape' && calibrating.value) { event.preventDefault(); cancelCalibration(); return }
@@ -2108,18 +2157,32 @@ function traceKey(event: KeyboardEvent) {
     } else deleteSelectedSpace()
   }
 }
-function keyUp(event: KeyboardEvent) { shiftPressed.value = event.shiftKey; scaleModifierPressed.value = event.ctrlKey || event.metaKey }
-function cancelInteraction() { drag.value = null; selectedVertex.value = null; axisGuides.value = null; sketchDrag.value = null; pointHover.value = null; closeLabelEdit(); shiftPressed.value = false; scaleModifierPressed.value = false; scalePointer.value = null; temporaryPanning.value = false }
+function keyUp(event: KeyboardEvent) { shiftPressed.value = event.shiftKey }
+function cancelInteraction() { drag.value = null; selectedVertex.value = null; axisGuides.value = null; sketchDrag.value = null; pointHover.value = null; closeLabelEdit(); shiftPressed.value = false; scalePointer.value = null; rotatePointer.value = null; temporaryPanning.value = false; annotationPolyPointerUp() }
 function startTransform(zoneId: string, operation: ContourOperation, point: ContourPoint) {
   if (readOnly.value || calibrating.value || tracing.value || sketching.value) return
   selectedVertex.value = null
   axisGuides.value = null
-  discardRotatePreview()
   const zone = store.zones.find(item => item.id === zoneId)
   if (zone?.locked) { notify('已锁定，请先解锁后再编辑轮廓', { type: 'warning' }); return }
   if (!zone?.polygon) return
   const polygon = zone.polygon.map(([x, y]): [number, number] => [x, y])
   drag.value = { zoneId, index: -1, polygon, initial: polygon, operation, start: { x: point.x, y: calibrated.value ? -point.y : point.y } }
+}
+/** 飞书式拖拽旋转：以包围盒中心为固定点，默认自由角度，Shift 按 15° 步进；预览只写 drag，松手才落库。 */
+function startRotate(zoneId: string, point: ContourPoint) {
+  if (readOnly.value || store.canvasCartBusy || geometryGuard.value || calibrating.value || measuring.value || tracing.value || sketching.value) return
+  selectedVertex.value = null
+  axisGuides.value = null
+  const zone = store.zones.find(item => item.id === zoneId)
+  if (zone?.locked) { notify('已锁定，请先解锁后再旋转空间', { type: 'warning' }); return }
+  if (!zone?.polygon?.length) return
+  const center = ringBoundsCenter(zone.polygon)
+  if (!center) return
+  const polygon = zone.polygon.map(([x, y]): [number, number] => [x, y])
+  const start = { x: point.x, y: calibrated.value ? -point.y : point.y }
+  const startAngle = Math.atan2(start.y - center.y, start.x - center.x)
+  drag.value = { zoneId, index: -1, polygon, initial: polygon, start, rotation: { center, startAngle, angle: 0 } }
 }
 function selectVertex(zoneId: string, vertexId: string, modifiers?: { uniformScale?: boolean }) {
   if (readOnly.value || calibrating.value || tool.value === 'pan') return
@@ -2155,8 +2218,27 @@ function pointerMove(point: { x: number; y: number }) {
   }
   if (annotationDrag.value) { annotationDrag.value.current = point; return }
   if (sketchDrag.value) { sketchDrag.value.current = point; return }
+  if (annotationPolyPointerMove(point)) return
   if (!drag.value) return
   const draft = drag.value
+  if (draft.rotation && draft.start && draft.initial) {
+    const current = { x: point.x, y: calibrated.value ? -point.y : point.y }
+    if (Math.hypot(current.x - draft.start.x, current.y - draft.start.y) * camera.value.zoom < CONTOUR_DRAG_THRESHOLD_PX) {
+      draft.rotation.angle = 0
+      draft.polygon = draft.initial
+      rotatePointer.value = null
+      return
+    }
+    rotatePointer.value = point
+    const center = draft.rotation.center
+    let deg = (Math.atan2(current.y - center.y, current.x - center.x) - draft.rotation.startAngle) * 180 / Math.PI
+    // 规范化到 (-180, 180]，存储环 Y 向下时正角即屏幕顺时针。
+    deg = ((deg + 180) % 360 + 360) % 360 - 180
+    if (shiftPressed.value) deg = Math.round(deg / 15) * 15
+    draft.rotation.angle = deg
+    draft.polygon = deg ? (rotateRing(draft.initial, deg, center) ?? draft.initial) : draft.initial.map(([x, y]): [number, number] => [x, y])
+    return
+  }
   if (!draft.uniformScale && !draft.operation && draft.index >= 0 && draft.start) {
     const distance = Math.hypot(point.x - draft.start.x, point.y - draft.start.y) * camera.value.zoom
     if (distance < CONTOUR_DRAG_THRESHOLD_PX) {
@@ -2186,7 +2268,7 @@ function pointerMove(point: { x: number; y: number }) {
   } else if (draft.operation && draft.start && draft.initial) {
     if (Math.hypot(current.x - draft.start.x, current.y - draft.start.y) * camera.value.zoom < CONTOUR_DRAG_THRESHOLD_PX) {
       draft.polygon = draft.initial.map(([x, y]) => [x, y])
-    } else draft.polygon = transformContour(draft.initial, draft.operation, draft.start, current, keepAspect.value || shiftPressed.value)
+    } else draft.polygon = transformContour(draft.initial, draft.operation, draft.start, current, shiftPressed.value)
   } else {
     const toPointerPoint = ([x, y]: [number, number]) => ({ x, y: calibrated.value ? -y : y })
     const anchors = draft.polygon.filter((_, index) => index !== draft.index).map(toPointerPoint)
@@ -2198,9 +2280,15 @@ function pointerMove(point: { x: number; y: number }) {
     draft.polygon[draft.index] = [current.x, current.y]
   }
 }
+function pointerLeave() {
+  pointHover.value = null
+  measureHover.value = null
+  annotationPolyPointerLeave()
+}
 async function pointerUp() {
   scalePointer.value = null
   axisGuides.value = null
+  annotationPolyPointerUp()
   if (annotationDrag.value) {
     const draft = annotationDrag.value
     annotationDrag.value = null
@@ -2298,6 +2386,12 @@ async function pointerUp() {
   }
   const draft = drag.value
   if (!draft) return
+  if (draft.rotation) {
+    const { angle, center } = draft.rotation
+    cancelRotationDrag()
+    if (selectedId.value === draft.zoneId && angle) await rotateSpace(draft.zoneId, angle, center)
+    return
+  }
   const zone = store.zones.find(item => item.id === draft.zoneId)
   const before = zone?.polygon
   if (draft.uniformScale && draft.uniformScaleInvalid) {
@@ -2541,14 +2635,6 @@ onBeforeUnmount(() => {
             <button type="button" class="px-1 text-muted hover:text-ink" aria-label="关闭描摹引导" @click="traceGuideDismissed = true">×</button>
           </div>
         </div>
-          <div v-if="!readOnly && tool === 'select' && !calibrating && !measuring" class="contour-edit-bar">
-          <label><input v-model="keepAspect" type="checkbox"> 锁定比例（角点 / Shift）</label>
-          <form v-if="selected?.polygon?.length" class="rotate-form" data-testid="rotate-form" title="调整角度即时预览；仅 Enter 或点「应用」保存，点击其他位置或 Esc 放弃预览" @submit.prevent="applyRotate">
-            旋转<input v-model.number="rotateAngle" type="number" min="-360" max="360" step="5" aria-label="空间旋转角度（度，顺时针为正）" @input="onRotateInput" @keydown.enter.prevent="applyRotate" @keydown.esc.prevent="onRotateEsc" @blur="onRotateBlur"><span>°</span>
-            <button type="submit" :disabled="!Number.isFinite(rotateAngle) || !rotateAngle" data-testid="apply-rotation">应用</button>
-            <button type="button" data-testid="rotate-90" title="立即绕中心顺时针旋转 90°，可撤销" @click="rotate90">旋转 90°</button>
-          </form>
-        </div>
         <div v-if="sketching && sketchShape === 'poly'" class="contour-edit-bar" data-testid="sketch-bar">
           <span>已选 {{ sketching.points.length }} 点</span>
           <button :disabled="!sketching.points.length" @click="sketching.points.pop()">退回一点</button>
@@ -2597,7 +2683,7 @@ onBeforeUnmount(() => {
         <div v-if="isAnnotationTool && tool !== 'region-rect' && tool !== 'region-ellipse'" class="contour-edit-bar" data-testid="annotation-bar">
           <span>{{ annotationBarHint }}</span>
           <template v-if="tool === 'region-poly'">
-            <button type="button" :disabled="!annotationPolyPoints.length" @click="annotationPolyPoints.pop()">退回一点</button>
+            <button type="button" :disabled="!annotationPolyPoints.length" @click="undoAnnotationPolyPoint">退回一点</button>
             <button type="button" :disabled="annotationPolyPoints.length < 3" data-testid="annotation-poly-save" @click="commitAnnotationPolyRegion">完成</button>
           </template>
           <div class="review-tool-exit">
@@ -2627,14 +2713,9 @@ onBeforeUnmount(() => {
           <div class="review-canvas-top">
             <div v-if="selectedSpace && !pointCollecting" class="canvas-space-props" data-testid="canvas-space-props">
               <strong :title="selectedSpace.name">{{ selectedSpace.name }}</strong>
-              <label>用途
-                <select :value="selectedSpace.category" :disabled="readOnly" aria-label="空间用途" data-testid="canvas-space-category" @change="category(($event.target as HTMLSelectElement).value)">
-                  <option v-for="[value, text] in ZONE_TYPES" :key="value" :value="value">{{ text }}</option>
-                </select>
-              </label>
-              <label v-if="selected">自定义分类
+              <label v-if="selected">功能分区
                 <select :value="assignedDisplayCategory(selected)" :disabled="!canBatchEdit || selected.locked || store.canvasCartBusy"
-                  aria-label="自定义分类" data-testid="review-display-category" @change="changeReviewDisplayCategory">
+                  aria-label="功能分区" data-testid="review-display-category" @focus="void loadProjectCategories()" @change="changeReviewDisplayCategory">
                   <optgroup label="常用分类">
                     <option v-for="option in SPACE_DISPLAY_CATEGORIES" :key="option.value" :value="option.value">{{ option.label }}</option>
                     <option v-if="selected.displayCategory && !isCustomDisplayCategory(selected.displayCategory) && !SPACE_DISPLAY_CATEGORIES.some(option => option.value === selected?.displayCategory)"
@@ -2644,23 +2725,27 @@ onBeforeUnmount(() => {
                     <option v-for="entry in projectCategories" :key="entry.name" :value="customDisplayCategory(entry.name)">{{ entry.name }}</option>
                   </optgroup>
                   <option :value="ADD_DISPLAY_CATEGORY">＋ 新增分类</option>
-                  <option :value="ORIGINAL_DISPLAY_CATEGORY">沿用原分类 · {{ displayCategoryLabel(selected.zoneType) }}</option>
                 </select>
               </label>
               <button v-if="canBatchEdit" type="button" class="review-category-manage" @click="openCategoryManager">管理分类</button>
             </div>
           </div>
           <span v-if="isExample" class="example-label">界面示例 · 演示几何</span>
-          <SpatialCanvas ref="spatialCanvas" :scene="sceneForView" :camera="camera" :selected-space-id="selectedId" :selected-space-ids="marqueeSelectedIds" :selected-vertex-id="selectedVertex?.zoneId === selectedId ? selectedId + '-V-' + selectedVertex.index : null" :tool="tool" :obstacle-editing="false" :interaction-active="!!drag" :problem-space-ids="problemSpaceIds" :space-colors="structureColors.byCanvasZoneId" :trace-color="traceColor"
-            :pointer-in-source-coordinates="calibrating || !!tracing || !!sketching || columnCutting || measuring" :measure-active="measuring" :measure-points="measurePoints" :measure-hover="measureHover" :axis-guides="axisGuides" :scale-modifier-active="tool === 'edit' && (scaleModifierPressed || !!drag?.uniformScale)" :contour-original="scaleOriginalRing" :calibration-points="calibrationPoints" :trace-points="tracing?.points || sketchPreview || columnPoints" :trace-hover-active="!!tracing || columnCutting" :trace-hover="pointHover" :draft-rings="columnDrafts"
+          <SpatialCanvas ref="spatialCanvas" :scene="sceneForView" :camera="camera" :selected-space-id="selectedId" :selected-space-ids="marqueeSelectedIds" :selected-vertex-id="selectedVertex?.zoneId === selectedId ? selectedId + '-V-' + selectedVertex.index : null" :tool="tool" :obstacle-editing="false" :interaction-active="!!drag" :can-rotate="!readOnly && !store.canvasCartBusy && !geometryGuard && !selected?.locked" :problem-space-ids="problemSpaceIds" :space-colors="structureColors.byCanvasZoneId" :trace-color="traceColor"
+            :pointer-in-source-coordinates="calibrating || !!tracing || !!sketching || columnCutting || measuring" :measure-active="measuring" :measure-points="measurePoints" :measure-hover="measureHover" :axis-guides="axisGuides" :scale-modifier-active="tool === 'edit' && (shiftPressed || !!drag?.uniformScale)" :contour-original="scaleOriginalRing" :calibration-points="calibrationPoints" :trace-points="tracing?.points || sketchPreview || columnPoints" :trace-hover-active="!!tracing || columnCutting" :trace-hover="pointHover" :draft-rings="columnDrafts"
             :annotation-zones="focusedZoneId ? zones.filter(z => z.id === focusedZoneId) : zones" :annotation-draft="annotationDraftPreview" :obstacle-draft="obstacleDraftPreview" :obstacle-draft-kind="activeConstraintKind"
             :fallback-image-url="imageUrl" :show-underlay="showUnderlay" :show-outline="showOutline"
             :show-dimensions="showDimensions" :underlay-opacity="underlayOpacity" :original-geometries="originalGeometries"
-            @viewport="onViewport" @update-camera="onCameraUpdate" @pan-change="temporaryPanning = $event" @select-space="selectSpace" @marquee-select="onMarqueeSelect" @space-context-menu="onSpaceContextMenu" @space-label="onSpaceLabel" @select-vertex="selectVertex" @insert-vertex="insertVertex" @transform-start="startTransform" @pointer-cancel="cancelInteraction"
-            @pointer-down="pointerDown" @pointer-move="pointerMove" @pointer-up="pointerUp" @pointer-leave="pointHover = null; measureHover = null" @blank-pointer-down="blankPointerDown" />
+            @viewport="onViewport" @update-camera="onCameraUpdate" @zoom-at="zoom" @pan-change="temporaryPanning = $event" @select-space="selectSpace" @marquee-select="onMarqueeSelect" @space-context-menu="onSpaceContextMenu" @space-label="onSpaceLabel" @select-vertex="selectVertex" @insert-vertex="insertVertex" @transform-start="startTransform" @rotate-start="startRotate" @pointer-cancel="cancelInteraction"
+            :annotation-hover-active="tool === 'region-poly'" :cursor-override="annotationPolyCursor"
+            @pointer-down="pointerDown" @pointer-move="pointerMove" @pointer-up="pointerUp" @pointer-leave="pointerLeave" @blank-pointer-down="blankPointerDown" />
           <div v-if="scaleDragHint" class="pointer-events-none absolute z-30 border border-line bg-white/95 px-2 py-1.5 text-[11px] text-[#4f493f] shadow-panel" :style="scaleDragHint.style" data-testid="contour-scale-hint">
             <div>{{ scaleDragHint.text }}</div>
             <div class="mt-0.5 text-[10px] text-muted">Esc 取消本次拖拽</div>
+          </div>
+          <div v-if="rotateDragHint" class="pointer-events-none absolute z-30 border border-line bg-white/95 px-2 py-1.5 text-[11px] font-semibold text-accent-ink shadow-panel" :style="rotateDragHint.style" data-testid="rotate-drag-hint">
+            <div>{{ rotateDragHint.text }}</div>
+            <div class="mt-0.5 text-[10px] font-normal text-muted">Esc 取消本次旋转</div>
           </div>
           <NotifyHost :scope-ids="['space-review']" placement="canvas-center" />
           <div v-if="!imageReady && !sketching && !usingLocalUnderlay && (store.floorPlan || !zones.length)" class="missing-source-note">
@@ -2699,9 +2784,9 @@ onBeforeUnmount(() => {
               </div>
             </div>
             <div class="label-field">
-              <span class="label-field-name">空间分类</span>
+              <span class="label-field-name">功能分区</span>
               <div class="label-category-select">
-                <button type="button" class="label-select-trigger" data-testid="label-category-trigger" aria-label="画布空间分类" :aria-expanded="labelCategoryOpen" @click="labelCategoryOpen = !labelCategoryOpen">
+                <button type="button" class="label-select-trigger" data-testid="label-category-trigger" aria-label="画布功能分区" :aria-expanded="labelCategoryOpen" @click="labelCategoryOpen = !labelCategoryOpen">
                   <i class="label-swatch" :style="labelSwatchStyle(labelCategory)"></i>
                   <span class="label-select-text">{{ labelCategoryOptions.find(item => item.value === labelCategory)?.label || displayCategoryLabel(labelCategory) }}</span><span class="label-caret">▾</span>
                 </button>
@@ -2711,10 +2796,10 @@ onBeforeUnmount(() => {
                   </button>
                   <div class="label-custom-category">
                     <template v-if="labelCustomAdding">
-                      <input v-model="labelCustomName" data-testid="label-custom-category-input" aria-label="自定义分类名称" :maxlength="MAX_DISPLAY_CATEGORY_NAME_LENGTH" placeholder="新分类名称" @keydown.enter.prevent="confirmCustomCategory">
+                      <input v-model="labelCustomName" data-testid="label-custom-category-input" aria-label="功能分区名称" :maxlength="MAX_DISPLAY_CATEGORY_NAME_LENGTH" placeholder="新功能分区名称" @keydown.enter.prevent="confirmCustomCategory">
                       <button type="button" data-testid="label-custom-category-confirm" @click="confirmCustomCategory">确定</button>
                     </template>
-                    <button v-else type="button" class="label-custom-add" data-testid="label-custom-category-add" aria-label="新增自定义分类" @click="labelCustomAdding = true">+</button>
+                    <button v-else type="button" class="label-custom-add" data-testid="label-custom-category-add" aria-label="新增功能分区" @click="labelCustomAdding = true">+</button>
                   </div>
                 </div>
               </div>
@@ -2752,7 +2837,6 @@ onBeforeUnmount(() => {
                 <span class="label-unit">mm</span>
               </div>
             </div>
-            <p v-if="labelStructureZoneName" class="label-inline-hint">该房间已加入功能分区「{{ labelStructureZoneName }}」，画布与列表按分区颜色展示。</p>
             <p v-if="labelDimensionHint" class="label-inline-hint">{{ labelDimensionHint }}</p>
             <div class="calibration-inline-actions label-inline-actions"><button type="submit" class="label-save" data-testid="label-save" :disabled="!labelName.trim() || savingCategory">保存</button></div>
           </form>
@@ -2768,7 +2852,6 @@ onBeforeUnmount(() => {
         </footer>
       </section>
       <aside ref="roomsRef" class="review-rooms review-panel">
-        <div class="review-requirements"><CustomerRequirementsBlock /></div>
         <ReviewRoomList :zones="zones" :selected-id="selectedId" :readonly="readOnly" :confirming-review-id="confirmingReviewId"
           :space-colors="structureColors.byCanvasZoneId" :review-action-blocked="reviewActionBlocked" :rename-blocked="!!tracing || calibrating || sketching" :suppress-warnings="suppressListWarnings"
           :delete-disabled="!!tracing || calibrating" show-sketch batch-enabled :can-batch-edit="canBatchEdit"
@@ -2807,23 +2890,36 @@ onBeforeUnmount(() => {
         </div>
       </div>
     </div>
+    <dialog ref="addCategoryDialog" data-testid="add-category-dialog" aria-labelledby="add-space-category-title" class="mx-auto my-auto w-96 max-w-[90vw] rounded-lg border border-line bg-white p-5 text-ink shadow-panel backdrop:bg-black/25" @close="resetAddCategoryDialog" @cancel="event => { if (addCategoryBusy) event.preventDefault() }">
+      <form class="grid gap-3" @submit.prevent="submitAddCategory">
+        <h3 id="add-space-category-title" class="text-sm font-semibold">新增功能分区</h3>
+        <label class="grid gap-1 text-xs">功能分区名称
+          <input ref="addCategoryInput" v-model="addCategoryName" :disabled="addCategoryBusy" maxlength="40" class="rounded border border-line px-2 py-1.5" aria-label="功能分区名称" data-testid="topbar-add-category-input" placeholder="请输入功能分区名称" autocomplete="off">
+        </label>
+        <p v-if="addCategoryError" role="alert" class="text-xs text-red-700">{{ addCategoryError }}</p>
+        <div class="flex justify-end gap-2 text-xs">
+          <button type="button" class="rounded border border-line px-3 py-1.5" :disabled="addCategoryBusy" @click="addCategoryDialog?.close()">取消</button>
+          <button type="submit" class="rounded bg-[#7733a2] px-3 py-1.5 text-white disabled:opacity-45" data-testid="topbar-add-category-confirm" :disabled="addCategoryBusy || !addCategoryName.trim()">{{ addCategoryBusy ? '保存中…' : '确定' }}</button>
+        </div>
+      </form>
+    </dialog>
     <dialog ref="categoryManager" aria-labelledby="manage-space-categories-title" class="mx-auto my-auto w-96 max-w-[90vw] rounded-lg border border-line bg-white p-5 text-ink shadow-panel backdrop:bg-black/25">
       <form class="grid gap-3" @submit.prevent="archiveCategory">
-        <h3 id="manage-space-categories-title" class="text-sm font-semibold">管理自定义分类</h3>
-        <p v-if="categoryLoading" role="status" class="text-xs text-muted">正在加载分类…</p>
+        <h3 id="manage-space-categories-title" class="text-sm font-semibold">管理自定义功能分区</h3>
+        <p v-if="categoryLoading" role="status" class="text-xs text-muted">正在加载功能分区…</p>
         <template v-else-if="projectCategories.length">
-          <label class="grid gap-1 text-xs">要删除的分类
+          <label class="grid gap-1 text-xs">要删除的功能分区
             <select v-model="categoryToRemove" class="rounded border border-line px-2 py-1.5" :disabled="archivingCategory">
               <option v-for="entry in projectCategories" :key="entry.name" :value="entry.name">{{ entry.name }}</option>
             </select>
           </label>
-          <p class="text-xs text-muted">删除后，本项目使用该分类的房间会沿用原分类。</p>
+          <p class="text-xs text-muted">删除后，本项目使用该功能分区的房间会回到「其他区」。</p>
         </template>
-        <p v-else class="text-xs text-muted">当前项目没有可删除的自定义分类。</p>
+        <p v-else class="text-xs text-muted">当前项目没有可删除的自定义功能分区。</p>
         <p v-if="categoryError" role="alert" class="text-xs text-red-700">{{ categoryError }}</p>
         <div class="flex justify-end gap-2 text-xs">
           <button type="button" class="rounded border border-line px-3 py-1.5" @click="categoryManager?.close()">关闭</button>
-          <button type="submit" class="rounded bg-red-700 px-3 py-1.5 text-white disabled:opacity-45" :disabled="!categoryToRemove || categoryLoading || archivingCategory || !canBatchEdit">{{ archivingCategory ? '正在删除…' : '删除分类' }}</button>
+          <button type="submit" class="rounded bg-red-700 px-3 py-1.5 text-white disabled:opacity-45" :disabled="!categoryToRemove || categoryLoading || archivingCategory || !canBatchEdit">{{ archivingCategory ? '正在删除…' : '删除功能分区' }}</button>
         </div>
       </form>
     </dialog>

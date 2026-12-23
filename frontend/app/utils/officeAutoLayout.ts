@@ -4,6 +4,8 @@ import { polygonBoundsMm } from '~/utils/floorPlan'
 import type { OfficeArrangementPresetId, OfficeProductStyleId } from '~/types/officeArrangement'
 import type { LayoutChannel } from '~/types/layoutPlanning'
 import { axisSegments, channelRects } from '~/utils/layoutChannels'
+import { fireClearanceBlockers, isFireClearanceRestrictedFurniture } from '~/utils/spatial/fireClearance'
+import type { FireClearanceFurnitureLike } from '~/utils/spatial/fireClearance'
 
 export type OfficeLayoutMode = Arrangement | 'auto' | 'faceToFace' | 'staggered' | 'centerAisle'
 /** 间距字段按几何语义拆开；旧 gapMm/pairMm 保留兼容读取。 */
@@ -141,7 +143,7 @@ function overlaps(a: Rect, b: Rect, gap = 0) {
   return a.x < b.x + b.w + gap - EPS && b.x < a.x + a.w + gap - EPS && a.y < b.y + b.h + gap - EPS && b.y < a.y + a.h + gap - EPS
 }
 
-export function planOfficeFurniture(zone: ZoneObject, widthMm: number, depthMm: number, mode: OfficeLayoutMode, spacing: OfficeLayoutSpacing = OFFICE_LAYOUT_SPACING, channels: LayoutChannel[] = [], seatClearanceMm = 400): OfficeLayoutPlan {
+export function planOfficeFurniture(zone: ZoneObject, widthMm: number, depthMm: number, mode: OfficeLayoutMode, spacing: OfficeLayoutSpacing = OFFICE_LAYOUT_SPACING, channels: LayoutChannel[] = [], seatClearanceMm = 400, furniture: FireClearanceFurnitureLike = {}): OfficeLayoutPlan {
   const empty = (problem: string | null): OfficeLayoutPlan => ({ slots: [], rows: 0, columns: 0, rotated: false, problem })
   if (zone.reviewUnit !== 'mm' || ![widthMm, depthMm].every(value => Number.isFinite(value) && value >= 10)) return empty('请填写有效的家具毫米尺寸')
   // LAYOUT-038：椅背相对间隔自动加宽——faceToFace 组内间隔、backToBack 组间排距不足净宽时提升到
@@ -156,7 +158,9 @@ export function planOfficeFurniture(zone: ZoneObject, widthMm: number, depthMm: 
   if (!bounds || !Object.values(bounds).every(Number.isFinite)) return empty('空间缺少有效轮廓')
   const spanX = bounds.maxX - bounds.minX, spanY = bounds.maxY - bounds.minY
   const fit = (length: number, item: number, gap: number) => Math.max(0, Math.floor((length + gap + EPS) / (item + gap)))
+  const fireBlockers = isFireClearanceRestrictedFurniture(furniture) ? fireClearanceBlockers(zone) : []
   const valid = (slot: LayoutRect) => layoutRectInsideRing({ x: slot.x - spacing.wallMm, y: slot.y - spacing.wallMm, w: slot.w + 2 * spacing.wallMm, h: slot.h + 2 * spacing.wallMm }, zone.polygon!)
+    && !fireBlockers.some(blocker => overlaps(slot, blocker))
   // 沿边与中央通道模式没有排/列网格，通道作为硬阻挡：落子重叠即跳过，不切断网格。
   const channelBlockers = channelRects(zone, channels)
 
@@ -339,6 +343,7 @@ export function planMeetingFurniture(
   widthMm: number,
   depthMm: number,
   spacing: OfficeLayoutSpacing = { ...OFFICE_LAYOUT_SPACING, wallMm: 1200, aisleMm: 1200 },
+  furniture: FireClearanceFurnitureLike = {},
 ): OfficeLayoutPlan {
   const empty = (problem: string | null): OfficeLayoutPlan => ({ slots: [], rows: 0, columns: 0, rotated: false, problem })
   if (zone.reviewUnit !== 'mm' || ![widthMm, depthMm].every(value => Number.isFinite(value) && value >= 10)) return empty('请填写有效的家具毫米尺寸')
@@ -346,7 +351,9 @@ export function planMeetingFurniture(
   const bounds = polygonBoundsMm(zone.polygon)
   if (!bounds || !Object.values(bounds).every(Number.isFinite)) return empty('空间缺少有效轮廓')
   const spanX = bounds.maxX - bounds.minX, spanY = bounds.maxY - bounds.minY
+  const fireBlockers = isFireClearanceRestrictedFurniture(furniture) ? fireClearanceBlockers(zone) : []
   const valid = (slot: LayoutRect) => layoutRectInsideRing({ x: slot.x - spacing.wallMm, y: slot.y - spacing.wallMm, w: slot.w + 2 * spacing.wallMm, h: slot.h + 2 * spacing.wallMm }, zone.polygon!)
+    && !fireBlockers.some(blocker => overlaps(slot, blocker))
   const candidates = [
     { w: widthMm, h: depthMm, rotation: 0 },
     { w: depthMm, h: widthMm, rotation: 90 },

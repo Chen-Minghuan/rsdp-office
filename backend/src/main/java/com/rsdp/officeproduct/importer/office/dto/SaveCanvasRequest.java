@@ -19,4 +19,6 @@ public class SaveCanvasRequest {
     private Boolean clearCart;
     /** 图纸底稿切换或画布与选品联合提交前的服务端画布版本。普通保存可省略。 */
     private Integer expectedCanvasRevision;
+    /** 精确画布快照版本，覆盖识别用它检查同修订写入，空画布用 0。 */
+    private String expectedCanvasVersion;
 }

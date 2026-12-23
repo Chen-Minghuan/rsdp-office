@@ -134,6 +134,8 @@ await context.route('**/api/auth/me', async route => {
   return route.fulfill({ json: { code: 200, data: { userId: currentUserId, username: 'test', displayName: '测试用户', role: currentRole } } })
 })
 const reviewMock = createReviewConfirmMock()
+let canvasState = null
+let canvasVersion = 0
 const defaultProject = {
   projectId: 'OFFICE-PROJECT-001', name: '默认办公项目', customerRequirements: '', requirementsRevision: 1,
   budgetTotal: 124331.15, budgetStatus: 'PENDING_PRICING',
@@ -155,6 +157,18 @@ await context.route('**/api/v1/**', async route => {
   if (url.pathname === '/api/v1/office/project-activity') return respond({ items: [], nextCursor: null })
   if (/^\/api\/v1\/office\/projects\/[^/]+\/reference-image$/.test(url.pathname) && request.method() === 'GET') {
     return route.fulfill({ status: 404, body: '' })
+  }
+  const decisionCard = '/api/v1/office/projects/OFFICE-PROJECT-001/requirements/decision-card'
+  if (url.pathname === `${decisionCard}/extract` && request.method() === 'POST') {
+    return respond({ sourceRevision: defaultProject.requirementsRevision, answers: {} })
+  }
+  if (url.pathname === `${decisionCard}/answers` && request.method() === 'PUT') {
+    assert.equal(request.postDataJSON().requirementsRevision, defaultProject.requirementsRevision)
+    defaultProject.requirementsRevision++
+    return respond({
+      requirementsRevision: defaultProject.requirementsRevision,
+      customerRequirements: defaultProject.customerRequirements,
+    })
   }
   const adminCatalog = '/api/v1/office/admin/local-products'
   if (url.pathname === '/api/v1/office/admin/workspaces') return respond([
@@ -480,6 +494,20 @@ await context.route('**/api/v1/**', async route => {
       catalogEnabled = request.postDataJSON().enabled
     }
     return respond({ workspaceEnabled: catalogEnabled, dealer: catalogDealer, effectiveVisible: catalogEnabled })
+  }
+  if (url.pathname === '/api/v1/office/projects/OFFICE-PROJECT-001/canvas') {
+    if (route.request().method() === 'GET') return respond(canvasState)
+    if (route.request().method() === 'PUT') {
+      const payload = route.request().postDataJSON()
+      canvasState = { ...payload, projectId: 'OFFICE-PROJECT-001', canvasVersion: String(++canvasVersion) }
+      return respond(canvasState)
+    }
+  }
+  if (url.pathname === '/api/v1/office/projects/OFFICE-PROJECT-001/canvas/cart-transaction' && route.request().method() === 'PUT') {
+    const { canvas, cart } = route.request().postDataJSON()
+    assert.equal(canvas.expectedCanvasVersion, canvasState.canvasVersion)
+    canvasState = { ...canvas, projectId: 'OFFICE-PROJECT-001', canvasVersion: String(++canvasVersion), schemeToken: `scheme-${canvasVersion}` }
+    return respond({ canvas: canvasState, cart })
   }
   return respond(url.pathname.endsWith('/OFFICE-PROJECT-001') || url.pathname.endsWith('/canvas') ? null : [])
 })
@@ -1188,7 +1216,13 @@ try {
   assert.equal(await page.getByRole('button', { name: '恢复演示示例', exact: true }).count(), 0, '不再提供恢复演示入口')
   assert.deepEqual(await mainNav.getByRole('link').allTextContents(), ['产品库', '项目工作台', '空间编辑', '产品画布', '提案册', '全案清单'])
   const spaceLink = mainNav.getByRole('link', { name: '空间编辑', exact: true })
-  await spaceLink.click()
+  const openSpaceFromOverview = async () => {
+    await spaceLink.click()
+    await page.getByTestId('space-edit-guard-confirm').click()
+    await page.getByTestId('overview-open-canvas-edit').click()
+    await page.getByTestId('decision-skip').click()
+  }
+  await openSpaceFromOverview()
   await page.getByRole('img', { name: '空间核对画布', exact: true }).waitFor()
   assert.equal(await spaceLink.getAttribute('aria-current'), 'page')
   const topbar = page.getByTestId('workspace-topbar')
@@ -1235,15 +1269,15 @@ try {
     return button && !button.disabled
   })
   const zoneCanvasSaved = page.waitForRequest(request => request.method() === 'PUT'
-    && request.url().endsWith('/api/v1/office/projects/OFFICE-PROJECT-001/canvas')
-    && request.postDataJSON().objects?.some(object => object.kind === 'zone'))
+    && request.url().endsWith('/api/v1/office/projects/OFFICE-PROJECT-001/canvas/cart-transaction')
+    && request.postDataJSON().canvas.objects?.some(object => object.kind === 'zone'))
   await overviewRecognize.click()
   await zoneCanvasSaved
   await page.waitForFunction(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     return store.zones.length === 2
   })
-  await spaceLink.click()
+  await openSpaceFromOverview()
   await page.getByRole('img', { name: '空间核对画布', exact: true }).waitFor()
   await page.locator('[data-review-space-id]').first().waitFor()
   const enterLayout = page.getByTestId('enter-room')
@@ -1266,8 +1300,9 @@ try {
   await enterLayout.waitFor()
   await enterLayout.click()
   await page.waitForURL(url => url.pathname === '/canvas' && url.searchParams.get('view') === 'products')
-  await page.getByTestId('tab-product-selection').waitFor()
-  assert.equal(await page.getByTestId('tab-product-selection').getAttribute('aria-selected'), 'true')
+  const manualLayoutTab = page.getByTestId('tab-product-selection')
+  await manualLayoutTab.click()
+  assert.equal(await manualLayoutTab.getAttribute('aria-selected'), 'true')
   assert.equal(await spaceLink.getAttribute('aria-current'), 'page')
 
   staffCanEditLocalProducts = true

@@ -16,6 +16,7 @@ public interface OfficeProjectSpaceMapper extends BaseMapper<OfficeProjectSpace>
         UPDATE office_project_space
         SET floor_id = #{floorId},
             zone_id = #{zoneId,jdbcType=VARCHAR},
+            functional_zone = #{functionalZone,jdbcType=VARCHAR},
             name = #{name},
             sort_order = #{sortOrder},
             updated_at = #{updatedAt}
@@ -24,9 +25,20 @@ public interface OfficeProjectSpaceMapper extends BaseMapper<OfficeProjectSpace>
     int updateTreeFields(@Param("spaceId") String spaceId,
                          @Param("floorId") String floorId,
                          @Param("zoneId") String zoneId,
+                         @Param("functionalZone") String functionalZone,
                          @Param("name") String name,
                          @Param("sortOrder") Integer sortOrder,
                          @Param("updatedAt") LocalDateTime updatedAt);
+
+    @Update("""
+        UPDATE office_project_space
+        SET functional_zone = #{functionalZone,jdbcType=VARCHAR},
+            updated_at = #{updatedAt}
+        WHERE space_id = #{spaceId}
+        """)
+    int updateFunctionalZone(@Param("spaceId") String spaceId,
+                             @Param("functionalZone") String functionalZone,
+                             @Param("updatedAt") LocalDateTime updatedAt);
 
     @Update("UPDATE office_project_space SET name = #{name} WHERE space_id = #{spaceId}")
     int updateName(@Param("spaceId") String spaceId, @Param("name") String name);

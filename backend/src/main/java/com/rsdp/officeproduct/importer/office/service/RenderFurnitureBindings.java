@@ -12,7 +12,9 @@ public final class RenderFurnitureBindings {
     private RenderFurnitureBindings() {}
 
     public record Binding(String referenceId,String furnitureId,String type,String location,
-                          double centerX,double centerY,int rotation,String productId,String productReferenceId) {}
+                          double centerX,double centerY,int rotation,String productId,String productReferenceId) {
+        public boolean selected() { return !productId.isBlank(); }
+    }
 
     public record Prepared(List<Binding> items) {
         public Prepared { items=List.copyOf(items); }
@@ -20,11 +22,15 @@ public final class RenderFurnitureBindings {
             return items.stream().filter(item->item.furnitureId().equals(furnitureId)).findFirst()
                 .orElseThrow(()->new BusinessException("家具定位关系缺失，请重新保存排版后生成"));
         }
+        public Map<String,List<Binding>> selectedProducts() {
+            Map<String,List<Binding>> groups=new LinkedHashMap<>();
+            for (Binding item:items) if(item.selected()) groups.computeIfAbsent(item.productReferenceId(),key->new ArrayList<>()).add(item);
+            return groups;
+        }
         public String prompt() {
             StringBuilder text=new StringBuilder("\n家具身份与商品映射：图1和图2是无文字的固定空间结构参考，下列每个F编号通过坐标指向唯一家具块体；后续商品参考板使用P编号标识商品组。共").append(items.size()).append("件家具，不得增加、删除、合并、复制或移动。\n");
-            Map<String,List<String>> quantities=new LinkedHashMap<>();
-            for(Binding item:items) if(!item.productReferenceId().isBlank()) quantities.computeIfAbsent(item.productReferenceId(),key->new ArrayList<>()).add(item.referenceId());
-            quantities.forEach((product,furniture)->text.append(product).append("仅提供外观，使用数量为").append(furniture.size()).append("件，对应").append(String.join("、",furniture)).append("；商品照片数量不代表家具数量。\n"));
+            selectedProducts().forEach((product,furniture)->text.append(product).append("仅提供外观，使用数量为").append(furniture.size()).append("件，对应")
+                .append(String.join("、",furniture.stream().map(Binding::referenceId).toList())).append("；商品照片数量不代表家具数量。\n"));
             for(Binding item:items) {
                 text.append(item.referenceId()).append("（位于").append(item.location()).append("的").append(item.type()).append("）→ ");
                 if(!item.productReferenceId().isBlank()) text.append(item.productReferenceId()).append("，仅将原F块体替换为该商品外观");
@@ -33,12 +39,14 @@ public final class RenderFurnitureBindings {
             }
             text.append("同一P可以应用到多个F，不得按照商品照片数量改变家具数量。未绑定商品的家具不得套用其他家具的商品外观。F/P编号均不是场景实体，不得出现在最终图片中。\n");
             return text.toString();
-        }        public ArrayNode manifest() {
+        }
+        public ArrayNode manifest() {
             ArrayNode result=JsonNodeFactory.instance.arrayNode();
             for(Binding item:items) {
                 var entry=result.addObject().put("referenceId",item.referenceId()).put("furnitureId",item.furnitureId())
                     .put("type",item.type()).put("location",item.location()).put("centerX",item.centerX()).put("centerY",item.centerY())
-                    .put("rotation",item.rotation()).put("productId",item.productId()).put("productReferenceId",item.productReferenceId());
+                    .put("rotation",item.rotation()).put("productId",item.productId()).put("productReferenceId",item.productReferenceId())
+                    .put("selectionStatus",item.selected()?"SELECTED":"UNSELECTED");
             }
             return result;
         }

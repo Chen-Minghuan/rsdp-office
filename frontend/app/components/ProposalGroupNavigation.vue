@@ -196,7 +196,7 @@ function isExpanded(groupId: string) {
         </button>
       </div>
       <template v-else>
-        <div class="nav-title"><h2>空间分组</h2></div>
+        <div class="nav-title"><h2>功能分区</h2></div>
         <div class="nav-actions">
           <div ref="floorShell" class="floor-select-shell">
             <button

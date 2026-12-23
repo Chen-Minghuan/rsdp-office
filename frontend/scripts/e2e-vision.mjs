@@ -52,8 +52,14 @@ try {
     if (url.pathname.endsWith('/canvas') && request.method() === 'GET') return respond(canvasRecord)
     if (url.pathname.endsWith('/canvas') && request.method() === 'PUT') {
       const payload = request.postDataJSON()
-      canvasRecord = { ...payload, projectId: 'OFFICE-PROJECT-001', revision: (canvasRecord?.revision || 1) + 1 }
+      canvasRecord = { ...payload, projectId: 'OFFICE-PROJECT-001', canvasVersion: String(payload.revision) }
       return respond(canvasRecord)
+    }
+    if (url.pathname.endsWith('/canvas/cart-transaction') && request.method() === 'PUT') {
+      const { canvas, cart } = request.postDataJSON()
+      assert.equal(canvas.expectedCanvasVersion, canvasRecord.canvasVersion)
+      canvasRecord = { ...canvas, projectId: 'OFFICE-PROJECT-001', canvasVersion: String(canvas.revision), schemeToken: `canvas-${canvas.revision}` }
+      return respond({ canvas: canvasRecord, cart })
     }
     if (url.pathname === '/api/v1/floor-plan/analyze') {
       analyzeRequests++

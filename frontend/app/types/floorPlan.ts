@@ -35,6 +35,7 @@ export interface FloorPlanRoom {
   contourGrounded?: boolean | null
   roomId: string
   roomType: string
+  functionalZone?: string | null
   label?: string | null
   bbox?: RoomBBox | null
   widthMm?: number | null
@@ -126,6 +127,7 @@ export interface FloorPlanAnalyzeResponse {
 export interface FloorPlanConfirmRoom {
   roomId?: string | null
   roomType: string
+  functionalZone?: string | null
   label?: string | null
   widthMm?: number | null
   depthMm?: number | null

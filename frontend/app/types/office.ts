@@ -87,6 +87,8 @@ export interface ZoneObject {
   /** 自定义展示分类的基色：创建时分配一次并持久化，整层同分类同色。 */
   displayCategoryColor?: string
   displayCategoryGeneration?: string
+  /** 用户手动选过功能分区：后续自动识别不覆盖。 */
+  displayCategoryManual?: boolean
   /** 净高度（毫米），由设计师填写；缺省使用默认示意高度，不属于识别结果。 */
   clearHeightMm?: number
   /** Geometry basis of polygon/x/y/w/h. Old px drafts stay uncalibrated. */
@@ -242,6 +244,8 @@ export interface ProjectFile {
   analysisPageNumber?: number
   trace?: DrawingTrace
   reviewCalibration?: DrawingCalibration
+  /** 换图后尚未替换的设计所绑定的上一张图纸。 */
+  previousDesignDrawing?: Omit<ProjectFile, 'previousDesignDrawing'>
   name: string
   size: number
   type: string
