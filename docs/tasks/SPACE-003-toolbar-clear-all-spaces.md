@@ -3,7 +3,7 @@
 状态：已编码待验证
 更新日期：2026-12-23
 负责人：张伟旭
-基线/交付版本：分支 `zwx/feat-Space-Clearance` 工作区（基于 `main` `2f788bcb`，已提交 `e93443c8`、`6e0b9631`；评审补充的测试扩展与死样式清理为未提交工作区改动）
+基线/交付版本：分支 `zwx/feat-Space-Clearance`（基于 `main` `2f788bcb`，本任务提交 `e93443c8`、`6e0b9631`，评审测试扩展与死样式清理提交于 `ad11fd34`）
 关联：[UPLOAD-008](UPLOAD-008-overview-floor-drawing-delete.md)、[UPLOAD-007](UPLOAD-007-overwrite-zones-on-recognition.md)、[PROJECT-008](PROJECT-008-overview-space-batch-actions.md)、[GEOM-021](GEOM-021-space-geometry-content-guard.md)、[产品需求](../product-requirements.md#4-识别结果与无限画布对应)、[架构](../architecture.md)
 
 ## 目标与验收

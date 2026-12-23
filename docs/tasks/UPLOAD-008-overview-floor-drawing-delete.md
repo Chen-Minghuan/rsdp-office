@@ -3,7 +3,7 @@
 状态：已编码待验证
 更新日期：2026-12-23
 负责人：张伟旭
-基线/交付版本：分支 `zwx/feat-Space-Clearance` 工作区（基于 `main` `2f788bcb`，已提交 `a3721672` 及后续两个 SPACE-003 提交 `e93443c8`、`6e0b9631`；评审后的补充修复与测试扩展为未提交工作区改动）
+基线/交付版本：分支 `zwx/feat-Space-Clearance`（基于 `main` `2f788bcb`，本任务提交 `a3721672`，评审补充修复与测试扩展提交于 `ad11fd34`）
 关联：[UPLOAD-007](UPLOAD-007-overwrite-zones-on-recognition.md)、[UPLOAD-004](UPLOAD-004-canvas-entry-guard.md)、[PROJECT-008](PROJECT-008-overview-space-batch-actions.md)、[产品需求](../product-requirements.md#3-cadpdfpng-空间识别)、[架构](../architecture.md)、[开发规范](../development.md)
 
 ## 目标与验收
