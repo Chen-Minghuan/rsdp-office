@@ -1,3 +1,7 @@
+2026-12-22 [SE-R09 组长评审修复](tasks/SE-R09-furniture-lock-style.md#2026-12-22-组长评审修复后通过) 按 PR #131 评审修复三点：自动成组/合并前检查所有会被改写的现有家具，涉及锁定桌则跳过合并与成组，目录放置与拖动贴边均保持两桌独立；批量粘贴样式先构造整批候选后的最终占地图，再统一校验重叠/边界/禁放区/通道，互撞时整批拒绝并保留原对象；保存期间禁用工具栏锁定与粘贴样式按钮，两个写入口明确返回「正在保存，请稍后重试」且不改变状态。`pnpm test:furniture-style`、`pnpm e2e:furniture-lock-style`、`pnpm test:manual-furniture-growth`、`pnpm e2e:manual-desk-groups`、`pnpm test:room-layout-paste`、`pnpm build` 与 `git diff --check` 通过（模拟 API / 纯函数）；真实后端、真实账号与人工验收未执行。
+
+2026-12-21 [SE-R09 单件家具锁定与样式粘贴](tasks/SE-R09-furniture-lock-style.md) 家具新增单件 `locked` 字段（随画布 JSON 持久化，无数据库迁移）及 session-only 样式剪贴板；锁定家具可选中并在右键尺寸弹窗查看，拖动、删除、旋转/镜像/移动/批量改尺寸/替换/扩展/重新排版等写入口统一拦截并提示，锁定/解锁可撤销重做且刷新保留。样式字段限定款式/模块快照/名称/宽深/高度/侧翼/镜像；粘贴只更新这些字段，位置、旋转、归属、商品绑定与锁定状态保留；款式/尺寸/侧翼/镜像变化按原位置校验占地（边界、重叠、禁放区、通道），失败整批保留原对象；锁定目标拒绝粘贴，锁定来源可复制，副本文具不继承锁定。画布选中操作条新增锁定/解锁、复制样式、粘贴样式及 `Ctrl+Alt+L/C/V` 快捷键。`pnpm build`、`test:furniture-style`、`e2e:furniture-lock-style`、`e2e:delete-modules`、`test:room-layout-paste` 与 `e2e:room-context-actions` 通过（模拟 API）；`e2e:multi-furniture` 停在既有工具栏「拖动」文案断言未计通过；真实后端/账号验收未执行。
+
 2026-12-22 合并 PR #133 并修复旋转与等比缩放。旋转绑定按下手柄的空间，切换选中取消手势，小于 3 个屏幕像素时保留轮廓。Shift 拖角启动等比缩放，提示同步更新。前端构建、定向模拟 UI 和主流程通过。[GEOM-023 验证记录](tasks/GEOM-023-space-rotate-handle.md#pr-133-合并评审修复)。
 
 2026-12-22 合并 PR #129 并修复功能分区保存。旧项目改名保留原分区绑定，项目级改名拒绝过期画布提交，重建同名分区后同步当前代次，同名空间重新识别时仅在同一图纸页的原始轮廓唯一匹配时继承手动分区，AI 预览取消后无分区写入。结构保存拒绝停用分区，画布同步过滤旧代次。前端构建、定向模拟 UI 和隔离 PostgreSQL 测试通过，三个全流程脚本在合并基线复现的失败已记录。[SPACE-002 验证记录](tasks/SPACE-002-functional-zone-unification.md#pr-129-合并评审修复)。

@@ -70,6 +70,8 @@ import { canSetManualFurnitureMain, manualFurnitureGroupIds, manualFurnitureWhol
 import { planManualFurnitureGrowth, type ManualGrowthCombination, type ManualGrowthHandle, type ManualGrowthType } from '~/utils/manualFurnitureGrowth'
 import { hasSelectedProduct } from '~/utils/catalogSelection'
 import { createRoomLayoutClipboard, createRoomLayoutPreview, planRoomLayoutPaste, type RoomLayoutClipboard } from '~/utils/roomLayoutPaste'
+import { applyFurnitureStyle, captureFurnitureStyle, furnitureStyleFootprintChanged, sameFurnitureStyle, type FurnitureStyleSnapshot } from '~/utils/furnitureStyle'
+import { furnitureLockedProblem } from '~/utils/furnitureLock'
 
 const STORAGE_KEY = 'rsdp-office-v01'
 const LEGACY_STORAGE_KEY = 'rsdp-office-demo-v01'
@@ -283,6 +285,8 @@ interface OfficeState {
   furniturePlacement: OfficeFurniturePlacement | null
   /** Session-only 家具复制快照；粘贴时生成新 ID，不保留商品选品。 */
   furnitureClipboard: { zoneId: string; items: FurnitureObject[] } | null
+  /** Session-only 单件家具样式快照；只包含约定样式字段，按楼层隔离，不随刷新保存。 */
+  furnitureStyleClipboard: { floorId: string; sourceId: string; style: FurnitureStyleSnapshot } | null
   /** Session-only 房间家具方案：保留有效选品快照，跨房间粘贴由用户确认位置。 */
   roomLayoutClipboard: RoomLayoutClipboard | null
   /** 总览进入目标房间后由 canvas.vue 消费的临时预览，不持久化。 */
@@ -480,6 +484,7 @@ function defaultState(): OfficeState {
     customModules: [],
     furniturePlacement: null,
     furnitureClipboard: null,
+    furnitureStyleClipboard: null,
     roomLayoutClipboard: null,
     pendingRoomLayoutPaste: null,
     channelClipboard: null,
@@ -537,6 +542,7 @@ function planFurnitureCopies(zone: ZoneObject, items: FurnitureObject[], existin
         layoutGroupId: undefined, layoutClusterId: undefined,
         mixedBundleId: undefined, layoutReference: undefined,
         productId: '', productSelection: undefined, layoutConfirmed: false,
+        locked: undefined,
       }
       if (furnitureChannelProblem(candidate, channelBlockers)
         || officePlacementHardProblem(zone, candidate, [...existing, ...copies], spacing)) break
@@ -657,7 +663,7 @@ function loadLocalState(workspaceId: string): Partial<OfficeState> {
       localStorage.removeItem(LEGACY_STORAGE_KEY)
     }
     const { undoStack, redoStack, workspaceId: storedWorkspaceId, initialized, loading, apiReady, products, catalogStatus, canvasCartBusy, annotationLockedZoneId, ...rest } = parsed
-    return { ...rest, customModules: restoreCustomModules(rest.customModules), furniturePlacement: null, furnitureClipboard: null, roomLayoutClipboard: null, pendingRoomLayoutPaste: null, channelClipboard: null, channelPlacement: null, obstacleClipboard: null, obstaclePlacement: null }
+    return { ...rest, customModules: restoreCustomModules(rest.customModules), furniturePlacement: null, furnitureClipboard: null, furnitureStyleClipboard: null, roomLayoutClipboard: null, pendingRoomLayoutPaste: null, channelClipboard: null, channelPlacement: null, obstacleClipboard: null, obstaclePlacement: null }
   } catch {
     return {}
   }
@@ -970,7 +976,7 @@ export const useOfficeStore = defineStore('office', {
 
     saveLocal() {
       if (typeof window === 'undefined' || !this.workspaceId || !canEditFloor(this.workspaceId)) return
-      const { furniturePlacement, furnitureClipboard, roomLayoutClipboard, pendingRoomLayoutPaste, channelClipboard, channelPlacement, obstacleClipboard, obstaclePlacement, syncState, syncError, canvasCartBusy, annotationLockedZoneId, lastManualFurnitureEdit, reviewFocusZoneId, pendingAutoConfirmAll, pendingAutoConfirmZoneIds, redoStack, products, catalogStatus, ...persisted } = this.$state
+      const { furniturePlacement, furnitureClipboard, furnitureStyleClipboard, roomLayoutClipboard, pendingRoomLayoutPaste, channelClipboard, channelPlacement, obstacleClipboard, obstaclePlacement, syncState, syncError, canvasCartBusy, annotationLockedZoneId, lastManualFurnitureEdit, reviewFocusZoneId, pendingAutoConfirmAll, pendingAutoConfirmZoneIds, redoStack, products, catalogStatus, ...persisted } = this.$state
       const trace = this.files[0]?.trace
       const payload = { ...persisted, floorPlan: trace?.id === this.floorPlan?.analysisId ? null : this.floorPlan, undoStack: [] }
       try {
@@ -1229,8 +1235,9 @@ export const useOfficeStore = defineStore('office', {
       if (!canEditFloor(this.workspaceId) || this.canvasCartBusy) return
       const target = this.objects.find(object => object.id === id)
       if (!target) return
-      const lockOnlyPatch = target.kind === 'zone' && Object.keys(patch).length === 1 && 'locked' in patch
+      const lockOnlyPatch = (target.kind === 'zone' || target.kind === 'furniture') && Object.keys(patch).length === 1 && 'locked' in patch
       if (!lockOnlyPatch && target.kind === 'zone' && this.zoneLockedProblem(target.id)) return
+      if (!lockOnlyPatch && target.kind === 'furniture' && target.locked) return
       if (target.kind === 'furniture' && this.zoneLockedProblem(target.zoneId)) return
       const queuedIds = this.canvasMode === 'overview' && target.kind === 'zone' && zonePatchHits(target, patch, ZONE_GEOMETRY_KEYS)
         ? [id, ...this.overlappingZoneIdsFor(target)] : []
@@ -1850,6 +1857,11 @@ export const useOfficeStore = defineStore('office', {
       const selected = new Set(ids)
       const items = this.furnitureForZone(zoneId).filter(item => selected.has(item.id))
       if (!items.length || items.length !== selected.size) return false
+      const locked = furnitureLockedProblem(items, '删除家具')
+      if (locked) {
+        useNotify().notify({ type: 'warning', scopeId: 'canvas-board', message: locked })
+        return false
+      }
       const { nextCart, toDelete, toUpdate } = planCartLineReduction(this.cart, items)
       const workspaceId = this.workspaceId
       this.objectUpdate(() => {
@@ -1874,6 +1886,8 @@ export const useOfficeStore = defineStore('office', {
       const current = this.furnitureForZone(zoneId)
       const items = current.filter(item => selected.has(item.id))
       if (!zone || !items.length || items.length !== selected.size || !Number.isFinite(dx) || !Number.isFinite(dy)) return '所选家具或位移无效'
+      const locked = furnitureLockedProblem(items, '移动家具')
+      if (locked) return locked
       if (dx === 0 && dy === 0) return null
       const candidates = items.map(item => ({ ...item, x: item.x + dx, y: item.y + dy }))
       const problem = officeFurnitureMoveProblem(zone, candidates, current)
@@ -1901,6 +1915,8 @@ export const useOfficeStore = defineStore('office', {
       const current = this.furnitureForZone(zoneId)
       const items = current.filter(item => selected.has(item.id))
       if (!zone || !items.length || items.length !== selected.size) return '所选家具无效'
+      const locked = furnitureLockedProblem(items, '旋转家具')
+      if (locked) return locked
       if (!Number.isFinite(angleDeg) || angleDeg % 360 === 0) return '请输入非零旋转角度'
       const wholeManualGroup = manualFurnitureWholeGroupSelected(ids, current)
       // 手动组绕共同中心刚体旋转；普通多选保留原逐件原地旋转语义。
@@ -1935,6 +1951,7 @@ export const useOfficeStore = defineStore('office', {
       const zone = this.zones.find(zone => zone.id === item.zoneId)
       if (!zone) return '家具所属空间无效'
       if (zone.locked) return '已锁定，请先解锁后再调整家具'
+      if (item.locked) return '已锁定，请先解锁后再调整尺寸'
       if (item.w === widthMm && item.h === depthMm) return null
       const current = this.furnitureForZone(zone.id)
       const resized = { ...item, w: widthMm, h: depthMm }
@@ -1968,6 +1985,8 @@ export const useOfficeStore = defineStore('office', {
       const zone = this.zones.find(zone => zone.id === zoneId)
       if (!zone) return '家具所属空间无效'
       if (zone.locked) return '已锁定，请先解锁后再调整家具'
+      const locked = furnitureLockedProblem(items, '调整尺寸')
+      if (locked) return locked
       const current = this.furnitureForZone(zone.id)
       const resizedMap = new Map<string, FurnitureObject>()
       for (const item of items) {
@@ -2008,6 +2027,7 @@ export const useOfficeStore = defineStore('office', {
       const zone = this.zones.find(zone => zone.id === item.zoneId)
       if (!zone) return '家具所属空间无效'
       if (zone.locked) return '已锁定，请先解锁后再替换家具模块'
+      if (item.locked) return '已锁定，请先解锁后再替换家具模块'
       const current = this.furnitureForZone(zone.id)
       const replacement: FurnitureObject = {
         ...item,
@@ -2049,6 +2069,7 @@ export const useOfficeStore = defineStore('office', {
       if (!canEditFloor(this.workspaceId)) return false
       const item = this.objects.find((object): object is FurnitureObject => object.kind === 'furniture' && object.id === id)
       if (!item?.manualGroupId || !canSetManualFurnitureMain(this.furnitureForZone(item.zoneId), id)) return false
+      if (item.locked) return false
       if (this.zoneLockedProblem(item.zoneId, '设置主家具')) return false
       const zoneId = item.zoneId
       this.objectUpdate(() => {
@@ -2074,6 +2095,8 @@ export const useOfficeStore = defineStore('office', {
       const current = this.furnitureForZone(zoneId)
       const ids = manualFurnitureGroupIds(current, source.id)
       const scope = current.filter(item => ids.includes(item.id))
+      const locked = furnitureLockedProblem(scope, '扩展家具')
+      if (locked) return locked
       const idFactory = (prefix: string) => {
         let id = uid(prefix)
         while (this.objects.some(object => object.id === id)) id = uid(prefix)
@@ -2154,6 +2177,92 @@ export const useOfficeStore = defineStore('office', {
       if (!zone) return '空间不存在或已被删除'
       if (!!zone.locked === locked) return null
       this.updateObject(zoneId, { locked } as Partial<ZoneObject>)
+      return null
+    },
+
+    /** 单件家具锁定/解锁：可撤销并随画布持久化；允许查看与选中，阻止后续编辑写入。 */
+    setFurnitureLocked(ids: string[], locked: boolean): string | null {
+      if (!canEditFloor(this.workspaceId)) return '当前为只读查看模式'
+      if (this.canvasCartBusy) return '正在保存，请稍后重试'
+      if (!Array.isArray(ids) || !ids.length) return '未选择要锁定的家具'
+      const items: FurnitureObject[] = []
+      for (const id of ids) {
+        const item = this.objects.find((object): object is FurnitureObject => object.kind === 'furniture' && object.id === id)
+        if (!item) return '所选家具不存在'
+        items.push(item)
+      }
+      const zoneId = items[0]?.zoneId
+      if (!zoneId || items.some(item => item.zoneId !== zoneId)) return '只能锁定同一空间内的家具'
+      const zoneLocked = this.zoneLockedProblem(zoneId, locked ? '锁定家具' : '解锁家具')
+      if (zoneLocked) return zoneLocked
+      const changes = items.filter(item => !!item.locked !== locked)
+      if (!changes.length) return null
+      this.objectUpdate(() => {
+        for (const item of changes) {
+          if (locked) item.locked = true
+          else delete item.locked
+        }
+      })
+      return null
+    },
+
+    /** 复制单件家具的样式快照（只读操作，已锁定家具也可作为来源）。 */
+    copyFurnitureStyle(id: string): string | null {
+      if (!canEditFloor(this.workspaceId)) return '当前为只读查看模式'
+      const item = this.objects.find((object): object is FurnitureObject => object.kind === 'furniture' && object.id === id)
+      if (!item) return '所选家具不存在'
+      this.furnitureStyleClipboard = { floorId: this.workspaceId, sourceId: item.id, style: captureFurnitureStyle(item) }
+      return null
+    },
+
+    /** 粘贴样式：只更新约定样式字段；款式/尺寸/侧翼/镜像变化须按目标位置校验占地，任一失败整批不改。 */
+    pasteFurnitureStyle(ids: string[], zoneId: string): string | null {
+      if (!canEditFloor(this.workspaceId)) return '当前为只读查看模式'
+      if (this.canvasCartBusy) return '正在保存，请稍后重试'
+      const clipboard = this.furnitureStyleClipboard
+      if (!clipboard || clipboard.floorId !== this.workspaceId) return '请先复制家具样式'
+      const zone = this.zones.find(item => item.id === zoneId)
+      if (!zone) return '家具所属空间无效'
+      const zoneLocked = this.zoneLockedProblem(zoneId, '粘贴样式')
+      if (zoneLocked) return zoneLocked
+      const selected = new Set(ids)
+      const current = this.furnitureForZone(zoneId)
+      const targets = current.filter(item => selected.has(item.id))
+      if (!targets.length || targets.length !== selected.size) return '所选家具无效'
+      const locked = furnitureLockedProblem(targets, '粘贴样式')
+      if (locked) return locked
+      const changed: Array<{ item: FurnitureObject; candidate: FurnitureObject }> = []
+      for (const target of targets) {
+        if (sameFurnitureStyle(target, clipboard.style)) continue
+        changed.push({ item: target, candidate: applyFurnitureStyle(target, clipboard.style) })
+      }
+      if (!changed.length) return '样式相同，无需更新'
+      const candidateById = new Map(changed.map(({ item, candidate }) => [item.id, candidate]))
+      const final = current.map(item => candidateById.get(item.id) ?? item)
+      const channelBlockers = savedFurnitureChannelBlockers(zone, final)
+      for (const { item, candidate } of changed) {
+        if (!furnitureStyleFootprintChanged(item, clipboard.style)) continue
+        const problem = officeFurnitureMoveProblem(zone, [candidate], final)
+          || furnitureChannelProblem(candidate, channelBlockers)
+        if (problem) return `无法粘贴样式：${problem}，原对象已保留`
+      }
+      this.lastManualFurnitureEdit = { zoneId, at: Date.now() }
+      this.objectUpdate(() => {
+        for (const { item, candidate } of changed) {
+          Object.assign(item, {
+            furnitureTemplateId: candidate.furnitureTemplateId,
+            moduleSnapshot: candidate.moduleSnapshot,
+            label: candidate.label,
+            w: candidate.w,
+            h: candidate.h,
+            heightMm: candidate.heightMm,
+            wingWidthMm: candidate.wingWidthMm,
+            mirrorX: candidate.mirrorX,
+            mirrorY: candidate.mirrorY,
+          })
+        }
+        current.forEach(entry => { entry.layoutConfirmed = false })
+      })
       return null
     },
 
@@ -2282,6 +2391,8 @@ export const useOfficeStore = defineStore('office', {
       const current = this.furnitureForZone(zoneId)
       const items = current.filter(item => selected.has(item.id))
       if (!zone || !items.length || items.length !== selected.size) return '所选家具无效'
+      const locked = furnitureLockedProblem(items, '镜像家具')
+      if (locked) return locked
       const wholeManualGroup = manualFurnitureWholeGroupSelected(ids, current)
       // M·R(θ)·S = R(-θ)·M·S：按钮始终相对画布镜像，底层仍使用局部镜像几何。
       const candidates = wholeManualGroup ? mirrorManualFurnitureItems(items, axis) : items.map(item => ({
@@ -2315,7 +2426,7 @@ export const useOfficeStore = defineStore('office', {
       if (!canEditFloor(this.workspaceId)) return
       const o = this.objects.find((o) => o.id === id)
       if (!o) return
-      if ((o.kind === 'zone' && o.locked) || (o.kind === 'furniture' && this.zoneLockedProblem(o.zoneId))) return
+      if ((o.kind === 'zone' && o.locked) || (o.kind === 'furniture' && (o.locked || this.zoneLockedProblem(o.zoneId)))) return
       if (o.kind === 'zone' && o.polygon?.length) {
         this.updateZonePolygon(id, o.polygon.map(([px, py]) => [px + x - o.x, py + y - o.y]))
         return
@@ -3389,6 +3500,11 @@ export const useOfficeStore = defineStore('office', {
     clearFurniture(zoneId: string) {
       if (!canEditFloor(this.workspaceId)) return
       if (this.zoneLockedProblem(zoneId, '清空家具')) return
+      const locked = furnitureLockedProblem(this.furnitureForZone(zoneId), '清空家具')
+      if (locked) {
+        useNotify().notify({ type: 'warning', scopeId: 'canvas-board', message: locked })
+        return
+      }
       this.cancelFurniturePlacement()
       const cleared = this.furnitureForZone(zoneId)
       if (cleared.length) this.lastManualFurnitureEdit = { zoneId, at: Date.now() }
@@ -3423,6 +3539,11 @@ export const useOfficeStore = defineStore('office', {
       if (!zone || this.canvasMode !== 'design' || this.designZoneId !== zoneId || !this.canEnterZoneLayout(zoneId)) return false
       if (zone.locked) return false
       const existing = this.furnitureForZone(zoneId)
+      const replacingLocked = existing.filter(item => item.locked && proposal.replaceIds.includes(item.id))
+      if (furnitureLockedProblem(replacingLocked, '替换排版家具')) {
+        useNotify().notify({ type: 'warning', scopeId: 'canvas-board', message: '已锁定，请先解锁后再替换排版家具' })
+        return false
+      }
       if (proposal.sourceKey !== layoutSourceKey(zone, existing) || proposal.problem || !proposal.furniture.length) return false
       const chosenFurniture = proposal.furniture
       if (new Set(chosenFurniture.map(item => item.id)).size !== chosenFurniture.length) return false
@@ -3464,6 +3585,10 @@ export const useOfficeStore = defineStore('office', {
       const template = this.customModules.find(module => module.id === templateId) || furnitureById.get(templateId)
       if (!zone || !template) return false
       if (zone.locked) return false
+      if (furnitureLockedProblem(this.furnitureForZone(zoneId), '重新生成排版')) {
+        useNotify().notify({ type: 'warning', scopeId: 'canvas-board', message: '已锁定，请先解锁后再重新生成排版' })
+        return false
+      }
       const placed = createTemplateFurniture(zone, template, widthMm, depthMm, arrangement, spacing, meta, zone.layoutPreferences?.seatClearanceMm)
       if (!placed.length) return false
       this.cancelFurniturePlacement()
@@ -3482,6 +3607,10 @@ export const useOfficeStore = defineStore('office', {
       const product = this.products.find((p) => p.id === productId) || SAMPLE_PRODUCTS.find((p) => p.id === productId)
       if (!zone || !product) return
       if (zone.locked) return
+      if (furnitureLockedProblem(this.furnitureForZone(zoneId), '重新生成排版')) {
+        useNotify().notify({ type: 'warning', scopeId: 'canvas-board', message: '已锁定，请先解锁后再重新生成排版' })
+        return
+      }
       if (!this.templateGeometryBlocker && !this.spaceTemplateCurrent && !this.enterDesign(zoneId)) return
       const placed = createFurnitureObjects(zone, product.id, product.name, unitW, unitD, arrangement as any)
       if (this.spaceTemplate?.templateId) placed.forEach(item => { item.spaceTemplateId = this.spaceTemplate!.templateId; item.templateSpaceId = zoneId })

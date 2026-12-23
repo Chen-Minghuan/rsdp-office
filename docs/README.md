@@ -112,6 +112,7 @@
 | [房间方案 Plan C](tasks/FLOW-010-plan-c.md) | 房间 Plan A/B/C 顺序创建、当前方案复制、三槽对比、确认锁定与旧数据兼容 |
 | [楼层树下切换空间](tasks/LAYOUT-009-design-space-switcher.md) | 楼层下空间列表/折叠、前后选择、排版状态、家具保留与单空间隔离 |
 | [从空间编辑进入产品画布](tasks/SE-020-enter-product-canvas.md) | 整层/选品步骤/顶部导航接入产品画布占位页，后续产品画布功能待开发 |
+| [单件家具锁定与样式粘贴](tasks/SE-R09-furniture-lock-style.md) | 单件锁定可选中查看、拦截拖动/删除/批量变换并可撤销刷新；样式复制粘贴只改约定字段、占地失败保留原对象 |
 | [自定义模块与逐件添加](tasks/LAYOUT-005-custom-and-manual-modules.md) | 本机自定义目录、尺寸/图例快照、逐件点击与旋转及不覆盖已有家具 |
 | [自动排版入口与结果反馈](tasks/LAYOUT-004-apply-auto-layout.md) | 恢复旧单排后直接自动多排、当前/预估件数与实际应用状态 |
 | [一键多排与空间利用](tasks/LAYOUT-003-auto-multi-row.md) | 自动横纵比较、多排、间距、轮廓约束与恢复验证 |

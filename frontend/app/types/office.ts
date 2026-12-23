@@ -190,6 +190,8 @@ export interface FurnitureObject {
   productId: string
   zoneId: string
   label?: string
+  /** 单件家具防误编辑锁：可选中查看，阻止拖动、删除、批量变换和样式粘贴，可撤销并随画布保存。 */
+  locked?: boolean
   /** 该家具是否属于已确认的排版。 */
   productSelection?: import('./moduleRecommendation').ModuleProductCandidate & { cartLineId: string; sourceCanvasRevision: number }
   layoutConfirmed?: boolean
