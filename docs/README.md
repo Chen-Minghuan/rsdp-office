@@ -136,6 +136,7 @@
 | [沿墙轮廓修正](tasks/GEOM-006-wall-contour-correction.md) | 入口/退台完整边界、补转折点、沿墙重描与撤销恢复 |
 | [删除不参与排版的空间](tasks/GEOM-010-delete-spaces.md) | 删除空间及关联内容、撤销与刷新后保持空稿；画布框选与工具栏批量删除 |
 | [空间批量重命名](tasks/GEOM-022-space-batch-rename.md) | 空间核对批量模式前缀/后缀改名、锁定跳过、单次撤销与保存 |
+| [尺寸校准的底图归属](tasks/GEOM-024-calibration-drawing-provenance.md) | 更换底图后的重复校准、稳定底图关联、派生继承与内容保护范围 |
 | [设计画布背景与空间内部填充](tasks/UI-003-canvas-zone-fill.md) | 单空间设计画布深灰背景、浅灰内部填充层与仅描边轮廓 |
 | [单空间视图隔离](tasks/GEOM-005-single-space-view.md) | 当前房间/家具隔离、底图留在总览、负坐标适屏与视图回归 |
 | [空间模板与布局复用](tasks/GEOM-004-space-template.md) | 彩色整层模板、保存/读取、独立布局副本与来源版本 |

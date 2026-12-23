@@ -6,7 +6,12 @@ import { sameOriginAssetUrl } from '~/utils/apiBase'
 import { productSchemeRoute, projectOverviewRoute } from '~/utils/projectBenchRoutes'
 import SpaceTemplateDialog from './SpaceTemplateDialog.vue'
 import GeometryContentGuardDialog from './GeometryContentGuardDialog.vue'
-import { reviewScene, reviewSceneBounds, geometryForZone, zoneMeasurements, ringProblem, zoneGeometryProblem, zoneLayoutProblem, zoneOverlapNames, zoneReviewMessage, zoneRing } from '~/utils/spatial/review'
+import {
+  geometryForZone, resolveReviewDrawingBasis, reviewScene, reviewSceneBounds, ringProblem,
+  zoneCalibrationScale, zoneFollowsCalibrationDrawing, zoneGeometryProblem, zoneLayoutProblem,
+  zoneMeasurements, zoneOverlapNames, zoneReviewMessage, zoneRing,
+} from '~/utils/spatial/review'
+import { drawingMatchesPlan } from '~/utils/drawingContext'
 import { formatConfirmAllReviewMessage } from '~/utils/spaceReviewMessage'
 import { fitCameraToBoundsBySystem, toScreen } from '~/utils/spatial/camera'
 import { CANVAS_ZOOM_MIN_PERCENT, CANVAS_ZOOM_MAX_PERCENT } from '~/utils/officeCanvasView'
@@ -1543,15 +1548,21 @@ async function applyCalibration(length: number) {
     notify('参考点不能重合，实际长度必须大于零', { type: 'error' })
     return
   }
-  // 未校准新底图上已有毫米空间不参与换算，无需内容拦截；已校准底图的再次校准覆盖全部空间。
-  const calibrationTargets = calibrated.value ? store.zones : store.zones.filter(zone => zone.reviewUnit !== 'mm')
+  // 只有当前底图关联且本次会实际改变几何的空间需要内容拦截；其他底图或独立空间保持原样。
+  const drawing = store.files[0]
+  const matchedPlan = drawing && store.floorPlan && drawingMatchesPlan(drawing, store.floorPlan) ? store.floorPlan : null
+  const basis = resolveReviewDrawingBasis(drawing, matchedPlan)
+  const nextScale = basis.mmPerSourceUnit * (length / distance)
+  const calibrationTargets = store.zones.filter(zone => zoneCalibrationScale(
+    zone, basis, nextScale, zoneFollowsCalibrationDrawing(zone, drawing, matchedPlan),
+  ).geometryChanged)
   const rows = calibrationTargets
     .map(zone => zoneGuardRow(zone))
     .filter((row): row is GeometryGuardRow => !!row)
   const context = reviewContextVersion
   const decisions = await requestGeometryGuard(
     '尺寸校准会改变空间面积',
-    '尺寸校准将按新比例调整图纸与全部空间，未列出的空间会自动完成校准。以下空间已有结构类对象，请为每个空间选择「撤销」（保持原几何与对象不变）或「清空」（应用校准并清空该空间的结构类对象）。',
+    '尺寸校准将按新比例调整当前底图关联的空间，其他底图或未关联空间保留原尺寸。以下空间已有结构类对象，请为每个空间选择「撤销」（保持原几何与对象不变）或「清空」（应用校准并清空该空间的结构类对象）。',
     rows,
   )
   if (context !== reviewContextVersion) return

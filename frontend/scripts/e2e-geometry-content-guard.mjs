@@ -709,6 +709,7 @@ try {
       const zoneB = store.zones.find(zone => zone.id === 'G-B')
       zoneB.reviewUnit = 'source'
       zoneB.mmPerSourceUnit = 1
+      zoneB.calibrationDrawingId = 'GUARD-NEW-DRAWING'
     })
     const baseline = await state()
     const beforeA = zoneOf(baseline, 'G-A')
@@ -751,6 +752,98 @@ try {
     assert.equal(current.files[0].reviewCalibration.drawingId, 'GUARD-NEW-DRAWING')
     assert.equal(current.files[0].drawingId, 'GUARD-NEW-DRAWING')
     assert.equal(current.floorPlan.unitResolution.mmPerUnit ?? 1, 1, '旧图纸的平面比例不被新底图校准改写')
+  }
+
+  // 5c. 更换底图后同一端点/长度连续校准两次：原空间保持尺寸与确认；新画空间只按自己的原比例跟随新底图。
+  {
+    await openFloorScenario()
+    await page.evaluate(() => {
+      const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+      store.$patch({
+        files: [{ drawingId: 'GUARD-REPEAT-DRAWING', name: '重复校准底图.png', size: 1024, type: 'image/png', mock: false }],
+        objects: [{
+          id: 'REPEAT-ROOM', kind: 'zone', x: 0, y: 0, w: 4000, h: 3000,
+          name: '原有空间', zoneType: 'OPEN_OFFICE', seats: 0, note: '', tone: 'blue',
+          polygon: [[0, 0], [4000, 0], [4000, 3000], [0, 3000]],
+          actualWidthMm: 4000, actualDepthMm: 3000, reviewUnit: 'mm', mmPerSourceUnit: 1,
+          source: 'user_annotation', geometrySource: 'manual_geometry', evidenceKind: 'MANUAL', confirmed: true,
+          reviewConfirmation: { status: 'CONFIRMED', confirmSource: 'MANUAL', confirmedByUserId: 'USER-1' },
+        }],
+        cart: [],
+        canvasMode: 'overview',
+        designZoneId: null,
+      })
+    })
+    await page.waitForTimeout(150)
+    const baseline = await state()
+    const beforeRoom = zoneOf(baseline, 'REPEAT-ROOM')
+    for (const round of [1, 2]) {
+      await page.getByRole('button', { name: '尺寸校准', exact: true }).click()
+      await page.getByTestId('calibration-bar').waitFor()
+      for (const point of [[500, 500], [1500, 500]]) {
+        const screen = await sourceScreenPoint(point)
+        await page.mouse.click(screen.x, screen.y)
+      }
+      await page.getByTestId('calibration-form').waitFor()
+      await page.getByLabel('校准参考长度（毫米）').fill('2000')
+      await page.getByRole('button', { name: '应用校准', exact: true }).click()
+      await page.getByTestId('calibration-bar').waitFor({ state: 'detached' })
+      await page.waitForTimeout(120)
+      const current = await state()
+      const room = zoneOf(current, 'REPEAT-ROOM')
+      assert.equal(await page.getByTestId('geometry-guard-dialog').count(), 0, `第 ${round} 次校准不弹出内容保护`)
+      assert.deepEqual(room.polygon, beforeRoom.polygon, `第 ${round} 次校准保持原空间轮廓`)
+      assert.equal(room.actualWidthMm, 4000, `第 ${round} 次校准保持原空间宽度`)
+      assert.equal(room.actualDepthMm, 3000, `第 ${round} 次校准保持原空间进深`)
+      assert.equal(room.mmPerSourceUnit, 1, `第 ${round} 次校准保持独立空间的旧比例标记`)
+      assert.equal(room.calibrationDrawingId, undefined, `第 ${round} 次校准不把原空间绑定到新底图`)
+      assert.equal(room.reviewConfirmation?.status, 'CONFIRMED', `第 ${round} 次校准不使独立空间确认失效`)
+      assert.ok(Math.abs(current.files[0].reviewCalibration.mmPerSourceUnit - 2) < 1e-3, '相同端点与长度下新底图比例保持 2')
+    }
+
+    const newZoneId = await page.evaluate(() => {
+      const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+      return store.addDrawnZone([[5000, 0], [6000, 0], [6000, 1000], [5000, 1000]], true, {
+        structureSpaceId: 'REPEAT-NEW', name: '新画空间',
+      }).id
+    })
+    const newZoneBefore = zoneOf(await state(), newZoneId)
+    assert.equal(newZoneBefore.calibrationDrawingId, 'GUARD-REPEAT-DRAWING', '校准后的当前底图上新画空间绑定当前底图')
+    await page.evaluate(id => {
+      const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+      const zone = store.zones.find(item => item.id === id)
+      store.addObject({
+        id: 'REPEAT-FURNITURE', kind: 'furniture', zoneId: id, x: zone.x + 100, y: 100,
+        w: 500, h: 400, rotation: 0, label: '测试桌', furnitureTemplateId: 'desk-straight', layoutConfirmed: true,
+      })
+    }, newZoneId)
+    await page.waitForTimeout(100)
+
+    await page.getByRole('button', { name: '尺寸校准', exact: true }).click()
+    await page.getByTestId('calibration-bar').waitFor()
+    for (const point of [[500, 500], [1500, 500]]) {
+      const screen = await sourceScreenPoint(point)
+      await page.mouse.click(screen.x, screen.y)
+    }
+    await page.getByTestId('calibration-form').waitFor()
+    await page.getByLabel('校准参考长度（毫米）').fill('4000')
+    await page.getByRole('button', { name: '应用校准', exact: true }).click()
+    await waitDialog()
+    assert.equal(await page.getByTestId('geometry-guard-row').count(), 1, '仅带家具且将改几何的当前底图空间触发内容保护')
+    assert.equal(await page.getByTestId('geometry-guard-row').first().getAttribute('data-zone-id'), newZoneId)
+    await transact(() => page.getByTestId('geometry-guard-clear-' + newZoneId).click())
+    await dialogGone()
+    await page.getByTestId('calibration-bar').waitFor({ state: 'detached' })
+    const current = await state()
+    const newZoneAfter = zoneOf(current, newZoneId)
+    assert.ok(Math.abs(newZoneAfter.actualWidthMm - 2000) < 0.05, '当前底图空间按自身旧比例 2 换算到新比例 4')
+    assert.ok(Math.abs(newZoneAfter.actualDepthMm - 2000) < 0.05)
+    assert.ok(Math.abs(newZoneAfter.mmPerSourceUnit - 4) < 1e-3)
+    assert.equal(newZoneAfter.calibrationDrawingId, 'GUARD-REPEAT-DRAWING')
+    assert.equal(furnitureOf(current, newZoneId).length, 0, '清空确认后移除该空间家具')
+    assert.deepEqual(zoneOf(current, 'REPEAT-ROOM').polygon, beforeRoom.polygon, '当前底图实际缩放时独立旧空间仍保持原尺寸')
+    assert.equal(zoneOf(current, 'REPEAT-ROOM').calibrationDrawingId, undefined)
+    assert.ok(Math.abs(current.files[0].reviewCalibration.mmPerSourceUnit - 4) < 1e-3)
   }
 
   // 6. 首次校准：任何源坐标空间选择撤销都整单拒绝，避免混合 SOURCE_PAGE / WORLD_MM。

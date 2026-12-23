@@ -2986,6 +2986,7 @@ function onPointerUp(e: PointerEvent) {
         seats: 0,
         note: '',
         tone,
+        calibrationDrawingId: store.files[0]?.drawingId,
       })
       selectedId.value = store.objects[store.objects.length - 1].id
       tool.value = 'select'

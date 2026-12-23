@@ -33,7 +33,11 @@ import { furnitureChannelProblem, identifyManualFurniture, manualOfficeFurniture
 import type { OfficeFurniturePlacement } from '~/utils/officeManualPlacement'
 import { OFFICE_LAYOUT_SPACING } from '~/utils/officeAutoLayout'
 import { normalizePolygon, polygonBoundsMm, mapRoomType } from '~/utils/floorPlan'
-import { geometryForZone, resolveReviewDrawingBasis, ringProblem, ringsOverlap, zoneCalibrationScale, zoneRing, zoneLayoutProblem } from '~/utils/spatial/review'
+import {
+  currentCalibrationDrawingId, geometryForZone, resolveReviewDrawingBasis, ringProblem, ringsOverlap,
+  sharedZoneCalibrationDrawingId, zoneCalibrationDrawingId, zoneCalibrationScale, zoneFollowsCalibrationDrawing,
+  zoneRing, zoneLayoutProblem,
+} from '~/utils/spatial/review'
 import { inferRectangleFrame, polygonCentroid, resizeRectangle, rotateRing } from '~/utils/spatial/geometry'
 import { intersectRings, planColumnCutouts, subtractRings, unionRings } from '~/utils/spatial/boolean'
 import { planSplitGeometry, planSplitReassignment, type SplitPiece } from '~/utils/spatial/splitReassign'
@@ -119,7 +123,13 @@ function nextDerivedZoneName(baseName: string, existingNames: Set<string>): stri
   return candidate
 }
 
-function buildDerivedZone(template: ZoneObject, ring: Array<[number, number]>, name: string, toneIndex: number): ZoneObject {
+function buildDerivedZone(
+  template: ZoneObject,
+  ring: Array<[number, number]>,
+  name: string,
+  toneIndex: number,
+  calibrationDrawingId = template.calibrationDrawingId,
+): ZoneObject {
   const bounds = polygonBoundsMm(ring)!
   const asMm = template.reviewUnit === 'mm'
   const scale = template.mmPerSourceUnit ?? 1
@@ -140,6 +150,7 @@ function buildDerivedZone(template: ZoneObject, ring: Array<[number, number]>, n
     sourcePolygon: ring.map(([x, y]) => [x / scale, y / scale] as [number, number]),
     reviewUnit: template.reviewUnit,
     mmPerSourceUnit: scale,
+    calibrationDrawingId,
     pixelToMeter: asMm ? 0.001 : template.pixelToMeter,
     actualWidthMm: asMm ? bounds.maxX - bounds.minX : undefined,
     actualDepthMm: asMm ? bounds.maxY - bounds.minY : undefined,
@@ -570,7 +581,7 @@ function syncDrawingAnalysisId(files: ProjectFile[], floorPlan: FloorPlanAnalysi
   drawing.appliedAnalysisId = floorPlan.analysisId
 }
 
-function recognizedZones(plan: FloorPlanAnalysisResponse): ZoneObject[] {
+function recognizedZones(plan: FloorPlanAnalysisResponse, calibrationDrawingId?: string): ZoneObject[] {
   const unit = plan.unitResolution as { canonicalUnit?: string; confirmed?: boolean } | null
   const calibrated = unit?.canonicalUnit === 'mm' && unit.confirmed === true
   const sourceYAxis = plan.inputMode === 'cad' || plan.geometrySource === 'cad_geometry' ? 'up' : 'down'
@@ -604,6 +615,7 @@ function recognizedZones(plan: FloorPlanAnalysisResponse): ZoneObject[] {
       confirmed: false,
       reviewUnit: calibrated ? 'mm' : 'source',
       mmPerSourceUnit: 1,
+      calibrationDrawingId: calibrationDrawingId?.trim() || undefined,
       pixelToMeter: calibrated ? 0.001 : undefined,
       sourceAnalysisId: plan.analysisId,
       sourceAnalysisRevision: plan.analysisRevision || 1,
@@ -1193,12 +1205,14 @@ export const useOfficeStore = defineStore('office', {
       const tone = (['blue', 'green', 'pink', 'yellow', 'purple'] as const)[count % 5]
       const basis = resolveReviewDrawingBasis(this.files[0], this.floorPlan)
       const inheritedScale = asMm ? basis.mmPerSourceUnit : 1
+      const calibrationDrawingId = currentCalibrationDrawingId(this.files[0], this.floorPlan)
       const zone: ZoneObject = {
         id: uid('zone'), kind: 'zone',
         x: bounds.minX, y: bounds.minY, w: bounds.maxX - bounds.minX, h: bounds.maxY - bounds.minY,
         name: target?.name ?? `手动空间 ${count + 1}`, structureSpaceId: target?.structureSpaceId, zoneType: 'OPEN_OFFICE', displayCategory: DEFAULT_FUNCTIONAL_ZONE, ...target?.category, seats: 0, note: '', tone,
         polygon, sourcePolygon: polygon.map(([x, y]) => [x / inheritedScale, y / inheritedScale] as [number, number]),
         reviewUnit: asMm ? 'mm' : 'source', mmPerSourceUnit: inheritedScale,
+        calibrationDrawingId,
         pixelToMeter: asMm ? 0.001 : undefined,
         actualWidthMm: asMm ? bounds.maxX - bounds.minX : undefined,
         actualDepthMm: asMm ? bounds.maxY - bounds.minY : undefined,
@@ -1390,7 +1404,10 @@ export const useOfficeStore = defineStore('office', {
       })
       const previousZones = remote.objects.filter((object): object is ZoneObject => object.kind === 'zone')
       const existingZoneIds = new Set(previousZones.map(zone => zone.id))
-      const newZones = preserveManualFunctionalZones(recognizedZones(plan), previousZones, plan, snapshot.floorPlan)
+      const newZones = preserveManualFunctionalZones(
+        recognizedZones(plan, plan.inputMode === 'manual' ? undefined : currentCalibrationDrawingId(drawing, plan)),
+        previousZones, plan, snapshot.floorPlan,
+      )
       let commitError: unknown
       let changedLocally = false
       const applied = await this.commitCanvasCart(() => {
@@ -1583,6 +1600,7 @@ export const useOfficeStore = defineStore('office', {
       const bounds = polygonBoundsMm(ring)
       if (!bounds) return '合并结果无效'
       const overlapIds = [...this.overlappingZoneIdsFor(keep), ...this.overlappingZoneIdsFor(drop)]
+      const sharedDrawingId = sharedZoneCalibrationDrawingId([keep, drop], this.files[0], this.floorPlan)
       return this.commitReviewGeometry(canvas => {
         const keep = canvas.objects.find((object): object is ZoneObject => object.kind === 'zone' && object.id === keepId)!
         keep.polygon = ring
@@ -1593,6 +1611,8 @@ export const useOfficeStore = defineStore('office', {
         keep.actualWidthMm = keep.reviewUnit === 'mm' ? keep.w : undefined
         keep.actualDepthMm = keep.reviewUnit === 'mm' ? keep.h : undefined
         keep.geometrySource = 'manual_geometry'
+        if (sharedDrawingId) keep.calibrationDrawingId = sharedDrawingId
+        else delete keep.calibrationDrawingId
         keep.confirmed = false
         keep.confirmedAt = undefined
         invalidateSpaceReview(keep)
@@ -1639,11 +1659,12 @@ export const useOfficeStore = defineStore('office', {
       const usedNames = new Set(this.zones.filter(zone => !deletedIds.has(zone.id)).map(zone => zone.name))
       const baseName = derivedZoneName(first.name, '（交集）')
       const baseZoneCount = this.zones.length
+      const sharedDrawingId = sharedZoneCalibrationDrawingId([first, second], this.files[0], this.floorPlan)
       const created = result.rings.map((ring, index) => {
         const name = index === 0 && !usedNames.has(baseName)
           ? (usedNames.add(baseName), baseName)
           : nextDerivedZoneName(baseName, usedNames)
-        return buildDerivedZone(first, ring, name, baseZoneCount + index)
+        return buildDerivedZone(first, ring, name, baseZoneCount + index, sharedDrawingId)
       })
       try {
         planZoneDeletion(this.objects, this.cart, deletedIds, createUuid)
@@ -1707,7 +1728,17 @@ export const useOfficeStore = defineStore('office', {
       const revision = this.canvasRevision
       const objects = this.objects
       const cart = this.cart
-      const splitTemplate = (zone: ZoneObject) => clearSet.has(zone.id) ? { ...zone, ...clearZoneStructuralPatch(zone) } : zone
+      const sourceDrawingIds = new Map([
+        [first.id, zoneCalibrationDrawingId(first, this.files[0], this.floorPlan)],
+        [second.id, zoneCalibrationDrawingId(second, this.files[0], this.floorPlan)],
+      ])
+      const splitTemplate = (zone: ZoneObject): ZoneObject => {
+        const base = clearSet.has(zone.id) ? { ...zone, ...clearZoneStructuralPatch(zone) } : { ...zone }
+        const drawingId = sourceDrawingIds.get(zone.id)
+        if (drawingId) base.calibrationDrawingId = drawingId
+        else delete base.calibrationDrawingId
+        return base
+      }
       const buildPieces = (zone: ZoneObject, rings: Array<Array<[number, number]>>): SplitPiece[] => {
         const validRings = rings.filter(ring => !!polygonBoundsMm(ring))
         if (!validRings.length) return []
@@ -2918,12 +2949,16 @@ export const useOfficeStore = defineStore('office', {
         return '当前楼层没有可校准的底图'
       }
       if (!drawing.drawingId && !planMatchesDrawing) return '底图缺少标识，无法保存校准，请重新上传'
-      const basis = resolveReviewDrawingBasis(drawing, planMatchesDrawing ? this.floorPlan : null)
+      const matchedPlan = planMatchesDrawing ? this.floorPlan : null
+      const basis = resolveReviewDrawingBasis(drawing, matchedPlan)
+      const currentDrawingId = currentCalibrationDrawingId(drawing, matchedPlan)
       const factor = lengthMm / referenceDistance
       const excluded = new Set(excludedZoneIds)
-      // 首次校准必须换算全部源坐标空间，不能留下部分 SOURCE_PAGE；已有毫米空间不在此列，且会保留原尺寸。
+      // 首次校准必须换算当前底图的全部源坐标空间；其他底图或独立空间不在此列。
       if (!basis.calibrated && this.zones.some(zone =>
-        excluded.has(zone.id) && zoneCalibrationScale(zone, basis, 1).convert)) {
+        excluded.has(zone.id) && zoneCalibrationScale(
+          zone, basis, 1, zoneFollowsCalibrationDrawing(zone, drawing, matchedPlan),
+        ).convert)) {
         return '首次校准必须统一应用到全部空间'
       }
       const trace = drawing.trace?.id === this.floorPlan?.analysisId ? drawing.trace : undefined
@@ -2932,11 +2967,15 @@ export const useOfficeStore = defineStore('office', {
       if (!Number.isFinite(nextScale) || nextScale <= 0) return '无效的校准比例'
       const affected = this.zones.filter(zone => !excluded.has(zone.id))
       const targets = affected
-        .map(zone => ({ zone, scale: zoneCalibrationScale(zone, basis, nextScale) }))
+        .map(zone => ({
+          zone,
+          scale: zoneCalibrationScale(zone, basis, nextScale, zoneFollowsCalibrationDrawing(zone, drawing, matchedPlan)),
+        }))
         .filter(entry => entry.scale.convert)
-      const lockedZone = targets.find(entry => entry.zone.locked)?.zone
+      const geometryTargets = targets.filter(entry => entry.scale.geometryChanged)
+      const lockedZone = geometryTargets.find(entry => entry.zone.locked)?.zone
       if (lockedZone) return `「${lockedZone.name}」已锁定，请先解锁后再校准`
-      const changes = targets.map(({ zone, scale }) => {
+      const changes = geometryTargets.map(({ zone, scale }) => {
         const ring = zoneRing(zone)
         const { oldZoneScale, zoneFactor } = scale
         const polygon = ring.map(([x, y]): [number, number] => [x * zoneFactor, y * zoneFactor])
@@ -2944,6 +2983,7 @@ export const useOfficeStore = defineStore('office', {
       })
       if (changes.some(change => !change.bounds || ringProblem(change.polygon))) return '校准后空间轮廓无效，请调整校准长度'
       const draftChanges = new Map(changes.map(change => [change.id, change]))
+      const targetIds = new Set(targets.map(entry => entry.zone.id))
       return this.commitReviewGeometry(canvas => {
         const draftDrawing = canvas.files[0]
         const tracePlan = trace && draftDrawing ? tracePlanForFile({ ...draftDrawing, trace: { ...trace, mmPerSourceUnit: nextScale } }) : null
@@ -2970,8 +3010,12 @@ export const useOfficeStore = defineStore('office', {
         }
         canvas.objects.forEach(zone => {
           if (zone.kind !== 'zone') return
+          if (targetIds.has(zone.id) && currentDrawingId) zone.calibrationDrawingId = currentDrawingId
           const change = draftChanges.get(zone.id)
-          if (!change) return
+          if (!change) {
+            if (targetIds.has(zone.id)) zone.mmPerSourceUnit = nextScale
+            return
+          }
           const { ring, oldZoneScale, zoneFactor, polygon, bounds } = change
           if (!zone.sourcePolygon) zone.sourcePolygon = ring.map(([x, y]) => [x / oldZoneScale, y / oldZoneScale])
           zone.polygon = polygon
@@ -3117,7 +3161,10 @@ export const useOfficeStore = defineStore('office', {
         } else this.floorPlanError = '来源识别版本已变化，已保留当前编辑；请核对新版本后重新导入，不自动替换底图'
         return
       }
-      const newZones = preserveManualFunctionalZones(recognizedZones(plan), this.zones, plan, this.floorPlan)
+      const calibrationDrawingId = plan.inputMode !== 'manual' && drawing && drawingMatchesPlan(drawing, plan)
+        ? currentCalibrationDrawingId(drawing, plan)
+        : undefined
+      const newZones = preserveManualFunctionalZones(recognizedZones(plan, calibrationDrawingId), this.zones, plan, this.floorPlan)
       this.objectUpdate(() => {
         this.floorPlan = plan
         this.floorPlanError = null
