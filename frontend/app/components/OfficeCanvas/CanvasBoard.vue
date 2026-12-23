@@ -1310,7 +1310,15 @@ function combineSelectedFurniture() {
 function ungroupSelectedFurniture() {
   if (props.readOnly || !store.designZoneId) return
   if (!selectedProductGroup.value) return
+  const targetId = menuTargetId.value && selectedFurnitureIds.value.includes(menuTargetId.value)
+    ? menuTargetId.value
+    : selectedFurnitureIds.value[0]
   saveZoneProductGroups(ungroupProductGroups(zoneProductGroups.value, selectedFurnitureIds.value))
+  // 解除组合后立即收窄为当前家具，避免残留整组选中导致继续联动拖动/变换。
+  if (targetId) {
+    selectedFurnitureIds.value = [targetId]
+    selectedId.value = targetId
+  }
 }
 const productLocks = ref<FurnitureProductLockMap>({})
 function reloadProductLocks() {
