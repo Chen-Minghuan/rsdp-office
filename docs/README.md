@@ -317,6 +317,16 @@ pnpm e2e:catalog-selection
 
 前者覆盖桌面 grid、排版操作双列、窄屏 footer 可达及概念/正式效果图等流程；后者覆盖选品上下文、分组/补选/替换、缓存价格优先和快照回退。两者均不替代真实后端、商品源或业务验收。
 
+画布家具长按径向菜单、产品替换、产品组合/解除组合、产品上锁及组合旋转/镜像联动：先执行 `pnpm build`，再运行纯函数与选品模拟回归：
+
+```bash
+pnpm test:furniture-product-groups
+pnpm test:furniture-product-locks
+pnpm e2e:product-scheme
+```
+
+产品组合与上锁仅保存在浏览器 localStorage，按工作区与楼层隔离，不写入服务端；3D 锁定回归由 `pnpm e2e:white-model` 覆盖。详见 [LAYOUT-008](tasks/LAYOUT-008-multi-furniture-selection.md#2026-12-23-测试补全与修复)。
+
 如未安装 Playwright 浏览器，可设置 `PLAYWRIGHT_EXECUTABLE_PATH` 为本机 Chrome/Chromium 可执行文件路径。`BASE_URL` 和 `OUT_DIR` 可覆盖测试地址与截图目录。
 
 原设计流程冒烟测试也可使用 `MOCK_API=1 pnpm e2e:smoke` 隔离真实后端，避免受到现有项目状态影响或修改真实画布与方案。

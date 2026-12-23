@@ -66,7 +66,9 @@ import { planCartLineReduction, planZoneCartRestore, planZoneContentClear, planZ
 import { clearZoneStructuralPatch } from '~/utils/spatial/zoneContent'
 import { authEnabled, useAuth } from '~/composables/useAuth'
 import { projectPermissionsFor } from '~/utils/projectPermissions'
-import { canSetManualFurnitureMain, manualFurnitureGroupIds, manualFurnitureWholeGroupSelected, mirrorManualFurnitureItems, normalizeManualFurnitureGroups, planManualFurniturePlacement, prepareManualFurnitureCopies, reconcileManualFurnitureMove, rekeyManualFurnitureCopies, rotateManualFurnitureItems, withManualFurnitureMain } from '~/utils/manualFurnitureGroup'
+import { canSetManualFurnitureMain, manualFurnitureGroupIds, normalizeManualFurnitureGroups, planManualFurniturePlacement, prepareManualFurnitureCopies, reconcileManualFurnitureMove, rekeyManualFurnitureCopies, withManualFurnitureMain } from '~/utils/manualFurnitureGroup'
+import { expandProductGroupSelection, normalizeProductGroups, readFurnitureProductGroups } from '~/utils/furnitureProductGroups'
+import { mirrorFurnitureItemsWithProductGroups, rotateFurnitureItemsWithProductGroups } from '~/utils/furnitureProductTransforms'
 import { planManualFurnitureGrowth, type ManualGrowthCombination, type ManualGrowthHandle, type ManualGrowthType } from '~/utils/manualFurnitureGrowth'
 import { hasSelectedProduct } from '~/utils/catalogSelection'
 import { createRoomLayoutClipboard, createRoomLayoutPreview, planRoomLayoutPaste, type RoomLayoutClipboard } from '~/utils/roomLayoutPaste'
@@ -669,6 +671,12 @@ function debounce<T extends (this: any, ...args: any[]) => any>(fn: T, ms: numbe
     if (timer) clearTimeout(timer)
     timer = setTimeout(() => fn.apply(this, args), ms)
   }
+}
+
+/** 读取当前工作区/楼层保存的产品组合，并过滤掉已不存在的家具。 */
+function storedProductGroups(workspaceId: string, zoneId: string, items: FurnitureObject[]) {
+  const all = readFurnitureProductGroups(useAuth().storageScope.value, workspaceId)
+  return normalizeProductGroups(all[zoneId], items.map(item => item.id))
 }
 
 export const useOfficeStore = defineStore('office', {
@@ -1897,16 +1905,16 @@ export const useOfficeStore = defineStore('office', {
       if (!canEditFloor(this.workspaceId)) return '当前为只读查看模式'
       const zone = this.zones.find(item => item.id === zoneId)
       if (this.zoneLockedProblem(zoneId, '旋转家具')) return '已锁定，请先解锁后再旋转家具'
-      const selected = new Set(ids)
+      const requested = new Set(ids)
       const current = this.furnitureForZone(zoneId)
-      const items = current.filter(item => selected.has(item.id))
-      if (!zone || !items.length || items.length !== selected.size) return '所选家具无效'
+      const requestedItems = current.filter(item => requested.has(item.id))
+      if (!zone || !requestedItems.length || requestedItems.length !== requested.size) return '所选家具无效'
       if (!Number.isFinite(angleDeg) || angleDeg % 360 === 0) return '请输入非零旋转角度'
-      const wholeManualGroup = manualFurnitureWholeGroupSelected(ids, current)
-      // 手动组绕共同中心刚体旋转；普通多选保留原逐件原地旋转语义。
-      const candidates = wholeManualGroup ? rotateManualFurnitureItems(items, angleDeg) : items.map(item => ({
-        ...item, rotation: ((item.rotation + angleDeg) % 360 + 360) % 360,
-      }))
+      const groups = storedProductGroups(this.workspaceId, zoneId, current)
+      const selected = new Set(expandProductGroupSelection(groups, ids))
+      const items = current.filter(item => selected.has(item.id))
+      // 产品组合与手动组绕共同中心刚体旋转；普通多选保留原逐件原地旋转语义。
+      const candidates = rotateFurnitureItemsWithProductGroups(items, current, groups, angleDeg)
       const remaining = current.filter(item => !selected.has(item.id))
       const rotatedLayout = [...remaining, ...candidates]
       const channelBlockers = savedFurnitureChannelBlockers(zone, current)
@@ -2278,17 +2286,15 @@ export const useOfficeStore = defineStore('office', {
       if (!canEditFloor(this.workspaceId)) return '当前为只读查看模式'
       if (this.zoneLockedProblem(zoneId, '镜像家具')) return '已锁定，请先解锁后再镜像家具'
       const zone = this.zones.find(item => item.id === zoneId)
-      const selected = new Set(ids)
+      const requested = new Set(ids)
       const current = this.furnitureForZone(zoneId)
+      const requestedItems = current.filter(item => requested.has(item.id))
+      if (!zone || !requestedItems.length || requestedItems.length !== requested.size) return '所选家具无效'
+      const groups = storedProductGroups(this.workspaceId, zoneId, current)
+      const selected = new Set(expandProductGroupSelection(groups, ids))
       const items = current.filter(item => selected.has(item.id))
-      if (!zone || !items.length || items.length !== selected.size) return '所选家具无效'
-      const wholeManualGroup = manualFurnitureWholeGroupSelected(ids, current)
-      // M·R(θ)·S = R(-θ)·M·S：按钮始终相对画布镜像，底层仍使用局部镜像几何。
-      const candidates = wholeManualGroup ? mirrorManualFurnitureItems(items, axis) : items.map(item => ({
-        ...item,
-        rotation: (360 - item.rotation) % 360,
-        ...(axis === 'y' ? { mirrorY: !item.mirrorY } : { mirrorX: !item.mirrorX }),
-      }))
+      // M·R(θ)·S = R(-θ)·M·S：按钮始终相对画布镜像，底层仍使用局部镜像几何；产品组合整体镜像。
+      const candidates = mirrorFurnitureItemsWithProductGroups(items, current, groups, axis)
       const remaining = current.filter(item => !selected.has(item.id))
       const mirroredLayout = [...remaining, ...candidates]
       const channelBlockers = savedFurnitureChannelBlockers(zone, current)
