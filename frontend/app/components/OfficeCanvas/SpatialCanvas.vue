@@ -64,7 +64,7 @@ const emit = defineEmits<{
   (e: 'selectObstacle', id: string | null): void
   (e: 'obstacleTransformStart', id: string, handle: string, point: { x: number; y: number }): void
   (e: 'selectVertex', spaceId: string, vertexId: string, modifiers: { uniformScale: boolean }): void
-  (e: 'editDimension', spaceId: string, edgeIndex: number, screen: { x: number; y: number }): void
+  (e: 'editDimension', spaceId: string, edgeVertexIds: [string, string], screen: { x: number; y: number }): void
   (e: 'blankPointerDown'): void
   (e: 'insertVertex', spaceId: string, edgeIndex: number): void
   (e: 'transformStart', spaceId: string, operation: ContourOperation, point: { x: number; y: number }): void
@@ -215,8 +215,13 @@ const dimensions = computed(() => {
     if (nx * (midpoint.x - center.x) + ny * (midpoint.y - center.y) < 0) { nx = -nx; ny = -ny }
     const offset = 31
     const lengthMm = Math.hypot(b[0] - a[0], b[1] - a[1])
+    const edgeVertexIds: [string, string] = [
+      space.designGeometry.outerVertexIds[i]!,
+      space.designGeometry.outerVertexIds[(i + 1) % ring.length]!,
+    ]
     return {
       edgeIndex: i,
+      edgeVertexIds,
       lengthMm,
       editable: isIncident && !props.interactionActive,
       start,
@@ -467,10 +472,11 @@ function onPointerDown(event: PointerEvent) {
   // 点击相邻尺寸标签弹出数值输入，不进入指针捕获、拖动或空白取消。
   if (!isPan && !props.pointerInSourceCoordinates && props.tool === 'edit' && editingSpace.value) {
     const dimensionEl = element.closest('[data-dimension-edge]')
-    const edgeAttr = dimensionEl?.getAttribute('data-dimension-edge')
-    if (edgeAttr !== null && edgeAttr !== undefined) {
+    const startId = dimensionEl?.getAttribute('data-dimension-edge-start')
+    const endId = dimensionEl?.getAttribute('data-dimension-edge-end')
+    if (startId && endId) {
       event.stopPropagation()
-      emit('editDimension', editingSpace.value.spaceId, Number(edgeAttr), screen)
+      emit('editDimension', editingSpace.value.spaceId, [startId, endId], screen)
       return
     }
   }
@@ -742,6 +748,8 @@ onBeforeUnmount(() => {
             <g :transform="'translate(' + dimension.label.x + ',' + dimension.label.y + ') ' + (dimension.vertical ? 'rotate(-90)' : '')"
               :class="dimension.editable ? 'pointer-events-auto cursor-pointer' : undefined"
               :data-dimension-edge="dimension.editable ? dimension.edgeIndex : undefined"
+              :data-dimension-edge-start="dimension.editable ? dimension.edgeVertexIds[0] : undefined"
+              :data-dimension-edge-end="dimension.editable ? dimension.edgeVertexIds[1] : undefined"
               :data-testid="dimension.editable ? 'dimension-label-' + dimension.edgeIndex : undefined">
               <title v-if="dimension.editable">点击输入边长数值 (mm)</title>
               <rect x="-29" y="-10" width="58" height="20" rx="3"

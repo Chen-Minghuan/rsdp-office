@@ -17,7 +17,7 @@ import type { FloorPlanDrawingBounds } from '~/types/floorPlan'
 import type { ZoneObject } from '~/types/office'
 import type { LayoutRegion } from '~/types/layoutPlanning'
 import type { SpatialFacility, SpatialFacilityKind, SpatialObstacleKind } from '~/types/spatial'
-import { snapPointToAxisGuides, transformContour, scalePolygonContourUniform, scaleRectangleContourUniform, scaleRectangleContourFree, scalePolygonContourFree, resizeEdgeFromVertex } from '~/utils/spatial/contourTransform'
+import { MIN_VALID_EDGE_LENGTH_MM, snapPointToAxisGuides, transformContour, scalePolygonContourUniform, scaleRectangleContourUniform, scaleRectangleContourFree, scalePolygonContourFree, resizeEdgeFromVertex } from '~/utils/spatial/contourTransform'
 import type { AxisGuides, ContourOperation, ContourPoint } from '~/utils/spatial/contourTransform'
 import { polygonBounds, polygonCentroid, rotateRing, ringBoundsCenter, sketchShapePolygon } from '~/utils/spatial/geometry'
 import { measureText, snapAxisPoint } from '~/utils/spatial/reviewMeasure'
@@ -141,7 +141,7 @@ let measureErrorTimer: ReturnType<typeof setTimeout> | null = null
 const calibrationLength = ref(1200), calibrationInput = ref<HTMLInputElement | null>(null)
 const drag = ref<{ zoneId: string; index: number; polygon: Array<[number, number]>; initial?: Array<[number, number]>; start?: ContourPoint; operation?: ContourOperation; inserted?: boolean; cornerScale?: boolean; uniformScale?: boolean; scaleInvalid?: boolean; rotation?: { center: ContourPoint; startAngle: number; angle: number } } | null>(null)
 const selectedVertex = ref<{ zoneId: string; index: number } | null>(null)
-const dimensionEditing = ref<{ zoneId: string; edgeIndex: number; vertexIndex: number; initialLength: number; screen: { x: number; y: number } } | null>(null)
+const dimensionEditing = ref<{ zoneId: string; edgeVertexIds: [string, string]; vertexId: string; initialLength: number; screen: { x: number; y: number } } | null>(null)
 const dimensionInputValue = ref('')
 const dimensionInputRef = ref<HTMLInputElement | null>(null)
 const axisGuides = ref<AxisGuides | null>(null)
@@ -976,7 +976,7 @@ const scaleDragHint = computed(() => {
   const width = rectangle ? length(current, 0) : currentBounds.width
   const depth = rectangle ? length(current, 1) : currentBounds.depth
   const screen = toScreen(scalePointer.value, scene.value.workingCoordinateSystem, camera.value)
-  const isUniform = !!(draft.uniformScale || altPressed.value)
+  const isUniform = !!draft.uniformScale
   return {
     text: `${isUniform ? `等比缩放 ${percent}%` : '缩放'} · ${Math.round(width).toLocaleString()} × ${Math.round(depth).toLocaleString()} mm`,
     style: {
@@ -2080,20 +2080,22 @@ function closeDimensionEdit() {
   dimensionEditing.value = null
   dimensionInputValue.value = ''
 }
-function openDimensionEdit(zoneId: string, edgeIndex: number, screen: { x: number; y: number }) {
+function openDimensionEdit(zoneId: string, edgeVertexIds: [string, string], screen: { x: number; y: number }) {
   if (readOnly.value || store.canvasCartBusy || geometryGuard.value || tool.value !== 'edit') return
   const selection = selectedVertex.value
   if (!selection || selection.zoneId !== zoneId) return
   const zone = store.zones.find(item => item.id === zoneId)
   if (!zone?.polygon || zone.locked) return
-  const ring = zone.polygon
-  const n = ring.length
-  if (edgeIndex < 0 || edgeIndex >= n) return
-  if (selection.index !== edgeIndex && selection.index !== (edgeIndex + 1) % n) return
-  const a = ring[edgeIndex]!, b = ring[(edgeIndex + 1) % n]!
+  const geometry = geometryForZone(zone)
+  const vertexId = geometry.outerVertexIds[selection.index]
+  if (!vertexId || (vertexId !== edgeVertexIds[0] && vertexId !== edgeVertexIds[1])) return
+  const aIndex = geometry.outerVertexIds.indexOf(edgeVertexIds[0])
+  const bIndex = geometry.outerVertexIds.indexOf(edgeVertexIds[1])
+  if (aIndex < 0 || bIndex < 0) return
+  const a = zone.polygon[aIndex]!, b = zone.polygon[bIndex]!
   const len = Math.hypot(b[0] - a[0], b[1] - a[1])
   if (!(len > 0)) return
-  dimensionEditing.value = { zoneId, edgeIndex, vertexIndex: selection.index, initialLength: len, screen }
+  dimensionEditing.value = { zoneId, edgeVertexIds, vertexId, initialLength: len, screen }
   dimensionInputValue.value = String(Math.round(len))
   nextTick(() => {
     dimensionInputRef.value?.focus()
@@ -2105,8 +2107,8 @@ async function applyDimensionEdit() {
   if (!editing) return
   if (readOnly.value || store.canvasCartBusy || geometryGuard.value) { closeDimensionEdit(); return }
   const val = Number(dimensionInputValue.value)
-  if (!Number.isFinite(val) || val < 10) {
-    notify('请输入大于等于 10 mm 的有效边长数值', { type: 'warning' })
+  if (!Number.isFinite(val) || !(val > MIN_VALID_EDGE_LENGTH_MM)) {
+    notify(`请输入大于 ${MIN_VALID_EDGE_LENGTH_MM} mm 的有效边长数值`, { type: 'warning' })
     return
   }
   const zone = store.zones.find(item => item.id === editing.zoneId)
@@ -2115,7 +2117,16 @@ async function applyDimensionEdit() {
     closeDimensionEdit()
     return
   }
-  const nextPolygon = resizeEdgeFromVertex(zone.polygon, editing.edgeIndex, editing.vertexIndex, val)
+  const geometry = geometryForZone(zone)
+  const space = scene.value.spaces.find(item => item.spaceId === zone.id)
+  const nextPolygon = resizeEdgeFromVertex(
+    zone.polygon,
+    geometry.outerVertexIds,
+    editing.edgeVertexIds,
+    editing.vertexId,
+    val,
+    space?.rectangleFrame ?? null,
+  )
   if (!nextPolygon) { notify('边长数值无效，无法更新轮廓', { type: 'error' }); return }
   const problem = ringProblem(nextPolygon)
   if (problem) { notify('轮廓未更新：' + problem, { type: 'error' }); return }
@@ -2133,7 +2144,9 @@ async function applyDimensionEdit() {
   if (decision === 'undo') { notify('已撤销本次边长修改，空间与对象保持不变'); return }
   const saveProblem = await store.updateZonePolygon(zone.id, nextPolygon, decision === 'clear' ? [zone.id] : [])
   if (saveProblem) { notify('边长未保存：' + saveProblem, { type: 'error' }); return }
-  selectedVertex.value = { zoneId: editing.zoneId, index: editing.vertexIndex }
+  const updatedZone = store.zones.find(item => item.id === editing.zoneId)
+  const nextVertexIndex = updatedZone ? geometryForZone(updatedZone).outerVertexIds.indexOf(editing.vertexId) : -1
+  selectedVertex.value = nextVertexIndex >= 0 ? { zoneId: editing.zoneId, index: nextVertexIndex } : null
   notify(`边长已更新为 ${Math.round(val).toLocaleString()} mm${decision === 'clear' ? '；已清空该空间的结构类对象' : ''}`, { type: 'success' })
 }
 function traceKey(event: KeyboardEvent) {
@@ -2334,7 +2347,7 @@ function pointerMove(point: { x: number; y: number }) {
     }
     scalePointer.value = { ...point }
     const rectangle = scene.value.spaces.find(space => space.spaceId === draft.zoneId)?.rectangleFrame
-    const isUniform = !!(draft.uniformScale || altPressed.value)
+    const isUniform = !!draft.uniformScale
     const scaled = rectangle && draft.initial.length === 4
       ? (isUniform ? scaleRectangleContourUniform : scaleRectangleContourFree)(draft.initial, draft.index, draft.start, current)
       : (isUniform ? scalePolygonContourUniform : scalePolygonContourFree)(draft.initial, draft.index, draft.start, current)
@@ -2815,7 +2828,7 @@ onBeforeUnmount(() => {
             :annotation-hover-active="tool === 'region-poly'" :cursor-override="annotationPolyCursor"
             @pointer-down="pointerDown" @pointer-move="pointerMove" @pointer-up="pointerUp" @pointer-leave="pointerLeave" @blank-pointer-down="blankPointerDown" />
           <div v-if="dimensionEditing" class="absolute z-30 flex items-center gap-1.5 rounded-md border border-accent bg-white px-2 py-1.5 text-xs shadow-panel" :style="dimensionEditStyle" data-testid="dimension-edit-popover" @pointerdown.stop>
-            <input ref="dimensionInputRef" v-model="dimensionInputValue" type="number" min="10" step="10" class="w-20 rounded border border-line px-1.5 py-0.5 text-xs text-ink outline-none focus:border-accent" aria-label="边长数值 (mm)" data-testid="dimension-length-input" @keydown.enter.prevent="applyDimensionEdit" @keydown.esc.prevent.stop="closeDimensionEdit">
+            <input ref="dimensionInputRef" v-model="dimensionInputValue" type="number" min="1" step="any" class="w-20 rounded border border-line px-1.5 py-0.5 text-xs text-ink outline-none focus:border-accent" aria-label="边长数值 (mm)" data-testid="dimension-length-input" @keydown.enter.prevent="applyDimensionEdit" @keydown.esc.prevent.stop="closeDimensionEdit">
             <span class="text-[11px] text-muted">mm</span>
             <button type="button" class="rounded bg-accent px-2 py-0.5 text-[11px] font-medium text-white" data-testid="dimension-length-confirm" @mousedown.prevent @click="applyDimensionEdit">确定</button>
             <button type="button" class="rounded border border-line px-1.5 py-0.5 text-[11px] text-muted" data-testid="dimension-length-cancel" @mousedown.prevent @click="closeDimensionEdit">×</button>

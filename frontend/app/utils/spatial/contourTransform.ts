@@ -1,4 +1,8 @@
+import type { RectangleFrame } from '~/types/spatial'
 import { inferRectangleFrame, resizeRectangle } from './geometry'
+
+/** 与 docs/spatial/geometry-rules.md 一致：最短有效边 > 1 mm。 */
+export const MIN_VALID_EDGE_LENGTH_MM = 1
 
 export type ContourPoint = { x: number; y: number }
 export type ResizeHandle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w'
@@ -107,56 +111,75 @@ export function scaleRectangleContourFree(ring: Ring, vertexIndex: number, start
   return result
 }
 
-/** 任意多边形自由缩放：固定被拖角点对侧的包围盒边，按水平/垂直方向独立缩放。翻转或退化返回 null。 */
+/** 任意多边形自由缩放：固定被拖角点对侧的包围盒边，按被拖顶点相对固定边的实际投影计算 sx/sy，确保被拖顶点跟手。翻转或退化返回 null。 */
 export function scalePolygonContourFree(ring: Ring, vertexIndex: number, start: ContourPoint, current: ContourPoint): Ring | null {
   if (ring.length < 3 || !Number.isInteger(vertexIndex) || vertexIndex < 0 || vertexIndex >= ring.length) return null
   if (![start.x, start.y, current.x, current.y].every(Number.isFinite) || ring.some(point => !Number.isFinite(point[0]) || !Number.isFinite(point[1]))) return null
   const xs = ring.map(point => point[0]), ys = ring.map(point => point[1])
   const left = Math.min(...xs), right = Math.max(...xs), top = Math.min(...ys), bottom = Math.max(...ys)
-  const width = right - left, height = bottom - top
-  if (!(width > 0) || !(height > 0)) return null
+  if (!(right - left > 0) || !(bottom - top > 0)) return null
   const centerX = (left + right) / 2, centerY = (top + bottom) / 2
   const vertex = ring[vertexIndex]!
   const horizontal = vertex[0] >= centerX ? 1 : -1
   const vertical = vertex[1] >= centerY ? 1 : -1
-  const newWidth = width + horizontal * (current.x - start.x)
-  const newHeight = height + vertical * (current.y - start.y)
-  if (!(newWidth > 0) || !(newHeight > 0)) return null
-  const sx = newWidth / width, sy = newHeight / height
   const anchorX = horizontal < 0 ? right : left, anchorY = vertical < 0 ? bottom : top
+  const baseDx = vertex[0] - anchorX, baseDy = vertex[1] - anchorY
+  if (!(Math.abs(baseDx) > 0) || !(Math.abs(baseDy) > 0)) return null
+  const nextDx = vertex[0] + (current.x - start.x) - anchorX
+  const nextDy = vertex[1] + (current.y - start.y) - anchorY
+  const sx = nextDx / baseDx, sy = nextDy / baseDy
+  if (!(sx > 0) || !(sy > 0)) return null
   return ring.map(([x, y]): [number, number] => [anchorX + (x - anchorX) * sx, anchorY + (y - anchorY) * sy])
 }
 
-/** 从指定角点按输入边长调整相邻边；矩形整体平移该对边以保持直角与旋转角，非矩形只移动该角点。 */
-export function resizeEdgeFromVertex(ring: Ring, edgeIndex: number, movingVertexIndex: number, newLength: number): Ring | null {
+/** 从指定稳定顶点 ID 按输入边长（> 1 mm）调整相邻边；仅当显式传入有效 rectangleFrame 时按矩形传播对边，否则只移动该顶点。 */
+export function resizeEdgeFromVertex(
+  ring: Ring,
+  outerVertexIds: readonly string[],
+  edgeVertexIds: readonly [string, string],
+  movingVertexId: string,
+  newLength: number,
+  rectangleFrame: RectangleFrame | null = null,
+): Ring | null {
   const n = ring.length
-  if (n < 3 || !Number.isInteger(edgeIndex) || edgeIndex < 0 || edgeIndex >= n) return null
-  if (!Number.isFinite(newLength) || !(newLength > 0)) return null
+  if (n < 3 || outerVertexIds.length !== n) return null
+  if (!Number.isFinite(newLength) || !(newLength > MIN_VALID_EDGE_LENGTH_MM)) return null
   if (ring.some(point => !Number.isFinite(point[0]) || !Number.isFinite(point[1]))) return null
-  const aIndex = edgeIndex, bIndex = (edgeIndex + 1) % n
-  if (movingVertexIndex !== aIndex && movingVertexIndex !== bIndex) return null
-  const fixedVertexIndex = movingVertexIndex === aIndex ? bIndex : aIndex
-  const fixed = ring[fixedVertexIndex]!, moving = ring[movingVertexIndex]!
+  const aIndex = outerVertexIds.indexOf(edgeVertexIds[0])
+  const bIndex = outerVertexIds.indexOf(edgeVertexIds[1])
+  if (aIndex < 0 || bIndex < 0) return null
+  if ((aIndex + 1) % n !== bIndex && (bIndex + 1) % n !== aIndex) return null
+  if (movingVertexId !== edgeVertexIds[0] && movingVertexId !== edgeVertexIds[1]) return null
+  const movingIndex = outerVertexIds.indexOf(movingVertexId)
+  const fixedVertexId = movingVertexId === edgeVertexIds[0] ? edgeVertexIds[1] : edgeVertexIds[0]
+  const fixedIndex = outerVertexIds.indexOf(fixedVertexId)
+  const fixed = ring[fixedIndex]!, moving = ring[movingIndex]!
   const dx = moving[0] - fixed[0], dy = moving[1] - fixed[1]
   const oldLen = Math.hypot(dx, dy)
   if (!(oldLen > 0)) return null
   const ux = dx / oldLen, uy = dy / oldLen
   const delta = newLength - oldLen
   const result: Ring = ring.map(([x, y]): [number, number] => [x, y])
-  if (n === 4) {
-    const geometry = {
-      type: 'POLYGON' as const, coordinateSystem: 'WORLD_MM' as const,
-      outer: ring.map(([x, y]): [number, number] => [x, y]),
-      outerVertexIds: ring.map((_, index) => `V-${index}`), holes: [], holeVertexIds: [],
-    }
-    if (inferRectangleFrame(geometry)) {
-      const otherMovingIndex = (fixedVertexIndex + 2) % 4
-      result[movingVertexIndex] = [moving[0] + ux * delta, moving[1] + uy * delta]
-      result[otherMovingIndex] = [ring[otherMovingIndex]![0] + ux * delta, ring[otherMovingIndex]![1] + uy * delta]
-      return result
+  if (rectangleFrame && n === 4) {
+    const corners = rectangleFrame.cornerVertexIds
+    const cornerIds = [corners.u0v0, corners.u1v0, corners.u1v1, corners.u0v1]
+    if (cornerIds.every(id => outerVertexIds.includes(id))) {
+      const oppositeMap: Record<string, string> = {
+        [corners.u0v0]: corners.u1v1,
+        [corners.u1v1]: corners.u0v0,
+        [corners.u1v0]: corners.u0v1,
+        [corners.u0v1]: corners.u1v0,
+      }
+      const otherMovingId = oppositeMap[fixedVertexId]
+      const otherMovingIndex = otherMovingId ? outerVertexIds.indexOf(otherMovingId) : -1
+      if (otherMovingIndex >= 0 && otherMovingIndex !== fixedIndex) {
+        result[movingIndex] = [moving[0] + ux * delta, moving[1] + uy * delta]
+        result[otherMovingIndex] = [ring[otherMovingIndex]![0] + ux * delta, ring[otherMovingIndex]![1] + uy * delta]
+        return result
+      }
     }
   }
-  result[movingVertexIndex] = [fixed[0] + ux * newLength, fixed[1] + uy * newLength]
+  result[movingIndex] = [fixed[0] + ux * newLength, fixed[1] + uy * newLength]
   return result
 }
 
