@@ -648,7 +648,7 @@ const dimensionFurniture = computed(() => {
   const items = drag.value?.mode !== 'furniture' && pending?.furniture.length ? [...furniture.value.filter(item => !pending.replaceIds.includes(item.id)), ...pending.furniture] : furniture.value
   return items.map(item => {
     if (drag.value?.mode === 'furniture' && drag.value.ids?.includes(item.id)) return rotatePreviewItem({ ...item, x: item.x + (drag.value.dx || 0), y: item.y + (drag.value.dy || 0) })
-    if (drag.value?.mode === 'preview-furniture' && (pending?.roomLayoutPaste || drag.value.id === item.id)) return { ...item, x: item.x + (drag.value.dx || 0), y: item.y + (drag.value.dy || 0) }
+    if (drag.value?.mode === 'preview-furniture' && (pending?.roomLayoutPaste || drag.value.ids?.includes(item.id) || drag.value.id === item.id)) return { ...item, x: item.x + (drag.value.dx || 0), y: item.y + (drag.value.dy || 0) }
     return rotatePreviewItem(item)
   })
 })
@@ -712,7 +712,7 @@ watch(() => store.obstaclePlacement, (draft, previous) => {
   if (draft) {
     obstaclePlacementLastId.value = null
     referenceEditing.value = null
-    tool.value = 'select'; selectedId.value = null; selectedFurnitureIds.value = []; selectedChannelIds.value = []
+    tool.value = 'select'; selectedId.value = null; selectedFurnitureIds.value = []; selectedPreviewIds.value = []; selectedChannelIds.value = []
     selectedConstraintIds.value = []; selectedRegionIds.value = []; selectedFacilityIds.value = []
     canvasWindow.value?.focus({ preventScroll: true })
   } else if (previous) {
@@ -758,7 +758,7 @@ watch(() => store.channelPlacement, (draft, previous) => {
   if (draft) {
     channelPlacementLastId.value = null
     referenceEditing.value = null
-    tool.value = 'select'; selectedId.value = null; selectedFurnitureIds.value = []; selectedChannelIds.value = []
+    tool.value = 'select'; selectedId.value = null; selectedFurnitureIds.value = []; selectedPreviewIds.value = []; selectedChannelIds.value = []
     canvasWindow.value?.focus({ preventScroll: true })
   } else if (previous) {
     const channels = designZone.value?.layoutPreferences?.channels || []
@@ -1044,6 +1044,15 @@ const objectDragging = computed(() => !!drag.value && drag.value.mode !== 'pan')
 watch(objectDragging, active => emit('dragChange', active))
 const selectedFurniture = computed(() => furniture.value.find(item => item.id === selectedId.value) || null)
 const selectedFurnitureIds = defineModel<string[]>('selectedFurnitureIds', { default: () => [] })
+const selectedPreviewIds = ref<string[]>([])
+watch(activePreview, preview => {
+  if (!preview || !preview.manuallyAdjusted) {
+    selectedPreviewIds.value = []
+    return
+  }
+  const valid = new Set(preview.furniture.map(item => item.id))
+  selectedPreviewIds.value = selectedPreviewIds.value.filter(id => valid.has(id))
+})
 const annotationLocked = defineModel<boolean>('annotationLocked', { default: false })
 const regionEditBlocked = computed(() => props.readOnly || annotationLocked.value)
 const selectedChannelIds = ref<string[]>([])
@@ -1428,11 +1437,22 @@ const furnitureStatusBadges = computed(() => {
       badge: [state?.badge, role].filter(Boolean).join(' · '),
       selected: state?.selected || false,
       role,
+      preview: false,
     }]
   })
 })
-function furnitureStatusBadgeStyle(entry: { item: FurnitureObject; badge: string }) {
-  const item = dragFurnitureItem(entry.item)
+/** 预览态主续角标独立叠加；旧 replaceIds 家具仍由 displayedFurniture 过滤，避免重复。 */
+const previewDeskRoleBadges = computed(() => {
+  if (mode.value !== 'design' || activeReference.value || !activePreview.value) return []
+  return activePreview.value.furniture.flatMap((item) => {
+    const role = item.manualDeskRole === 'main' ? '主桌' : item.manualDeskRole === 'continuation' ? '续桌' : ''
+    if (!role) return []
+    return [{ item, badge: role, selected: false, role, preview: true }]
+  })
+})
+const displayedStatusBadges = computed(() => [...furnitureStatusBadges.value, ...previewDeskRoleBadges.value])
+function furnitureStatusBadgeStyle(entry: { item: FurnitureObject; badge: string; preview?: boolean }) {
+  const item = entry.preview ? previewDragItem(entry.item) : dragFurnitureItem(entry.item)
   const screen = projectOverlayPoint(item.x + item.w / 2, item.y + item.h / 2)
   return {
     left: screen.x + 'px',
@@ -2257,7 +2277,7 @@ function clampChannelWidthDelta(d: DragState, rawDx: number): number {
     : Math.min(Math.max(rawDx, min + clearance - ox), ow - 1)
 }
 
-/** 组合预览未应用前即可拖动预览家具：拖动过程只改显示，松手一次性写回预览模型。 */
+/** 组合预览未应用前即可拖动预览家具：支持多选整组拖动，拖动过程只改显示，松手一次性写回预览模型。 */
 function onPreviewPointerDown(item: FurnitureObject, e: PointerEvent) {
   if (e.button !== 0 || mode.value !== 'design' || tool.value !== 'select' || !activePreview.value || !canvasWindow.value) return
   if (activePreview.value.roomLayoutPaste && store.canvasCartBusy) { e.preventDefault(); return }
@@ -2274,13 +2294,23 @@ function onPreviewPointerDown(item: FurnitureObject, e: PointerEvent) {
   selectedFurnitureIds.value = []
   selectedId.value = null
   moveProblem.value = ''
-  drag.value = { mode: 'preview-furniture', id: item.id, cx: p.x, cy: p.y, dx: 0, dy: 0 }
+  if (!activePreview.value.roomLayoutPaste && (e.shiftKey || e.ctrlKey || e.metaKey)) {
+    selectedPreviewIds.value = selectedPreviewIds.value.includes(item.id)
+      ? selectedPreviewIds.value.filter(id => id !== item.id)
+      : [...selectedPreviewIds.value, item.id]
+    return
+  }
+  const groupIds = !activePreview.value.roomLayoutPaste && selectedPreviewIds.value.includes(item.id) && selectedPreviewIds.value.length > 1
+    ? [...selectedPreviewIds.value]
+    : [item.id]
+  if (!activePreview.value.roomLayoutPaste) selectedPreviewIds.value = groupIds
+  drag.value = { mode: 'preview-furniture', id: item.id, ids: groupIds, cx: p.x, cy: p.y, dx: 0, dy: 0 }
   canvasWindow.value.setPointerCapture(e.pointerId)
 }
 
 function previewDragItem(item: FurnitureObject): FurnitureObject {
   const d = drag.value
-  return d?.mode === 'preview-furniture' && (activePreview.value?.roomLayoutPaste || d.id === item.id) ? { ...item, x: item.x + (d.dx || 0), y: item.y + (d.dy || 0) } : item
+  return d?.mode === 'preview-furniture' && (activePreview.value?.roomLayoutPaste || d.ids?.includes(item.id) || d.id === item.id) ? { ...item, x: item.x + (d.dx || 0), y: item.y + (d.dy || 0) } : item
 }
 
 function referenceCenterInRoom(p: { x: number; y: number }) {
@@ -2724,19 +2754,20 @@ function onPointerMove(e: PointerEvent) {
       moveProblem.value = ''
       return
     }
+    const movingIds = new Set(d.ids?.length ? d.ids : [d.id])
     const anchor = previewAll.find(item => item.id === d.id)
     if (anchor && snapEnabled.value) {
       const fp = officeFurnitureFootprint(anchor)
       const others = [
         ...displayedFurniture.value.map(officeFurnitureFootprint),
-        ...previewAll.filter(item => item.id !== d.id).map(officeFurnitureFootprint),
+        ...previewAll.filter(item => !movingIds.has(item.id)).map(officeFurnitureFootprint),
       ]
       const snapped = snapFurnitureEdges({ x: fp.x + d.dx, y: fp.y + d.dy, w: fp.w, h: fp.h }, designZone.value, others, FURNITURE_SNAP_TOLERANCE_MM)
       d.dx = snapped.x - fp.x
       d.dy = snapped.y - fp.y
       dragSnapGuides.value = { x: snapped.guideX, y: snapped.guideY }
     } else dragSnapGuides.value = { x: null, y: null }
-    const candidates = previewAll.map(item => item.id === d.id ? { ...item, x: item.x + d.dx!, y: item.y + d.dy! } : item)
+    const candidates = previewAll.map(item => movingIds.has(item.id) ? { ...item, x: item.x + d.dx!, y: item.y + d.dy! } : item)
     const spacing = activePreview.value.mixedSpacing
     moveProblem.value = officeFurnitureMoveProblem(designZone.value, candidates, [...displayedFurniture.value, ...previewAll])
       || (spacing ? mixedPlacementProblem(designZone.value, [...displayedFurniture.value, ...candidates], spacing) : null) || ''
@@ -3092,14 +3123,29 @@ function onPointerUp(e: PointerEvent) {
     if (problem) selectedFacilityIds.value = [d.id]
   } else if (d.mode === 'marquee') {
     drawPreview.value.style.display = 'none'
-    if (d.moved) {
+    const additive = e.shiftKey || e.ctrlKey || e.metaKey
+    if (activePreview.value && !activePreview.value.roomLayoutPaste) {
+      if (d.moved) {
+        const left = Math.min(d.x!, d.lastX!), right = Math.max(d.x!, d.lastX!)
+        const top = Math.min(d.y!, d.lastY!), bottom = Math.max(d.y!, d.lastY!)
+        const ids = activePreview.value.furniture.filter(item => {
+          const rect = officeFurnitureFootprint(item)
+          return rectMatchesMarquee(rect, { left, right, top, bottom }, exactMarquee.value)
+        }).map(item => item.id)
+        selectedPreviewIds.value = additive ? [...new Set([...selectedPreviewIds.value, ...ids])] : ids
+        selectedFurnitureIds.value = []
+        selectedId.value = null
+      } else if (!additive) {
+        selectedPreviewIds.value = []
+      }
+    } else if (d.moved) {
       const left = Math.min(d.x!, d.lastX!), right = Math.max(d.x!, d.lastX!)
       const top = Math.min(d.y!, d.lastY!), bottom = Math.max(d.y!, d.lastY!)
       const ids = furniture.value.filter(item => {
         const rect = officeFurnitureFootprint(item)
         return rectMatchesMarquee(rect, { left, right, top, bottom }, exactMarquee.value)
       }).map(item => item.id)
-      selectedFurnitureIds.value = e.shiftKey || e.ctrlKey || e.metaKey ? [...new Set([...selectedFurnitureIds.value, ...ids])] : ids
+      selectedFurnitureIds.value = additive ? [...new Set([...selectedFurnitureIds.value, ...ids])] : ids
       selectedId.value = selectedFurnitureIds.value.length === 1 ? selectedFurnitureIds.value[0]! : null
     }
   } else if (d.mode === 'furniture' && d.ids?.length && store.designZoneId) {
@@ -3144,7 +3190,8 @@ function onPointerUp(e: PointerEvent) {
     const dx = d.dx || 0, dy = d.dy || 0
     if (dx || dy) {
       const preview = activePreview.value
-      layoutPreview.value = { ...preview, manuallyAdjusted: true, furniture: preview.furniture.map(item => (preview.roomLayoutPaste || item.id === d.id) ? {
+      const movingIds = new Set(d.ids?.length ? d.ids : [d.id])
+      layoutPreview.value = { ...preview, manuallyAdjusted: true, furniture: preview.furniture.map(item => (preview.roomLayoutPaste || movingIds.has(item.id)) ? {
         ...item, x: Math.round(item.x + dx), y: Math.round(item.y + dy),
         ...(item.layoutReference ? { layoutReference: { ...item.layoutReference, adjusted: true } } : {}),
       } : item) }
@@ -3339,6 +3386,7 @@ function onKeydown(e: KeyboardEvent) {
     store.cancelFurniturePlacement()
     discardRotatePreview()
     if (sketchActive.value) { cancelPolygonSketch(); e.preventDefault(); return }
+    selectedPreviewIds.value = []
     selectedId.value = null
     selectedFurnitureIds.value = []
     selectedChannelIds.value = []
@@ -4183,9 +4231,10 @@ function furnitureProduct(o: FurnitureObject) {
           <div v-if="chairActivityRect(previewDragItem(item), activePreview.seatClearanceMm)" :style="{ position: 'absolute', left: chairActivityRect(previewDragItem(item), activePreview.seatClearanceMm)?.x + 'px', top: chairActivityRect(previewDragItem(item), activePreview.seatClearanceMm)?.y + 'px', width: chairActivityRect(previewDragItem(item), activePreview.seatClearanceMm)?.w + 'px', height: chairActivityRect(previewDragItem(item), activePreview.seatClearanceMm)?.h + 'px', border: `${1 / store.zoom}px dotted var(--color-accent)`, opacity: 0.35 }" />
         </template>
         <div v-for="item in activePreview.furniture" :key="item.id" :data-preview-id="item.id"
+          :data-preview-selected="selectedPreviewIds.includes(item.id) || undefined"
           :data-overlap="overlappingIds.has(item.id) || undefined" :data-overlap-focused="focusedOverlapIds.has(item.id) || undefined" class="absolute"
-          :class="[measurementHighlighted('furniture', item.id) ? 'opacity-100' : 'opacity-50', tool === 'select' ? 'pointer-events-auto cursor-move' : 'pointer-events-none']"
-          :style="{ ...furnitureStyle(previewDragItem(item)), outline: measurementHighlighted('furniture', item.id) ? undefined : overlapOutline(item.id) || `${1.5 / store.zoom}px dashed ${drag?.mode === 'preview-furniture' && drag.id === item.id && moveProblem ? '#c45c4c' : 'var(--color-accent)'}` }"
+          :class="[measurementHighlighted('furniture', item.id) ? 'opacity-100' : selectedPreviewIds.includes(item.id) ? 'opacity-85' : 'opacity-50', tool === 'select' ? 'pointer-events-auto cursor-move' : 'pointer-events-none']"
+          :style="{ ...furnitureStyle(previewDragItem(item)), outline: measurementHighlighted('furniture', item.id) ? undefined : overlapOutline(item.id) || `${(selectedPreviewIds.includes(item.id) ? 2 : 1.5) / store.zoom}px ${selectedPreviewIds.includes(item.id) ? 'solid' : 'dashed'} ${drag?.mode === 'preview-furniture' && (drag.ids?.includes(item.id) || drag.id === item.id) && moveProblem ? '#c45c4c' : 'var(--color-accent)'}` }"
           @pointerdown.stop="onPreviewPointerDown(item, $event)">
           <OfficeCanvasFurniturePreview :template-id="officeFurnitureTemplateId(item)!" :width-mm="item.w" :depth-mm="item.h" :wing-width-mm="item.wingWidthMm" :selected="measurementHighlighted('furniture', item.id)" :highlight-color="measurementHighlighted('furniture', item.id) ? '#16a34a' : undefined" :stroke-scale="1 / store.zoom" :show-seat="officeFurnitureShowsSeat(item)" />
         </div>
@@ -4271,17 +4320,18 @@ function furnitureProduct(o: FurnitureObject) {
       :pan-x="store.panX"
       :pan-y="store.panY"
     />
-    <div v-if="furnitureStatusBadges.length" class="pointer-events-none absolute inset-0 z-[8]" data-testid="furniture-status-badges">
+    <div v-if="displayedStatusBadges.length" class="pointer-events-none absolute inset-0 z-[8]" data-testid="furniture-status-badges">
       <div class="absolute inset-0" :style="{ transform: `translate(${store.panX}px, ${store.panY}px)` }">
-        <span v-for="entry in furnitureStatusBadges" :key="'status-badge-' + entry.item.id"
+        <span v-for="entry in displayedStatusBadges" :key="(entry.preview ? 'preview-status-badge-' : 'status-badge-') + entry.item.id"
           class="absolute flex items-center justify-center rounded-full leading-none font-semibold"
           :class="[
-            entry.selected ? 'bg-accent text-white' : 'bg-white/90 text-[#78736d] inset-ring-1 inset-ring-[#d6d3d1]',
+            entry.preview ? 'border border-dashed border-violet-400 bg-violet-50/85 text-violet-700'
+              : entry.selected ? 'bg-accent text-white' : 'bg-white/90 text-[#78736d] inset-ring-1 inset-ring-[#d6d3d1]',
             entry.badge && entry.selected ? 'flex-col' : '',
           ]"
           :style="furnitureStatusBadgeStyle(entry)" :data-furniture-id="entry.item.id"
-          :data-testid="entry.badge ? 'furniture-group-badge-' + entry.item.id : 'furniture-selection-badge-' + entry.item.id"
-          :title="[entry.role, entry.selected ? '已选品' : '未选品'].filter(Boolean).join(' · ')">
+          :data-testid="entry.preview ? 'preview-desk-role-badge-' + entry.item.id : (entry.badge ? 'furniture-group-badge-' + entry.item.id : 'furniture-selection-badge-' + entry.item.id)"
+          :title="entry.preview ? '预览 · ' + entry.role : [entry.role, entry.selected ? '已选品' : '未选品'].filter(Boolean).join(' · ')">
           <span v-if="entry.badge && entry.selected" class="text-[0.8em]">{{ '✓ ' }}</span>
           <span>{{ entry.badge || '✓' }}</span>
         </span>
