@@ -1,7 +1,7 @@
 # LAYOUT-008 家具多选与整组操作
 
 状态：已实现并通过专项模拟验证
-更新日期：2026-12-22
+更新日期：2026-12-23
 
 ## 目标与范围
 
@@ -67,3 +67,29 @@
 
 - 径向菜单点击「解除组合」后，除移除 localStorage 组合记录外，选中集立即收窄为菜单所锚定的当前家具（无锚点时取首件），取消残留的整组选中高亮；随后直接拖动只移动当前家具，不再联动原组合成员。
 - 验证：`pnpm build`、`git diff --check` 通过；`pnpm e2e:product-scheme` 新增解除组合后立即拖动只移动当前家具、原成员保持不动的断言，产品组合与产品上锁断言通过，随后停在基线已有的「刷新后模板尚未恢复时进行的几何编辑也必须轮换 spaceTemplateId」断言。使用模拟 API 和本机浏览器，未执行真实服务集成及人工业务验收。
+
+## 2026-12-23 测试补全与修复
+
+- 修复产品组合旋转/镜像对手动组的误判：其余选中项是否构成完整手动组改为对照当前楼层全部家具判断，部分选中的手动组仍按逐件原地旋转/镜像，不再被误判为整组刚体变换。
+- 画布角度预览与 store 共用 `frontend/app/utils/furnitureProductTransforms.ts` 的 `rotateFurnitureItemsWithProductGroups` / `mirrorFurnitureItemsWithProductGroups` / `rotateProductGroupItems`，删除画布与 store 中重复的组合刚体旋转/镜像实现；右键尺寸弹窗预览继续复用组合预览辅助。
+- 修复失效记录被写入覆盖：`saveZoneProductGroups` / `saveZoneProductLocks` 以存储中的原始楼层记录为源合并，只在读取时按当前家具 ID 过滤。删除组合/锁定成员后再锁定或组合其他家具不会丢弃原记录，撤销恢复家具后组合与锁定继续生效。
+- 测试补全：
+  - `pnpm test:furniture-product-groups` 增加组合绕共同包围盒中心刚体旋转（位置与中心距离）、水平/垂直镜像、组外家具、组合预览辅助、手动组部分/完整选中回归及未触及组合的失效成员保留；`pnpm test:furniture-product-locks` 增加失效 ID 写入保留与读取过滤。
+  - `pnpm e2e:product-scheme` 新增产品替换自动确认排版→手动布局②选品→款式推荐断言、右键与框选组合扩展断言、组合旋转/镜像保持组内相对位置断言、2D 上锁提示文案断言、失效锁定记录保留与撤销恢复断言；原「外圈只展示图标」用例改为仅点击占位扇区，不再误触锁定/组合。
+- 验证结果：
+
+| 检查 | 结果 |
+| --- | --- |
+| `pnpm build` | 通过。 |
+| `pnpm test:furniture-product-groups` | 通过；组合、追加、跨组合合并、解除、归一化、刚体旋转/镜像、手动组回退。 |
+| `pnpm test:furniture-product-locks` | 通过；单件/多选/组合锁定与解锁、any/all、失效 ID 保留与读取过滤、归一化。 |
+| `pnpm test:manual-furniture-growth` / `pnpm test:marquee-selection` | 通过。 |
+| `pnpm e2e:product-scheme` | 径向菜单、产品替换、产品组合、产品上锁、失效记录保留断言全部通过；随后停在基线已有的 `spaceTemplateId` 轮换断言（本轮未改动该逻辑，未计为全量通过）。 |
+| `pnpm e2e:white-model` | 通过；3D 锁定方向键/拖动拦截、解锁恢复与撤销。 |
+| `pnpm e2e:manual-desk-groups` / `pnpm e2e:delete-modules` | 通过。 |
+| `pnpm e2e:workflows` | 通过（前端服务运行、API 拦截）。 |
+| `pnpm e2e:multi-furniture` | 停在基线已有的「拖动」按钮文案断言（统一工具栏改为图标按钮）；本轮未改动该脚本或工具栏。 |
+| `MOCK_API=1 pnpm e2e:smoke` | 停在基线已有的空间核对提示文案断言（实际提示与脚本正则不一致）；本轮未改动相关提示。 |
+| `git diff --check` | 通过。 |
+
+使用模拟 API 和本机浏览器，未执行真实服务集成及人工业务验收。

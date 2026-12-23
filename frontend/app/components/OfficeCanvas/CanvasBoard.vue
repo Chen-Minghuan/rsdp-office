@@ -31,9 +31,10 @@ import type { MeasurementChannelEntry, MeasureKind, MeasureLinkObject } from '~/
 import { parseWallEdgeId, pointToSegmentDistanceMm, wallEdgeId } from '~/utils/objectMeasurements'
 import { zoneRing, zoneLayoutProblem } from '~/utils/spatial/review'
 import { cloneReferenceEditing } from '~/utils/layoutReference'
-import { canSetManualFurnitureMain, manualFurnitureGroupIds, manualFurnitureWholeGroupSelected, rotateManualFurnitureItems } from '~/utils/manualFurnitureGroup'
+import { canSetManualFurnitureMain, manualFurnitureGroupIds, manualFurnitureWholeGroupSelected } from '~/utils/manualFurnitureGroup'
 import { combineProductGroups, expandProductGroupSelection, normalizeProductGroups, productGroupForSelection, productGroupIdsFor as findProductGroupIds, readFurnitureProductGroups, ungroupProductGroups, writeFurnitureProductGroups, type FurnitureProductGroup, type FurnitureProductGroupMap } from '~/utils/furnitureProductGroups'
-import { allProductLocked, lockProductIds, normalizeProductLocks, readFurnitureProductLocks, unlockProductIds, writeFurnitureProductLocks, type FurnitureProductLockMap } from '~/utils/furnitureProductLocks'
+import { rotateFurnitureItemsWithProductGroups, rotateProductGroupItems } from '~/utils/furnitureProductTransforms'
+import { allProductLocked, anyProductLocked, lockProductIds, normalizeProductLocks, readFurnitureProductLocks, unlockProductIds, writeFurnitureProductLocks, type FurnitureProductLockMap } from '~/utils/furnitureProductLocks'
 import { manualFurnitureGrowthHandles, manualFurnitureHasCombinationOptions, type ManualGrowthCombination, type ManualGrowthHandle, type ManualGrowthType } from '~/utils/manualFurnitureGrowth'
 
 const notifyService = useNotify()
@@ -1167,7 +1168,6 @@ watch(measureLinkActive, active => {
 watch(() => store.designZoneId, clearMeasurement)
 
 const selectedFurnitureItems = computed(() => furniture.value.filter(item => selectedFurnitureIds.value.includes(item.id)))
-const selectedWholeManualGroup = computed(() => manualFurnitureWholeGroupSelected(selectedFurnitureIds.value, furniture.value))
 const canSetManualMain = computed(() => !props.readOnly && selectedFurnitureItems.value.length === 1
   && canSetManualFurnitureMain(furniture.value, selectedFurnitureItems.value[0]!.id))
 
@@ -1298,14 +1298,19 @@ function expandWithProductGroups(ids: string[]) {
 function saveZoneProductGroups(groups: FurnitureProductGroup[]) {
   const zoneId = store.designZoneId
   if (!zoneId) return
-  const next = { ...productGroups.value, [zoneId]: normalizeProductGroups(groups, furniture.value.map(item => item.id)) }
+  // 失效家具记录只在读取时按当前家具过滤；写入保留原记录，撤销恢复家具后仍可继续使用。
+  const next = { ...productGroups.value, [zoneId]: normalizeProductGroups(groups) }
   productGroups.value = next
   writeFurnitureProductGroups(storageScope.value, store.workspaceId, next)
+}
+function rawZoneProductGroups() {
+  const zoneId = store.designZoneId
+  return zoneId ? normalizeProductGroups(productGroups.value[zoneId]) : []
 }
 function combineSelectedFurniture() {
   if (props.readOnly || !store.designZoneId) return
   if (selectedFurnitureIds.value.length < 2 || selectedProductGroup.value) return
-  saveZoneProductGroups(combineProductGroups(zoneProductGroups.value, selectedFurnitureIds.value))
+  saveZoneProductGroups(combineProductGroups(rawZoneProductGroups(), selectedFurnitureIds.value))
 }
 function ungroupSelectedFurniture() {
   if (props.readOnly || !store.designZoneId) return
@@ -1313,7 +1318,7 @@ function ungroupSelectedFurniture() {
   const targetId = menuTargetId.value && selectedFurnitureIds.value.includes(menuTargetId.value)
     ? menuTargetId.value
     : selectedFurnitureIds.value[0]
-  saveZoneProductGroups(ungroupProductGroups(zoneProductGroups.value, selectedFurnitureIds.value))
+  saveZoneProductGroups(ungroupProductGroups(rawZoneProductGroups(), selectedFurnitureIds.value))
   // 解除组合后立即收窄为当前家具，避免残留整组选中导致继续联动拖动/变换。
   if (targetId) {
     selectedFurnitureIds.value = [targetId]
@@ -1333,21 +1338,26 @@ const selectedAllLocked = computed(() => allProductLocked(zoneLockedIds.value, s
 function saveZoneProductLocks(ids: string[]) {
   const zoneId = store.designZoneId
   if (!zoneId) return
-  const next = { ...productLocks.value, [zoneId]: normalizeProductLocks(ids, furniture.value.map(item => item.id)) }
+  // 失效家具记录只在读取时按当前家具过滤；写入保留原记录，撤销恢复家具后仍可恢复锁定。
+  const next = { ...productLocks.value, [zoneId]: normalizeProductLocks(ids) }
   productLocks.value = next
   writeFurnitureProductLocks(storageScope.value, store.workspaceId, next)
 }
+function rawZoneLockedIds() {
+  const zoneId = store.designZoneId
+  return zoneId ? normalizeProductLocks(productLocks.value[zoneId]) : []
+}
 function lockSelectedFurniture() {
   if (props.readOnly || !store.designZoneId || !selectedFurnitureIds.value.length) return
-  saveZoneProductLocks(lockProductIds(zoneLockedIds.value, selectedFurnitureIds.value))
+  saveZoneProductLocks(lockProductIds(rawZoneLockedIds(), selectedFurnitureIds.value))
 }
 function unlockSelectedFurniture() {
   if (props.readOnly || !store.designZoneId || !selectedFurnitureIds.value.length) return
-  saveZoneProductLocks(unlockProductIds(zoneLockedIds.value, selectedFurnitureIds.value))
+  saveZoneProductLocks(unlockProductIds(rawZoneLockedIds(), selectedFurnitureIds.value))
 }
 const lockedMoveMessage = '已上锁，请先解锁后再移动家具'
 function dragLockedProblem(ids: string[] | undefined) {
-  return ids?.some(id => zoneLockedIds.value.includes(id)) ? lockedMoveMessage : ''
+  return ids && anyProductLocked(zoneLockedIds.value, ids) ? lockedMoveMessage : ''
 }
 const rotateScope = computed(() => JSON.stringify([storageScope.value, store.workspaceId, store.designZoneId, store.schemeToken]))
 watch(rotateScope, () => {
@@ -1366,27 +1376,18 @@ watch(selectedFurnitureIds, ids => {
 })
 const rotatePreviewAngle = computed(() => rotatePreview.value?.scope === rotateScope.value && rotatePreview.value.ids.length && typeof rotateAngle.value === 'number' && Number.isFinite(rotateAngle.value) && rotateAngle.value ? rotateAngle.value : null)
 function productGroupRotatePreview(ids: string[], angle: number | null) {
-  const preview = new Map<string, FurnitureObject>()
-  if (angle == null || !Number.isFinite(angle) || !angle || !zoneProductGroups.value.length) return preview
+  if (angle == null || !Number.isFinite(angle) || !angle || !zoneProductGroups.value.length) return new Map<string, FurnitureObject>()
   const expanded = new Set(expandWithProductGroups(ids))
-  for (const group of zoneProductGroups.value) {
-    const members = furniture.value.filter(item => expanded.has(item.id) && group.includes(item.id))
-    if (members.length < 2) continue
-    for (const item of rotateManualFurnitureItems(members, angle)) preview.set(item.id, item)
-  }
-  return preview
+  return rotateProductGroupItems(furniture.value.filter(item => expanded.has(item.id)), zoneProductGroups.value, angle)
 }
 const sizeGroupRotatePreview = computed(() => {
   const preview = props.sizeRotationPreview
   return preview && Number.isFinite(preview.angle) ? productGroupRotatePreview([preview.id], preview.angle) : new Map<string, FurnitureObject>()
 })
-const angleGroupRotatePreview = computed(() => {
-  const ids = rotatePreview.value?.scope === rotateScope.value ? rotatePreview.value.ids : []
-  return productGroupRotatePreview(ids, rotatePreviewAngle.value)
-})
-const manualGroupRotatePreview = computed(() => {
-  if (rotatePreviewAngle.value == null || !selectedWholeManualGroup.value) return null
-  return new Map(rotateManualFurnitureItems(selectedFurnitureItems.value, rotatePreviewAngle.value).map(item => [item.id, item]))
+const angleRotatePreview = computed(() => {
+  const angle = rotatePreviewAngle.value
+  if (angle == null || !selectedFurnitureItems.value.length) return new Map<string, FurnitureObject>()
+  return new Map(rotateFurnitureItemsWithProductGroups(selectedFurnitureItems.value, furniture.value, zoneProductGroups.value, angle).map(item => [item.id, item]))
 })
 function rotatePreviewItem(item: FurnitureObject) {
   const sizePreview = props.sizeRotationPreview
@@ -1397,10 +1398,8 @@ function rotatePreviewItem(item: FurnitureObject) {
       return { ...item, rotation: ((item.rotation + sizePreview.angle) % 360 + 360) % 360 }
     }
   }
-  const productGroupPreview = angleGroupRotatePreview.value.get(item.id)
-  if (productGroupPreview) return productGroupPreview
-  const groupPreview = manualGroupRotatePreview.value?.get(item.id)
-  if (groupPreview) return groupPreview
+  const anglePreview = angleRotatePreview.value.get(item.id)
+  if (anglePreview) return anglePreview
   return rotatePreviewAngle.value !== null && rotatePreview.value?.ids.includes(item.id)
     ? { ...item, rotation: ((item.rotation + rotatePreviewAngle.value) % 360 + 360) % 360 }
     : item

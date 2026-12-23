@@ -37,6 +37,11 @@ assert.equal(allProductLocked([], ['A']), false)
 assert.deepEqual(unlockProductIds(['A', 'B', 'C'], ['A', 'C']), ['B'])
 assert.deepEqual(unlockProductIds(['A', 'B'], ['A', 'B', 'C']), [])
 
+// 失效家具 ID 在写入时保留，读取时才按当前家具过滤
+assert.deepEqual(lockProductIds(['A', 'STALE'], ['B']), ['A', 'STALE', 'B'])
+assert.deepEqual(unlockProductIds(['A', 'STALE'], ['A']), ['STALE'])
+assert.deepEqual(normalizeProductLocks(['A', 'STALE'], ['A']), ['A'])
+
 // 归一化：去重、过滤不存在家具
 assert.deepEqual(normalizeProductLocks(['A', 'A', 'B', 'MISSING', '', 3], ['A', 'B', 'C']), ['A', 'B'])
 assert.deepEqual(normalizeProductLocks(null), [])
@@ -50,4 +55,4 @@ assert.deepEqual(normalizeProductLockMap({
 assert.deepEqual(normalizeProductLockMap({ ROOM: ['A'] }), { ROOM: ['A'] })
 assert.deepEqual(normalizeProductLockMap(null), {})
 
-console.log('Furniture product locks passed: lock, unlock, any/all, normalize')
+console.log('Furniture product locks passed: lock, unlock, any/all, stale retention, normalize')

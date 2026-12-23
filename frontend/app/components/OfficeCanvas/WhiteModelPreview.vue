@@ -17,7 +17,7 @@ import { workstationSeatGeometry, type WorkstationSeat } from '~/utils/furniture
 import { obstacleRing } from '~/utils/spatial/obstacles'
 import { planRoomDecor, roomDecorThemes, type RoomDecorTheme } from '~/utils/furniture3d/roomDecorPlan'
 import { buildRoomDecorMeshes } from '~/utils/furniture3d/roomDecorMeshes'
-import { normalizeProductLocks, readFurnitureProductLocks } from '~/utils/furnitureProductLocks'
+import { isProductLocked, normalizeProductLocks, readFurnitureProductLocks } from '~/utils/furnitureProductLocks'
 
 /**
  * 交互式 3D 白模（RENDER-003 初版，RENDER-004 升级）。
@@ -71,7 +71,7 @@ const selectedItem = computed(() => furniture.value.find(item => item.id === sel
 function isFurnitureLocked(id: string) {
   if (!activeZoneId.value || !id) return false
   const locks = readFurnitureProductLocks(storageScope.value, store.workspaceId)
-  return normalizeProductLocks(locks[activeZoneId.value], furniture.value.map(item => item.id)).includes(id)
+  return isProductLocked(normalizeProductLocks(locks[activeZoneId.value], furniture.value.map(item => item.id)), id)
 }
 // 列表按模块与布局规格合并职员桌，商品绑定/排版来源不拆行；属性仍读取实际选中实例。
 const furnitureRows = computed(() => {
