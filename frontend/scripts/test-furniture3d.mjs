@@ -12,6 +12,7 @@ async function moduleUrl(path, dependencies = {}) {
 const registry = await import(await moduleUrl('../app/utils/furniture3d/modelRegistry.ts'))
 const selection = await import(await moduleUrl('../app/utils/furniture3d/selection.ts'))
 const { furnitureKeyboardDelta, cameraKeyboardDelta } = await import(await moduleUrl('../app/utils/furniture3d/keyboard.ts'))
+const { cameraViewStorageKey, parseCameraViewSnapshot, serializeCameraViewSnapshot } = await import(await moduleUrl('../app/utils/furniture3d/cameraView.ts'))
 const threeUrl = new URL('../node_modules/three/build/three.module.js', import.meta.url).href
 const roundedBoxUrl = new URL('../node_modules/three/examples/jsm/geometries/RoundedBoxGeometry.js', import.meta.url).href
 const procedural = await import(await moduleUrl('../app/utils/furniture3d/procedural.ts', {
@@ -276,4 +277,20 @@ for (const opensTo of [-1, 1]) {
     assert.ok(bounds.min.y >= -0.01 && bounds.max.y <= heightMm + 0.01, '缩短后门套与五金均位于墙顶以下')
   }
 }
-console.log('PASS: 家具 3D 模型注册/解析回退/缩放 + 选中/拖动 + 示意模型占地/朝向/提亮 + 窗洞贯通/墙垛/窗楣/立体窗斜墙对齐')
+
+// 产品画布视角持久化：键隔离、往返序列化与损坏数据容错
+assert.notEqual(cameraViewStorageKey('W1', 'Z1'), cameraViewStorageKey('W2', 'Z1'), '不同工作区视角键隔离')
+assert.notEqual(cameraViewStorageKey('W1', 'Z1'), cameraViewStorageKey('W1', 'Z2'), '不同空间视角键隔离')
+assert.equal(cameraViewStorageKey('', 'Z1'), cameraViewStorageKey('default', 'Z1'), '空工作区回退 default 命名空间')
+const snapshot = { position: [1200.5, 1600, -3400.25], target: [-200, 1380, -900] }
+const rawSnapshot = serializeCameraViewSnapshot(snapshot)
+assert.deepEqual(parseCameraViewSnapshot(rawSnapshot), snapshot, '视角序列化/解析往返保持位置与目标点')
+assert.equal(parseCameraViewSnapshot(null), null)
+assert.equal(parseCameraViewSnapshot('not-json'), null)
+assert.equal(parseCameraViewSnapshot('{"position":[0,1],"target":[0,0,0]}'), null, '坐标维度不足拒绝')
+assert.equal(parseCameraViewSnapshot('{"position":[0,"x",0],"target":[0,0,0]}'), null, '非数值坐标拒绝')
+assert.equal(parseCameraViewSnapshot('{"position":[1e12,0,0],"target":[0,0,0]}'), null, '超范围坐标拒绝')
+assert.equal(parseCameraViewSnapshot('{"position":[10,20,30],"target":[10,20,30]}'), null, '相机与目标重合拒绝')
+assert.equal(parseCameraViewSnapshot('{"position":[10,20,30],"target":[10,20,31]}'), null, '目标距离过近拒绝')
+
+console.log('PASS: 家具 3D 模型注册/解析回退/缩放 + 选中/拖动 + 示意模型占地/朝向/提亮 + 窗洞贯通/墙垛/窗楣/立体窗斜墙对齐 + 产品画布视角存储校验')

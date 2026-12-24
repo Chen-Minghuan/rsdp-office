@@ -59,3 +59,11 @@
 修改 `pages/product-canvas.vue`、`pages/canvas.vue`、设计工作流导航、侧栏入口和 `WhiteModelPreview` 的可选 AI 操作；扩展 `e2e-topbar-nav.mjs` 与 `e2e-white-model.mjs`，同步文档。未修改后端、Java/CAD、Three.js 几何或排版算法，未提交或推送。
 
 模拟回归覆盖直接 URL、只读权限状态和无效空间反馈，但不替代真实账号、正式后端、商品可用性核验及外部生图验收。四态入口的完整业务区分仍按原任务保留，不因本次 3D 页面接入提前勾选。
+
+## 2026-12-24 视角确认与本地恢复
+
+- `/product-canvas` 向 `WhiteModelPreview` 传入 `persist-camera-view`，在右侧边栏底部固定操作区渲染「确认视角」按钮。
+- 点击「确认视角」保存当前 `camera.position` 与 `controls.target` 到 localStorage，键为 `rsdp-office:product-canvas-camera-view:{workspaceId}:{zoneId}`（`utils/furniture3d/cameraView.ts` 负责序列化与有限数值/距离/范围校验），并即时显示「重置」按钮；localStorage 已有有效视角时也显示「重置」。
+- 初始化完成、默认取景应用及 ResizeObserver 初次尺寸回调之后恢复已存视角；离开页面重新进入或切换空间时按新空间读取缓存，互不串用。相机与目标点数据仅保存在浏览器本地，不写回后端或设计几何。
+- 点击「重置」删除当前工作区+空间的缓存键、隐藏重置按钮，并调用默认取景（`frameCamera` + `applyPhotoView`）恢复初始机位。
+- 验证：`pnpm test:furniture3d`、`pnpm build`、`pnpm e2e:white-model`（新增确认→改视角→刷新恢复→离开重进恢复→重置清除断言）、`pnpm e2e:proposal-3d` 均通过（API 全部模拟）；右侧边栏按钮截图已目检。真实账号与后端联调未执行。

@@ -7,6 +7,7 @@ import { buildWhiteModelScene, facilityKindLabel, obstacleKindLabel, WHITE_MODEL
 import { furnitureById } from '~/utils/manualFurniture'
 import { reconcileSelection, shouldStartDrag } from '~/utils/furniture3d/selection'
 import { cameraKeyboardDelta, furnitureKeyboardDelta } from '~/utils/furniture3d/keyboard'
+import { cameraViewStorageKey, parseCameraViewSnapshot, serializeCameraViewSnapshot, type CameraViewSnapshot } from '~/utils/furniture3d/cameraView'
 import { computeModelScale, resolveFurnitureModel } from '~/utils/furniture3d/modelRegistry'
 import { disposeObjectTree, loadFurnitureModel, releaseFurnitureModelCache } from '~/utils/furniture3d/modelLoader'
 import { buildProceduralFurniture, furnitureSeed, setGroupEmissive } from '~/utils/furniture3d/procedural'
@@ -36,7 +37,9 @@ const props = withDefaults(defineProps<{
   defaultFinish?: 'model' | RoomDecorTheme
   /** 每次打开时的默认取景；没有可用取景点时仍降级为俯视。 */
   defaultPhotoView?: 'overview' | 'eye'
-}>(), { zoneId: '', readonly: false, inline: false, showAiAction: false, defaultFinish: 'model', defaultPhotoView: 'overview' })
+  /** 是否提供「确认视角/重置」并把当前 3D 机位持久化到 localStorage（产品画布开启）。 */
+  persistCameraView?: boolean
+}>(), { zoneId: '', readonly: false, inline: false, showAiAction: false, defaultFinish: 'model', defaultPhotoView: 'overview', persistCameraView: false })
 
 const show = defineModel<boolean>('show', { default: false })
 /** 生图弹窗负责保存布局并使用固定机位导出参考图。 */
@@ -61,6 +64,7 @@ const notice = ref('')
 const showProductSelector = ref(false)
 const finish = ref<'model' | RoomDecorTheme>(props.defaultFinish)
 const photoView = ref<'overview' | 'eye'>(props.defaultPhotoView)
+const hasSavedCameraView = ref(false)
 const decorated = computed(() => finish.value !== 'model')
 const inspectionOnly = computed(() => props.readonly || decorated.value)
 const decorPlan = computed(() => {
@@ -120,6 +124,8 @@ const raycaster = new THREE.Raycaster()
 const pointerNdc = new THREE.Vector2()
 const floorPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0)
 let resizeObserver: ResizeObserver | null = null
+let lastViewportWidth = 0
+let lastViewportHeight = 0
 
 const MATERIALS = {
   /** 地板顶面：init 后挂程序化木地板纹理（世界毫米平铺）；未挂纹理前为纯色降级。 */
@@ -530,6 +536,67 @@ function applyPhotoView() {
   })
 }
 
+function readSavedCameraView(): CameraViewSnapshot | null {
+  if (!props.persistCameraView || !import.meta.client || !activeZoneId.value) {
+    hasSavedCameraView.value = false
+    return null
+  }
+  try {
+    const snapshot = parseCameraViewSnapshot(localStorage.getItem(cameraViewStorageKey(store.workspaceId || '', activeZoneId.value)))
+    hasSavedCameraView.value = !!snapshot
+    return snapshot
+  } catch {
+    hasSavedCameraView.value = false
+    return null
+  }
+}
+
+function applyCameraViewSnapshot(snapshot: CameraViewSnapshot) {
+  if (!camera || !controls) return
+  camera.position.set(snapshot.position[0], snapshot.position[1], snapshot.position[2])
+  controls.target.set(snapshot.target[0], snapshot.target[1], snapshot.target[2])
+  camera.lookAt(controls.target)
+  controls.update()
+}
+
+/** 有已保存视角时覆盖默认取景；返回是否已恢复。 */
+function restoreSavedCameraView(): boolean {
+  const snapshot = readSavedCameraView()
+  if (!snapshot || !camera || !controls) return false
+  applyCameraViewSnapshot(snapshot)
+  return true
+}
+
+function confirmCameraView() {
+  if (!props.persistCameraView || !camera || !controls || !activeZoneId.value) return
+  try {
+    const snapshot: CameraViewSnapshot = {
+      position: [camera.position.x, camera.position.y, camera.position.z],
+      target: [controls.target.x, controls.target.y, controls.target.z],
+    }
+    localStorage.setItem(cameraViewStorageKey(store.workspaceId || '', activeZoneId.value), serializeCameraViewSnapshot(snapshot))
+    hasSavedCameraView.value = true
+    notice.value = '已保存当前空间视角，刷新或重新进入后将恢复到此位置'
+  } catch {
+    notice.value = '浏览器本地存储不可用，无法保存当前视角'
+  }
+}
+
+function resetCameraView() {
+  if (!props.persistCameraView) return
+  try {
+    localStorage.removeItem(cameraViewStorageKey(store.workspaceId || '', activeZoneId.value))
+    hasSavedCameraView.value = false
+    notice.value = '已清除保存的空间视角，已恢复默认取景'
+    if (sceneData.value) {
+      frameCamera(sceneData.value)
+      applyPhotoView()
+    }
+  } catch {
+    notice.value = '清除本地视角数据失败，请检查浏览器存储设置'
+  }
+}
+
 function changeFinish() {
   selectedId.value = ''
   hoverLabel.value = ''
@@ -808,8 +875,11 @@ async function init() {
     if (!host.value || !renderer || !camera) return
     const { clientWidth: w, clientHeight: h } = host.value
     if (w && h) {
+      const changed = w !== lastViewportWidth || h !== lastViewportHeight
+      lastViewportWidth = w; lastViewportHeight = h
       renderer.setSize(w, h); camera.aspect = w / h; camera.updateProjectionMatrix()
-      if (photoView.value === 'overview') applyPhotoView()
+      // ResizeObserver 初次回调与同步 resize 尺寸相同，不重复取景以免覆盖刚恢复的已存视角。
+      if (changed && photoView.value === 'overview' && !restoreSavedCameraView()) applyPhotoView()
     }
   }
   resizeObserver = new ResizeObserver(resize)
@@ -845,10 +915,12 @@ async function init() {
     : null
   ready3d.value = true
   rebuild()
+  restoreSavedCameraView()
 }
 
 function dispose() {
   delete (window as any).__whiteModelProject
+  lastViewportWidth = 0; lastViewportHeight = 0
   delete (window as any).__whiteModelCamera
   modelToken++
   resizeObserver?.disconnect()
@@ -873,10 +945,13 @@ watch(show, async value => {
     initError.value = ''; notice.value = ''; selectedId.value = ''
     finish.value = props.defaultFinish; photoView.value = props.defaultPhotoView
     framedFloorKey = ''
+    hasSavedCameraView.value = false
     await nextTick()
     await init()
     // 重开时 changeFinish 可能先恢复俯视；初始化完成后再次应用页面指定的默认取景。
     photoView.value = props.defaultPhotoView
+    await nextTick()
+    restoreSavedCameraView()
   } else dispose()
 }, { immediate: true })
 
@@ -888,7 +963,11 @@ watch(selectedId, () => syncSelectionVisuals())
 watch(() => furniture.value.map(item => item.id).join(','), ids => {
   selectedId.value = reconcileSelection(selectedId.value, ids ? ids.split(',') : [])
 })
-watch(activeZoneId, () => { selectedId.value = ''; notice.value = ''; showProductSelector.value = false })
+watch(activeZoneId, () => {
+  selectedId.value = ''; notice.value = ''; showProductSelector.value = false
+  hasSavedCameraView.value = false
+  if (props.persistCameraView) void nextTick(() => { if (ready3d.value) restoreSavedCameraView() })
+})
 
 onBeforeUnmount(dispose)
 
@@ -987,6 +1066,12 @@ const legend = [
             </ul>
           </div>
           <p v-if="notice" class="rounded-lg bg-[#eef5ee] px-2.5 py-2 text-[#3c6b3c]" data-testid="white-model-notice">{{ notice }}</p>
+          <div v-if="persistCameraView" class="mt-auto flex flex-none items-center gap-2 border-t border-line pt-3" data-testid="white-model-camera-view-actions">
+            <button type="button" class="flex-1 rounded-lg bg-bronze px-3 py-2 text-xs font-semibold text-white hover:bg-bronze-dark disabled:opacity-45"
+              data-testid="white-model-confirm-view" :disabled="!ready3d" @click="confirmCameraView">确认视角</button>
+            <button v-if="hasSavedCameraView" type="button" class="rounded-lg border border-line bg-white px-3 py-2 text-xs text-ink hover:bg-cream disabled:opacity-45"
+              data-testid="white-model-reset-view" :disabled="!ready3d" @click="resetCameraView">重置</button>
+          </div>
         </aside>
       </div>
       <OfficeCanvasFurnitureProductSelector v-if="!inspectionOnly && selectedItem" v-model:show="showProductSelector" :zone-id="activeZoneId" :item="selectedItem" @applied="onProductApplied" />

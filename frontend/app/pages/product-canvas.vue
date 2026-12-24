@@ -104,6 +104,7 @@ watch([floorReady, requestedZoneId, () => store.workspaceId], ([ready]) => {
       :show-ai-action="true"
       default-finish="slate"
       default-photo-view="eye"
+      persist-camera-view
       inline
       @update:show="onPreviewShow"
       @ai-render="showRenderPreview = true"
