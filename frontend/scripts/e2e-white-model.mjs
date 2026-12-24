@@ -125,6 +125,17 @@ try {
 
   const readObject = id => page.evaluate(oid => JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001')).objects.find(o => o.id === oid), id)
   const project = target => page.evaluate(t => window.__whiteModelProject(t), target)
+  const readCamera = () => page.evaluate(() => window.__whiteModelCamera())
+  const assertCameraPan = (before, after, stepMm) => {
+    assert.ok(before && after, '相机测试钩子应返回位置与观察目标')
+    const positionDelta = after.position.map((value, index) => value - before.position[index])
+    const targetDelta = after.target.map((value, index) => value - before.target[index])
+    assert.ok(Math.abs(positionDelta[1]) < 0.001 && Math.abs(targetDelta[1]) < 0.001, '水平移动不得改变相机或目标高度')
+    assert.ok(Math.abs(Math.hypot(positionDelta[0], positionDelta[2]) - stepMm) < 0.01,
+      `方向键应水平移动 ${stepMm}mm，实际 ${JSON.stringify(positionDelta)}`)
+    for (const axis of [0, 2]) assert.ok(Math.abs(positionDelta[axis] - targetDelta[axis]) < 0.001,
+      '相机与观察目标应同步位移，保持观察方向和距离')
+  }
 
   // 朝向回归：90° L 卡位的 3D 配椅投影应与 2D 约定的座位世界坐标一致（仅差 450mm 抬升投影位移）
   const seatCenter = await project('seat:L90')
@@ -154,8 +165,18 @@ try {
   await page.mouse.click(emptySpot.x, emptySpot.y)
   assert.equal(await dialog.getAttribute('data-selected'), null, '点击空白应取消选中')
   const unselectedA = await readObject('A')
-  await page.keyboard.press('ArrowRight')
+  const unselectedObjects = await page.evaluate(() => JSON.stringify(document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').objects))
+  for (const [key, step] of [['ArrowRight', 100], ['ArrowLeft', 100], ['Shift+ArrowUp', 500], ['Alt+ArrowDown', 10]]) {
+    const beforeCamera = await readCamera()
+    await page.keyboard.press(key)
+    assertCameraPan(beforeCamera, await readCamera(), step)
+  }
   assert.deepEqual(await readObject('A'), unselectedA, '未选家具时方向键不修改数据')
+  assert.equal(await page.evaluate(() => JSON.stringify(document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').objects)), unselectedObjects,
+    '视角前后左右平移不修改任何空间、家具或商品数据')
+  const beforeInputCamera = await readCamera()
+  await page.getByRole('combobox', { name: '装修预览风格' }).dispatchEvent('keydown', { key: 'ArrowRight', bubbles: true })
+  assert.deepEqual(await readCamera(), beforeInputCamera, '装修下拉框内方向键不平移相机')
 
   // 列表选择 + 替换商品（真实服务端链路 mock）：布局几何不变，写回 productId + productSelection
   await page.getByTestId('white-model-select-A').click()
@@ -268,8 +289,10 @@ try {
   assert.deepEqual(await readObject('A'), keyboardOrigin, '输入控件内方向键不移动家具')
   await page.getByTestId('white-model-product-change').click()
   await productDialog.waitFor()
+  const beforeProductDialogCamera = await readCamera()
   await page.keyboard.press('ArrowRight')
   assert.deepEqual(await readObject('A'), keyboardOrigin, '商品弹窗打开时不移动家具')
+  assert.deepEqual(await readCamera(), beforeProductDialogCamera, '商品弹窗打开时不平移相机')
   await page.getByRole('button', { name: '关闭替换商品', exact: true }).click()
   await page.getByTestId('white-model-select-A').click()
   let keyboardBlocked = false
@@ -423,7 +446,9 @@ try {
     if (screenshotDir) await viewport.screenshot({ path: join(screenshotDir, theme + '-eye.png'), animations: 'disabled' })
     await page.getByTestId('white-model-select-D0').click()
     await viewport.locator('canvas').focus()
+    const beforeDecorCamera = await readCamera()
     await page.keyboard.press('ArrowRight')
+    assertCameraPan(beforeDecorCamera, await readCamera(), 100)
     assert.equal(await page.evaluate(() => JSON.stringify(document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').objects)), originalScene,
       '装修切换、镜头切换和键盘操作不改排版、商品或空间数据')
     await page.mouse.move(1200, 100)
@@ -493,6 +518,12 @@ try {
   await page.waitForFunction(() => document.querySelector('[data-testid="white-model-preview"]')?.dataset.ready === 'true', undefined, { timeout: 15000 })
   assert.equal(await productPreview.getAttribute('data-furniture'), '3', '独立产品画布读取同一空间家具')
   assert.equal(await productPreview.getAttribute('data-walls'), '4')
+  assert.equal(await productPreview.getAttribute('data-finish'), 'slate', '产品画布默认使用浅灰商务装修')
+  assert.equal(await productPreview.getAttribute('data-view'), 'eye', '产品画布默认使用人眼视角')
+  assert.equal(await productPreview.getByRole('combobox', { name: '装修预览风格' }).inputValue(), 'slate')
+  assert.equal(await productPreview.getByRole('button', { name: '人眼视角', exact: true }).getAttribute('aria-pressed'), 'true')
+  await productPreview.getByRole('combobox', { name: '装修预览风格' }).selectOption('model')
+  await page.waitForFunction(() => document.querySelector('[data-testid="white-model-preview"]')?.dataset.finish === 'model')
   await productPreview.getByTestId('white-model-select-A').click()
   const productBeforeRotate = await readObject('A')
   await productPreview.getByTestId('white-model-rotate').click()
@@ -514,6 +545,13 @@ try {
   })
   await page.waitForFunction(() => document.querySelector('[data-testid="white-model-preview"]')?.dataset.readonly === 'true')
   assert.equal(await productPreview.getByTestId('white-model-rotate').count(), 0, '无 EDIT 权限时隐藏编辑操作')
+  const readonlyObjects = await page.evaluate(() => JSON.stringify(document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').objects))
+  const beforeReadonlyCamera = await readCamera()
+  await productPreview.locator('canvas').focus()
+  await page.keyboard.press('ArrowRight')
+  assertCameraPan(beforeReadonlyCamera, await readCamera(), 100)
+  assert.equal(await page.evaluate(() => JSON.stringify(document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').objects)), readonlyObjects,
+    '只读模式选中家具后方向键仍只平移视角')
   await page.evaluate(() => {
     const pinia = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia
     pinia._s.get('workspace').projects[0].leader.permissions = ['READ', 'EDIT']

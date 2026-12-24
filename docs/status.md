@@ -1,3 +1,7 @@
+2026-12-23 [RENDER-004 3D 方向键水平移动视角](tasks/RENDER-004-3d-furniture-interaction.md#2026-12-23-方向键水平移动视角) 未选中家具时方向键按当前视角同步平移相机和观察目标，默认/Shift/Alt 为 100/500/10mm；可编辑且选中家具时保留 10/100/1mm 微调，装修预览和只读模式始终平移视角，不写设计数据。`pnpm test:furniture3d`、`pnpm build`、`pnpm e2e:white-model` 通过，UI 为全模拟 API；独立浏览器预览因会话 401 未进入业务页，真实业务验收未执行。
+
+2026-12-23 [SE-020 产品画布默认装修视角](tasks/SE-020-enter-product-canvas.md) `/product-canvas` 打开时默认选择「浅灰商务」与「人眼视角」，无可用取景点时沿用俯视降级；空间编辑和提案册的原始白模默认值不变。前端 `pnpm build`、`pnpm e2e:white-model` 通过，UI 为模拟 API；指定真实空间因会话 401 未做业务验收。
+
 2026-12-23 [SE-020 产品画布接入交互式 3D 白模](tasks/SE-020-enter-product-canvas.md) 独立 `/product-canvas` 内联复用现有 Three.js 白模和同一 Office 画布数据，接通楼层/空间初始化、家具编辑与撤销、选品、AI 概念效果图、只读、关闭返回及 2D 同家具定位；修复画布挂载初始化清除定位选择的竞态。最终前端 `pnpm build`、`e2e:white-model`、`e2e:topbar-nav`、`e2e:workflows` 通过；UI 均为模拟 API。真实预览因会话 401 停留登录页，指定楼层/空间未做真实业务验收，四态入口完整业务区分仍未覆盖。
 
 2026-12-22 合并 PR #133 并修复旋转与等比缩放。旋转绑定按下手柄的空间，切换选中取消手势，小于 3 个屏幕像素时保留轮廓。Shift 拖角启动等比缩放，提示同步更新。前端构建、定向模拟 UI 和主流程通过。[GEOM-023 验证记录](tasks/GEOM-023-space-rotate-handle.md#pr-133-合并评审修复)。

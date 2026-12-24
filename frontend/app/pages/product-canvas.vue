@@ -102,6 +102,8 @@ watch([floorReady, requestedZoneId, () => store.workspaceId], ([ready]) => {
       :zone-id="activeZoneId"
       :readonly="readOnly"
       :show-ai-action="true"
+      default-finish="slate"
+      default-photo-view="eye"
       inline
       @update:show="onPreviewShow"
       @ai-render="showRenderPreview = true"

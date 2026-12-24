@@ -11,7 +11,7 @@ async function moduleUrl(path, dependencies = {}) {
 
 const registry = await import(await moduleUrl('../app/utils/furniture3d/modelRegistry.ts'))
 const selection = await import(await moduleUrl('../app/utils/furniture3d/selection.ts'))
-const { furnitureKeyboardDelta } = await import(await moduleUrl('../app/utils/furniture3d/keyboard.ts'))
+const { furnitureKeyboardDelta, cameraKeyboardDelta } = await import(await moduleUrl('../app/utils/furniture3d/keyboard.ts'))
 const threeUrl = new URL('../node_modules/three/build/three.module.js', import.meta.url).href
 const roundedBoxUrl = new URL('../node_modules/three/examples/jsm/geometries/RoundedBoxGeometry.js', import.meta.url).href
 const procedural = await import(await moduleUrl('../app/utils/furniture3d/procedural.ts', {
@@ -49,6 +49,20 @@ assert.equal(furnitureKeyboardDelta({ key: 'ArrowLeft', metaKey: true }, { x: 1,
 assert.equal(furnitureKeyboardDelta({ key: 'x' }, { x: 1, y: 0 }), null)
 assert.equal(furnitureKeyboardDelta({ key: 'ArrowRight' }, { x: 0, y: 0 }), null)
 assert.equal(furnitureKeyboardDelta({ key: 'ArrowRight' }, { x: NaN, y: 0 }), null)
+
+// 视角导航沿用同一地面方向；相机步长独立于家具微调，且不响应 Ctrl/Command。
+assert.deepEqual(cameraKeyboardDelta({ key: 'ArrowRight' }, { x: 4, y: 3 }), { dx: 80, dy: 60 })
+assert.deepEqual(cameraKeyboardDelta({ key: 'ArrowLeft' }, { x: 1, y: 0 }), { dx: -100, dy: 0 })
+assert.deepEqual(cameraKeyboardDelta({ key: 'ArrowUp' }, { x: 1, y: 0 }), { dx: 0, dy: 100 })
+assert.deepEqual(cameraKeyboardDelta({ key: 'ArrowDown' }, { x: 1, y: 0 }), { dx: 0, dy: -100 })
+assert.deepEqual(cameraKeyboardDelta({ key: 'ArrowUp', shiftKey: true }, { x: 4, y: 3 }), { dx: -300, dy: 400 })
+assert.deepEqual(cameraKeyboardDelta({ key: 'ArrowLeft', altKey: true }, { x: 4, y: 3 }), { dx: -8, dy: -6 })
+assert.deepEqual(cameraKeyboardDelta({ key: 'ArrowRight' }, { x: 0, y: 1 }), { dx: 0, dy: 100 }, '视角旋转 90° 后仍按画面向右平移')
+assert.equal(cameraKeyboardDelta({ key: 'ArrowRight', ctrlKey: true }, { x: 1, y: 0 }), null)
+assert.equal(cameraKeyboardDelta({ key: 'ArrowLeft', metaKey: true }, { x: 1, y: 0 }), null)
+assert.equal(cameraKeyboardDelta({ key: 'x' }, { x: 1, y: 0 }), null)
+assert.equal(cameraKeyboardDelta({ key: 'ArrowRight' }, { x: 0, y: 0 }), null)
+assert.equal(cameraKeyboardDelta({ key: 'ArrowRight' }, { x: NaN, y: 0 }), null)
 
 // ---- 模型注册与解析回退链 ----
 clearFurnitureModelRegistry()

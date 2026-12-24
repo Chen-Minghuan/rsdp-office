@@ -6,7 +6,7 @@ import type { FurnitureObject } from '~/types/office'
 import { buildWhiteModelScene, facilityKindLabel, obstacleKindLabel, WHITE_MODEL_WALL_HEIGHT_MM, type WhiteModelScene } from '~/utils/whiteModel'
 import { furnitureById } from '~/utils/manualFurniture'
 import { reconcileSelection, shouldStartDrag } from '~/utils/furniture3d/selection'
-import { furnitureKeyboardDelta } from '~/utils/furniture3d/keyboard'
+import { cameraKeyboardDelta, furnitureKeyboardDelta } from '~/utils/furniture3d/keyboard'
 import { computeModelScale, resolveFurnitureModel } from '~/utils/furniture3d/modelRegistry'
 import { disposeObjectTree, loadFurnitureModel, releaseFurnitureModelCache } from '~/utils/furniture3d/modelLoader'
 import { buildProceduralFurniture, furnitureSeed, setGroupEmissive } from '~/utils/furniture3d/procedural'
@@ -32,7 +32,11 @@ const props = withDefaults(defineProps<{
   inline?: boolean
   /** 内联产品画布也提供 AI 概念效果图；提案册内联只读视图保持隐藏。 */
   showAiAction?: boolean
-}>(), { zoneId: '', readonly: false, inline: false, showAiAction: false })
+  /** 每次打开时的默认装修风格；其他复用页面仍默认原始白模。 */
+  defaultFinish?: 'model' | RoomDecorTheme
+  /** 每次打开时的默认取景；没有可用取景点时仍降级为俯视。 */
+  defaultPhotoView?: 'overview' | 'eye'
+}>(), { zoneId: '', readonly: false, inline: false, showAiAction: false, defaultFinish: 'model', defaultPhotoView: 'overview' })
 
 const show = defineModel<boolean>('show', { default: false })
 /** 生图弹窗负责保存布局并使用固定机位导出参考图。 */
@@ -55,8 +59,8 @@ const selectedId = ref('')
 const hoverLabel = ref('')
 const notice = ref('')
 const showProductSelector = ref(false)
-const finish = ref<'model' | RoomDecorTheme>('model')
-const photoView = ref<'overview' | 'eye'>('overview')
+const finish = ref<'model' | RoomDecorTheme>(props.defaultFinish)
+const photoView = ref<'overview' | 'eye'>(props.defaultPhotoView)
 const decorated = computed(() => finish.value !== 'model')
 const inspectionOnly = computed(() => props.readonly || decorated.value)
 const decorPlan = computed(() => {
@@ -629,11 +633,12 @@ function commitDrag(id: string, originX: number, originZ: number) {
 }
 
 async function onKeydown(event: KeyboardEvent) {
-  if (store.canvasCartBusy || event.defaultPrevented || !show.value || inspectionOnly.value || !ready3d.value || !camera || !zone.value
+  if (event.defaultPrevented || !show.value || !ready3d.value || !camera || !controls
     || dragging || pointerDown || showProductSelector.value) return
   const target = event.target instanceof HTMLElement ? event.target : null
   if (target?.isContentEditable || target?.closest('input, textarea, select, [role="textbox"], [role="combobox"], [role="spinbutton"]')) return
-  if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'z') {
+  if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'z'
+    && !inspectionOnly.value && !store.canvasCartBusy && zone.value) {
     event.preventDefault()
     event.stopPropagation()
     if (store.undoStack.length) {
@@ -643,7 +648,20 @@ async function onKeydown(event: KeyboardEvent) {
     return
   }
   const item = selectedItem.value
-  if (!item) return
+  // 未选中或仅查看时，方向键只平移相机和目标点；Y 与观察方向保持不变，不写设计数据。
+  if (!item || inspectionOnly.value) {
+    const right = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0)
+    const delta = cameraKeyboardDelta(event, { x: right.x, y: -right.z })
+    if (!delta) return
+    event.preventDefault()
+    event.stopPropagation()
+    const offset = new THREE.Vector3(delta.dx, 0, -delta.dy)
+    camera.position.add(offset)
+    controls.target.add(offset)
+    controls.update()
+    return
+  }
+  if (store.canvasCartBusy || !zone.value) return
   // three 的相机右向量 → 画布地面方向；不随家具自身旋转改变按键方向。
   const right = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0)
   const delta = furnitureKeyboardDelta(event, { x: right.x, y: -right.z })
@@ -821,12 +839,17 @@ async function init() {
     const rect = renderer.domElement.getBoundingClientRect()
     return { x: rect.left + ((v.x + 1) / 2) * rect.width, y: rect.top + ((-v.y + 1) / 2) * rect.height }
   }
+  // e2e 只读相机钩子：验证方向键平移保持高度、观察方向和目标同步。
+  ;(window as any).__whiteModelCamera = () => camera && controls
+    ? { position: camera.position.toArray(), target: controls.target.toArray() }
+    : null
   ready3d.value = true
   rebuild()
 }
 
 function dispose() {
   delete (window as any).__whiteModelProject
+  delete (window as any).__whiteModelCamera
   modelToken++
   resizeObserver?.disconnect()
   resizeObserver = null
@@ -848,10 +871,12 @@ function dispose() {
 watch(show, async value => {
   if (value) {
     initError.value = ''; notice.value = ''; selectedId.value = ''
-    finish.value = 'model'; photoView.value = 'overview'
+    finish.value = props.defaultFinish; photoView.value = props.defaultPhotoView
     framedFloorKey = ''
     await nextTick()
     await init()
+    // 重开时 changeFinish 可能先恢复俯视；初始化完成后再次应用页面指定的默认取景。
+    photoView.value = props.defaultPhotoView
   } else dispose()
 }, { immediate: true })
 
@@ -949,7 +974,8 @@ const legend = [
             @rotate="rotateSelected" @replace-module="replaceModule"
             @change-product="showProductSelector = true" @locate="locateSelected" />
           <p v-if="selectedWorkstationSeat" class="text-[11px] text-muted" data-testid="white-model-paired-seat">{{ selectedWorkstationSeat.existingChairId ? '桌椅配套 · 已有独立座椅' : '默认配套办公椅 · 随工位一起移动、旋转' }}</p>
-          <p v-if="selectedItem && !inspectionOnly" class="text-[11px] leading-relaxed text-muted" data-testid="white-model-keyboard-help">方向键按当前视角移动 10 mm · Shift 100 mm · Alt 1 mm · Ctrl/⌘+Z 撤销</p>
+          <p v-if="!selectedItem || inspectionOnly" class="text-[11px] leading-relaxed text-muted" data-testid="white-model-camera-help">方向键按当前视角水平移动 100 mm · Shift 500 mm · Alt 10 mm</p>
+          <p v-else class="text-[11px] leading-relaxed text-muted" data-testid="white-model-keyboard-help">方向键按当前视角移动家具 10 mm · Shift 100 mm · Alt 1 mm · Ctrl/⌘+Z 撤销；点击空白后方向键平移视角</p>
           <div>
             <h3 class="mb-1 font-semibold text-ink">设施标注（{{ sceneData?.facilities.length || 0 }}）</h3>
             <ul class="space-y-1 text-muted">
