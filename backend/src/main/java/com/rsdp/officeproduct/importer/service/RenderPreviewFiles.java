@@ -35,7 +35,7 @@ public class RenderPreviewFiles {
             URI uri=URI.create(url);
             // Only provider-controlled result URLs. The CDN request carries no API credentials.
             String host=uri.getHost()==null?"":uri.getHost().toLowerCase(Locale.ROOT);
-            boolean allowed=ttapi?TTAPI_IMAGE_HOSTS.contains(host):host.endsWith(".aliyuncs.com");
+            boolean allowed=ttapi?ttapiImageHost(host):host.endsWith(".aliyuncs.com");
             if (!"https".equals(uri.getScheme()) || !allowed || uri.getUserInfo()!=null || (uri.getPort()!=-1 && uri.getPort()!=443)) throw new BusinessException("生图结果地址无效");
             var response=downloads.send(HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(45)).GET().build(),HttpResponse.BodyHandlers.ofInputStream());
             byte[] bytes;
@@ -49,6 +49,17 @@ public class RenderPreviewFiles {
         } catch (BusinessException e) { throw e; }
         catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new BusinessException("效果图下载中断，请再次查询任务"); }
         catch (Exception e) { throw new BusinessException("效果图下载或保存失败，请再次查询任务，无需重新生成"); }
+    }
+
+    private boolean ttapiImageHost(String host) {
+        if (TTAPI_IMAGE_HOSTS.contains(host)) return true;
+        try {
+            String configured = properties.getTtapi().getBaseUrl();
+            String baseHost = configured == null ? null : URI.create(configured.strip()).getHost();
+            return baseHost != null && baseHost.equalsIgnoreCase(host);
+        } catch (IllegalArgumentException invalid) {
+            return false;
+        }
     }
 
     /** Keep the supplied PNG intact, including any metadata written by the provider. */

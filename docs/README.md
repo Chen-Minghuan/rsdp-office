@@ -31,7 +31,7 @@
 | [Qwen 图片/PDF 配置](vision-configuration.md) | 后端密钥、模型、地域地址、PDF 页码及识别边界 |
 | [提示词 A/B/C/D 实验](tasks/RENDER-012-prompt-ab-experiment.md) | 完整/精简提示词、平面图贡献与 Prompt Extend 的对照实验 |
 | [MiniMax H3 空间效果图](tasks/RENDER-015-minimax-h3-image.md) | 多图生图、后台任务、历史记录兼容和本机验证 |
-| [TTAPI Nano Banana 3 效果图](tasks/RENDER-019-ttapi-nano-banana-3.md) | 生图模型选择、参考图、异步任务与联调记录 |
+| [TTAPI gemini-nano-banana-3 效果图](tasks/RENDER-019-ttapi-nano-banana-3.md) | 生图模型选择、参考图、异步任务与联调记录 |
 | [单图软装预览](tasks/RENDER-021-decor-render.md) | 固定机位装修底图、软装选项与实景排版对照 |
 | [按已选规格准备效果图](tasks/RENDER-020-selected-product-input-cache.md) | 商品快照、参考图缓存、权限校验与目录超时回归 |
 | [Qwen 保留排版与逐件审核](tasks/RENDER-022-qwen-preserve-layout.md) | 固定机位、桌面分缝和成图结构审核 |

@@ -282,7 +282,7 @@ try {
   await page.getByText('AI 生成 · 概念预览 · qwen-image-3.0', { exact: true }).waitFor()
   assert.equal(await renderModel.inputValue(), 'MiniMax-H3-Image')
 
-  await renderModel.selectOption({ label: 'Nano Banana 3（TTAPI）' })
+  await renderModel.selectOption({ label: 'gemini-nano-banana-3' })
   assert.equal(await page.getByTestId('render-experiment-panel').count(), 0)
   await page.getByRole('button', { name: '生成效果预览', exact: true }).click()
   await page.getByText(`AI 生成 · 概念预览 · ${bananaModel}`, { exact: true }).waitFor()

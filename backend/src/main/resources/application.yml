@@ -47,6 +47,8 @@ rsdp:
       base-url: ${RSDP_RENDER_MINIMAX_BASE_URL:https://api.minimax.cn/v1}
     ttapi:
       api-key: ${RSDP_RENDER_TTAPI_API_KEY:}
+      base-url: ${RSDP_RENDER_TTAPI_BASE_URL:https://ai2.tokenspace.net.cn}
+      protocol: ${RSDP_RENDER_TTAPI_PROTOCOL:auto}
     storage-directory: ${RSDP_RENDER_STORAGE_DIRECTORY:uploads/render-previews}
     product-agent:
       enabled: ${RSDP_RENDER_PRODUCT_AGENT_ENABLED:true}

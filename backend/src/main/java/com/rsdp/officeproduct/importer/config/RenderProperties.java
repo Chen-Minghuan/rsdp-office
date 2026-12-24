@@ -31,6 +31,9 @@ public class RenderProperties {
     public static class Ttapi {
         @ToString.Exclude
         private String apiKey;
+        private String baseUrl = "https://ai2.tokenspace.net.cn";
+        /** auto: official TTAPI hosts use TTAPI async jobs, other relays use OpenAI chat completions. */
+        private String protocol = "auto";
     }
 
     @Data

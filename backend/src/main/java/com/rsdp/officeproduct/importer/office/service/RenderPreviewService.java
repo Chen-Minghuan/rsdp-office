@@ -107,7 +107,7 @@ public class RenderPreviewService {
             if(!options.promptExtend()||options.seed()!=null) throw new BusinessException("MiniMax H3 始终增强提示词，且不支持设置随机种子。请用普通生成入口");
         } else if(useTtapi) {
             ttapi.requireConfigured();
-            if(Boolean.TRUE.equals(request.getPromptExtend())||options.seed()!=null) throw new BusinessException("Nano Banana 3 不支持 Direct 改写或固定种子，请使用普通生成入口");
+            if(Boolean.TRUE.equals(request.getPromptExtend())||options.seed()!=null) throw new BusinessException("gemini-nano-banana-3 不支持 Direct 改写或固定种子，请使用普通生成入口");
         } else provider.requireConfigured(model);
         var effectiveOptions=options;
         if(preserve) {
@@ -135,6 +135,7 @@ public class RenderPreviewService {
 
         RenderPreview entry=reservation.entry();
         if(useMiniMax)return startMiniMax(entry,prepared.referenceImages());
+        if(useTtapi&&ttapi.openAiMode())return startTtapiOpenAi(entry,prepared.referenceImages());
         try {
             if(useTtapi) {
                 var submission=ttapi.submit(prepared.referenceImages(),entry.getPrompt());
@@ -188,6 +189,43 @@ public class RenderPreviewService {
         if("SUCCEEDED".equals(saved.getStatus()))auditResult(saved);
     }
 
+    private ObjectNode startTtapiOpenAi(RenderPreview entry,List<byte[]> images) {
+        // Return the reserved record without waiting for the synchronous OpenAI-compatible API.
+        ObjectNode reserved=response(entry);
+        try {
+            ttapi.execute(()->{
+                try { generateWithTtapiOpenAi(entry,images); }
+                catch(RuntimeException error) {
+                    log.warn("Could not finalize banana render {} ({})",entry.getPreviewId(),error.getClass().getSimpleName());
+                }
+            });
+            return reserved;
+        } catch(RejectedExecutionException busy) {
+            failSubmission(entry,"gemini-nano-banana-3 生成任务较多，请稍后重新生成");
+            return response(saveSubmission(entry));
+        }
+    }
+
+    private void generateWithTtapiOpenAi(RenderPreview entry,List<byte[]> images) {
+        try {
+            updateTiming(entry,timing->timing.put("submittedAt",System.currentTimeMillis()));
+            var result=ttapi.generateOpenAi(images,entry.getPrompt());
+            entry.setProviderRequestId(result.requestId());
+            updateTiming(entry,timing->timing.put("providerCompletedAt",System.currentTimeMillis()));
+            entry.setImageUrl(result.png()!=null?files.savePngResult(entry.getPreviewId(),result.png())
+                :files.downloadTtapi(entry.getPreviewId(),result.imageUrl()));
+            entry.setStatus("SUCCEEDED");
+            updateTiming(entry,timing->timing.put("readyAt",System.currentTimeMillis()));
+        } catch(BusinessException error) {
+            failSubmission(entry,error.getMessage());
+        } catch(RuntimeException error) {
+            log.warn("Banana render {} failed ({})",entry.getPreviewId(),error.getClass().getSimpleName());
+            failSubmission(entry,"gemini-nano-banana-3 效果图处理失败，请核对网关记录后重试");
+        }
+        RenderPreview saved=saveSubmission(entry);
+        if("SUCCEEDED".equals(saved.getStatus()))auditResult(saved);
+    }
+
     private void failSubmission(RenderPreview entry,String message) {
         entry.setStatus("FAILED");entry.setErrorMessage(message);
         updateTiming(entry,timing->timing.put("failedAt",System.currentTimeMillis()));
@@ -235,7 +273,7 @@ public class RenderPreviewService {
         entry.setZoneName(scene.path("zone").path("name").asText("未命名空间"));entry.setCanvasRevision(selection.canvasRevision());
         entry.setClientChangeId(request.getClientChangeId());entry.setSnapshotJson(encode(scene));
         entry.setStyle(request.getStyle());entry.setView(request.getView());entry.setInstructions(request.getInstructions());
-        entry.setModel(model);entry.setProviderBaseUrl(useTtapi?TtapiImageClient.BASE_URL:useMiniMax?miniMax.base():provider.base());entry.setStatus("SUBMITTING");
+        entry.setModel(model);entry.setProviderBaseUrl(useTtapi?ttapi.base():useMiniMax?miniMax.base():provider.base());entry.setStatus("SUBMITTING");
         entry.setCreatedAt(LocalDateTime.now());entry.setUpdatedAt(entry.getCreatedAt());
         boolean decorated=request.getDecoration()!=null;
         if(decorated && request.getReferenceMode()==null) return prepareDecoration(entry,selection,request,capture,requestStartedAt);
@@ -439,7 +477,7 @@ public class RenderPreviewService {
         } else if("SUBMITTING".equals(status)&&submissionReserved(entry)&&submissionLeaseActive(entry)) {
             return new PollStart(entry,false,null);
         } else if(entry.getProviderTaskId()==null) {
-            String platform=TtapiImageClient.MODEL.equals(entry.getModel())?"TTAPI":MiniMaxImageClient.supportsModel(entry.getModel())?"MiniMax":"百炼";
+            String platform=TtapiImageClient.MODEL.equals(entry.getModel())?(ttapi.openAiMode()?TtapiImageClient.MODEL:"TTAPI"):MiniMaxImageClient.supportsModel(entry.getModel())?"MiniMax":"百炼";
             failSubmission(entry,"提交结果未知，请核对"+platform+"请求记录后重试");
         } else {
             String previousStatus="POLLING".equals(status)?"RUNNING":status;
@@ -506,7 +544,8 @@ public class RenderPreviewService {
             if(references.has("productUnderstanding")) { result.set("productUnderstanding",references.get("productUnderstanding")); result.put("agentStatus",references.path("productUnderstanding").path("status").asText("UNAVAILABLE")); } }
         result.put("productImagesUsed", references!=null && !references.path("items").isEmpty());
         if(references!=null&&references.has("decoration")) result.set("decoration",references.path("decoration"));
-        if((MiniMaxImageClient.supportsModel(entry.getModel())||result.path("preserveLayout").asBoolean())&&"SUCCEEDED".equals(entry.getStatus())
+        if((MiniMaxImageClient.supportsModel(entry.getModel())||result.path("preserveLayout").asBoolean()
+            ||(TtapiImageClient.MODEL.equals(entry.getModel())&&ttapi.openAiMode()))&&"SUCCEEDED".equals(entry.getStatus())
             &&references!=null&&needsAudit(entry,references)&&entry.getUpdatedAt()!=null
             &&entry.getUpdatedAt().isAfter(LocalDateTime.now().minusMinutes(11))) result.put("auditPending",true);
         boolean stale=true;
@@ -627,7 +666,7 @@ public class RenderPreviewService {
         boolean withProducts="CONCISE_V11".equals(request.getPromptMode()) && "GUIDE_PRODUCT".equals(request.getReferenceMode());
         if(!supportsFixedScene || !RenderPreviewScene.AUTOMATIC_VIEW.equals(request.getView()) || !(singleImage || withProducts)
             || request.getPromptExtend()!=null || request.getSeed()!=null || request.getSampleIndex()!=null) {
-            throw new BusinessException("单图软装预览请使用 Nano Banana 3 或 MiniMax H3 常规生成入口");
+            throw new BusinessException("单图软装预览请使用 gemini-nano-banana-3 或 MiniMax H3 常规生成入口");
         }
         String theme = request.getDecoration().theme();
         if(!"slate".equals(theme) && !"oak".equals(theme)) throw new BusinessException("请选择有效的装修风格");

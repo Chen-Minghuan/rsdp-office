@@ -56,6 +56,7 @@ class RenderPreviewServiceTest {
         when(office.getCanvas("PROJECT")).thenAnswer(call->canvas);
         when(projects.lockWorkspace("PROJECT")).thenReturn(1);
         when(provider.base()).thenReturn(properties.getBaseUrl());
+        when(ttapi.base()).thenReturn(properties.getTtapi().getBaseUrl());
         when(provider.submit(eq("qwen-image-3.0"),anyList(),anyString(),any())).thenReturn(json.readTree("{\"output\":{\"task_id\":\"task-1\"},\"request_id\":\"req-1\"}"));
         when(files.reference(anyString(),any())).thenReturn("/uploads/render-previews/reference.png");
         when(files.download(anyString(),anyString())).thenReturn("/uploads/render-previews/result.png");
@@ -280,7 +281,7 @@ class RenderPreviewServiceTest {
         var created=service.create("PROJECT",request);
         String id=created.path("previewId").asText();
         assertEquals("PENDING",created.path("status").asText());
-        assertEquals(TtapiImageClient.BASE_URL,records.get(id).getProviderBaseUrl());
+        assertEquals(TtapiImageClient.DEFAULT_BASE_URL,records.get(id).getProviderBaseUrl());
         assertEquals("PENDING",service.get("PROJECT",id).path("status").asText());
         assertThrows(BusinessException.class,()->service.get("PROJECT",id));
         assertEquals("PENDING",records.get(id).getStatus());
@@ -291,6 +292,66 @@ class RenderPreviewServiceTest {
         assertEquals("banana-request",records.get(id).getProviderRequestId());
         verify(ttapi).submit(argThat(images->images.size()==2),anyString());
         verifyNoInteractions(provider,miniMax);
+    }
+
+    @Test void nanoBananaOpenAiModeRunsInBackgroundAndSavesPngResult() {
+        when(ttapi.openAiMode()).thenReturn(true);
+        var request=request();request.setModel(TtapiImageClient.MODEL);request.setView("AUTO");
+        byte[] png={4,5,6};
+        when(ttapi.generateOpenAi(anyList(),anyString())).thenReturn(new TtapiImageClient.OpenAiImage("chatcmpl-abc",png,null));
+        when(files.savePngResult(anyString(),same(png))).thenReturn("/uploads/render-previews/banana-openai.png");
+        var task=org.mockito.ArgumentCaptor.forClass(Runnable.class);
+
+        var created=service.create("PROJECT",request);
+        String id=created.path("previewId").asText();
+        assertEquals("SUBMITTING",created.path("status").asText());
+        verify(ttapi).execute(task.capture());
+        assertEquals("SUBMITTING",service.get("PROJECT",id).path("status").asText());
+        verify(ttapi,never()).generateOpenAi(anyList(),anyString());
+
+        task.getValue().run();
+        var result=service.get("PROJECT",id);
+        assertEquals("SUCCEEDED",result.path("status").asText());
+        assertEquals("/uploads/render-previews/banana-openai.png",result.path("imageUrl").asText());
+        assertEquals("chatcmpl-abc",records.get(id).getProviderRequestId());
+        assertEquals(TtapiImageClient.DEFAULT_BASE_URL,records.get(id).getProviderBaseUrl());
+        assertFalse(result.path("auditPending").asBoolean());
+        assertEquals("PASS",result.path("qualityAudit").path("status").asText());
+        assertEquals(id,service.create("PROJECT",request).path("previewId").asText());
+        verify(ttapi,times(1)).generateOpenAi(anyList(),anyString());
+        verify(ttapi,never()).submit(anyList(),anyString());
+        verify(ttapi,never()).poll(anyString());
+        verifyNoInteractions(provider,miniMax);
+    }
+
+    @Test void nanoBananaOpenAiModeDownloadsHttpsResultAndDoesNotRetryFailureOnPoll() {
+        when(ttapi.openAiMode()).thenReturn(true);
+        var request=request();request.setModel(TtapiImageClient.MODEL);request.setView("AUTO");
+        String url="https://ai2.tokenspace.net.cn/images/out.png";
+        when(ttapi.generateOpenAi(anyList(),anyString())).thenReturn(new TtapiImageClient.OpenAiImage("chatcmpl-url",null,url));
+        when(files.downloadTtapi(anyString(),eq(url))).thenReturn("/uploads/render-previews/banana-url.png");
+        var task=org.mockito.ArgumentCaptor.forClass(Runnable.class);
+        var created=service.create("PROJECT",request);
+        verify(ttapi).execute(task.capture());
+        task.getValue().run();
+        var ok=service.get("PROJECT",created.path("previewId").asText());
+        assertEquals("SUCCEEDED",ok.path("status").asText());
+        assertEquals("/uploads/render-previews/banana-url.png",ok.path("imageUrl").asText());
+
+        when(ttapi.generateOpenAi(anyList(),anyString())).thenThrow(new BusinessException("生图鉴权失败，请核对网关密钥和模型权限"));
+        var failedRequest=request();failedRequest.setModel(TtapiImageClient.MODEL);failedRequest.setView("AUTO");failedRequest.setClientChangeId("CHANGE-NB3-FAIL");
+        var failedCreated=service.create("PROJECT",failedRequest);
+        assertEquals("SUBMITTING",failedCreated.path("status").asText());
+        task=org.mockito.ArgumentCaptor.forClass(Runnable.class);
+        verify(ttapi,times(2)).execute(task.capture());
+        task.getValue().run();
+        var failed=service.get("PROJECT",failedCreated.path("previewId").asText());
+        assertEquals("FAILED",failed.path("status").asText());
+        assertEquals("生图鉴权失败，请核对网关密钥和模型权限",failed.path("errorMessage").asText());
+        assertEquals("FAILED",service.get("PROJECT",failedCreated.path("previewId").asText()).path("status").asText());
+        verify(ttapi,times(2)).generateOpenAi(anyList(),anyString());
+        verify(ttapi,never()).submit(anyList(),anyString());
+        verify(ttapi,never()).poll(anyString());
     }
 
     @Test void decorationUsesOnlyTheCapturedImageAndRemainsBoundToTheConfirmedScheme() {

@@ -33,7 +33,7 @@ const preserveLayout = computed(() => isQwen(selectedModel.value) && qwenMode.va
 const usesFixedScene = (model?: string) => isMiniMax(model) || model === bananaModel
 const useDecoration = computed(() => usesFixedScene(selectedModel.value) && renderMode.value !== 'standard')
 const useDecorProducts = computed(() => useDecoration.value && renderMode.value === 'decor-products')
-const modelLabel = (model?: string) => model === bananaModel ? 'Nano Banana 3（TTAPI）' : model?.replace(/^qwen-image/, 'Qwen-Image') || ''
+const modelLabel = (model?: string) => model?.replace(/^qwen-image/, 'Qwen-Image') || ''
 const modelReady = computed(() => modelOptions.value?.models.includes(selectedModel.value) ?? false)
 const route = useRoute()
 const experimentEnabled = computed(() => route.query.renderExperiment === '1' && isQwen(selectedModel.value) && !preserveLayout.value)
@@ -98,7 +98,7 @@ async function measureSpacing() {
 const activeCurrent = computed(() => jobs.value.some(item => renderPreviewActive(item.status) && !stale(item)
   && (props.formal ? item.confirmationId === props.confirmationId : item.purpose === 'CONCEPT_PREVIEW')))
 const stale = (job: RenderPreview) => job.stale || renderSnapshotKey(job.snapshot) !== currentKey.value
-const statusText = (job: RenderPreview) => ({ SUBMITTING: isMiniMax(job.model) ? '生成中' : '正在提交', PENDING: '排队中', POLLING: '正在查询', RUNNING: '生成中', SUCCEEDED: '已生成', FAILED: '生成失败' }[job.status] || job.status)
+const statusText = (job: RenderPreview) => ({ SUBMITTING: isMiniMax(job.model) || job.model === bananaModel ? '生成中' : '正在提交', PENDING: '排队中', POLLING: '正在查询', RUNNING: '生成中', SUCCEEDED: '已生成', FAILED: '生成失败' }[job.status] || job.status)
 const imageKind = (job: RenderPreview) => job.layoutSafeImageUrl ? '保留排版预览' : job.decoration ? '软装概念图' : job.purpose === 'CONFIRMED_SCHEME' ? '方案效果图' : '概念效果图'
 const qualityStatus = (job: RenderPreview) => {
   const product = job.qualityAudit?.status || 'UNAVAILABLE'

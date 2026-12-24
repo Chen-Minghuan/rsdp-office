@@ -1,12 +1,12 @@
 # 单空间 AI 效果图
 
-更新日期：2026-12-16。空间效果图可选 Nano Banana 3（TTAPI）、MiniMax H3 和 Qwen Image。各模型使用当前空间和家具参考图，结果由后端保存为 PNG。
+更新日期：2026-12-24。空间效果图可选 `gemini-nano-banana-3`（默认走 OpenAI 兼容中转网关，也可直连 TTAPI 官方接口）、MiniMax H3 和 Qwen Image。各模型使用当前空间和家具参考图，结果由后端保存为 PNG。
 
 ## 使用方式
 
 1. 在 `/canvas` 进入单空间设计，校准实际比例并摆放家具。
-2. 打开 **AI 效果图** 或从 3D 白模点击 **AI 概念效果图**，选择 **生成模型**。可选填补充偏好，装修风格、材质和灯光由模型根据空间决定。Nano Banana 3 和 MiniMax H3 的常规任务使用立体场景图的固定机位。
-3. 点击 **生成效果预览**。系统先保存当前排版，再提交立体参考、平面图和可用的商品板。Nano Banana 3 和 MiniMax H3 复用前端白模几何，离屏导出固定机位立体场景，配合带 F 编号与朝向箭头的实例平面图及带 F/P 对应关系的商品板。浏览器无法导出时，后端提供简化结构图。精简提示词携带实例选款、实算间距和生成约束，另存一张带 F 标记的立体图供审核使用。
+2. 打开 **AI 效果图** 或从 3D 白模点击 **AI 概念效果图**，选择 **生成模型**。可选填补充偏好，装修风格、材质和灯光由模型根据空间决定。`gemini-nano-banana-3` 和 MiniMax H3 的常规任务使用立体场景图的固定机位。
+3. 点击 **生成效果预览**。系统先保存当前排版，再提交立体参考、平面图和可用的商品板。`gemini-nano-banana-3` 和 MiniMax H3 复用前端白模几何，离屏导出固定机位立体场景，配合带 F 编号与朝向箭头的实例平面图及带 F/P 对应关系的商品板。浏览器无法导出时，后端提供简化结构图。精简提示词携带实例选款、实算间距和生成约束，另存一张带 F 标记的立体图供审核使用。
 4. 项目成员等待生成时可关闭窗口继续编辑，重新打开后会读取历史任务并查询进行中的任务。系统管理员巡查可手动刷新已保存的记录。任务完成后可查看参考布局、自动核对结果、生成耗时并下载图片。
 
 空间设计的 **概念效果预览** 允许从尚未确认排版、尚未选商品的模块生成。完成楼层选品后，也可先在 **项目清单** 确认楼层，再进入 **产品方案 → 生成方案效果图**，请求将使用该确认版本。
@@ -15,7 +15,7 @@
 
 ### 单图软装预览
 
-选择 **Nano Banana 3（TTAPI）** 或 **MiniMax H3**，将 **出图方式** 切到 **单图软装预览（试验）**。选择浅灰商务或暖木自然，并按需勾选绿植、墙饰、线性灯。布局放不下时会略过相应元素。点击 **生成软装预览**。AI 生成失败时，页面直接展示已保存的装修底图。TTAPI 任务失败且已配置 MiniMax H3 时，可点击 **改用 MiniMax H3 生成**，按当前布局和该任务的软装设置提交一次新任务。
+选择 **gemini-nano-banana-3** 或 **MiniMax H3**，将 **出图方式** 切到 **单图软装预览（试验）**。选择浅灰商务或暖木自然，并按需勾选绿植、墙饰、线性灯。布局放不下时会略过相应元素。点击 **生成软装预览**。AI 生成失败时，页面直接展示已保存的装修底图。TTAPI 任务失败且已配置 MiniMax H3 时，可点击 **改用 MiniMax H3 生成**，按当前布局和该任务的软装设置提交一次新任务。
 
 请求使用 `view=AUTO`、固定机位 `sceneReference` 和 `decoration`。其中 `theme` 为 `slate` 或 `oak`，软装开关为 `plant`、`wallAccent`、`linearLights`。浏览器需要可用的 WebGL 来导出底图。单图结果标为软装概念图，正式方案入口发起时仍绑定该确认版本。用 **标准多图** 对照商品或生成正式款式参考。实际对照见 [RENDER-021](tasks/RENDER-021-decor-render.md)。
 
@@ -23,18 +23,30 @@
 
 ## 后端配置
 
-### TTAPI Nano Banana 3
+### gemini-nano-banana-3（OpenAI 中转网关 / TTAPI）
 
-在 Java 启动环境中设置 `RSDP_RENDER_TTAPI_API_KEY`，或者写入本机私有文件 `~/.config/rsdp-office/render-ttapi.properties`，然后重启后端。Docker Compose 从部署环境读取同名变量。
+在 Java 启动环境中设置 `RSDP_RENDER_TTAPI_API_KEY`，或者写入本机私有文件 `~/.config/rsdp-office/render-ttapi.properties`，然后重启后端。Docker Compose 从部署环境读取同名变量。请求基地址默认 `https://ai2.tokenspace.net.cn`，可通过 `RSDP_RENDER_TTAPI_BASE_URL` 覆盖，须为有效的 https 地址。
 
 ```properties
-RSDP_RENDER_TTAPI_API_KEY=你的TTAPI密钥
-RSDP_RENDER_MODEL=gemini-nano-banana-3
+RSDP_RENDER_TTAPI_API_KEY=你的密钥
+RSDP_RENDER_TTAPI_BASE_URL=https://ai2.tokenspace.net.cn
+# 可选：auto（默认）| openai | ttapi
+RSDP_RENDER_TTAPI_PROTOCOL=auto
+# 如需默认选中 banana，可设置：
+# RSDP_RENDER_MODEL=gemini-nano-banana-3
 ```
 
-密钥生效后，概念预览和正式方案的「生成模型」均会显示 **Nano Banana 3（TTAPI）**。设置 `RSDP_RENDER_MODEL` 可将它设为默认项。Java 通过 `TT-API-KEY` 调用 TTAPI，用 `refer_images` 直接发送参考图的 Base64 数据，提交 3:2、1K 异步任务，并按保存的 `jobId` 查询和保存成图。图片下载失败时可以再次查询同一任务。Qwen 的 Direct 改写和固定种子实验仍需选择 Qwen。
+协议由 `RSDP_RENDER_TTAPI_PROTOCOL` 与基地址共同决定：
 
-参考 [TTAPI Nano Banana 3 模型说明](https://ttapi.io/models/gemini-nano-banana-3)和[任务查询文档](https://docs.ttapi.io/api/cn/gemini/fetch)。
+- `auto`（默认）：基地址主机是 TTAPI 官方 `api.ttapi.org` / `api.ttapi.io` 时使用 **TTAPI 原生异步协议**；其余地址（含默认的 `https://ai2.tokenspace.net.cn` New API 中转网关）使用 **OpenAI 兼容接口**。
+- `openai`：强制使用 OpenAI 兼容接口，地址为 `{baseUrl}/v1/chat/completions`（`baseUrl` 已以 `/v1` 结尾时直接拼接 `/chat/completions`），请求头 `Authorization: Bearer <key>`。
+- `ttapi`：强制使用 TTAPI 原生异步接口，提交 `POST {baseUrl}/gemini/image/generate`、查询 `GET {baseUrl}/gemini/image/fetch?jobId=…`，请求头 `TT-API-KEY: <key>`。注意默认的 `https://ai2.tokenspace.net.cn` 是 New API 网关，**没有** `/gemini/image/*` 路由（会返回前端 HTML），不要对它设置 `ttapi`。
+
+**OpenAI 兼容模式行为**：提交请求后后端立即返回 `SUBMITTING` 记录，由独立后台线程池执行同步生图（最多并行 2 个，HTTP 超时 5 分钟，界面显示「生成中」），与 MiniMax 一样不会阻塞提交接口。请求体为标准 `chat.completions` 多模态消息（`model=gemini-nano-banana-3`、`stream=false`，文本提示词追加横向 3:2 画幅要求，参考图以 `data:image/png;base64,…` 的 `image_url` 依次传入）。解析结果时依次兼容 `message.images`、`content` 数组、文本中的 Markdown 图片（`![image](data:image/…;base64,…)`）或 `https://` 地址，以及 `data[].b64_json`。base64 图片（实测网关返回 JPEG）经像素上限校验后转为 PNG 直接保存；`https://` 图片地址走原有下载域名校验（允许配置的基地址域名与 `cdn.ttapi.io`、`cloudflarer2.ttapi.io`）后转存为 PNG。成图先落盘置为 `SUCCEEDED`，再异步补写质量审核（前端通过 `auditPending` 继续轮询）。连接超时或异常结果按失败处理，不自动重发以免重复计费；重试由用户点击发起，快照不一致时保留为历史预览。
+
+密钥生效后，概念预览和正式方案的「生成模型」均会显示 **gemini-nano-banana-3**。设置 `RSDP_RENDER_MODEL=gemini-nano-banana-3` 可将其设为默认模型（未设置时默认模型仍为 `RSDP_RENDER_MODEL` 指定的模型）。Qwen 的 Direct 改写和固定种子实验仍需选择 Qwen，`gemini-nano-banana-3` 不支持这两项参数。
+
+参考 [TTAPI 任务查询文档](https://docs.ttapi.io/api/cn/gemini/fetch)（仅 `ttapi` 原生模式适用）。
 
 ### MiniMax H3
 
