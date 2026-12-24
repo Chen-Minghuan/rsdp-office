@@ -1,3 +1,5 @@
+2026-12-24 [RENDER-004 WASD 替代方向键](tasks/RENDER-004-3d-furniture-interaction.md#2026-12-24-wasd-替代方向键) 3D 视角平移与选中家具微调快捷键由方向键改为 W/A/S/D（Shift 大写键帽同样生效），步长、视角方向换算、输入控件/只读/关闭隔离不变，方向键不再移动。`pnpm test:furniture3d`、`pnpm build`、`pnpm e2e:white-model`、`pnpm e2e:proposal-3d` 通过，UI 为全模拟 API；真实业务验收未执行。
+
 2026-12-23 [RENDER-004 3D 方向键水平移动视角](tasks/RENDER-004-3d-furniture-interaction.md#2026-12-23-方向键水平移动视角) 未选中家具时方向键按当前视角同步平移相机和观察目标，默认/Shift/Alt 为 100/500/10mm；可编辑且选中家具时保留 10/100/1mm 微调，装修预览和只读模式始终平移视角，不写设计数据。`pnpm test:furniture3d`、`pnpm build`、`pnpm e2e:white-model` 通过，UI 为全模拟 API；独立浏览器预览因会话 401 未进入业务页，真实业务验收未执行。
 
 2026-12-23 [SE-020 产品画布默认装修视角](tasks/SE-020-enter-product-canvas.md) `/product-canvas` 打开时默认选择「浅灰商务」与「人眼视角」，无可用取景点时沿用俯视降级；空间编辑和提案册的原始白模默认值不变。前端 `pnpm build`、`pnpm e2e:white-model` 通过，UI 为模拟 API；指定真实空间因会话 401 未做业务验收。

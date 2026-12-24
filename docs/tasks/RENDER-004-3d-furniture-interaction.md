@@ -150,3 +150,11 @@
 实现：[keyboard.ts](../../frontend/app/utils/furniture3d/keyboard.ts) 抽出共用地面方向换算，新增 `cameraKeyboardDelta`，相机默认/Shift/Alt 步长为 100/500/10mm，家具原有 10/100/1mm 契约不变。`WhiteModelPreview` 将同一 `(dx, -dy)` 水平位移同时应用于 `camera.position` 与 `controls.target`，保持两者 Y、观察方向和距离，只调用 `controls.update()`，不写 store、不新增撤销记录。方向键仍在 Viewer 局部 DOM 处理，按住时由重复 `keydown` 连续移动；编辑控件、商品弹窗和拖动期间保持隔离。侧栏根据当前状态显示视角或家具按键说明。
 
 验证：`pnpm test:furniture3d` 通过，覆盖四个方向、旋转 90° 后映射、三档步长和无效输入；`pnpm build` 通过，保留既有重复自动导入及大包提示；`pnpm e2e:white-model` 通过，直接断言相机与目标同步水平位移、Y 不变、全量设计对象不变，并覆盖装修预览、只读选中、控件/商品弹窗隔离及原家具微调、撤销、碰撞、选品、AI 和产品画布回归。UI 使用 Chromium 与全模拟 API。`git diff --check` 通过，仅有既有文件换行格式提示。独立 Browser 预览因现有会话 401 停在登录页，未进入真实业务页面；未执行真实后端、数据库或人工业务验收，未提交。
+
+## 2026-12-24 WASD 替代方向键
+
+用户要求将 3D 空间移动的键盘快捷键从上下左右键改为 W/A/S/D。视角平移和可编辑选中家具后的微调统一改用 WASD：W 向当前视角前方、S 向后、A 向左、D 向右，旋转视角后的地面方向换算与步长不变；方向键不再响应 Viewer 移动。
+
+实现：[keyboard.ts](../../frontend/app/utils/furniture3d/keyboard.ts) 的 `groundKeyboardDirection` 改为匹配小写 `w/a/s/d`，Shift 组合键产生的大写键帽同样生效；仍排除 Ctrl/Command，家具与相机共用同一方向换算。`WhiteModelPreview` 的相机/家具按键帮助、场景说明与无障碍标签同步改为 W/A/S/D。输入控件、商品弹窗与拖动期间的隔离、装修预览/只读仅平移视角、关闭 Viewer 后无残留行为不变。
+
+验证：`pnpm test:furniture3d` 通过，覆盖 WASD 四方向、大小写键帽、Shift/Alt 步长、旋转 90° 映射、无效输入及方向键已停用；`pnpm build` 通过，保留既有重复自动导入及包体提示；`pnpm e2e:white-model`、`pnpm e2e:proposal-3d` 通过（Chromium 与全模拟 API），覆盖视角平移、家具微调与撤销、控件/商品弹窗/只读/关闭隔离和产品画布回归。`pnpm test:white-model` 因既有 `~/utils/drawingContext` 模块解析失败退出，与本次键盘改动无关。未执行真实后端、数据库或人工业务验收，未提交。
