@@ -120,6 +120,7 @@
     "e2e:layout-regions": "node scripts/e2e-layout-regions.mjs",
     "e2e:annotation-polygon": "node scripts/e2e-annotation-polygon-sketch.mjs",
     "test:white-model": "node scripts/test-white-model.mjs",
+    "test:white-model-viewpoint": "node scripts/test-white-model-viewpoint.mjs",
     "test:space-categories": "node scripts/test-space-categories.mjs",
     "e2e:space-settings": "node scripts/e2e-space-settings.mjs",
     "test:furniture3d": "node scripts/test-furniture3d.mjs",

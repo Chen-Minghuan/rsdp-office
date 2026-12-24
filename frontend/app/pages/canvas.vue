@@ -584,6 +584,27 @@ function onLocateFrom3d(id: string) {
   selectedId.value = id
 }
 
+// 独立产品画布通过一次性路由参数返回 2D，并恢复同一家具实例的选择。
+watch([() => route.query.furnitureId, () => store.initialized, () => store.canvasMode, () => store.designZoneId],
+  async ([furnitureId, initialized, canvasMode, designZoneId]) => {
+    if (typeof furnitureId !== 'string' || !furnitureId || !initialized || canvasMode !== 'design' || !designZoneId
+      || route.query.zoneId !== designZoneId) return
+    const item = store.objects.find(object => object.kind === 'furniture' && object.id === furnitureId && object.zoneId === designZoneId)
+    if (item) {
+      // CanvasBoard 挂载时会初始化视口并清空旧空间选择；等这一轮挂载完成后再恢复定位选择。
+      await nextTick()
+      const currentItem = store.objects.find(object => object.kind === 'furniture' && object.id === furnitureId && object.zoneId === designZoneId)
+      if (route.query.furnitureId === furnitureId && store.canvasMode === 'design' && store.designZoneId === designZoneId && currentItem) {
+        selectedId.value = currentItem.id
+        selectedFurnitureIds.value = [currentItem.id]
+      }
+    }
+    if (route.query.furnitureId !== furnitureId) return
+    const query = { ...route.query }
+    delete query.furnitureId
+    void router.replace({ path: route.path, query })
+  }, { immediate: true, flush: 'post' })
+
 function fitBoard() {
   boardRef.value?.fitBoard()
 }

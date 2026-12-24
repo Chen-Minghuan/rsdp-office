@@ -194,7 +194,7 @@ try {
 
   // 替换模块：复用 store.replaceFurnitureModule（保留 ID/中心/旋转，清除旧选品）
   const beforeReplace = await readObject('A')
-  await page.getByTestId('white-model-template').selectOption('desk-manager')
+  await page.getByTestId('white-model-template').selectOption('desk-manager-desk-only')
   const replacedA = await readObject('A')
   assert.equal(replacedA.id, beforeReplace.id, '替换模块应保留家具 ID')
   assert.deepEqual(
@@ -204,8 +204,9 @@ try {
   )
   assert.equal(replacedA.rotation, beforeReplace.rotation, '替换模块应保持家具朝向')
   assert.deepEqual([replacedA.w, replacedA.h], [1400, 600], '替换模块应同步宽深')
-  assert.equal(replacedA.furnitureTemplateId, 'desk-manager')
+  assert.equal(replacedA.furnitureTemplateId, 'desk-manager-desk-only')
   assert.equal(replacedA.productId, '', '替换模块应清除旧商品绑定')
+  assert.equal(await project('seat:A'), null, '替换为单桌模块后不再生成默认配椅')
 
   // 拖动到与其他家具重叠的位置：硬校验拒绝并回退
   const badDragStart = await project('A')
@@ -241,12 +242,11 @@ try {
   const keyboardOrigin = await readObject('A')
   const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y)
   const beforeRight = await project('A')
-  const chairBeforeRight = await project('seat:A')
   await page.keyboard.press('ArrowRight')
   const nudged = await readObject('A'), afterRight = await project('A')
   assert.ok(Math.abs(distance(nudged, keyboardOrigin) - 10) < 0.02, '普通方向键移动 10mm')
   assert.ok(afterRight.x > beforeRight.x, '向右键对应当前画面向右')
-  assert.ok((await project('seat:A')).x > chairBeforeRight.x, '键盘移动时配椅一起移动')
+  assert.equal(await project('seat:A'), null, '单桌模块键盘移动不生成默认配椅')
   assert.equal(nudged.layoutConfirmed, false, '键盘移动使当前空间排版确认失效')
   assert.equal((await readObject('B')).layoutConfirmed, false)
   await page.keyboard.press('Control+z')
@@ -510,8 +510,169 @@ try {
   await channelConflict.waitFor()
   assert.equal(await autoTab.getAttribute('aria-selected'), 'true', '无效的旧确认不能进入款式推荐')
 
+  // 独立产品画布：内联同一场景与交互，并接回 AI、2D 定位和关闭动作。
+  await page.evaluate(state => {
+    const next = {
+      ...state,
+      objects: [...state.objects, {
+        id: 'Z2', kind: 'zone', name: '白模视角对照区', x: 10000, y: 0, w: 4000, h: 4000, zoneType: 'OPEN_OFFICE', tone: 'green', reviewUnit: 'mm',
+        reviewConfirmation: { status: 'CONFIRMED' }, polygon: [[10000, 0], [14000, 0], [14000, 4000], [10000, 4000]], obstacles: [], facilities: [],
+      }],
+    }
+    localStorage.setItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001', JSON.stringify(next))
+  }, initialCanvas)
+  await page.goto(baseUrl + '/product-canvas?mode=design&view=products&zoneId=Z1&floorId=OFFICE-PROJECT-001', { waitUntil: 'networkidle' })
+  const productPreview = page.getByTestId('white-model-preview')
+  const waitProductPreview = async () => {
+    await productPreview.waitFor()
+    await page.waitForFunction(() => document.querySelector('[data-testid="white-model-preview"]')?.dataset.ready === 'true', undefined, { timeout: 15000 })
+  }
+  await waitProductPreview()
+  assert.equal(await productPreview.getAttribute('data-furniture'), '3', '独立产品画布读取同一空间家具')
+  assert.equal(await productPreview.getAttribute('data-walls'), '4')
+  assert.equal(await productPreview.getAttribute('data-finish'), 'slate', '产品画布默认使用浅灰商务装修')
+  assert.equal(await productPreview.getAttribute('data-view'), 'eye', '产品画布默认使用人眼视角')
+  assert.equal(await productPreview.getByRole('combobox', { name: '装修预览风格' }).inputValue(), 'slate')
+  assert.equal(await productPreview.getByRole('button', { name: '人眼视角', exact: true }).getAttribute('aria-pressed'), 'true')
+
+  // 产品画布视角：确认后按空间保存，刷新/离开再回来恢复，重置只清除当前空间并回到默认取景。
+  const viewpointKey = 'rsdp-office-white-model-viewpoints:MOCK-USER:OFFICE-PROJECT-001'
+  const cameraState = () => page.evaluate(() => window.__whiteModelCamera())
+  const assertCameraNear = (actual, expected, message) => {
+    assert.ok(actual && expected, message)
+    for (const field of ['position', 'target']) {
+      for (let index = 0; index < 3; index++) {
+        assert.ok(Math.abs(actual[field][index] - expected[field][index]) < 1, `${message}：${field}[${index}] 实际 ${actual[field][index]} / 期望 ${expected[field][index]}`)
+      }
+    }
+    assert.equal(actual.photoView, expected.photoView, `${message}：取景模式`)
+  }
+  const cameraDistance = (left, right, field) => Math.hypot(...left[field].map((value, index) => value - right[field][index]))
+  const settleCamera = () => page.evaluate(async () => {
+    const read = () => window.__whiteModelCamera()
+    let previous = read()
+    for (let frame = 0; frame < 480; frame++) {
+      await new Promise(resolve => requestAnimationFrame(resolve))
+      const next = read()
+      const positionDelta = Math.hypot(...next.position.map((value, index) => value - previous.position[index]))
+      const targetDelta = Math.hypot(...next.target.map((value, index) => value - previous.target[index]))
+      if (positionDelta < 0.01 && targetDelta < 0.01) return next
+      previous = next
+    }
+    return previous
+  })
+  const moveCamera = async () => {
+    const box = await productPreview.getByTestId('white-model-viewport').boundingBox()
+    assert.ok(box, '3D 视口应可见')
+    const x = box.x + box.width / 2
+    const y = box.y + box.height / 2
+    await page.mouse.move(x, y)
+    await page.mouse.wheel(0, -500)
+    await page.waitForTimeout(300)
+    await page.mouse.down({ button: 'right' })
+    await page.mouse.move(x + 80, y + 50, { steps: 6 })
+    await page.mouse.up({ button: 'right' })
+    await settleCamera()
+  }
+  await page.waitForTimeout(200)
+  const defaultCameraZ1 = await cameraState()
+  assert.equal(await productPreview.getByTestId('white-model-reset-viewpoint').count(), 0, '未确认视角时不显示重置')
+  await moveCamera()
+  const movedCameraZ1 = await cameraState()
+  assert.ok(cameraDistance(movedCameraZ1, defaultCameraZ1, 'position') > 10, '拖动/缩放应改变相机位置')
+  assert.ok(cameraDistance(movedCameraZ1, defaultCameraZ1, 'target') > 10, '右键拖动应改变观察目标')
+  const confirmViewpoint = productPreview.getByTestId('white-model-confirm-viewpoint')
+  await confirmViewpoint.click()
+  const resetViewpoint = productPreview.getByTestId('white-model-reset-viewpoint')
+  await resetViewpoint.waitFor()
+  const confirmedCameraZ1 = await cameraState()
+  const storedAfterConfirm = await page.evaluate(key => JSON.parse(localStorage.getItem(key) || 'null'), viewpointKey)
+  assert.ok(storedAfterConfirm?.zones?.Z1, '确认后应在 localStorage 写入当前空间视角')
+  assertCameraNear(storedAfterConfirm.zones.Z1, confirmedCameraZ1, '保存的视角应与当前相机一致')
+  const confirmBox = await confirmViewpoint.boundingBox()
+  const resetBox = await resetViewpoint.boundingBox()
+  assert.ok(confirmBox && resetBox && resetBox.x > confirmBox.x + confirmBox.width - 1, '重置按钮应位于确认按钮右侧')
+
+  await page.reload({ waitUntil: 'networkidle' })
+  await waitProductPreview()
+  assert.equal(await productPreview.getAttribute('data-viewpoint-active'), 'true', '刷新后恢复已确认视角')
+  assertCameraNear(await cameraState(), confirmedCameraZ1, '刷新后相机位置与目标应恢复')
+  await page.goto(baseUrl + '/canvas?mode=design&zoneId=Z1&floorId=OFFICE-PROJECT-001', { waitUntil: 'networkidle' })
+  await page.goto(baseUrl + '/product-canvas?zoneId=Z1&floorId=OFFICE-PROJECT-001', { waitUntil: 'networkidle' })
+  await waitProductPreview()
+  assertCameraNear(await cameraState(), confirmedCameraZ1, '离开产品画布再回来应恢复视角')
+
+  await page.goto(baseUrl + '/product-canvas?zoneId=Z2&floorId=OFFICE-PROJECT-001', { waitUntil: 'networkidle' })
+  await waitProductPreview()
+  assert.equal(await productPreview.getByTestId('white-model-reset-viewpoint').count(), 0, '其他空间不沿用 Z1 的视角')
+  assert.ok(cameraDistance(await cameraState(), confirmedCameraZ1, 'position') > 10, 'Z2 应使用自己的默认取景')
+  await moveCamera()
+  await productPreview.getByTestId('white-model-confirm-viewpoint').click()
+  await productPreview.getByTestId('white-model-reset-viewpoint').waitFor()
+  const confirmedCameraZ2 = await cameraState()
+
+  await page.goto(baseUrl + '/product-canvas?zoneId=Z1&floorId=OFFICE-PROJECT-001', { waitUntil: 'networkidle' })
+  await waitProductPreview()
+  assertCameraNear(await cameraState(), confirmedCameraZ1, '切回 Z1 应恢复 Z1 的视角')
+  await productPreview.getByTestId('white-model-reset-viewpoint').click()
+  await productPreview.getByTestId('white-model-reset-viewpoint').waitFor({ state: 'detached' })
+  const storedAfterReset = await page.evaluate(key => JSON.parse(localStorage.getItem(key) || 'null'), viewpointKey)
+  assert.equal(storedAfterReset?.zones?.Z1, undefined, '重置应删除当前空间视角')
+  assert.ok(storedAfterReset?.zones?.Z2, '重置不应删除其他空间视角')
+  assertCameraNear(await cameraState(), defaultCameraZ1, '重置后应回到产品画布默认取景')
+  assert.equal(await productPreview.getAttribute('data-viewpoint-active'), null)
+
+  await productPreview.getByRole('combobox', { name: '装修预览风格' }).selectOption('model')
+  await page.waitForFunction(() => document.querySelector('[data-testid="white-model-preview"]')?.dataset.finish === 'model')
+  await productPreview.getByTestId('white-model-select-A').click()
+  const productBeforeRotate = await readObject('A')
+  await productPreview.getByTestId('white-model-rotate').click()
+  assert.equal((await readObject('A')).rotation, 90, '产品画布旋转写回同一设计几何')
+  await productPreview.locator('canvas').focus()
+  await page.keyboard.press('Control+z')
+  assert.deepEqual(await readObject('A'), productBeforeRotate, '产品画布撤销恢复家具与排版确认')
+
+  await productPreview.getByRole('button', { name: 'AI 概念效果图', exact: true }).click()
+  const productRenderDialog = page.getByRole('dialog', { name: '单空间效果预览' })
+  await productRenderDialog.waitFor()
+  await productRenderDialog.getByRole('combobox', { name: '生成模型' }).locator('option[value="qwen-image-3.0"]').waitFor({ state: 'attached' })
+  await page.keyboard.press('Escape')
+  await productRenderDialog.waitFor({ state: 'hidden' })
+
+  await page.evaluate(() => {
+    const pinia = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia
+    pinia._s.get('workspace').projects[0].leader.permissions = ['READ']
+  })
+  await page.waitForFunction(() => document.querySelector('[data-testid="white-model-preview"]')?.dataset.readonly === 'true')
+  assert.equal(await productPreview.getByTestId('white-model-rotate').count(), 0, '无 EDIT 权限时隐藏编辑操作')
+  const readonlyObjects = await page.evaluate(() => JSON.stringify(document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').objects))
+  await productPreview.locator('canvas').focus()
+  await page.keyboard.press('ArrowRight')
+  assert.equal(await page.evaluate(() => JSON.stringify(document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').objects)), readonlyObjects,
+    '只读模式快捷键不修改设计数据')
+  await page.evaluate(() => {
+    const pinia = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia
+    pinia._s.get('workspace').projects[0].leader.permissions = ['READ', 'EDIT']
+  })
+  await page.waitForFunction(() => !document.querySelector('[data-testid="white-model-preview"]')?.dataset.readonly)
+
+  await productPreview.getByTestId('white-model-locate').click()
+  await page.waitForURL(url => url.pathname === '/canvas' && url.searchParams.get('zoneId') === 'Z1' && url.searchParams.get('view') === 'products')
+  await page.locator('.board-element[data-id="A"] .manual-furniture-glyph.selected').waitFor()
+  await page.waitForURL(url => url.pathname === '/canvas' && !url.searchParams.has('furnitureId'))
+
+  await page.goto(baseUrl + '/product-canvas?zoneId=Z1&floorId=OFFICE-PROJECT-001', { waitUntil: 'networkidle' })
+  await page.locator('[data-testid="white-model-preview"][data-ready="true"]').waitFor()
+  await page.getByRole('button', { name: '关闭 3D 预览', exact: true }).click()
+  await page.waitForURL(url => url.pathname === '/canvas' && url.searchParams.get('zoneId') === 'Z1' && url.searchParams.get('view') === 'products')
+  assert.equal(new URL(page.url()).searchParams.get('furnitureId'), null, '关闭返回不携带家具定位参数')
+
+  await page.goto(baseUrl + '/product-canvas?zoneId=MISSING&floorId=OFFICE-PROJECT-001', { waitUntil: 'networkidle' })
+  await page.getByTestId('product-canvas-entry-error').waitFor()
+  await page.getByText('所选空间不存在或已被删除', { exact: false }).waitFor()
+
   assert.deepEqual(errors, [], `不应有未捕获错误：${errors.join('; ')}`)
-  console.log('3D 白模 UI 通过：点选、绑定商品、旋转、拖动、通道冲突与推荐门禁、AI 入口及 20 桌两套装修与双视角。API 全部模拟。')
+  console.log('3D 白模 UI 通过：点选、绑定商品、旋转、拖动、通道冲突与推荐门禁、AI 入口及 20 桌两套装修与双视角；独立产品画布内联、视角确认/恢复/重置与空间隔离、撤销、AI、只读、2D 定位与关闭返回通过。API 全部模拟。')
 } finally {
   await browser?.close()
   app.kill()

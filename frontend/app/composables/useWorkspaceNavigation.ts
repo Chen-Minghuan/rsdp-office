@@ -6,7 +6,7 @@ export function useWorkspaceNavigation() {
   const workspace = useWorkspaceStore()
   const isProjectBench = computed(() => route.value.name === 'workspace-project-bench' || route.value.path.replace(/\/$/, '') === projectBenchPath)
   const isProjectOverview = computed(() => isProjectBench.value && route.value.query.view === 'overview')
-  const isDesignWorkflow = computed(() => ['canvas', 'proposal', 'agent'].includes(String(route.value.name)) || ['/canvas', '/proposal', '/agent'].includes(route.value.path))
+  const isDesignWorkflow = computed(() => ['canvas', 'product-canvas', 'proposal', 'agent'].includes(String(route.value.name)) || ['/canvas', '/product-canvas', '/proposal', '/agent'].includes(route.value.path))
   const isProjectWorkflow = computed(() => isProjectOverview.value || isDesignWorkflow.value)
   const floorReady = computed(() => {
     const floorId = workspace.currentFloorId

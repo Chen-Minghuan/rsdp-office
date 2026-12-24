@@ -18,6 +18,7 @@ import { obstacleRing } from '~/utils/spatial/obstacles'
 import { planRoomDecor, roomDecorThemes, type RoomDecorTheme } from '~/utils/furniture3d/roomDecorPlan'
 import { buildRoomDecorMeshes } from '~/utils/furniture3d/roomDecorMeshes'
 import { isProductLocked, normalizeProductLocks, readFurnitureProductLocks } from '~/utils/furnitureProductLocks'
+import { clearWhiteModelViewpoint, normalizeWhiteModelViewpoint, readWhiteModelViewpoint, writeWhiteModelViewpoint, type WhiteModelViewpoint } from '~/utils/whiteModelViewpoint'
 
 /**
  * 交互式 3D 白模（RENDER-003 初版，RENDER-004 升级）。
@@ -31,7 +32,15 @@ const props = withDefaults(defineProps<{
   readonly?: boolean
   /** 内联嵌入（方案页标签页）；缺省为全屏浮层。 */
   inline?: boolean
-}>(), { zoneId: '', readonly: false, inline: false })
+  /** 内联产品画布也提供 AI 概念效果图；提案册内联只读视图保持隐藏。 */
+  showAiAction?: boolean
+  /** 每次打开时的默认装修风格；其他复用页面仍默认原始白模。 */
+  defaultFinish?: 'model' | RoomDecorTheme
+  /** 每次打开时的默认取景；没有可用取景点时仍降级为俯视。 */
+  defaultPhotoView?: 'overview' | 'eye'
+  /** 产品画布启用视角确认/重置，并按用户、楼层和空间保存本地视角。 */
+  showViewpointControls?: boolean
+}>(), { zoneId: '', readonly: false, inline: false, showAiAction: false, defaultFinish: 'model', defaultPhotoView: 'overview', showViewpointControls: false })
 
 const show = defineModel<boolean>('show', { default: false })
 /** 生图弹窗负责保存布局并使用固定机位导出参考图。 */
@@ -56,8 +65,17 @@ const selectedId = ref('')
 const hoverLabel = ref('')
 const notice = ref('')
 const showProductSelector = ref(false)
-const finish = ref<'model' | RoomDecorTheme>('model')
-const photoView = ref<'overview' | 'eye'>('overview')
+const finish = ref<'model' | RoomDecorTheme>(props.defaultFinish)
+const photoView = ref<'overview' | 'eye'>(props.defaultPhotoView)
+const savedViewpoint = ref<WhiteModelViewpoint | null>(null)
+const viewpointMessage = ref('')
+/** 已恢复/确认的视角优先于默认取景；场景重建和装修切换时保留当前相机。 */
+const viewpointActive = ref(false)
+const viewpointContextKey = computed(() => JSON.stringify([
+  props.showViewpointControls, storageScope.value, store.workspaceId || '', activeZoneId.value || '',
+]))
+let loadedViewpointContext = ''
+let pendingViewpointRestore = false
 const decorated = computed(() => finish.value !== 'model')
 const inspectionOnly = computed(() => props.readonly || decorated.value)
 const decorPlan = computed(() => {
@@ -420,10 +438,19 @@ function rebuild() {
     }
   }
 
-  // 仅在空间轮廓变化时重置相机，家具编辑/选中不重置视角
-  const floorKey = JSON.stringify(data.floor)
-  if (floorKey !== framedFloorKey) { frameCamera(data); framedFloorKey = floorKey }
-  applyPhotoView()
+  syncViewpointContext()
+  if (pendingViewpointRestore && savedViewpoint.value) {
+    pendingViewpointRestore = false
+    applyViewpoint(savedViewpoint.value)
+  } else if (viewpointActive.value) {
+    // 已确认视角在场景重建、装修切换时保留当前相机，只更新随视角变化的可见性。
+    applyDecorVisibility()
+  } else {
+    // 仅在空间轮廓变化时重置相机，家具编辑/选中不重置视角
+    const floorKey = JSON.stringify(data.floor)
+    if (floorKey !== framedFloorKey) { frameCamera(data); framedFloorKey = floorKey }
+    applyPhotoView()
+  }
   syncSelectionVisuals()
   void upgradeFurnitureModels(data)
 }
@@ -460,8 +487,15 @@ async function upgradeFurnitureModels(data: WhiteModelScene) {
   }
 }
 
+function resetCameraZoom() {
+  if (!camera) return
+  camera.zoom = 1
+  camera.updateProjectionMatrix()
+}
+
 function frameCamera(data: WhiteModelScene) {
   if (!camera || !controls) return
+  resetCameraZoom()
   const cx = (data.bounds.minX + data.bounds.maxX) / 2
   const cy = (data.bounds.minY + data.bounds.maxY) / 2
   const span = Math.max(data.bounds.maxX - data.bounds.minX, data.bounds.maxY - data.bounds.minY, 2000)
@@ -484,11 +518,38 @@ function frameCamera(data: WhiteModelScene) {
   }
 }
 
+/** 装修模式下墙体遮挡和天花板随当前相机/取景模式更新，不改变相机位置。 */
+function applyDecorVisibility() {
+  const plan = decorPlan.value, data = sceneData.value
+  if (!plan || !data || !camera || !controls || !root || !decorMeshes) return
+  const useEye = photoView.value === 'eye' && !!plan.eye
+  decorMeshes.fixtures.visible = useEye
+  const accent = plan.panel?.wallIndex
+  const centerX = (data.bounds.minX + data.bounds.maxX) / 2
+  const centerY = (data.bounds.minY + data.bounds.maxY) / 2
+  // Hide the foreground walls in the overview so they do not hide the layout.
+  root.traverse(object => {
+    const index = object.userData.decorWallIndex as number | undefined
+    if (index === undefined || !data.walls[index]) return
+    const { a, b } = data.walls[index]
+    const midX = (a[0] + b[0]) / 2, midY = (a[1] + b[1]) / 2
+    const nx = a[1] - b[1], ny = b[0] - a[0]
+    const cameraSide = (camera!.position.x - midX) * nx + (-camera!.position.z - midY) * ny
+    const interiorSide = (centerX - midX) * nx + (centerY - midY) * ny
+    object.visible = useEye || index === accent || cameraSide * interiorSide >= 0
+  })
+}
+
 function applyPhotoView() {
+  if (viewpointActive.value) {
+    applyDecorVisibility()
+    return
+  }
   const plan = decorPlan.value, data = sceneData.value
   if (!plan || !data || !camera || !controls || !root || !decorMeshes) return
   const useEye = photoView.value === 'eye' && !!plan.eye
   if (useEye && plan.eye) {
+    resetCameraZoom()
     camera.position.set(plan.eye.position[0], 1600, C.z(plan.eye.position[1]))
     controls.target.set(plan.eye.target[0], 1380, C.z(plan.eye.target[1]))
   } else {
@@ -515,21 +576,79 @@ function applyPhotoView() {
     }
   }
   controls.update()
-  decorMeshes.fixtures.visible = useEye
-  const accent = plan.panel?.wallIndex
-  const centerX = (data.bounds.minX + data.bounds.maxX) / 2
-  const centerY = (data.bounds.minY + data.bounds.maxY) / 2
-  // Hide the foreground walls in the overview so they do not hide the layout.
-  root.traverse(object => {
-    const index = object.userData.decorWallIndex as number | undefined
-    if (index === undefined || !data.walls[index]) return
-    const { a, b } = data.walls[index]
-    const midX = (a[0] + b[0]) / 2, midY = (a[1] + b[1]) / 2
-    const nx = a[1] - b[1], ny = b[0] - a[0]
-    const cameraSide = (camera!.position.x - midX) * nx + (-camera!.position.z - midY) * ny
-    const interiorSide = (centerX - midX) * nx + (centerY - midY) * ny
-    object.visible = useEye || index === accent || cameraSide * interiorSide >= 0
+  applyDecorVisibility()
+}
+
+function syncViewpointContext(force = false) {
+  const key = viewpointContextKey.value
+  if (!force && key === loadedViewpointContext) return
+  loadedViewpointContext = key
+  savedViewpoint.value = props.showViewpointControls && activeZoneId.value
+    ? readWhiteModelViewpoint(storageScope.value, store.workspaceId, activeZoneId.value)
+    : null
+  viewpointActive.value = false
+  pendingViewpointRestore = !!savedViewpoint.value
+  viewpointMessage.value = ''
+}
+
+function applyViewpoint(view: WhiteModelViewpoint) {
+  if (!camera || !controls) return
+  viewpointActive.value = true
+  if (photoView.value !== view.photoView) photoView.value = view.photoView
+  camera.position.set(view.position[0], view.position[1], view.position[2])
+  controls.target.set(view.target[0], view.target[1], view.target[2])
+  camera.zoom = view.zoom
+  camera.updateProjectionMatrix()
+  controls.update()
+  applyDecorVisibility()
+}
+
+function confirmViewpoint() {
+  if (!props.showViewpointControls || !ready3d.value || !camera || !controls || !activeZoneId.value) return
+  controls.update()
+  const viewpoint = normalizeWhiteModelViewpoint({
+    position: camera.position.toArray(),
+    target: controls.target.toArray(),
+    zoom: camera.zoom,
+    photoView: photoView.value,
   })
+  if (!viewpoint || !writeWhiteModelViewpoint(storageScope.value, store.workspaceId, activeZoneId.value, viewpoint)) {
+    viewpointMessage.value = '当前浏览器无法保存视角，请检查本地存储权限'
+    return
+  }
+  savedViewpoint.value = viewpoint
+  viewpointActive.value = true
+  pendingViewpointRestore = false
+  viewpointMessage.value = '已确认当前视角'
+}
+
+function choosePhotoView(value: 'overview' | 'eye') {
+  viewpointActive.value = false
+  pendingViewpointRestore = false
+  if (photoView.value === value) applyPhotoView()
+  else photoView.value = value
+}
+
+function resetViewpoint() {
+  if (!props.showViewpointControls || !activeZoneId.value) return
+  if (!clearWhiteModelViewpoint(storageScope.value, store.workspaceId, activeZoneId.value)) {
+    viewpointMessage.value = '当前浏览器无法清除视角，请检查本地存储权限'
+    return
+  }
+  savedViewpoint.value = null
+  viewpointActive.value = false
+  pendingViewpointRestore = false
+  viewpointMessage.value = '已重置为默认视角'
+  photoView.value = props.defaultPhotoView
+  framedFloorKey = ''
+  if (!ready3d.value) return
+  if (decorated.value) {
+    applyPhotoView()
+  } else if (sceneData.value) {
+    frameCamera(sceneData.value)
+    framedFloorKey = JSON.stringify(sceneData.value.floor)
+    applyDecorVisibility()
+  }
 }
 
 function changeFinish() {
@@ -537,8 +656,10 @@ function changeFinish() {
   hoverLabel.value = ''
   notice.value = ''
   showProductSelector.value = false
-  photoView.value = 'overview'
-  framedFloorKey = ''
+  if (!viewpointActive.value) {
+    photoView.value = 'overview'
+    framedFloorKey = ''
+  }
   if (sun) sun.color.setHex(decorPlan.value ? roomDecorThemes[decorPlan.value.theme].light : 0xfff2e0)
   if (ready3d.value) rebuild()
 }
@@ -823,6 +944,10 @@ async function init() {
   resize()
   renderer.setAnimationLoop(() => { controls?.update(); if (renderer && scene && camera) renderer.render(scene, camera) })
   // e2e 测试钩子：家具中心点（或 'point:x,y' 画布坐标）的屏幕坐标（点击/拖动仿真用）。
+  ;(window as any).__whiteModelCamera = () => {
+    if (!camera || !controls) return null
+    return { position: camera.position.toArray(), target: controls.target.toArray(), zoom: camera.zoom, photoView: photoView.value }
+  }
   ;(window as any).__whiteModelProject = (id: string) => {
     if (!camera || !renderer) return null
     let world: THREE.Vector3
@@ -851,6 +976,7 @@ async function init() {
 
 function dispose() {
   delete (window as any).__whiteModelProject
+  delete (window as any).__whiteModelCamera
   modelToken++
   resizeObserver?.disconnect()
   resizeObserver = null
@@ -872,14 +998,18 @@ function dispose() {
 watch(show, async value => {
   if (value) {
     initError.value = ''; notice.value = ''; selectedId.value = ''
-    finish.value = 'model'; photoView.value = 'overview'
+    finish.value = props.defaultFinish; photoView.value = props.defaultPhotoView
     framedFloorKey = ''
+    loadedViewpointContext = ''
+    syncViewpointContext(true)
     await nextTick()
     await init()
+    // 重开时 changeFinish 可能先恢复俯视；没有已确认视角时再应用页面指定的默认取景。
+    if (!viewpointActive.value) photoView.value = props.defaultPhotoView
   } else dispose()
 }, { immediate: true })
 
-watch(sceneKey, () => { if (ready3d.value) rebuild() })
+watch([sceneKey, viewpointContextKey], () => { if (ready3d.value) rebuild() })
 watch(finish, changeFinish)
 watch(photoView, applyPhotoView)
 watch(selectedId, () => syncSelectionVisuals())
@@ -909,6 +1039,7 @@ const legend = [
       data-testid="white-model-preview"
       @keydown="onKeydown"
       :data-ready="ready3d || undefined"
+      :data-viewpoint-active="viewpointActive || undefined"
       :data-selected="selectedId || undefined"
       :data-readonly="inspectionOnly || undefined"
       :data-finish="finish"
@@ -935,10 +1066,10 @@ const legend = [
             </select>
           </label>
           <div v-if="decorated" class="flex rounded-lg border border-line" role="group" aria-label="取景">
-            <button type="button" class="rounded-l-lg px-2.5 py-1.5 text-xs" :class="photoView === 'overview' ? 'bg-cream font-semibold' : 'text-muted'" :aria-pressed="photoView === 'overview'" @click="photoView = 'overview'">俯视</button>
-            <button type="button" class="rounded-r-lg px-2.5 py-1.5 text-xs disabled:opacity-40" :class="photoView === 'eye' ? 'bg-cream font-semibold' : 'text-muted'" :aria-pressed="photoView === 'eye'" :disabled="!decorPlan?.eye" :title="decorPlan?.eye ? undefined : '空间内没有找到合适的取景点'" @click="photoView = 'eye'">人眼视角</button>
+            <button type="button" class="rounded-l-lg px-2.5 py-1.5 text-xs" :class="photoView === 'overview' ? 'bg-cream font-semibold' : 'text-muted'" :aria-pressed="photoView === 'overview'" @click="choosePhotoView('overview')">俯视</button>
+            <button type="button" class="rounded-r-lg px-2.5 py-1.5 text-xs disabled:opacity-40" :class="photoView === 'eye' ? 'bg-cream font-semibold' : 'text-muted'" :aria-pressed="photoView === 'eye'" :disabled="!decorPlan?.eye" :title="decorPlan?.eye ? undefined : '空间内没有找到合适的取景点'" @click="choosePhotoView('eye')">人眼视角</button>
           </div>
-          <button v-if="!inline" class="rounded-lg border border-line px-3 py-1.5 text-xs text-muted hover:bg-cream" :disabled="!ready3d" @click="openAiRender">AI 概念效果图</button>
+          <button v-if="!inline || showAiAction" class="rounded-lg border border-line px-3 py-1.5 text-xs text-muted hover:bg-cream" :disabled="!ready3d" @click="openAiRender">AI 概念效果图</button>
           <button class="rounded-lg border border-line px-3 py-1.5 text-xs" aria-label="关闭 3D 预览" @click="show = false">✕ 关闭</button>
         </div>
       </header>
@@ -985,6 +1116,13 @@ const legend = [
             </ul>
           </div>
           <p v-if="notice" class="rounded-lg bg-[#eef5ee] px-2.5 py-2 text-[#3c6b3c]" data-testid="white-model-notice">{{ notice }}</p>
+          <div v-if="showViewpointControls" class="sticky bottom-0 z-10 -mx-3 -mb-3 mt-auto flex-none border-t border-line bg-white px-3 py-3" data-testid="white-model-viewpoint-actions">
+            <div :class="['grid gap-2', savedViewpoint ? 'grid-cols-2' : 'grid-cols-1']">
+              <button type="button" data-testid="white-model-confirm-viewpoint" class="rounded-lg bg-accent px-3 py-2 text-xs font-semibold text-white disabled:opacity-40" :disabled="!ready3d" @click="confirmViewpoint">确认视角</button>
+              <button v-if="savedViewpoint" type="button" data-testid="white-model-reset-viewpoint" class="rounded-lg border border-line bg-white px-3 py-2 text-xs text-muted hover:bg-cream" @click="resetViewpoint">重置</button>
+            </div>
+            <p v-if="viewpointMessage" role="status" class="mt-2 text-[11px] leading-relaxed text-muted" data-testid="white-model-viewpoint-message">{{ viewpointMessage }}</p>
+          </div>
         </aside>
       </div>
       <OfficeCanvasFurnitureProductSelector v-if="!inspectionOnly && selectedItem" v-model:show="showProductSelector" :zone-id="activeZoneId" :item="selectedItem" @applied="onProductApplied" />
