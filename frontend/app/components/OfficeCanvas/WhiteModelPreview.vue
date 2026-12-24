@@ -648,7 +648,7 @@ async function onKeydown(event: KeyboardEvent) {
     return
   }
   const item = selectedItem.value
-  // 未选中或仅查看时，方向键只平移相机和目标点；Y 与观察方向保持不变，不写设计数据。
+  // 未选中或仅查看时，W/A/S/D 只平移相机和目标点；Y 与观察方向保持不变，不写设计数据。
   if (!item || inspectionOnly.value) {
     const right = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0)
     const delta = cameraKeyboardDelta(event, { x: right.x, y: -right.z })
@@ -800,7 +800,7 @@ async function init() {
 
   renderer.domElement.addEventListener('pointerdown', onPointerDown)
   renderer.domElement.tabIndex = 0
-  renderer.domElement.setAttribute('aria-label', '3D 场景，选中家具后可用方向键移动')
+  renderer.domElement.setAttribute('aria-label', '3D 场景，选中家具后可用 W/A/S/D 移动')
   renderer.domElement.addEventListener('pointermove', onPointerMove)
   renderer.domElement.addEventListener('pointerup', onPointerUp)
 
@@ -839,7 +839,7 @@ async function init() {
     const rect = renderer.domElement.getBoundingClientRect()
     return { x: rect.left + ((v.x + 1) / 2) * rect.width, y: rect.top + ((-v.y + 1) / 2) * rect.height }
   }
-  // e2e 只读相机钩子：验证方向键平移保持高度、观察方向和目标同步。
+  // e2e 只读相机钩子：验证 WASD 平移保持高度、观察方向和目标同步。
   ;(window as any).__whiteModelCamera = () => camera && controls
     ? { position: camera.position.toArray(), target: controls.target.toArray() }
     : null
@@ -925,7 +925,7 @@ const legend = [
       <header class="flex flex-none flex-wrap items-center justify-between gap-2 border-b border-line bg-white px-4 py-2.5">
         <div>
           <h2 class="text-sm font-bold">3D 空间预览 · {{ zone?.name || '当前空间' }}<span v-if="readonly" class="ml-2 text-[10px] font-normal text-muted">只读</span></h2>
-          <p class="text-xs text-muted">{{ decorated ? '装修预览 · 沿用当前排版。缺少商品模型时显示类别示意。' : readonly ? '自由旋转/缩放视角；点选家具查看真实业务属性；修改请前往设计模式' : '自由旋转/缩放视角；点选家具可拖动、方向键微调、旋转和替换，改动实时同步 2D 排版' }}</p>
+          <p class="text-xs text-muted">{{ decorated ? '装修预览 · 沿用当前排版。缺少商品模型时显示类别示意。' : readonly ? '自由旋转/缩放视角；点选家具查看真实业务属性；修改请前往设计模式' : '自由旋转/缩放视角；点选家具可拖动、W/A/S/D 微调、旋转和替换，改动实时同步 2D 排版' }}</p>
         </div>
         <div class="flex flex-wrap items-center gap-2">
           <label class="flex items-center gap-1.5 text-xs text-muted">
@@ -974,8 +974,8 @@ const legend = [
             @rotate="rotateSelected" @replace-module="replaceModule"
             @change-product="showProductSelector = true" @locate="locateSelected" />
           <p v-if="selectedWorkstationSeat" class="text-[11px] text-muted" data-testid="white-model-paired-seat">{{ selectedWorkstationSeat.existingChairId ? '桌椅配套 · 已有独立座椅' : '默认配套办公椅 · 随工位一起移动、旋转' }}</p>
-          <p v-if="!selectedItem || inspectionOnly" class="text-[11px] leading-relaxed text-muted" data-testid="white-model-camera-help">方向键按当前视角水平移动 100 mm · Shift 500 mm · Alt 10 mm</p>
-          <p v-else class="text-[11px] leading-relaxed text-muted" data-testid="white-model-keyboard-help">方向键按当前视角移动家具 10 mm · Shift 100 mm · Alt 1 mm · Ctrl/⌘+Z 撤销；点击空白后方向键平移视角</p>
+          <p v-if="!selectedItem || inspectionOnly" class="text-[11px] leading-relaxed text-muted" data-testid="white-model-camera-help">W/A/S/D 按当前视角水平移动 100 mm · Shift 500 mm · Alt 10 mm</p>
+          <p v-else class="text-[11px] leading-relaxed text-muted" data-testid="white-model-keyboard-help">W/A/S/D 按当前视角移动家具 10 mm · Shift 100 mm · Alt 1 mm · Ctrl/⌘+Z 撤销；点击空白后 W/A/S/D 平移视角</p>
           <div>
             <h3 class="mb-1 font-semibold text-ink">设施标注（{{ sceneData?.facilities.length || 0 }}）</h3>
             <ul class="space-y-1 text-muted">

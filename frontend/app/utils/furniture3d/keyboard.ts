@@ -6,17 +6,18 @@ export interface FurnitureKeyboardInput {
   metaKey?: boolean
 }
 
-/** 当前视角向右在画布毫米平面的单位方向；向上对应远离相机的地面方向。 */
+/** 当前视角向右在画布毫米平面的单位方向；W 对应远离相机的地面方向。 */
 function groundKeyboardDirection(event: FurnitureKeyboardInput, viewRight: { x: number; y: number }): { x: number; y: number } | null {
   if (event.ctrlKey || event.metaKey) return null
   const length = Math.hypot(viewRight.x, viewRight.y)
   if (!Number.isFinite(length) || length < 1e-6) return null
   const x = viewRight.x / length, y = viewRight.y / length
-  switch (event.key) {
-    case 'ArrowRight': return { x, y }
-    case 'ArrowLeft': return { x: -x, y: -y }
-    case 'ArrowUp': return { x: -y, y: x }
-    case 'ArrowDown': return { x: y, y: -x }
+  // Shift 组合键的 event.key 为大写字母，统一小写后匹配 WASD。
+  switch (event.key.toLowerCase()) {
+    case 'd': return { x, y }
+    case 'a': return { x: -x, y: -y }
+    case 'w': return { x: -y, y: x }
+    case 's': return { x: y, y: -x }
     default: return null
   }
 }
