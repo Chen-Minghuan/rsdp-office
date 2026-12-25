@@ -3,8 +3,8 @@ package com.rsdp.officeproduct.importer.service.render;
 import com.rsdp.officeproduct.importer.config.RenderProperties;
 import com.rsdp.officeproduct.importer.config.RenderProperties.Provider;
 import com.rsdp.officeproduct.importer.config.RenderProperties.Connection;
-import com.rsdp.officeproduct.importer.service.render.RenderImageModelAdapter.Capabilities;
-import com.rsdp.officeproduct.importer.service.render.RenderImageModelAdapter.Extension;
+import com.rsdp.officeproduct.importer.service.render.RenderImageClient.Capabilities;
+import com.rsdp.officeproduct.importer.service.render.RenderImageClient.Extension;
 import org.junit.jupiter.api.Test;
 import java.util.List;
 import java.util.Set;
@@ -15,9 +15,9 @@ class RenderImageModelRegistryTest {
     @Test void modelsShareProviderAdapterAndEveryEnabledModelIsListed() {
         var connections = new AtomicInteger();
         var adapter = new StubAdapter();
-        var factory = new RenderImageModelAdapter.Factory() {
-            public Set<String> protocols() { return Set.of("test-protocol"); }
-            public RenderImageModelAdapter connect(Connection connection) {
+        var factory = new RenderImageClient.Factory() {
+            public Set<String> formats() { return Set.of("test-protocol"); }
+            public RenderImageClient create(Connection connection) {
                 connections.incrementAndGet();
                 assertEquals("https://render.example.test/v1", connection.baseUrl());
                 assertEquals("test-secret", connection.apiKey());
@@ -29,11 +29,11 @@ class RenderImageModelRegistryTest {
         var registry = new RenderImageModelRegistry(properties, List.of(factory));
 
         assertEquals(1, connections.get());
-        assertSame(adapter, registry.require("image-a").adapter());
-        assertSame(adapter, registry.require("image-b").adapter());
+        assertSame(adapter, registry.require("image-a").client());
+        assertSame(adapter, registry.require("image-b").client());
         assertEquals(List.of("image-a", "image-b"), registry.available().stream().map(RenderImageModelRegistry.Option::id).toList());
         assertEquals("image-b", registry.require("image-b").option().label());
-        assertEquals("test-protocol", registry.require("image-b").adapter().protocol());
+        assertEquals("test-protocol", registry.require("image-b").adapter().format());
     }
 
     @Test void disabledModelsAreNotListedAndUnknownModelCannotResolve() {
@@ -68,15 +68,15 @@ class RenderImageModelRegistryTest {
         return provider;
     }
 
-    private static final class StubFactory implements RenderImageModelAdapter.Factory {
-        public Set<String> protocols() { return Set.of("test-protocol"); }
-        public RenderImageModelAdapter connect(Connection connection) { return new StubAdapter(); }
+    private static final class StubFactory implements RenderImageClient.Factory {
+        public Set<String> formats() { return Set.of("test-protocol"); }
+        public RenderImageClient create(Connection connection) { return new StubAdapter(); }
     }
 
-    private static final class StubAdapter implements RenderImageModelAdapter {
+    private static final class StubAdapter implements RenderImageClient {
         private final Capabilities capabilities = new Capabilities(false, false, false, false, false,
             Extension.DIRECT, true, false, 3);
-        public String protocol() { return "test-protocol"; }
+        public String format() { return "test-protocol"; }
         public String platform() { return "test"; }
         public Capabilities capabilities() { return capabilities; }
         public boolean available() { return true; }

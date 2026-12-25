@@ -5,7 +5,8 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.office.dto.RenderPreviewRequest;
 import com.rsdp.officeproduct.importer.office.service.RenderGenerationOptions;
-import com.rsdp.officeproduct.importer.service.render.RenderImageModelAdapter.Extension;
+import com.rsdp.officeproduct.importer.service.render.RenderImageClient.Extension;
+import com.rsdp.officeproduct.importer.service.render.RenderImageClient;
 import com.rsdp.officeproduct.importer.service.render.RenderImageModelRegistry.Binding;
 import com.rsdp.officeproduct.importer.service.render.RenderImageModelRegistry.Option;
 import lombok.RequiredArgsConstructor;
@@ -39,7 +40,7 @@ public class RenderImageModelResolver {
 
     public RenderGenerationOptions configure(Binding binding, RenderPreviewRequest request, RenderGenerationOptions options) {
         var capability = binding.option().capabilities();
-        binding.adapter().requireConfigured(binding.option().id());
+        binding.client().requireConfigured(binding.option().id());
         if (options.seed() != null && !capability.seed()) throw new BusinessException("此模型不支持固定随机种子");
         var extension = capability.promptExtend();
         if (extension == Extension.AUTOMATIC && !options.promptExtend()) throw new BusinessException("此模型始终自动增强提示词");
@@ -71,22 +72,22 @@ public class RenderImageModelResolver {
 
     public String platform(String model) {
         var binding = registry.find(model);
-        return binding == null ? "生图平台" : binding.adapter().platform();
+        return binding == null ? "生图平台" : binding.client().platform();
     }
 
     public int leaseMinutes(String model) {
         var binding = registry.find(model);
-        return binding == null ? 12 : binding.adapter().leaseMinutes();
+        return binding == null ? 12 : binding.client().leaseMinutes();
     }
 
-    public RenderImageModelAdapter polling(String id, String submittedBaseUrl, JsonNode route) {
+    public RenderImageClient polling(String id, String submittedBaseUrl, JsonNode route) {
         var binding = registry.require(id);
-        var adapter = binding.adapter();
+        var client = binding.client();
         if (!Objects.equals(binding.baseUrl(), submittedBaseUrl) || binding.option().capabilities().background()
             || !protocolMatches(route.path("format").asText(route.path("protocol").asText(binding.option().format())), binding.option().format())) {
             throw new BusinessException("生图服务配置已变化，请恢复提交时的请求格式和地址后查询");
         }
-        return adapter;
+        return client;
     }
 
     private boolean protocolMatches(String saved, String current) {

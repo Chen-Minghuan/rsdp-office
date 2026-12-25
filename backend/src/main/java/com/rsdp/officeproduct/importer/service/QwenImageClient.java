@@ -5,6 +5,10 @@ import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.config.RenderProperties.Connection;
 import com.rsdp.officeproduct.importer.service.prompt.PromptResources;
 import com.rsdp.officeproduct.importer.office.service.RenderGenerationOptions;
+import com.rsdp.officeproduct.importer.service.RenderPreviewFiles;
+import com.rsdp.officeproduct.importer.service.render.RenderImageClient;
+import org.springframework.stereotype.Component;
+import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.*;
 import org.springframework.web.client.HttpStatusCodeException;
@@ -17,14 +21,34 @@ import java.util.List;
 import java.util.Map;
 
 @RequiredArgsConstructor
-public class QwenImageClient {
+public class QwenImageClient implements RenderImageClient {
+    @Component
+    public record Factory(RestTemplate http) implements RenderImageClient.Factory {
+        public Set<String> formats() { return Set.of("dashscope"); }
+        public QwenImageClient create(Connection connection) { return new QwenImageClient(http, connection); }
+    }
     private static final String NEGATIVE = PromptResources.load("prompts/render/negative.md").strip();
     private final RestTemplate http;
     private final Connection connection;
 
-    public boolean available() {
-        return !connection.apiKey().isBlank() && validBaseUrl();
+    public String format() { return "dashscope"; }
+    public String platform() { return "百炼"; }
+    public Capabilities capabilities() { return new Capabilities(false, false, false, true, true, Extension.DIRECT, true, false, 3); }
+    public boolean available() { return !connection.apiKey().isBlank() && validBaseUrl(); }
+    public Result submit(Request request) {
+        JsonNode response = submit(request.model(), request.references(), request.prompt(), request.options());
+        return Result.accepted(response.path("output").path("task_id").asText(), response.path("request_id").asText(null));
     }
+    public Result poll(String taskId, String baseUrl) {
+        JsonNode response = pollResponse(taskId, baseUrl);
+        JsonNode output = response.path("output");
+        String status = output.path("task_status").asText();
+        String requestId = response.path("request_id").asText(null);
+        for (JsonNode choice : output.path("choices")) for (JsonNode part : choice.path("message").path("content"))
+            if (part.hasNonNull("image")) return Result.polled(status, requestId, part.path("image").asText());
+        return Result.polled(status, requestId, null);
+    }
+    public String download(RenderPreviewFiles files, String id, String url) { return files.download(id, url); }
 
     public void requireConfigured(String model) {
         requireConnection();
@@ -55,7 +79,7 @@ public class QwenImageClient {
         return exchange(base() + "/services/aigc/image-generation/generation", HttpMethod.POST, new HttpEntity<>(body, headers));
     }
 
-    public JsonNode poll(String taskId, String submittedBaseUrl) {
+    public JsonNode pollResponse(String taskId, String submittedBaseUrl) {
         requireConnection();
         if (!base().equals(submittedBaseUrl)) throw new BusinessException("生图服务地域配置已变化，请恢复提交任务时的 RSDP_RENDER_BASE_URL 后查询");
         if (taskId == null || !taskId.matches("[A-Za-z0-9_-]{1,128}")) throw new BusinessException("生图服务返回的任务 ID 无效");

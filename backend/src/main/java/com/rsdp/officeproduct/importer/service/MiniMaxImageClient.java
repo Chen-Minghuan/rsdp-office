@@ -4,6 +4,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.config.RenderProperties.Connection;
+import com.rsdp.officeproduct.importer.service.render.RenderImageClient;
+import org.springframework.stereotype.Component;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.DisposableBean;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
@@ -24,7 +26,12 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 @RequiredArgsConstructor
-public class MiniMaxImageClient implements DisposableBean {
+public class MiniMaxImageClient implements DisposableBean, RenderImageClient {
+    @Component
+    public record Factory(ObjectMapper json) implements RenderImageClient.Factory {
+        public Set<String> formats() { return Set.of("minimax"); }
+        public MiniMaxImageClient create(Connection connection) { return new MiniMaxImageClient(connection, json); }
+    }
     private static final Set<String> BASE_URLS = Set.of("https://api.minimax.cn/v1", "https://api.minimax.io/v1");
     private static final Duration TIMEOUT = Duration.ofSeconds(615);
     private static final int MAX_RESPONSE_BYTES = 28_000_000;
@@ -34,8 +41,16 @@ public class MiniMaxImageClient implements DisposableBean {
         .followRedirects(HttpClient.Redirect.NEVER).build();
     private final ThreadPoolTaskExecutor workers = workers();
 
-    public boolean available() {
-        return !connection.apiKey().isBlank() && BASE_URLS.contains(base());
+    public String format() { return "minimax"; }
+    public String platform() { return "MiniMax"; }
+    public Capabilities capabilities() { return new Capabilities(true, true, true, false, false, Extension.AUTOMATIC, false, true, 3); }
+    public boolean available() { return !connection.apiKey().isBlank() && BASE_URLS.contains(base()); }
+    public int leaseMinutes() { return 12; }
+    public void requireConfigured(String model) { requireConfigured(); }
+    public void execute(Runnable task) { workers.execute(task); }
+    public Result submit(Request request) {
+        var result = generate(request.model(), request.references(), request.prompt());
+        return Result.generated(result.requestId(), result.png(), null);
     }
 
     public void requireConfigured() {
@@ -46,8 +61,6 @@ public class MiniMaxImageClient implements DisposableBean {
     public String base() {
         return connection.baseUrl();
     }
-
-    public void execute(Runnable render) { workers.execute(render); }
 
     public GeneratedImage generate(String model, List<byte[]> references, String prompt) {
         HttpRequest request = request(model, references, prompt);

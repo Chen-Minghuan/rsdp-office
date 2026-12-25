@@ -3,8 +3,8 @@ package com.rsdp.officeproduct.importer.service.render;
 import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.config.RenderProperties;
 import com.rsdp.officeproduct.importer.config.RenderProperties.Provider;
-import com.rsdp.officeproduct.importer.service.render.RenderImageModelAdapter.Capabilities;
-import com.rsdp.officeproduct.importer.service.render.RenderImageModelAdapter.Factory;
+import com.rsdp.officeproduct.importer.service.render.RenderImageClient.Capabilities;
+import com.rsdp.officeproduct.importer.service.render.RenderImageClient.Factory;
 import org.springframework.beans.factory.DisposableBean;
 import org.springframework.stereotype.Component;
 import java.util.HashMap;
@@ -17,17 +17,17 @@ import java.util.Set;
 
 @Component
 public final class RenderImageModelRegistry implements DisposableBean {
-    private final Map<String, RenderImageModelAdapter> connections = new HashMap<>();
+    private final Map<String, RenderImageClient> connections = new HashMap<>();
     private final Map<String, Binding> models = new LinkedHashMap<>();
 
     public record Option(String id, String label, String format, String alternateFormat, Capabilities capabilities) {}
-    public record Binding(Option option, RenderImageModelAdapter adapter, String baseUrl,
+    public record Binding(Option option, RenderImageClient client, String baseUrl,
                           boolean enabled, String sampleGroup) {}
 
     public RenderImageModelRegistry(RenderProperties properties, List<Factory> factories) {
         Map<String, Factory> protocols = new HashMap<>();
         for (Factory factory : factories) {
-            for (String protocol : factory.protocols()) {
+            for (String protocol : factory.formats()) {
                 if (protocols.putIfAbsent(protocol, factory) != null) throw new IllegalStateException("生图协议重复注册：" + protocol);
             }
         }
@@ -37,14 +37,14 @@ public final class RenderImageModelRegistry implements DisposableBean {
             if (connection == null || !protocols.containsKey(connection.protocol())) {
                 throw new IllegalArgumentException("生图格式未绑定有效 Client：" + formatKey);
             }
-            var adapter = connections.computeIfAbsent(format, ignored -> protocols.get(connection.protocol()).connect(connection));
+            var client = connections.computeIfAbsent(format, ignored -> protocols.get(connection.protocol()).create(connection));
             for (String id : definition.getModels()) {
                 if (id == null || !id.matches("[A-Za-z0-9_.:/-]{1,64}") || models.containsKey(id)) {
                     throw new IllegalArgumentException("生图模型 ID 无效或重复：" + id);
                 }
                 var option = new Option(id, id, format, definition.getAlternateFormat(),
-                    restrict(definition, adapter.capabilities()));
-                models.put(id, new Binding(option, adapter, connection.baseUrl(), definition.isEnabled(),
+                    restrict(definition, client.capabilities()));
+                models.put(id, new Binding(option, client, connection.baseUrl(), definition.isEnabled(),
                     definition.getSampleGroup()));
             }
         });
@@ -94,11 +94,11 @@ public final class RenderImageModelRegistry implements DisposableBean {
     public List<Option> available() {
         Map<String, Option> choices = new LinkedHashMap<>();
         for (var model : models.values()) {
-            if (!model.enabled() || !model.adapter().available()) continue;
+            if (!model.enabled() || !model.client().available()) continue;
             choices.put(model.option().id(), model.option());
         }
         return List.copyOf(choices.values());
     }
 
-    @Override public void destroy() { connections.values().forEach(RenderImageModelAdapter::close); }
+    @Override public void destroy() { connections.values().forEach(RenderImageClient::close); }
 }

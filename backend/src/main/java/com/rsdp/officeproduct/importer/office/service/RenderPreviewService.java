@@ -10,7 +10,7 @@ import com.rsdp.officeproduct.importer.office.entity.RenderPreview;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeWorkspaceLockMapper;
 import com.rsdp.officeproduct.importer.office.mapper.RenderPreviewMapper;
 import com.rsdp.officeproduct.importer.service.*;
-import com.rsdp.officeproduct.importer.service.render.RenderImageModelAdapter;
+import com.rsdp.officeproduct.importer.service.render.RenderImageClient;
 import com.rsdp.officeproduct.importer.service.render.RenderImageModelRegistry.Binding;
 import com.rsdp.officeproduct.importer.service.render.RenderImageModelResolver;
 import lombok.RequiredArgsConstructor;
@@ -115,12 +115,12 @@ public class RenderPreviewService {
         if(!reservation.created())return response(reservation.entry());
 
         var entry = reservation.entry();
-        var input = new RenderImageModelAdapter.Request(model, prepared.referenceImages(), entry.getPrompt(), effectiveOptions);
-        if (!capabilities.background()) return response(submit(entry, binding.adapter(), input));
+        var input = new RenderImageClient.Request(model, prepared.referenceImages(), entry.getPrompt(), effectiveOptions);
+        if (!capabilities.background()) return response(submit(entry, binding.client(), input));
         ObjectNode reserved = response(entry);
         try {
-            binding.adapter().execute(() -> {
-                try { submit(entry, binding.adapter(), input); }
+            binding.client().execute(() -> {
+                try { submit(entry, binding.client(), input); }
                 catch(RuntimeException error) {
                     log.warn("Could not finalize render {} ({})",entry.getPreviewId(),error.getClass().getSimpleName());
                 }
@@ -132,15 +132,15 @@ public class RenderPreviewService {
         }
     }
 
-    private RenderPreview submit(RenderPreview entry, RenderImageModelAdapter adapter, RenderImageModelAdapter.Request input) {
+    private RenderPreview submit(RenderPreview entry, RenderImageClient client, RenderImageClient.Request input) {
         try {
-            boolean background = adapter.capabilities().background();
+            boolean background = client.capabilities().background();
             if (background) updateTiming(entry,timing->timing.put("submittedAt",System.currentTimeMillis()));
-            var result = adapter.submit(input);
+            var result = client.submit(input);
             entry.setProviderRequestId(result.requestId());
             entry.setProviderTaskId(result.taskId());
             if (!background) updateTiming(entry,timing->timing.put("submittedAt",System.currentTimeMillis()));
-            applyResult(entry, adapter, result, false);
+            applyResult(entry, client, result, false);
         } catch(BusinessException error) {
             failSubmission(entry,error.getMessage());
         } catch(RuntimeException error) {
@@ -338,9 +338,9 @@ public class RenderPreviewService {
 
         try {
             var route = decode(entry.getSnapshotJson()).path("renderProductReferences").path("modelRoute");
-            var adapter = models.polling(entry.getModel(), entry.getProviderBaseUrl(), route);
-            var result = adapter.poll(entry.getProviderTaskId(), entry.getProviderBaseUrl());
-            applyResult(entry, adapter, result, true);
+            var client = models.polling(entry.getModel(), entry.getProviderBaseUrl(), route);
+            var result = client.poll(entry.getProviderTaskId(), entry.getProviderBaseUrl());
+            applyResult(entry, client, result, true);
             if (result.requestId()!=null) entry.setProviderRequestId(result.requestId());
         } catch(RuntimeException error) { restorePoll(projectId,previewId,start.previousStatus());throw error; }
         entry.setUpdatedAt(LocalDateTime.now());
@@ -355,13 +355,13 @@ public class RenderPreviewService {
         return response(finished);
     }
 
-    private void applyResult(RenderPreview entry, RenderImageModelAdapter adapter, RenderImageModelAdapter.Result result, boolean poll) {
+    private void applyResult(RenderPreview entry, RenderImageClient client, RenderImageClient.Result result, boolean poll) {
         switch (result.status()) {
             case PENDING, RUNNING -> {
                 entry.setStatus(result.status().name());
                 if (poll) updateTiming(entry, timing -> {
                     timing.put("lastPolledAt", System.currentTimeMillis());
-                    if (result.status() == RenderImageModelAdapter.Status.RUNNING && !timing.has("firstRunningAt")) {
+                    if (result.status() == RenderImageClient.Status.RUNNING && !timing.has("firstRunningAt")) {
                         timing.put("firstRunningAt", System.currentTimeMillis());
                     }
                 });
@@ -369,17 +369,17 @@ public class RenderPreviewService {
             case SUCCEEDED -> {
                 updateTiming(entry, timing -> timing.put("providerCompletedAt", System.currentTimeMillis()));
                 if (result.png() == null && (result.imageUrl() == null || result.imageUrl().isBlank())) {
-                    failSubmission(entry, "生图任务已结束，但没有返回图片，请核对" + adapter.platform() + "请求记录");
+                    failSubmission(entry, "生图任务已结束，但没有返回图片，请核对" + client.platform() + "请求记录");
                     return;
                 }
                 entry.setImageUrl(result.png() != null ? files.savePngResult(entry.getPreviewId(), result.png())
-                    : adapter.download(files, entry.getPreviewId(), result.imageUrl()));
+                    : client.download(files, entry.getPreviewId(), result.imageUrl()));
                 entry.setStatus("SUCCEEDED");
                 entry.setErrorMessage(null);
                 updateTiming(entry, timing -> timing.put("readyAt", System.currentTimeMillis()));
             }
-            case UNKNOWN -> failSubmission(entry, adapter.platform() + "任务不存在或已过期，请核对任务记录后重新生成");
-            case FAILED, CANCELED -> failSubmission(entry, "生图任务失败或被取消，请检查" + adapter.platform() + "任务详情、内容要求及额度后重试");
+            case UNKNOWN -> failSubmission(entry, client.platform() + "任务不存在或已过期，请核对任务记录后重新生成");
+            case FAILED, CANCELED -> failSubmission(entry, "生图任务失败或被取消，请检查" + client.platform() + "任务详情、内容要求及额度后重试");
         }
     }
 
@@ -586,7 +586,7 @@ public class RenderPreviewService {
         if (!"ISOMETRIC".equals(request.getView())&&!RenderPreviewScene.AUTOMATIC_VIEW.equals(request.getView())) throw new BusinessException("效果图视角模式无效，请重新打开发起");
         if (request.getViewImage()!=null && !request.getViewImage().isBlank()) throw new BusinessException("效果图使用已保存排版的空间结构参考，请重新打开发起");
     }
-    private void validateDecoration(RenderPreviewRequest request, RenderImageModelAdapter.Capabilities capabilities) {
+    private void validateDecoration(RenderPreviewRequest request, RenderImageClient.Capabilities capabilities) {
         boolean singleImage=request.getPromptMode()==null && request.getReferenceMode()==null;
         boolean withProducts="CONCISE_V11".equals(request.getPromptMode()) && "GUIDE_PRODUCT".equals(request.getReferenceMode());
         if(!capabilities.decoration() || !RenderPreviewScene.AUTOMATIC_VIEW.equals(request.getView()) || !(singleImage || withProducts && capabilities.decorProducts())
