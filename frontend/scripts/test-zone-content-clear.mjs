@@ -45,9 +45,9 @@ const furniture = (id, zoneId, productId = 'P1', lineId) => ({
 const cartLine = (id, qty, zoneId, zoneName = zoneId, productId = 'P1') => ({ id, projectId: 'F1', zoneId, zoneName, productId, qty })
 const clone = value => JSON.parse(JSON.stringify(value))
 
-// 1. 结构类内容统计：家具/商品、七类障碍、布置区、通道、设施、自有与共享购物车行；批注等不计入。
+// 1. 结构类内容统计：家具/商品、九类障碍、布置区、通道、设施、自有与共享购物车行；批注等不计入。
 {
-  const kinds = ['DOOR_OPENING', 'DOOR_CLEARANCE', 'WINDOW', 'NO_PLACEMENT', 'COLUMN', 'SHAFT', 'OTHER']
+  const kinds = ['DOOR_OPENING', 'DOOR_CLEARANCE', 'DOUBLE_DOOR', 'SLIDING_DOOR', 'WINDOW', 'NO_PLACEMENT', 'COLUMN', 'SHAFT', 'OTHER']
   const z = zone('Z1', {
     obstacles: kinds.map((kind, index) => ({ obstacleId: 'O' + index, kind })),
     layoutPreferences: { channels: [{ id: 'C1' }, { id: 'C2' }], exclusions: [{ id: 'E1' }] },
@@ -71,16 +71,16 @@ const clone = value => JSON.parse(JSON.stringify(value))
   const content = zoneStructuralContent(z, objects, cart)
   assert.equal(content.furniture, 3)
   assert.equal(content.selectedProducts, 3)
-  assert.equal(content.obstacles, 7)
+  assert.equal(content.obstacles, 9)
   assert.deepEqual(content.obstacleKinds, {
-    DOOR_OPENING: 1, DOOR_CLEARANCE: 1, WINDOW: 1, NO_PLACEMENT: 1, COLUMN: 1, SHAFT: 1, OTHER: 1,
+    DOOR_OPENING: 1, DOOR_CLEARANCE: 1, DOUBLE_DOOR: 1, SLIDING_DOOR: 1, WINDOW: 1, NO_PLACEMENT: 1, COLUMN: 1, SHAFT: 1, OTHER: 1,
   })
   assert.equal(content.layoutRegions, 1)
   assert.equal(content.channels, 2)
   assert.equal(content.legacyExclusions, 1)
   assert.equal(content.facilities, 1)
   assert.equal(content.cartLines, 2, '自有行 L2 与被本空间家具引用的共享行 L1 去重计入')
-  assert.equal(content.total, 3 + 7 + 1 + 2 + 1 + 1 + 2)
+  assert.equal(content.total, 3 + 9 + 1 + 2 + 1 + 1 + 2)
   assert.equal(hasStructuralContent(content), true)
   const both = structuralContentForZones([z, z2], objects, cart)
   assert.equal(both.furniture, 4)

@@ -65,6 +65,30 @@ class RenderArchitecturalOpeningsTest {
         assertEquals(2100,result.manifest().get(0).path("topMm").asInt());
         var facts=RenderLayoutContext.measure(scene);assertTrue(facts.path("openingsKnown").asBoolean());assertEquals(1,facts.path("openings").size());
     }
+    @Test void projectsSlidingDoorOpeningOntoHostWall() {
+        var scene=scene();
+        ObjectNode obstacle=scene.withArray("/zone/obstacles").addObject().put("obstacleId","SLIDE-1").put("kind","SLIDING_DOOR");
+        ArrayNode ring=obstacle.putObject("geometry").putArray("outer");
+        point(ring,1000,0);point(ring,2600,0);point(ring,2600,600);point(ring,1000,600);
+        var result=RenderArchitecturalOpenings.from(scene);
+        assertTrue(result.known());assertEquals(1,result.manifest().size());assertEquals(0,result.unresolved().size());
+        assertEquals("SLIDING_DOOR",result.manifest().get(0).path("kind").asText());
+        assertEquals(1600,result.manifest().get(0).path("widthMm").asInt());
+        assertEquals(0,result.manifest().get(0).path("bottomMm").asInt());
+        assertEquals(2100,result.manifest().get(0).path("topMm").asInt());
+    }
+    @Test void projectsDoubleDoorOpeningOntoHostWall() {
+        var scene=scene();
+        ObjectNode obstacle=scene.withArray("/zone/obstacles").addObject().put("obstacleId","DOUBLE-1").put("kind","DOUBLE_DOOR");
+        ArrayNode ring=obstacle.putObject("geometry").putArray("outer");
+        point(ring,1000,0);point(ring,1000,800);point(ring,1800,800);point(ring,1800,1);point(ring,2600,800);point(ring,2600,0);
+        var result=RenderArchitecturalOpenings.from(scene);
+        assertTrue(result.known());assertEquals(1,result.manifest().size());assertEquals(0,result.unresolved().size());
+        assertEquals("DOUBLE_DOOR",result.manifest().get(0).path("kind").asText());
+        assertEquals(1600,result.manifest().get(0).path("widthMm").asInt());
+        assertEquals(0,result.manifest().get(0).path("bottomMm").asInt());
+        assertEquals(2100,result.manifest().get(0).path("topMm").asInt());
+    }
     @Test void minimumDoorOpeningIsAcceptedAtWallEndAndShorterLengthIsRejected() {
         var scene = scene();
         var zone = (ObjectNode) scene.path("zone");

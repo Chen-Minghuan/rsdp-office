@@ -26,10 +26,10 @@ export interface GeometryGuardRow {
   note?: string
 }
 
-const OBSTACLE_KINDS: SpatialObstacleKind[] = ['DOOR_OPENING', 'DOOR_CLEARANCE', 'WINDOW', 'NO_PLACEMENT', 'COLUMN', 'SHAFT', 'OTHER']
+const OBSTACLE_KINDS: SpatialObstacleKind[] = ['DOOR_OPENING', 'DOOR_CLEARANCE', 'DOUBLE_DOOR', 'SLIDING_DOOR', 'WINDOW', 'NO_PLACEMENT', 'COLUMN', 'SHAFT', 'OTHER']
 
 function emptyObstacleCounts(): Record<SpatialObstacleKind, number> {
-  return { DOOR_OPENING: 0, DOOR_CLEARANCE: 0, WINDOW: 0, NO_PLACEMENT: 0, COLUMN: 0, SHAFT: 0, OTHER: 0 }
+  return { DOOR_OPENING: 0, DOOR_CLEARANCE: 0, DOUBLE_DOOR: 0, SLIDING_DOOR: 0, WINDOW: 0, NO_PLACEMENT: 0, COLUMN: 0, SHAFT: 0, OTHER: 0 }
 }
 
 /** 统计指定空间内的结构类对象；多个空间合并统计时购物车行按行 ID 去重。 */

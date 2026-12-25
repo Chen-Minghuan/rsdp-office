@@ -22,7 +22,7 @@ const props = withDefaults(defineProps<{
 
 const emit = defineEmits<{
   close: []
-  startConstraint: [kind: 'COLUMN' | 'DOOR_OPENING' | 'DOOR_CLEARANCE' | 'WINDOW' | 'NO_PLACEMENT']
+  startConstraint: [kind: 'COLUMN' | 'DOOR_OPENING' | 'DOOR_CLEARANCE' | 'DOUBLE_DOOR' | 'SLIDING_DOOR' | 'WINDOW' | 'NO_PLACEMENT']
   startRegion: [shape: 'rect' | 'ellipse' | 'roundedRect' | 'circle' | 'poly']
   startFacility: [kind: SpatialFacilityKind, subKind?: 'floor' | 'wall']
   openCeilingHeight: []
@@ -41,12 +41,28 @@ function scheduleCloseOutletSubmenu() {
     outletCloseTimer = null
   }, 120)
 }
+const doorSubmenuOpen = ref(false)
+let doorCloseTimer: ReturnType<typeof setTimeout> | null = null
+function openDoorSubmenu() {
+  if (doorCloseTimer) { clearTimeout(doorCloseTimer); doorCloseTimer = null }
+  doorSubmenuOpen.value = true
+}
+function scheduleCloseDoorSubmenu() {
+  if (doorCloseTimer) clearTimeout(doorCloseTimer)
+  doorCloseTimer = setTimeout(() => {
+    doorSubmenuOpen.value = false
+    doorCloseTimer = null
+  }, 120)
+}
 onBeforeUnmount(() => {
   if (outletCloseTimer) { clearTimeout(outletCloseTimer); outletCloseTimer = null }
+  if (doorCloseTimer) { clearTimeout(doorCloseTimer); doorCloseTimer = null }
 })
 watch(() => props.openPopover, () => {
   if (outletCloseTimer) { clearTimeout(outletCloseTimer); outletCloseTimer = null }
+  if (doorCloseTimer) { clearTimeout(doorCloseTimer); doorCloseTimer = null }
   outletSubmenuOpen.value = false
+  doorSubmenuOpen.value = false
 })
 
 const channels = computed<LayoutChannel[]>(() => props.zone?.layoutPreferences?.channels || [])
@@ -113,13 +129,38 @@ function removeChannel(id: string) {
         </svg>
         <span>门洞</span>
       </button>
-      <button type="button" class="toolbar-constraint-item" data-testid="constraint-tool-DOOR_CLEARANCE" @click="emit('startConstraint', 'DOOR_CLEARANCE')">
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <rect x="6" y="3" width="10" height="18" rx="1.5" />
-          <path d="M10 9h9v3h-9zM10 15h2" />
-        </svg>
-        <span>门</span>
-      </button>
+      <div class="toolbar-submenu-anchor" @mouseenter="openDoorSubmenu" @mouseleave="scheduleCloseDoorSubmenu">
+        <button type="button" class="toolbar-constraint-item" data-testid="constraint-tool-DOOR" @click="doorSubmenuOpen = !doorSubmenuOpen">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="6" y="3" width="10" height="18" rx="1.5" />
+            <path d="M10 9h9v3h-9zM10 15h2" />
+          </svg>
+          <span class="flex-1">门</span>
+          <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M6 4l4 4-4 4" /></svg>
+        </button>
+        <div v-if="doorSubmenuOpen" class="toolbar-submenu-popover" data-testid="door-submenu">
+          <button type="button" class="toolbar-constraint-item" data-testid="constraint-tool-DOOR_CLEARANCE" @click="doorSubmenuOpen = false; emit('startConstraint', 'DOOR_CLEARANCE')">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M5 20V5M5 5a14 14 0 0 1 14 14M5 20h14" />
+            </svg>
+            <span>单开门</span>
+          </button>
+          <button type="button" class="toolbar-constraint-item" data-testid="constraint-tool-DOUBLE_DOOR" @click="doorSubmenuOpen = false; emit('startConstraint', 'DOUBLE_DOOR')">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 19h18M3 19V10M21 19V10M3 10a9 9 0 0 1 9 9M21 10a9 9 0 0 0-9 9" />
+            </svg>
+            <span>双开门</span>
+          </button>
+          <button type="button" class="toolbar-constraint-item" data-testid="constraint-tool-SLIDING_DOOR" @click="doorSubmenuOpen = false; emit('startConstraint', 'SLIDING_DOOR')">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 6h18M3 18h18" />
+              <rect x="4" y="8" width="9" height="4" rx="0.5" />
+              <rect x="11" y="12" width="9" height="4" rx="0.5" />
+            </svg>
+            <span>推拉门</span>
+          </button>
+        </div>
+      </div>
       <button type="button" class="toolbar-constraint-item" data-testid="constraint-tool-WINDOW" @click="emit('startConstraint', 'WINDOW')">
         <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true">
           <path d="M4 6l16-2v16l-16-2V6Z" />

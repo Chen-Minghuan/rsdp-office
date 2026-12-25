@@ -159,12 +159,12 @@ export function zoneGeometryProblem(zone: ZoneObject, zones?: ZoneObject[]): str
   if (problem) return problem
   if (zone.reviewUnit !== 'mm') return null
   for (const obstacle of zone.obstacles || []) {
-    if (!['COLUMN', 'SHAFT', 'NO_PLACEMENT', 'DOOR_OPENING', 'DOOR_CLEARANCE', 'WINDOW', 'OTHER'].includes(obstacle.kind)) return '建筑约束类型无效'
+    if (!['COLUMN', 'SHAFT', 'NO_PLACEMENT', 'DOOR_OPENING', 'DOOR_CLEARANCE', 'DOUBLE_DOOR', 'SLIDING_DOOR', 'WINDOW', 'OTHER'].includes(obstacle.kind)) return '建筑约束类型无效'
     if (obstacle.spaceId !== zone.id || obstacle.geometry?.coordinateSystem !== 'WORLD_MM') return '建筑约束归属或坐标无效'
     const ring = obstacleRing(zone, obstacle)
     if (ringProblem(ring)) return '柱或禁放区轮廓无效'
-    const attached = obstacle.kind === 'DOOR_CLEARANCE' ? doorClearanceAttached(zoneRing(zone), ring) : ringsOverlap(zoneRing(zone), ring)
-    if (!attached) return obstacle.kind === 'DOOR_CLEARANCE' ? '门洞净空未贴附所属空间墙线，请调整' : '柱或禁放区未与所属空间相交，请调整'
+    const attached = (obstacle.kind === 'DOOR_CLEARANCE' || obstacle.kind === 'DOUBLE_DOOR' || obstacle.kind === 'SLIDING_DOOR') ? doorClearanceAttached(zoneRing(zone), ring) : ringsOverlap(zoneRing(zone), ring)
+    if (!attached) return obstacle.kind === 'DOOR_CLEARANCE' ? '门洞净空未贴附所属空间墙线，请调整' : obstacle.kind === 'DOUBLE_DOOR' ? '双开门未贴附所属空间墙线，请调整' : obstacle.kind === 'SLIDING_DOOR' ? '推拉门未贴附所属空间墙线，请调整' : '柱或禁放区未与所属空间相交，请调整'
   }
   const solid = (zone.obstacles || []).filter(obstacle => obstacle.excludesFloorArea)
   for (let i = 0; i < solid.length; i++) for (let j = i + 1; j < solid.length; j++) if (ringsOverlap(obstacleRing(zone, solid[i]), obstacleRing(zone, solid[j]))) return '实体障碍占地重叠，请合并或调整'
@@ -320,7 +320,7 @@ export function reviewScene(zones: ZoneObject[], plan: FloorPlanAnalysisResponse
       }
     }),
     walls: [], openings: [], obstacles: zones.flatMap(zone => zone.obstacles || []), annotations: [], boundaryRelations: [], issueDispositions: [],
-    layerAvailability: { walls: 'UNKNOWN', openings: zones.some(zone => zone.obstacles?.some(obstacle => obstacle.kind === 'DOOR_CLEARANCE' || obstacle.kind === 'DOOR_OPENING')) ? 'PARTIAL' : 'UNKNOWN', obstacles: zones.some(zone => zone.obstacles?.length) ? 'PARTIAL' : 'UNKNOWN' },
+    layerAvailability: { walls: 'UNKNOWN', openings: zones.some(zone => zone.obstacles?.some(obstacle => obstacle.kind === 'DOOR_CLEARANCE' || obstacle.kind === 'DOUBLE_DOOR' || obstacle.kind === 'SLIDING_DOOR' || obstacle.kind === 'DOOR_OPENING')) ? 'PARTIAL' : 'UNKNOWN', obstacles: zones.some(zone => zone.obstacles?.length) ? 'PARTIAL' : 'UNKNOWN' },
     qualityIssues: [], tombstones: [], confirmedSceneId: null,
   }
 }

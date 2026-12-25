@@ -21,7 +21,7 @@ const zoneTypes = await moduleUrl('../app/utils/zoneTypes.ts')
 const spaceColors = await moduleUrl('../app/utils/spatial/spaceColors.ts')
 const spaceCategories = await moduleUrl('../app/utils/spatial/spaceCategories.ts', { './spaceColors.ts': spaceColors, '../zoneTypes.ts': zoneTypes })
 const white = await import(await moduleUrl('../app/utils/whiteModel.ts', { '~/utils/spatial/obstacles': obstacles, '~/utils/manualFurniture': manualFurniture, '~/utils/furniture3d/workstationSeating': workstationSeating, '~/utils/spatial/spaceCategories': spaceCategories }))
-const review = await moduleUrl('../app/utils/spatial/review.ts', { '~/utils/spatial/geometry': geometry, './obstacles': obstacles, './spaceCategories': spaceCategories })
+const review = await moduleUrl('../app/utils/spatial/review.ts', { '~/utils/drawingContext': await moduleUrl('../app/utils/drawingContext.ts'), '~/utils/spatial/geometry': geometry, './obstacles': obstacles, './spaceCategories': spaceCategories })
 const layoutRegions = await moduleUrl('../app/utils/spatial/layoutRegions.ts', { 'polygon-clipping': import.meta.resolve('polygon-clipping'), './review': review })
 const layoutConstraints = await moduleUrl('../app/utils/layoutConstraints.ts', { './spatial/review': review })
 const yDeskGeometry = await moduleUrl('../app/utils/yDeskGeometry.ts')
@@ -153,6 +153,53 @@ const freeDoor = doorClearanceObstacle(doorZone.id, { x: 2200, y: -1600 }, { x: 
 const freeDoorScene = buildWhiteModelScene({ ...doorZone, obstacles: [freeDoor] }, [])
 assert.equal(freeDoorScene.doors.length, 0, '离墙净空不在远处墙面生成虚构门洞')
 assert.equal(freeDoorScene.volumes[0].id, 'FREE', '未建模净空保留原标注展示')
+
+const doubleDoorObstacle = {
+  obstacleId: 'DD-1',
+  kind: 'DOUBLE_DOOR',
+  spaceId: doorZone.id,
+  excludesFloorArea: false,
+  geometry: {
+    type: 'POLYGON',
+    coordinateSystem: 'WORLD_MM',
+    outer: [[1000, 0], [1000, -900], [1900, -900], [1900, -1], [2400, -500], [2400, 0]],
+    outerVertexIds: ['V0', 'V1', 'V2', 'V3', 'V4', 'V5'],
+    holes: [],
+    holeVertexIds: [],
+  },
+}
+const doubleDoorScene = buildWhiteModelScene({ ...doorZone, obstacles: [doubleDoorObstacle] }, [])
+assert.equal(doubleDoorScene.doors.length, 1, '双开门生成 3D 门模型条目')
+assert.equal(doubleDoorScene.doors[0].doorType, 'double')
+assert.ok(Math.abs(doubleDoorScene.doors[0].leftLeafRatio - 900 / 1400) < 0.01, '双开门保留子母门左右扇比例')
+assert.equal(doubleDoorScene.volumes.some(v => v.id === 'DD-1'), false, '双开门已建模后不再在地面显示扁平阴影块')
+
+const slidingDoorObstacle = {
+  obstacleId: 'SD-1',
+  kind: 'SLIDING_DOOR',
+  spaceId: doorZone.id,
+  excludesFloorArea: false,
+  geometry: {
+    type: 'POLYGON',
+    coordinateSystem: 'WORLD_MM',
+    outer: [[1000, 0], [2600, 0], [2600, -600], [1000, -600]],
+    outerVertexIds: ['S0', 'S1', 'S2', 'S3'],
+    holes: [],
+    holeVertexIds: [],
+  },
+}
+const slidingDoorScene = buildWhiteModelScene({ ...doorZone, obstacles: [slidingDoorObstacle] }, [])
+assert.equal(slidingDoorScene.doors.length, 1, '推拉门生成 3D 门模型条目')
+assert.equal(slidingDoorScene.doors[0].doorType, 'sliding')
+assert.equal(slidingDoorScene.volumes.some(v => v.id === 'SD-1'), false, '推拉门已建模后不再在地面显示扁平阴影块')
+
+// 净高 1950 限制双开门和推拉门的墙体洞口及门模型高度
+const clippedDoubleScene = buildWhiteModelScene({ ...doorZone, clearHeightMm: 1950, obstacles: [doubleDoorObstacle] }, [])
+assert.equal(clippedDoubleScene.doors[0].heightMm, 1950, '双开门高度随净高裁切至 1950')
+assert.equal(clippedDoubleScene.walls[clippedDoubleScene.doors[0].wallIndex].openings[0].topMm, 1950, '双开门洞口随净高裁切至 1950')
+const clippedSlidingScene = buildWhiteModelScene({ ...doorZone, clearHeightMm: 1950, obstacles: [slidingDoorObstacle] }, [])
+assert.equal(clippedSlidingScene.doors[0].heightMm, 1950, '推拉门高度随净高裁切至 1950')
+assert.equal(clippedSlidingScene.walls[clippedSlidingScene.doors[0].wallIndex].openings[0].topMm, 1950, '推拉门洞口随净高裁切至 1950')
 
 const zone = {
   id: 'Z1', kind: 'zone', name: '开放办公区', x: 0, y: 0, w: 6000, h: 4000,
