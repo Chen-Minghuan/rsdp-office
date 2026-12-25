@@ -454,6 +454,33 @@ class OfficeLayoutValidationPolicyTest {
         geometry.withArray("outer").addArray().add(2200).add(-2600);
         assertDoesNotThrow(() -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects));
     }
+    @Test void rejectsConfirmedFurnitureInsideSlidingDoorClearance() throws Exception {
+        ArrayNode objects = scene();
+        ObjectNode obstacle = ((ObjectNode) objects.get(0)).putArray("obstacles").addObject();
+        obstacle.put("obstacleId", "SLIDING-1").put("kind", "SLIDING_DOOR").put("spaceId", "R").put("excludesFloorArea", false);
+        ObjectNode geometry = obstacle.putObject("geometry").put("type", "POLYGON").put("coordinateSystem", "WORLD_MM");
+        geometry.putArray("outer").addArray().add(2200).add(-2200);
+        geometry.withArray("outer").addArray().add(2600).add(-2200);
+        geometry.withArray("outer").addArray().add(2600).add(-2600);
+        geometry.withArray("outer").addArray().add(2200).add(-2600);
+        BusinessException ex = assertThrows(BusinessException.class, () -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects));
+        assertTrue(ex.getMessage().contains("入口或禁放区"));
+    }
+    @Test void rejectsConfirmedFurnitureInsideDoubleDoorSwing() throws Exception {
+        ArrayNode objects = scene();
+        ObjectNode obstacle = ((ObjectNode) objects.get(0)).putArray("obstacles").addObject();
+        obstacle.put("obstacleId", "DOUBLE-1").put("kind", "DOUBLE_DOOR").put("spaceId", "R").put("excludesFloorArea", false);
+        ObjectNode geometry = obstacle.putObject("geometry").put("type", "POLYGON").put("coordinateSystem", "WORLD_MM");
+        ArrayNode outer = geometry.putArray("outer");
+        outer.addArray().add(1600).add(-2000);
+        outer.addArray().add(1600).add(-2800);
+        outer.addArray().add(2400).add(-2800);
+        outer.addArray().add(2400).add(-2001);
+        outer.addArray().add(3200).add(-2800);
+        outer.addArray().add(3200).add(-2000);
+        BusinessException ex = assertThrows(BusinessException.class, () -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects));
+        assertTrue(ex.getMessage().contains("入口或禁放区"));
+    }
     @Test void acceptsWallAttachedWindowLineAnnotation() throws Exception {
         ArrayNode objects = scene();
         ObjectNode obstacle = ((ObjectNode) objects.get(0)).putArray("obstacles").addObject();
