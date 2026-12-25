@@ -12,8 +12,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.net.URI;
-import java.util.Set;
 
 @Component
 public final class RenderImageModelRegistry implements DisposableBean {
@@ -25,45 +23,48 @@ public final class RenderImageModelRegistry implements DisposableBean {
                           boolean enabled, String sampleGroup) {}
 
     public RenderImageModelRegistry(RenderProperties properties, List<Factory> factories) {
-        Map<String, Factory> protocols = new HashMap<>();
+        Map<String, Factory> factoriesByFormat = new HashMap<>();
         for (Factory factory : factories) {
-            for (String protocol : factory.formats()) {
-                if (protocols.putIfAbsent(protocol, factory) != null) throw new IllegalStateException("生图协议重复注册：" + protocol);
-            }
-        }
-        properties.getProviders().forEach((formatKey, definition) -> {
-            String format = canonicalFormat(formatKey);
-            var connection = definition.connection(format);
-            if (connection == null || !protocols.containsKey(connection.protocol())) {
-                throw new IllegalArgumentException("生图格式未绑定有效 Client：" + formatKey);
-            }
-            var client = connections.computeIfAbsent(format, ignored -> protocols.get(connection.protocol()).create(connection));
-            for (String id : definition.getModels()) {
-                if (id == null || !id.matches("[A-Za-z0-9_.:/-]{1,64}") || models.containsKey(id)) {
-                    throw new IllegalArgumentException("生图模型 ID 无效或重复：" + id);
+            for (String key : factory.formats()) {
+                String format = canonicalFormat(key);
+                if (format.isEmpty() || factoriesByFormat.putIfAbsent(format, factory) != null) {
+                    throw new IllegalStateException("生图格式无效或重复注册：" + key);
                 }
-                var option = new Option(id, id, format, definition.getAlternateFormat(),
-                    restrict(definition, client.capabilities()));
-                models.put(id, new Binding(option, client, connection.baseUrl(), definition.isEnabled(),
-                    definition.getSampleGroup()));
             }
-        });
-    }
-
-    private static String canonicalFormat(String value) {
-        if (value == null) return "";
-        return "openai".equalsIgnoreCase(value) ? "openAI" : value.strip().toLowerCase(java.util.Locale.ROOT);
-    }
-
-    private static RenderProperties.Connection effectiveConnection(RenderProperties.Connection connection) {
-        if (connection == null || !"auto".equals(connection.protocol())) return connection;
-        try {
-            String host = URI.create(connection.baseUrl()).getHost();
-            boolean official = host != null && Set.of("api.ttapi.org", "api.ttapi.io").contains(host.toLowerCase(java.util.Locale.ROOT));
-            return new RenderProperties.Connection(official ? "gemini" : "openAI", connection.baseUrl(), connection.apiKey());
-        } catch (IllegalArgumentException invalid) {
-            return new RenderProperties.Connection("openAI", connection.baseUrl(), connection.apiKey());
         }
+        try {
+            properties.getProviders().forEach((key, definition) -> {
+                String format = canonicalFormat(key);
+                Factory factory = factoriesByFormat.get(format);
+                if (factory == null) throw new IllegalArgumentException("生图格式未绑定有效 Client：" + key);
+                if (connections.containsKey(format)) throw new IllegalArgumentException("生图格式重复配置：" + key);
+                register(format, definition, factory);
+            });
+        } catch (RuntimeException failure) {
+            destroy();
+            throw failure;
+        }
+    }
+
+    private void register(String format, Provider definition, Factory factory) {
+        var connection = definition.connection();
+        var client = factory.create(connection);
+        connections.put(format, client);
+        var capabilities = restrict(definition, client.capabilities());
+        String alternate = definition.getAlternateFormat();
+        if (alternate != null) alternate = canonicalFormat(alternate);
+        for (String id : definition.getModels()) {
+            if (id == null || !id.matches("[A-Za-z0-9_.:/-]{1,64}") || models.containsKey(id)) {
+                throw new IllegalArgumentException("生图模型 ID 无效或重复：" + id);
+            }
+            var option = new Option(id, id, format, alternate, capabilities);
+            models.put(id, new Binding(option, client, connection.baseUrl(), definition.isEnabled(), definition.getSampleGroup()));
+        }
+    }
+
+    static String canonicalFormat(String value) {
+        String format = value == null ? "" : value.strip().toLowerCase(java.util.Locale.ROOT);
+        return "openai".equals(format) ? "openAI" : format;
     }
 
     private static Capabilities restrict(Provider model, Capabilities supported) {

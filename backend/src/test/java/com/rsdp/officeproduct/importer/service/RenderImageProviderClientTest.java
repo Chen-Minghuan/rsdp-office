@@ -2,7 +2,8 @@ package com.rsdp.officeproduct.importer.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.rsdp.officeproduct.importer.common.BusinessException;
-import com.rsdp.officeproduct.importer.config.RenderProperties;
+import com.rsdp.officeproduct.importer.config.RenderProperties.Connection;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import javax.imageio.ImageIO;
@@ -15,67 +16,59 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-class TtapiImageClientTest {
-    private final RenderProperties properties = new RenderProperties();
-    private final TtapiImageClient client = new TtapiImageClient(properties, new ObjectMapper());
+class RenderImageProviderClientTest {
+    private static final String MODEL = "gemini-nano-banana-3";
+    private final RenderImageProviderClient client = new RenderImageProviderClient(
+        new Connection("https://ai2.tokenspace.net.cn", " test-ttapi "), new ObjectMapper());
+
+    @AfterEach void close() { client.destroy(); }
 
     @Test void defaultsToTheConfiguredRelayAndSendsTheKeyHeader() {
-        properties.getTtapi().setApiKey("test-ttapi");
-        assertEquals("https://ai2.tokenspace.net.cn", properties.getTtapi().getBaseUrl());
         assertEquals("https://ai2.tokenspace.net.cn", client.base());
-        var request = client.generationRequest(List.of(new byte[]{1, 2, 3}), "保持布局");
+        var request = client.geminiRequest(MODEL, List.of(new byte[]{1, 2, 3}), "保持布局");
         assertEquals("https://ai2.tokenspace.net.cn/gemini/image/generate", request.uri().toString());
         assertEquals("POST", request.method());
         assertEquals("test-ttapi", request.headers().firstValue("TT-API-KEY").orElseThrow());
     }
 
     @Test void overridesTheBaseUrlAndTrimsTrailingSlashes() {
-        properties.getTtapi().setApiKey("test-ttapi");
-        properties.getTtapi().setBaseUrl("https://relay.example.test/proxy/");
-        assertEquals("https://relay.example.test/proxy", client.base());
-        var request = client.generationRequest(List.of(new byte[]{1}), "保持布局");
-        assertEquals("https://relay.example.test/proxy/gemini/image/generate", request.uri().toString());
+        var relay = new RenderImageProviderClient(new Connection("https://relay.example.test/proxy/", "test"), new ObjectMapper());
+        try {
+            assertEquals("https://relay.example.test/proxy", relay.base());
+            var request = relay.geminiRequest(MODEL, List.of(new byte[]{1}), "保持布局");
+            assertEquals("https://relay.example.test/proxy/gemini/image/generate", request.uri().toString());
+        } finally { relay.destroy(); }
     }
 
     @Test void requiresAKeyAndValidHttpsBaseUrl() {
-        assertThrows(BusinessException.class, client::requireConfigured);
-        properties.getTtapi().setApiKey("test-ttapi");
-        properties.getTtapi().setBaseUrl("http://relay.example.test");
-        assertFalse(client.available());
-        assertThrows(BusinessException.class, client::requireConfigured);
-        properties.getTtapi().setBaseUrl("not a url");
-        assertThrows(BusinessException.class, client::requireConfigured);
-        properties.getTtapi().setBaseUrl("https://relay.example.test");
+        for (var connection : List.of(new Connection(client.base(), ""), new Connection("http://relay.example.test", "test"),
+                new Connection("not a url", "test"))) {
+            var invalid = new RenderImageProviderClient(connection, new ObjectMapper());
+            try {
+                assertFalse(invalid.available());
+                assertThrows(BusinessException.class, invalid::requireConfigured);
+            } finally { invalid.destroy(); }
+        }
         assertTrue(client.available());
         assertDoesNotThrow(client::requireConfigured);
     }
 
-    @Test void selectsOpenAiProtocolForRelaysAndTtapiProtocolForOfficialHosts() {
-        assertEquals("auto", properties.getTtapi().getProtocol());
-        assertTrue(client.openAiMode());
+    @Test void openAiEndpointDoesNotDuplicateVersionOrSwitchOnOfficialHost() {
         assertEquals("https://ai2.tokenspace.net.cn/v1/chat/completions", client.openAiEndpoint());
-
-        properties.getTtapi().setBaseUrl("https://api.ttapi.org");
-        assertFalse(client.openAiMode());
-
-        properties.getTtapi().setProtocol("openai");
-        assertTrue(client.openAiMode());
-
-        properties.getTtapi().setBaseUrl("https://ai2.tokenspace.net.cn/v1/");
-        assertEquals("https://ai2.tokenspace.net.cn/v1/chat/completions", client.openAiEndpoint());
-        properties.getTtapi().setProtocol("ttapi");
-        assertFalse(client.openAiMode());
+        var official = new RenderImageProviderClient(new Connection("https://api.ttapi.org/v1/", "test"), new ObjectMapper());
+        try {
+            assertEquals("https://api.ttapi.org/v1/chat/completions", official.openAiEndpoint());
+        } finally { official.destroy(); }
     }
 
     @Test void buildsOpenAiChatCompletionsRequestWithBearerKeyAndNoTtapiHeader() throws Exception {
-        properties.getTtapi().setApiKey(" test-openai-key ");
-        var request = client.openAiRequest(List.of(new byte[]{1, 2, 3}, new byte[]{4, 5}), "保持布局");
+        var request = client.openAiRequest(MODEL, List.of(new byte[]{1, 2, 3}, new byte[]{4, 5}), "保持布局");
         assertEquals("https://ai2.tokenspace.net.cn/v1/chat/completions", request.uri().toString());
         assertEquals("POST", request.method());
-        assertEquals("Bearer test-openai-key", request.headers().firstValue("Authorization").orElseThrow());
+        assertEquals("Bearer test-ttapi", request.headers().firstValue("Authorization").orElseThrow());
         assertTrue(request.headers().firstValue("TT-API-KEY").isEmpty());
         assertEquals("application/json", request.headers().firstValue("Content-Type").orElseThrow());
-        assertThrows(BusinessException.class, () -> client.openAiRequest(List.of(), "保持布局"));
+        assertThrows(BusinessException.class, () -> client.openAiRequest(MODEL, List.of(), "保持布局"));
     }
 
     @Test void decodesMarkdownBase64JpegIntoPng() throws Exception {

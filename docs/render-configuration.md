@@ -1,6 +1,6 @@
 # 单空间 AI 效果图
 
-更新日期：2026-12-24。空间效果图可选 `gemini-nano-banana-3`（默认走 `openAI` 兼容中转，也可使用 `gemini` 原生接口）、MiniMax H3 和 Qwen Image。各模型使用当前空间和家具参考图，结果由后端保存为 PNG。
+更新日期：2026-12-25。空间效果图可选 `gemini-nano-banana-3`（默认走 `openAI` 兼容中转，也可使用 `gemini` 原生接口）、MiniMax H3 和 Qwen Image。各模型使用当前空间和家具参考图，结果由后端保存为 PNG。
 
 ## 使用方式
 
@@ -40,7 +40,9 @@ rsdp:
         max-references: 3
 ```
 
-新的 `application.yml` 不再配置 `protocol` 字段。`RenderProperties` 中旧字段仅作为迁移回退保留。生图格式由注册的 Client Factory 处理；增加请求格式时新增对应 Client 和 Factory。模型 ID 在所有格式间必须唯一。同一个模型若要切换 `gemini` 和 `openAI` 请求格式，需要将模型 ID 从一个格式列表移动到另一个格式列表，不能同时配置两次。
+每种格式只允许一组连接，多个模型共用一个 Client。格式名不区分大小写，输出统一为 `dashscope`、`minimax`、`gemini`、`openAI`。未知格式、重复格式、跨列表重复的模型 ID 和超出 Client 能力的配置会阻止启动。停用或缺少有效连接的模型不列入可选目录。增加格式只需实现 `RenderImageClient` 并注册相应 Factory，再配置模型列表。
+
+**旧部署迁移**：移除 `RSDP_RENDER_MODEL`、`RSDP_RENDER_TTAPI_PROTOCOL`，不再读取独立 `protocol` 字段或按域名推断格式。旧 `rsdp.render` 下的顶层密钥和地址、`mini-max`、`ttapi` 连接块应迁入对应的 `providers` 条目。现有地址和密钥环境变量仍由 [application.yml](../backend/src/main/resources/application.yml) 引用。没有默认模型，每次新建请求都必须明确选择模型。
 
 ### gemini-nano-banana-3（openAI 中转 / gemini 原生）
 
@@ -49,17 +51,23 @@ rsdp:
 ```properties
 RSDP_RENDER_TTAPI_API_KEY=你的密钥
 RSDP_RENDER_TTAPI_BASE_URL=https://ai2.tokenspace.net.cn
-# 可选：openAI（默认）| gemini。auto 仅兼容旧配置
-RSDP_RENDER_TTAPI_PROTOCOL=openAI
 ```
 
-协议由 `RSDP_RENDER_TTAPI_PROTOCOL` 与基地址共同决定：
+模型所在的格式列表决定请求方式，只修改地址不会切换接口：
 
-- `auto`（旧配置兼容）：基地址主机是 TTAPI 官方 `api.ttapi.org` / `api.ttapi.io` 时使用 **gemini 原生异步协议**；其余地址使用 **openAI 兼容接口**。新配置应明确填写 `gemini` 或 `openAI`，协议由请求格式决定，不由供应商名称决定。
 - `openAI`：强制使用 OpenAI 兼容接口，地址为 `{baseUrl}/v1/chat/completions`（`baseUrl` 已以 `/v1` 结尾时直接拼接 `/chat/completions`），请求头 `Authorization: Bearer <key>`。配置绑定不区分大小写，运行时和快照统一写成 `openAI`。
 - `gemini`：强制使用 gemini 原生异步接口，提交 `POST {baseUrl}/gemini/image/generate`、查询 `GET {baseUrl}/gemini/image/fetch?jobId=…`，请求头 `TT-API-KEY: <key>`。注意默认的 `https://ai2.tokenspace.net.cn` 是 New API 网关，**没有** `/gemini/image/*` 路由，不要对它设置 `gemini`。
 
-旧配置中的 `ttapi` 和小写 `openai` 仍作为兼容别名接受。运行时快照和状态文案统一使用 `gemini` 与 `openAI` 命名。
+例如切换到原生异步接口时，在 `rsdp.render.providers` 下调整以下两个列表（其余设置保持不变），将 `RSDP_RENDER_TTAPI_BASE_URL` 改为支持原生接口的地址，如 `https://api.ttapi.org`，配置对应密钥并重启后端。默认 YAML 的两组连接引用相同的地址和密钥变量；若两种格式同时使用不同网关，须分别配置连接且模型 ID 不得重复。
+
+```yaml
+gemini:
+  models: [gemini-nano-banana-3]
+openAI:
+  models: []
+```
+
+`ttapi`、`auto` 不再是可注册的格式。新快照的 `modelRoute` 只写 `format`；历史快照仍可读取旧 `protocol`，其中 `ttapi` 按 `gemini`、`openai` 按 `openAI` 处理。切换前建议先等原任务结束：轮询时会核对提交地址与格式，不匹配时需恢复原配置，不自动重发生图。已完成记录不回写。
 
 **OpenAI 兼容模式行为**：提交请求后后端立即返回 `SUBMITTING` 记录，由独立后台线程池执行同步生图（最多并行 2 个，HTTP 超时 5 分钟，界面显示「生成中」），与 MiniMax 一样不会阻塞提交接口。请求体为标准 `chat.completions` 多模态消息（`model=gemini-nano-banana-3`、`stream=false`，文本提示词追加横向 3:2 画幅要求，参考图以 `data:image/png;base64,…` 的 `image_url` 依次传入）。解析结果时依次兼容 `message.images`、`content` 数组、文本中的 Markdown 图片（`![image](data:image/…;base64,…)`）或 `https://` 地址，以及 `data[].b64_json`。base64 图片（实测网关返回 JPEG）经像素上限校验后转为 PNG 直接保存；`https://` 图片地址走原有下载域名校验（允许配置的基地址域名与 `cdn.ttapi.io`、`cloudflarer2.ttapi.io`）后转存为 PNG。成图先落盘置为 `SUCCEEDED`，再异步补写质量审核（前端通过 `auditPending` 继续轮询）。连接超时或异常结果按失败处理，不自动重发以免重复计费；重试由用户点击发起，快照不一致时保留为历史预览。
 
@@ -158,7 +166,7 @@ PNG 保存后，系统使用现有 Qwen-VL 配置核对家具数量、相对布�
 
 设置 `RSDP_RENDER_PRODUCT_AGENT_ENABLED=true` 后，已选商品会先经现有 Qwen-VL 视觉配置生成商品档案，再由程序保守选图并编译提示词；`RSDP_RENDER_PRODUCT_AGENT_MAX_NEW=4` 限制单次首次理解款数。档案按图片内容哈希、模型和协议版本缓存，页面可核对智能体/降级状态及实际选图。设置为 `false` 可回到静态 v6 提示词和候选图行为；任务版本仍标记 v7 以区分代码链路。
 
-商品理解使用 `DASHSCOPE_API_KEY`、`DASHSCOPE_BASE_URL` 和 `RSDP_VISION_MODEL`，不是再调用一次 `RSDP_RENDER_MODEL`。真实 A/B 时两边的生图模型和参数必须相同。新任务会从可靠贴墙的人工门窗标注生成结构洞口并记录未解析标注；高度仍是示意，不能当成实测。详见 [RENDER-010](tasks/RENDER-010-product-visual-agent.md)。
+商品理解使用 `DASHSCOPE_API_KEY`、`DASHSCOPE_BASE_URL` 和 `RSDP_VISION_MODEL`，不重复调用生图模型。真实 A/B 时两边的生图模型和参数必须相同。新任务会从可靠贴墙的人工门窗标注生成结构洞口并记录未解析标注；高度仍是示意，不能当成实测。详见 [RENDER-010](tasks/RENDER-010-product-visual-agent.md)。
 
 新版效果图任务使用无F编号的45°结构图、无编号平面图和带P编号的商品参考板，带F结构图仅供审核和人工追溯。45°参考图保留房间周边的完整墙面，近侧墙以半透明方式显示，门窗洞口贴合已保存的标注。商品理解 v2 会先报告单品/套组/多商品并识别目标主体；套组只有在目标区域可靠、可裁剪时才进入生图，否则报错要求核对或补充单品图。目标框裁剪不是像素级分割，页面会保留人工复核提示。旧任务和历史商品档案保持原样，需重启后端并新建任务使用新协议。
 

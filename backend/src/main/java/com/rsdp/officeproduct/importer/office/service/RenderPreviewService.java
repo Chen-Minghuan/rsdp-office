@@ -202,7 +202,7 @@ public class RenderPreviewService {
         entry.setModel(binding.option().id());entry.setProviderBaseUrl(binding.baseUrl());entry.setStatus("SUBMITTING");
         ObjectNode storedScene=scene.deepCopy();
         ObjectNode references=storedScene.putObject("renderProductReferences");
-        references.putObject("modelRoute").put("format", binding.option().format()).put("protocol", binding.option().format());
+        references.putObject("modelRoute").put("format", binding.option().format());
         references.set("modelOption", json.valueToTree(binding.option()));
         entry.setCreatedAt(LocalDateTime.now());entry.setUpdatedAt(entry.getCreatedAt());
         boolean decorated=request.getDecoration()!=null;
@@ -598,9 +598,7 @@ public class RenderPreviewService {
         if(request.getSceneReference()==null) throw new BusinessException("单图软装预览需要固定机位的装修底图");
     }
     private void requireSameRequest(RenderPreview previous,RenderPreviewRequest request,Map<String,Object> content) {
-        var submittedContent=new LinkedHashMap<>(content);
-        if(request.getModel()==null)submittedContent.put("model",previous.getModel());
-        if(!compatibleContentHashes(request,submittedContent,contentHash(submittedContent)).contains(previous.getContentHash())) {
+        if(!compatibleContentHashes(request,content,contentHash(content)).contains(previous.getContentHash())) {
             throw new BusinessException("同一生成请求对应不同内容，请重新发起");
         }
     }

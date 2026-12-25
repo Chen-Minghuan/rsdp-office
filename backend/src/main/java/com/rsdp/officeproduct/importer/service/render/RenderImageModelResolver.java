@@ -6,7 +6,6 @@ import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.office.dto.RenderPreviewRequest;
 import com.rsdp.officeproduct.importer.office.service.RenderGenerationOptions;
 import com.rsdp.officeproduct.importer.service.render.RenderImageClient.Extension;
-import com.rsdp.officeproduct.importer.service.render.RenderImageClient;
 import com.rsdp.officeproduct.importer.service.render.RenderImageModelRegistry.Binding;
 import com.rsdp.officeproduct.importer.service.render.RenderImageModelRegistry.Option;
 import lombok.RequiredArgsConstructor;
@@ -83,23 +82,17 @@ public class RenderImageModelResolver {
     public RenderImageClient polling(String id, String submittedBaseUrl, JsonNode route) {
         var binding = registry.require(id);
         var client = binding.client();
+        String savedFormat = historicalFormat(route, binding.option().format());
         if (!Objects.equals(binding.baseUrl(), submittedBaseUrl) || binding.option().capabilities().background()
-            || !protocolMatches(route.path("format").asText(route.path("protocol").asText(binding.option().format())), binding.option().format())) {
+            || !savedFormat.equals(binding.option().format())) {
             throw new BusinessException("生图服务配置已变化，请恢复提交时的请求格式和地址后查询");
         }
         return client;
     }
 
-    private boolean protocolMatches(String saved, String current) {
-        return canonicalProtocol(saved).equals(canonicalProtocol(current));
-    }
-
-    private String canonicalProtocol(String value) {
-        if (value == null) return "";
-        return switch (value.strip().toLowerCase(java.util.Locale.ROOT)) {
-            case "ttapi", "gemini" -> "gemini";
-            case "openai" -> "openai";
-            default -> value.strip().toLowerCase(java.util.Locale.ROOT);
-        };
+    static String historicalFormat(JsonNode route, String fallback) {
+        String value = route.path("format").asText(route.path("protocol").asText(fallback));
+        String format = RenderImageModelRegistry.canonicalFormat(value);
+        return "ttapi".equals(format) ? "gemini" : format;
     }
 }

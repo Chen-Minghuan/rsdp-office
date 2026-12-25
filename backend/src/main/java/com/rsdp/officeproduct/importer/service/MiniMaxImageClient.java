@@ -7,7 +7,6 @@ import com.rsdp.officeproduct.importer.config.RenderProperties.Connection;
 import com.rsdp.officeproduct.importer.service.render.RenderImageClient;
 import org.springframework.stereotype.Component;
 import lombok.RequiredArgsConstructor;
-import org.springframework.beans.factory.DisposableBean;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 
 import java.io.ByteArrayOutputStream;
@@ -26,7 +25,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 @RequiredArgsConstructor
-public class MiniMaxImageClient implements DisposableBean, RenderImageClient {
+public class MiniMaxImageClient implements RenderImageClient {
     @Component
     public record Factory(ObjectMapper json) implements RenderImageClient.Factory {
         public Set<String> formats() { return Set.of("minimax"); }
@@ -143,7 +142,7 @@ public class MiniMaxImageClient implements DisposableBean, RenderImageClient {
         return executor;
     }
 
-    @Override public void destroy() { workers.shutdown(); http.close(); }
+    @Override public void close() { workers.shutdown(); http.close(); }
 
     public record GeneratedImage(String requestId, byte[] png) {}
 }

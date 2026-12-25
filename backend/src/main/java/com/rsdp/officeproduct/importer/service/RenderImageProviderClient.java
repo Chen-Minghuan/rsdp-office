@@ -22,9 +22,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -33,7 +31,6 @@ import java.util.regex.Pattern;
 @RequiredArgsConstructor
 public class RenderImageProviderClient implements DisposableBean {
     private static final String ASPECT = PromptResources.load("prompts/render/openai-aspect.md").strip();
-    private static final Set<String> OFFICIAL_TTAPI_HOSTS = Set.of("api.ttapi.org", "api.ttapi.io");
     private static final Duration TIMEOUT = Duration.ofSeconds(35);
     private static final Duration OPENAI_TIMEOUT = Duration.ofSeconds(300);
     private static final int MAX_REQUEST_BYTES = 64 * 1024 * 1024;
@@ -56,23 +53,6 @@ public class RenderImageProviderClient implements DisposableBean {
         if (connection.apiKey().isBlank()) throw new BusinessException("尚未配置生图密钥，请检查生图服务配置");
         if (!connection.validHttps()) throw new BusinessException("生图地址须为有效的 https 地址");
     }
-
-    /** Official TTAPI hosts use async job APIs; other relays (e.g. New API gateways) default to OpenAI chat completions. */
-    public boolean usesOpenAiProtocol() {
-        String protocol = connection.protocol();
-        if ("openai".equals(protocol)) return true;
-        if ("gemini".equals(protocol) || "ttapi".equals(protocol)) return false;
-        try {
-            String host = URI.create(base()).getHost();
-            return host == null || !OFFICIAL_TTAPI_HOSTS.contains(host.toLowerCase(Locale.ROOT));
-        } catch (IllegalArgumentException invalid) {
-            return false;
-        }
-    }
-
-    /** @deprecated Use {@link #usesOpenAiProtocol()}. */
-    @Deprecated
-    public boolean openAiMode() { return usesOpenAiProtocol(); }
 
     public String base() {
         return connection.baseUrl();
@@ -109,12 +89,6 @@ public class RenderImageProviderClient implements DisposableBean {
         } catch (IOException error) {
             throw new BusinessException("无法准备 gemini 生图请求");
         }
-    }
-
-    /** @deprecated Use {@link #geminiRequest(String, List, String)}. */
-    @Deprecated
-    HttpRequest generationRequest(String model, List<byte[]> references, String prompt) {
-        return geminiRequest(model, references, prompt);
     }
 
     public OpenAiImage generateOpenAi(String model, List<byte[]> references, String prompt) {
