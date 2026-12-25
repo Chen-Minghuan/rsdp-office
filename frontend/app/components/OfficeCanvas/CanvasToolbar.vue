@@ -122,7 +122,7 @@ function togglePopover(which: ToolbarPopover) {
 watch(() => props.hasDrawingUnderlay, available => {
   if (!available && openPopover.value === 'layers') openPopover.value = null
 })
-function startConstraint(kind: 'COLUMN' | 'DOOR_OPENING' | 'DOOR_CLEARANCE' | 'WINDOW' | 'NO_PLACEMENT') {
+function startConstraint(kind: 'COLUMN' | 'DOOR_OPENING' | 'DOOR_CLEARANCE' | 'DOUBLE_DOOR' | 'SLIDING_DOOR' | 'WINDOW' | 'NO_PLACEMENT') {
   if (props.readOnly) return
   store.cancelObstaclePlacement()
   store.cancelFurniturePlacement()

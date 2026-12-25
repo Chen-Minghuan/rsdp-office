@@ -21,7 +21,7 @@ import { MIN_VALID_EDGE_LENGTH_MM, snapPointToAxisGuides, transformContour, scal
 import type { AxisGuides, ContourOperation, ContourPoint } from '~/utils/spatial/contourTransform'
 import { polygonBounds, polygonCentroid, rotateRing, ringBoundsCenter, sketchShapePolygon } from '~/utils/spatial/geometry'
 import { measureText, snapAxisPoint } from '~/utils/spatial/reviewMeasure'
-import { doorClearanceObstacle, lineOnZoneWall, obstacleLabel, rectangleObstacle, windowOnWall } from '~/utils/spatial/obstacles'
+import { doorClearanceObstacle, doubleDoorOnWall, lineOnZoneWall, obstacleLabel, rectangleObstacle, slidingDoorOnWall, windowOnWall } from '~/utils/spatial/obstacles'
 import { constrainSquareEnd, ellipseRingFromBounds, layoutRegionDraftProblem, layoutRegionsForZone, nextLayoutRegionName } from '~/utils/spatial/layoutRegions'
 import { useAnnotationPolygonSketch } from '~/composables/useAnnotationPolygonSketch'
 import { facilityLabel, fixedFacilityRingMm, isFixedIconFacility, snapPointToNearestZoneWall } from '~/utils/spatial/facilities'
@@ -314,7 +314,7 @@ const obstacleDraftPreview = computed(() => {
   const kind = activeConstraintKind.value
   const startW = { x: start.x, y: start.y }
   const endW = { x: current.x, y: current.y }
-  const obstacle = kind === 'WINDOW' ? windowOnWall(zone, startW, endW) : kind === 'DOOR_CLEARANCE' ? doorClearanceObstacle(zone.id, startW, endW) : rectangleObstacle(zone.id, kind, startW, endW)
+  const obstacle = kind === 'WINDOW' ? windowOnWall(zone, startW, endW) : kind === 'DOOR_CLEARANCE' ? doorClearanceObstacle(zone.id, startW, endW) : kind === 'DOUBLE_DOOR' ? doubleDoorOnWall(zone, startW, endW) : kind === 'SLIDING_DOOR' ? slidingDoorOnWall(zone, startW, endW) : rectangleObstacle(zone.id, kind, startW, endW)
   return obstacle?.geometry ?? null
 })
 const annotationDraftPreview = computed(() => {
@@ -378,7 +378,7 @@ function toggleAnnotationPopover(kind: AnnotationPopoverKind) {
   if (!calibrated.value) { notify('请先完成尺寸校准后再进行标注', { type: 'warning' }); return }
   openAnnotationPopover.value = openAnnotationPopover.value === kind ? null : kind
 }
-function startAnnotationConstraint(kind: 'COLUMN' | 'DOOR_OPENING' | 'DOOR_CLEARANCE' | 'WINDOW' | 'NO_PLACEMENT') {
+function startAnnotationConstraint(kind: 'COLUMN' | 'DOOR_OPENING' | 'DOOR_CLEARANCE' | 'DOUBLE_DOOR' | 'SLIDING_DOOR' | 'WINDOW' | 'NO_PLACEMENT') {
   if (readOnly.value || !selected.value || !calibrated.value) return
   cancelCalibration(); cancelTrace(); if (sketching.value) cancelSketch()
   drag.value = null; annotationDrag.value = null; resetAnnotationPolyPoints()
@@ -2390,7 +2390,7 @@ async function pointerUp() {
     }
     if (tool.value.startsWith('constraints-')) {
       const kind = activeConstraintKind.value
-      const obstacle = kind === 'WINDOW' ? windowOnWall(zone, startW, endW) : kind === 'DOOR_CLEARANCE' ? doorClearanceObstacle(zone.id, startW, endW) : rectangleObstacle(zone.id, kind, startW, endW)
+      const obstacle = kind === 'WINDOW' ? windowOnWall(zone, startW, endW) : kind === 'DOOR_CLEARANCE' ? doorClearanceObstacle(zone.id, startW, endW) : kind === 'DOUBLE_DOOR' ? doubleDoorOnWall(zone, startW, endW) : kind === 'SLIDING_DOOR' ? slidingDoorOnWall(zone, startW, endW) : rectangleObstacle(zone.id, kind, startW, endW)
       if (!obstacle) { notify(kind === 'WINDOW' ? '请沿选中空间的墙边拖出窗' : '标注尺寸无效，请重新拖绘', { type: 'warning' }); return }
       const problem = store.saveZoneObstacle(zone.id, obstacle)
       if (problem) { notify(problem, { type: 'error' }); return }
