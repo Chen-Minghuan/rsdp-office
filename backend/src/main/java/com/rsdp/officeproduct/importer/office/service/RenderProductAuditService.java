@@ -31,7 +31,7 @@ public class RenderProductAuditService {
                             RenderFurnitureBindings.Prepared bindings,ArrayNode products,JsonNode layoutFacts,boolean automaticView) {
         List<byte[]> images=new ArrayList<>();images.add(result);images.add(guide);images.addAll(productBoards);
         String prompt="""
-            你是办公空间效果图核对员。图1是生成结果，图2是带F编号的45度结构参考，后续图片是带P编号的商品参考板，商品组顺序与商品绑定中的P编号一致。
+            你是办公空间效果图核对员。图1是生成结果，图2是带F编号的同机位结构参考，后续图片是带P编号的商品参考板，商品组顺序与商品绑定中的P编号一致。
             composition的所有布尔字段只描述图1的实际像素。图2及后续图片作为输入参考资料存在，绝不能因此令图1的containsReferenceBoard、containsPlan或containsCollage为true；不得把后续参考图的内容写成了图1的内容。
             只检查明显错误，不要求像素级一致，不因材质、光影、合理装饰或细节差异判失败。
             核对家具总数、主要类型和相对方位；对绑定商品的F家具，核对是否明显使用了对应P商品，包括主要轮廓、柜体位置、桌腿/挡板/扶手和颜色。

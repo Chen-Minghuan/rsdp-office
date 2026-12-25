@@ -460,6 +460,77 @@ class RenderPreviewServiceTest {
         verify(productAudit).audit(any(),any(),anyList(),any(),any(),any(),eq(false));
     }
 
+    @Test void decorProductsWithCustomCameraDrawsFLabelAtGivenPixelAnchorOnSecondImage() throws Exception {
+        ((ObjectNode)objects.get(1)).put("productId","SKU-1");
+        sync();
+        var request=decorationRequest();
+        request.setModel("MiniMax-H3-Image");
+        request.setPromptMode("CONCISE_V11");
+        request.setReferenceMode("GUIDE_PRODUCT");
+        var withLabels=new RenderPreviewRequest.SceneReference(request.getSceneReference().png(),request.getSceneReference().frame(),
+            List.of(new RenderPreviewRequest.SceneReference.LabelPoint("F1",300,240)));
+        request.setSceneReference(withLabels);
+        byte[] base=RenderSceneReference.decode(withLabels).png();
+        byte[] board={9,8,7};
+        ArrayNode productsManifest=json.createArrayNode();
+        productsManifest.addObject().put("productId","SKU-1").put("referenceId","P1")
+            .put("name","浅橡木职员桌").put("variant","白色侧柜");
+        when(products.prepare(any(),any(RenderFurnitureBindings.Prepared.class)))
+            .thenReturn(new RenderProductReferences.Prepared(List.of(board),productsManifest,""));
+        when(miniMax.generate(eq(request.getModel()),anyList(),anyString()))
+            .thenReturn(new MiniMaxImageClient.GeneratedImage("decor-products-custom",base));
+        when(files.savePngResult(anyString(),same(base))).thenReturn("/uploads/render-previews/decor-products-custom.png");
+        var task=org.mockito.ArgumentCaptor.forClass(Runnable.class);
+
+        var created=service.create("PROJECT",request);
+        assertEquals(List.of("DECORATED_THREE_SCENE","FURNITURE_BINDING_GUIDE","PRODUCT_BOARD"),created.path("productReferences").path("generationImages").findValuesAsText("role"));
+        var guideLabels=created.path("productReferences").path("guideLabels");
+        assertEquals(1,guideLabels.size());
+        assertEquals("F1",guideLabels.get(0).path("referenceId").asText());
+        assertEquals(300.0,guideLabels.get(0).path("x").asDouble(),0.001);
+        assertEquals(240.0,guideLabels.get(0).path("y").asDouble(),0.001);
+
+        verify(miniMax).execute(task.capture());
+        task.getValue().run();
+        verify(miniMax).generate(eq(request.getModel()),
+            argThat(images->images.size()==3 && Arrays.equals(base,images.getFirst())
+                && !Arrays.equals(base,images.get(1)) && Arrays.equals(board,images.get(2))),
+            argThat(prompt->prompt.contains("图2与图1使用相同机位") && prompt.contains("图3为商品参考板")));
+        verify(productAudit).audit(any(),any(),anyList(),any(),any(),any(),eq(false));
+    }
+
+    @Test void customLabelPointsRejectInvalidAnchorsAndUnsupportedModes() {
+        var request=decorationRequest();
+        request.setModel("MiniMax-H3-Image");
+        request.setPromptMode("CONCISE_V11");
+        request.setReferenceMode("GUIDE_PRODUCT");
+        byte[] png=RenderSceneReference.decode(request.getSceneReference()).png();
+        var frame=request.getSceneReference().frame();
+        String encoded="data:image/png;base64,"+Base64.getEncoder().encodeToString(png);
+        var frameDto=new RenderPreviewRequest.Frame(frame.originX(),frame.originY(),frame.scale());
+
+        List<List<RenderPreviewRequest.SceneReference.LabelPoint>> invalid=List.of(
+            List.of(new RenderPreviewRequest.SceneReference.LabelPoint("UNKNOWN-F",300,240)),
+            List.of(new RenderPreviewRequest.SceneReference.LabelPoint("F1",300,240),new RenderPreviewRequest.SceneReference.LabelPoint("F1",320,260)),
+            List.of(new RenderPreviewRequest.SceneReference.LabelPoint("F1",Double.NaN,240)),
+            List.of(new RenderPreviewRequest.SceneReference.LabelPoint("F1",200000,240)),
+            List.of());
+        for(var points:invalid) {
+            var candidate=decorationRequest();
+            candidate.setModel("MiniMax-H3-Image");candidate.setPromptMode("CONCISE_V11");candidate.setReferenceMode("GUIDE_PRODUCT");
+            candidate.setSceneReference(new RenderPreviewRequest.SceneReference(encoded,frameDto,points));
+            assertThrows(BusinessException.class,()->service.create("PROJECT",candidate));
+        }
+        var wrongMode=request();
+        wrongMode.setModel("MiniMax-H3-Image");wrongMode.setView("AUTO");
+        wrongMode.setSceneReference(new RenderPreviewRequest.SceneReference(encoded,frameDto,
+            List.of(new RenderPreviewRequest.SceneReference.LabelPoint("F1",300,240))));
+        assertThrows(BusinessException.class,()->service.create("PROJECT",wrongMode));
+        assertTrue(records.isEmpty());
+        verify(mapper,never()).insert(any());
+        verify(miniMax,never()).generate(anyString(),anyList(),anyString());
+    }
+
     @Test void decorationRequiresASupportedModelAndFixedCameraCapture() {
         var request=decorationRequest();
         request.setModel("qwen-image-3.0");

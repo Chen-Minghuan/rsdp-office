@@ -76,6 +76,12 @@ public class RenderPreviewService {
             throw new BusinessException("Qwen 保留排版需要固定机位白模和实例平面图");
         }
         if(request.getDecoration()!=null) validateDecoration(request,useFixedScene);
+        if(request.getSceneReference()!=null && request.getSceneReference().labelPoints()!=null) {
+            if(request.getDecoration()==null || preserve || !options.concise() || options.includePlan()) {
+                throw new BusinessException("自定义视角标签定位仅支持装修底图＋已选商品生成方式");
+            }
+            RenderSceneReference.requireValidLabelPointValues(request.getSceneReference().labelPoints());
+        }
         if(request.getSceneReference()!=null && !preserve && (!useFixedScene || !RenderPreviewScene.AUTOMATIC_VIEW.equals(request.getView())
             || request.getPromptMode()!=null&&!options.concise()))throw new BusinessException("当前生成方式不支持固定机位白模参考");
         var capture=RenderSceneReference.decode(request.getSceneReference());
@@ -83,6 +89,7 @@ public class RenderPreviewService {
         JsonNode expected=RenderPreviewScene.canonical(request.getExpectedSnapshot());
         Map<String,Object> content=new LinkedHashMap<>();content.put("snapshot",expected);content.put("style",request.getStyle());content.put("view",request.getView());content.put("instructions",request.getInstructions());content.put("model",model);
         if(capture!=null)content.put("sceneReference",Map.of("sha256",capture.imageHash(),"frame",request.getSceneReference().frame()));
+        if(capture!=null && request.getSceneReference().labelPoints()!=null)content.put("sceneLabelPoints",request.getSceneReference().labelPoints());
         if(preserve)content.put("preserveLayout",true);
         if(request.getDecoration()!=null)content.put("decoration",request.getDecoration());
         if(options.explicit())content.put("generation",options.manifest());
@@ -267,6 +274,7 @@ public class RenderPreviewService {
         var bindings=RenderFurnitureBindings.from(scene);
         var spatial=RenderSpatialControl.prepare(scene,bindings,capture==null?null:capture.frame());
         if(capture!=null)capture.requireFrameFor(spatial);
+        if(capture!=null && request.getSceneReference().labelPoints()!=null)capture.requireLabelPointsFor(spatial);
         RenderPreview entry=new RenderPreview();
         entry.setPreviewId("RPRE-"+UUID.randomUUID());entry.setProjectId(projectId);entry.setZoneId(request.getZoneId());
         if(request.getConfirmationId()!=null) { entry.setPurpose("CONFIRMED_SCHEME");entry.setConfirmationId(request.getConfirmationId()); }
@@ -294,7 +302,10 @@ public class RenderPreviewService {
         if(decorated) recordDecoration(references,selection,request);
         references.set("furnitureBindings",bindings.manifest());
         byte[] generationGuide=capture==null?RenderSceneGuide.render(spatial,false,sceneReference).image():capture.png();
-        var bindingGuide=capture==null?RenderSceneGuide.render(spatial,true,sceneReference):RenderSceneGuide.annotate(capture,spatial);
+        RenderSceneGuide.RenderedGuide bindingGuide;
+        if(capture==null)bindingGuide=RenderSceneGuide.render(spatial,true,sceneReference);
+        else if(request.getSceneReference().labelPoints()!=null)bindingGuide=RenderSceneGuide.annotate(capture,spatial,request.getSceneReference().labelPoints());
+        else bindingGuide=RenderSceneGuide.annotate(capture,spatial);
         String guideUrl=files.reference(entry.getPreviewId()+"-space-guide",generationGuide);
         String bindingGuideUrl=files.reference(entry.getPreviewId()+"-space-binding-guide",bindingGuide.image());
         referenceImages.add(generationGuide);references.put("guideUrl",guideUrl);references.put("bindingGuideUrl",bindingGuideUrl);

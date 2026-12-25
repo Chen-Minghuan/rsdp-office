@@ -4,6 +4,7 @@ import type { FurnitureObject, OfficeObject } from '~/types/office'
 import { renderPreviewSnapshot, renderSnapshotKey, renderPreviewActive } from '~/utils/renderPreview'
 import { createUuid } from '~/utils/uuid'
 import { roomDecorThemes } from '~/utils/furniture3d/roomDecorPlan'
+import { cameraViewStorageKey, parseCameraViewSnapshot, type CameraViewSnapshot } from '~/utils/furniture3d/cameraView'
 
 const show = defineModel<boolean>('show', { default: false })
 const props = defineProps<{ formal?: boolean; canGenerate: boolean; confirmationId?: string; initialPreviewId?: string }>()
@@ -33,6 +34,12 @@ const preserveLayout = computed(() => isQwen(selectedModel.value) && qwenMode.va
 const usesFixedScene = (model?: string) => isMiniMax(model) || model === bananaModel
 const useDecoration = computed(() => usesFixedScene(selectedModel.value) && renderMode.value !== 'standard')
 const useDecorProducts = computed(() => useDecoration.value && renderMode.value === 'decor-products')
+const hasSavedCameraView = ref(false)
+function readSavedCameraView(): CameraViewSnapshot | null {
+  try {
+    return parseCameraViewSnapshot(localStorage.getItem(cameraViewStorageKey(store.workspaceId || '', zoneId.value)))
+  } catch { return null }
+}
 const modelLabel = (model?: string) => model?.replace(/^qwen-image/, 'Qwen-Image') || ''
 const modelReady = computed(() => modelOptions.value?.models.includes(selectedModel.value) ?? false)
 const route = useRoute()
@@ -225,6 +232,7 @@ async function loadModels(ticket = sequence) {
 async function load() {
   const ticket = ++sequence
   clearTimeout(timer); jobs.value = []; selectedId.value = ''; error.value = ''; notice.value = ''; loading.value = true
+  hasSavedCameraView.value = !!readSavedCameraView()
   try {
     const raw = sessionStorage.getItem(pendingStorageKey())
     pending = raw ? JSON.parse(raw) : null
@@ -262,6 +270,7 @@ async function generate() {
   const retryModel = !pending?.model && selectedModel.value === modelOptions.value?.defaultModel ? undefined : options.model
   const retry = pending && generationKey(pending) === generationKey({ ...options, model: retryModel }) ? pending : null
   submitting.value = true; error.value = ''; notice.value = ''
+  let usedFallbackCamera = false
   try {
     // Flush a copy; backend compares both the revision and the selected room snapshot.
     await useOfficeApi().saveCanvas({ objects, files: JSON.parse(JSON.stringify(store.files)),
@@ -272,9 +281,16 @@ async function generate() {
       const room = objects.find(object => object.kind === 'zone' && object.id === request.zoneId)
       if (room?.kind === 'zone' && room.polygon && room.polygon.length >= 3) {
         try {
-          const { captureRenderScene } = await import('~/utils/furniture3d/captureRenderScene')
+          const { captureRenderScene, captureRenderSceneFromCamera } = await import('~/utils/furniture3d/captureRenderScene')
           const items = objects.filter((object): object is FurnitureObject => object.kind === 'furniture' && object.zoneId === room.id)
-          request.sceneReference = captureRenderScene(room, items, request.decoration, request.preserveLayout) ?? undefined
+          if (request.decoration && request.referenceMode === 'GUIDE_PRODUCT') {
+            const cameraView = readSavedCameraView()
+            usedFallbackCamera = !cameraView
+            hasSavedCameraView.value = !!cameraView
+            request.sceneReference = captureRenderSceneFromCamera(room, items, request.decoration, cameraView) ?? undefined
+          } else {
+            request.sceneReference = captureRenderScene(room, items, request.decoration, request.preserveLayout) ?? undefined
+          }
         } catch { /* Standard renders allow a server-generated structural guide. */ }
       }
     }
@@ -288,6 +304,7 @@ async function generate() {
     pending = null
     merge(job); selectedId.value = job.previewId
     if (expectedKey !== currentKey.value) notice.value = '布局已变化，本次结果将保留为历史预览。'
+    else if (usedFallbackCamera) notice.value = '当前空间未保存 3D 视角，本次图1已回退使用默认 3D 机位生成。'
     schedule(ticket)
   } catch (failure) { if (ticket === sequence) error.value = message(failure) }
   finally { submitting.value = false }
@@ -430,7 +447,7 @@ onBeforeUnmount(() => { sequence++; clearTimeout(timer); window.removeEventListe
             <label>补充偏好（选填）<textarea v-model="instructions" aria-label="效果图补充偏好" maxlength="500" rows="3" :disabled="submitting" placeholder="例如：灰色地毯、柔和自然光"></textarea></label>
             <details v-if="experimentEnabled" class="render-experiment" data-testid="render-experiment-panel" open><summary>生图提示词 A/B 实验</summary><label>实验组<select v-model="experimentGroup" aria-label="生图实验组" :disabled="submitting"><option value="A">A · 当前完整技术版</option><option value="B">B · 精简视觉任务版</option><option value="C">C · 精简版且不发送平面图</option><option value="D">D · 精简版＋Direct改写</option><option value="E">E · 完整技术版＋Direct改写</option></select></label><label>样本序号<input v-model.number="experimentSample" aria-label="实验样本序号" type="number" min="1" max="999" :disabled="submitting"></label><p>Seed {{ experimentSeed }} · 每次点击只创建1次收费生图，不会自动批量生成。</p></details>
             <p v-if="experimentEnabled" class="render-hint">当前选择实验 {{ experimentGroup }}：{{ experimentGroup === 'A' || experimentGroup === 'E' ? '完整提示词' : '精简提示词' }}，{{ experimentGroup === 'C' ? '不发送平面图，但保留审核平面图' : '发送无编号平面图' }}，Prompt Extend {{ experimentGroup === 'D' || experimentGroup === 'E' ? 'direct' : 'false' }}。</p>
-            <p v-else-if="useDecorProducts" class="render-hint">装修底图保留机位、空间和软装。已选商品的参考图和绑定规格用于对应家具的外观。</p>
+            <p v-else-if="useDecorProducts" class="render-hint">图1 使用当前空间已保存的 3D 视角渲染装修底图<template v-if="!hasSavedCameraView">（当前未检测到已保存视角，本次将回退默认 3D 机位；可在产品画布 3D 中点击「确认视角」保存）</template>，图2 为同机位 F 编号图，图3 为已选商品参考板。</p>
             <p v-else-if="useDecoration" class="render-hint">使用一张固定机位的装修底图。可布置的位置不足时略过相应软装。家具外观以底图中的示意模型为参考。</p>
             <p v-else class="render-hint">按当前空间轮廓和 {{ snapshot?.furniture.length || 0 }} 个家具模块生成。结构图和平面图提供排布，商品图提供外观，模块净距由后端从已保存排版计算。</p>
             <p v-if="selectedProductCount && (!useDecoration || useDecorProducts)" class="render-hint" data-testid="render-selected-products">已绑定 {{ selectedProductCount }} 款商品。候选图片单款最多 4 张；启用商品理解时，程序按识别结果选择 1–2 张，不可用时按静态规则参考外观。</p>

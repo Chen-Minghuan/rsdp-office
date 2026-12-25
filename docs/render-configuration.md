@@ -19,7 +19,7 @@
 
 请求使用 `view=AUTO`、固定机位 `sceneReference` 和 `decoration`。其中 `theme` 为 `slate` 或 `oak`，软装开关为 `plant`、`wallAccent`、`linearLights`。浏览器需要可用的 WebGL 来导出底图。单图结果标为软装概念图，正式方案入口发起时仍绑定该确认版本。用 **标准多图** 对照商品或生成正式款式参考。实际对照见 [RENDER-021](tasks/RENDER-021-decor-render.md)。
 
-已有选品的空间可选 **装修底图＋已选商品**。模型依次收到固定机位的装修底图、同机位家具编号图和商品参考板。编号把商品名称和规格对应到画面中的家具位置，平面图留在记录中用于核对。该方式使用 `promptMode=CONCISE_V11` 及 `referenceMode=GUIDE_PRODUCT`。单图历史可直接切换到这项设置，再点击生成。
+已有选品的空间可选 **装修底图＋已选商品**。模型依次收到三张输入：图1 按当前空间在 localStorage 保存的 3D 机位（`/product-canvas` 点击「确认视角」写入 `rsdp-office:product-canvas-camera-view:…`）离屏渲染的 Three.js 装修底图，保留所选装修风格饰面和绿植/墙饰/线性灯软装；未保存机位或缓存无效时回退默认 3D 取景机位并在弹窗提示。图2 为与图1 同机位的 F 编号图（前端把家具顶面中心按同一透视相机投影为像素锚点 `sceneReference.labelPoints` 传入，后端校验后按后端 F 编号映射绘制徽章）。图3 保持为商品参考板不变。该方式使用 `promptMode=CONCISE_V11` 及 `referenceMode=GUIDE_PRODUCT`，平面图留在记录中用于核对。单图历史可直接切换到这项设置，再点击生成；标准多图、单图软装预览和 Qwen 保留排版仍使用原固定 45° 底图。
 
 ## 后端配置
 

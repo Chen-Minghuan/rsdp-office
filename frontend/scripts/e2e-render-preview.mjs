@@ -140,8 +140,6 @@ try {
     await page.getByRole('dialog', { name: '单空间效果预览' }).waitFor()
   }
   await page.goto(baseUrl + '/canvas?mode=design&zoneId=ROOM-X&floorId=' + floorId + '&renderExperiment=1', { waitUntil: 'networkidle' })
-  await page.getByTestId('functional-category-workstation').click()
-  await page.getByTestId('apply-layout').waitFor()
   await open()
   await page.getByText('尚无效果预览', { exact: true }).waitFor()
   await page.getByTestId('render-experiment-panel').waitFor()
@@ -317,6 +315,13 @@ try {
   assert.equal(alternate.model, 'MiniMax-H3-Image')
   assert.deepEqual(alternate.decoration, decorated.decoration)
   assert.deepEqual(alternate.sceneReference.frame, standardCapture.frame)
+  const cameraViewKey = await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return `rsdp-office:product-canvas-camera-view:${encodeURIComponent(store.workspaceId || 'default')}:${encodeURIComponent(store.designZoneId || '')}`
+  })
+  await page.evaluate(key => {
+    localStorage.setItem(key, JSON.stringify({ position: [-12000, 18000, 16000], target: [-3000, 600, 2000], savedAt: new Date().toISOString() }))
+  }, cameraViewKey)
   await page.getByRole('button', { name: '切换到装修底图＋已选商品', exact: true }).click()
   assert.equal(await renderMethod.inputValue(), 'decor-products')
   await page.getByRole('button', { name: '生成软装预览', exact: true }).click()
@@ -325,10 +330,28 @@ try {
   assert.equal(withProducts.model, 'MiniMax-H3-Image')
   assert.equal(withProducts.referenceMode, 'GUIDE_PRODUCT')
   assert.deepEqual(withProducts.decoration, decorated.decoration)
+  assert.ok(withProducts.sceneReference?.png.startsWith('data:image/png;base64,'))
+  assert.notEqual(withProducts.sceneReference.png, standardCapture.png, '图1 使用已保存 3D 机位而非固定 45° 底图')
   assert.deepEqual(withProducts.sceneReference.frame, standardCapture.frame)
+  assert.ok(Array.isArray(withProducts.sceneReference.labelPoints) && withProducts.sceneReference.labelPoints.length === 1)
+  assert.equal(withProducts.sceneReference.labelPoints[0].furnitureId, 'F1')
+  assert.ok(Number.isFinite(withProducts.sceneReference.labelPoints[0].x) && Number.isFinite(withProducts.sceneReference.labelPoints[0].y))
   await page.getByRole('link', { name: '查看实际提交的装修底图' }).waitFor()
   await page.getByText('查看图2 · 同机位家具编号图', { exact: true }).waitFor()
   await page.getByText('查看平面核对图', { exact: true }).waitFor()
+
+  await page.getByRole('button', { name: '刷新记录', exact: true }).click()
+  await page.waitForFunction(() => {
+    const button = [...document.querySelectorAll('button')].find(item => item.textContent === '生成软装预览')
+    return button && !button.disabled
+  })
+  await page.evaluate(key => localStorage.removeItem(key), cameraViewKey)
+  await page.getByRole('button', { name: '生成软装预览', exact: true }).click()
+  await page.getByText('当前空间未保存 3D 视角，本次图1已回退使用默认 3D 机位生成。', { exact: true }).waitFor()
+  const fallbackCapture = submissions.at(-1)
+  assert.equal(fallbackCapture.referenceMode, 'GUIDE_PRODUCT')
+  assert.ok(Array.isArray(fallbackCapture.sceneReference?.labelPoints) && fallbackCapture.sceneReference.labelPoints.length === 1)
+  assert.notEqual(fallbackCapture.sceneReference.png, withProducts.sceneReference.png, '无保存视角时回退默认机位')
 
   jobs.push({ ...jobs[0], previewId: 'RPRE-FIXED-LEGACY', view: 'ISOMETRIC', style: '历史固定视角', createdAt: '2025-01-01T00:00:00Z',
     geometryAudit: {version:'geometry-audit-v1',status:'PASS',items:[{referenceId:'F1',productReferenceId:'P1',detectionId:'D1',status:'PASS',centerErrorRatio:.01,groundPolygonIou:.9,confidence:.95}]} })

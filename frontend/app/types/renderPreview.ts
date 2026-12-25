@@ -8,6 +8,8 @@ export interface RenderPreviewSnapshot {
 export interface RenderSceneReference {
   png: string
   frame: { originX: number; originY: number; scale: number }
+  /** 图1 中各家具标签锚点的像素坐标（1536×1024），供后端按 F 编号绘制同机位编号图。 */
+  labelPoints?: Array<{ furnitureId: string; x: number; y: number }>
 }
 
 export interface RenderDecoration {
