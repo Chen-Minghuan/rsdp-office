@@ -18,6 +18,7 @@ import { obstacleRing } from '~/utils/spatial/obstacles'
 import { planRoomDecor, roomDecorThemes, type RoomDecorTheme } from '~/utils/furniture3d/roomDecorPlan'
 import { buildRoomDecorMeshes } from '~/utils/furniture3d/roomDecorMeshes'
 import { isProductLocked, normalizeProductLocks, readFurnitureProductLocks } from '~/utils/furnitureProductLocks'
+import { clearWhiteModelCameraView, readWhiteModelCameraView, writeWhiteModelCameraView, type WhiteModelCameraView } from '~/utils/whiteModelViewStorage'
 
 /**
  * 交互式 3D 白模（RENDER-003 初版，RENDER-004 升级）。
@@ -29,9 +30,13 @@ const props = withDefaults(defineProps<{
   zoneId?: string
   /** 只读：可选中查看属性，禁止拖动/旋转/替换（方案确认页）。 */
   readonly?: boolean
-  /** 内联嵌入（方案页标签页）；缺省为全屏浮层。 */
+  /** 内联嵌入（方案页标签页、产品画布）；缺省为全屏浮层。 */
   inline?: boolean
-}>(), { zoneId: '', readonly: false, inline: false })
+  /** 内联嵌入时保留 AI 概念效果图入口（产品画布）；方案页由外层页签负责生图，保持隐藏。 */
+  showAiRender?: boolean
+  /** 产品画布：右侧边栏保留「确认视角」，按空间保存/恢复本地镜头。 */
+  rememberView?: boolean
+}>(), { zoneId: '', readonly: false, inline: false, showAiRender: false, rememberView: false })
 
 const show = defineModel<boolean>('show', { default: false })
 /** 生图弹窗负责保存布局并使用固定机位导出参考图。 */
@@ -55,9 +60,12 @@ const ready3d = ref(false)
 const selectedId = ref('')
 const hoverLabel = ref('')
 const notice = ref('')
+const savedViewExists = ref(false)
+const viewNotice = ref('')
+const viewNoticeError = ref(false)
 const showProductSelector = ref(false)
-const finish = ref<'model' | RoomDecorTheme>('model')
-const photoView = ref<'overview' | 'eye'>('overview')
+const finish = ref<'model' | RoomDecorTheme>('slate')
+const photoView = ref<'overview' | 'eye'>('eye')
 const decorated = computed(() => finish.value !== 'model')
 const inspectionOnly = computed(() => props.readonly || decorated.value)
 const decorPlan = computed(() => {
@@ -66,6 +74,7 @@ const decorPlan = computed(() => {
   const doorClearances = (room.obstacles ?? []).filter(item => item.kind === 'DOOR_CLEARANCE').map(item => obstacleRing(room, item))
   return planRoomDecor(sceneData.value, furniture.value, finish.value, doorClearances)
 })
+const effectivePhotoView = computed<'overview' | 'eye'>(() => photoView.value === 'eye' && decorPlan.value?.eye ? 'eye' : 'overview')
 
 const selectedItem = computed(() => furniture.value.find(item => item.id === selectedId.value) || null)
 function isFurnitureLocked(id: string) {
@@ -73,21 +82,19 @@ function isFurnitureLocked(id: string) {
   const locks = readFurnitureProductLocks(storageScope.value, store.workspaceId)
   return isProductLocked(normalizeProductLocks(locks[activeZoneId.value], furniture.value.map(item => item.id)), id)
 }
-// 列表按模块与布局规格合并职员桌，商品绑定/排版来源不拆行；属性仍读取实际选中实例。
+// 列表按显示名称与尺寸（宽×深，四舍五入到毫米）合并，商品绑定/排版来源/模板差异不拆行；属性仍读取实际选中实例。
 const furnitureRows = computed(() => {
   const rows: Array<{ item: FurnitureObject; ids: string[]; label: string }> = []
   const groups = new Map<string, typeof rows[number]>()
   for (const item of furniture.value) {
     const template = item.furnitureTemplateId ? furnitureById.get(item.furnitureTemplateId) : undefined
     const staffDesk = (item.moduleSnapshot?.category || template?.category) === '职员桌'
-    const key = staffDesk ? JSON.stringify([
-      item.furnitureTemplateId || item.moduleSnapshot?.id, item.moduleSnapshot?.kind, item.moduleSnapshot?.glyphTemplateId,
-      item.w, item.h, item.heightMm, item.wingWidthMm,
-    ]) : item.id
+    const label = (staffDesk ? item.moduleSnapshot?.name || template?.name || item.label || '职员桌' : item.label || '家具').trim()
+    const key = JSON.stringify([label, Math.round(item.w), Math.round(item.h)])
     const existing = groups.get(key)
     if (existing) existing.ids.push(item.id)
     else {
-      const row = { item, ids: [item.id], label: staffDesk ? item.moduleSnapshot?.name || template?.name || item.label || '职员桌' : item.label || '家具' }
+      const row = { item, ids: [item.id], label }
       groups.set(key, row)
       rows.push(row)
     }
@@ -117,6 +124,7 @@ const furnitureMeshes = new Map<string, THREE.Object3D>()
 let pointerDown: { x: number; y: number; id: string } | null = null
 let dragging: { id: string; dx: number; dz: number; originX: number; originZ: number } | null = null
 let framedFloorKey = ''
+let viewRestoreTarget: string | null = null
 let modelToken = 0
 const raycaster = new THREE.Raycaster()
 const pointerNdc = new THREE.Vector2()
@@ -424,6 +432,7 @@ function rebuild() {
   const floorKey = JSON.stringify(data.floor)
   if (floorKey !== framedFloorKey) { frameCamera(data); framedFloorKey = floorKey }
   applyPhotoView()
+  consumeViewRestoreIfNeeded()
   syncSelectionVisuals()
   void upgradeFurnitureModels(data)
 }
@@ -484,6 +493,100 @@ function frameCamera(data: WhiteModelScene) {
   }
 }
 
+function currentCameraView(): WhiteModelCameraView | null {
+  if (!camera || !controls) return null
+  return {
+    position: camera.position.toArray() as [number, number, number],
+    target: controls.target.toArray() as [number, number, number],
+  }
+}
+
+function refreshSavedViewState() {
+  savedViewExists.value = props.rememberView && !!activeZoneId.value
+    && !!readWhiteModelCameraView(storageScope.value, store.workspaceId, activeZoneId.value)
+}
+
+function syncDecorWallVisibility() {
+  const plan = decorPlan.value, data = sceneData.value, activeCamera = camera
+  if (!plan || !data || !activeCamera || !root) return
+  const useEye = photoView.value === 'eye' && !!plan.eye
+  const accent = plan.panel?.wallIndex
+  const centerX = (data.bounds.minX + data.bounds.maxX) / 2
+  const centerY = (data.bounds.minY + data.bounds.maxY) / 2
+  root.traverse(object => {
+    const index = object.userData.decorWallIndex as number | undefined
+    if (index === undefined || !data.walls[index]) return
+    const { a, b } = data.walls[index]
+    const midX = (a[0] + b[0]) / 2, midY = (a[1] + b[1]) / 2
+    const nx = a[1] - b[1], ny = b[0] - a[0]
+    const cameraSide = (activeCamera.position.x - midX) * nx + (-activeCamera.position.z - midY) * ny
+    const interiorSide = (centerX - midX) * nx + (centerY - midY) * ny
+    object.visible = useEye || index === accent || cameraSide * interiorSide >= 0
+  })
+}
+
+function applyCameraView(view: WhiteModelCameraView) {
+  if (!camera || !controls) return false
+  camera.position.set(view.position[0], view.position[1], view.position[2])
+  controls.target.set(view.target[0], view.target[1], view.target[2])
+  camera.lookAt(controls.target)
+  camera.updateMatrixWorld()
+  controls.update()
+  syncDecorWallVisibility()
+  return true
+}
+
+/** 每个空间打开或切换后只恢复一次，普通重绘不把用户镜头拉回已保存视角。 */
+function consumeViewRestoreIfNeeded() {
+  if (!props.rememberView || !viewRestoreTarget || viewRestoreTarget !== activeZoneId.value) return
+  if (!ready3d.value || !sceneData.value || !camera || !controls) return
+  const zoneId = viewRestoreTarget
+  viewRestoreTarget = null
+  const saved = readWhiteModelCameraView(storageScope.value, store.workspaceId, zoneId)
+  savedViewExists.value = !!saved
+  if (saved) applyCameraView(saved)
+}
+
+function saveCameraView() {
+  if (!props.rememberView || !ready3d.value || !activeZoneId.value) return
+  const view = currentCameraView()
+  if (!view || !writeWhiteModelCameraView(storageScope.value, store.workspaceId, activeZoneId.value, view)) {
+    viewNoticeError.value = true
+    viewNotice.value = '无法保存当前视角，请检查浏览器本地存储权限'
+    return
+  }
+  viewRestoreTarget = null
+  savedViewExists.value = true
+  viewNoticeError.value = false
+  viewNotice.value = '已保存当前空间视角，刷新或重新进入后将自动恢复'
+}
+
+function resetToDefaultView() {
+  if (!camera || !controls) return
+  if (decorPlan.value) {
+    photoView.value = 'eye'
+    applyPhotoView()
+  } else if (sceneData.value) {
+    frameCamera(sceneData.value)
+    controls.update()
+  }
+  syncDecorWallVisibility()
+}
+
+function resetCameraView() {
+  if (!props.rememberView || !ready3d.value || !activeZoneId.value) return
+  if (!clearWhiteModelCameraView(storageScope.value, store.workspaceId, activeZoneId.value)) {
+    viewNoticeError.value = true
+    viewNotice.value = '无法清除当前空间视角，请检查浏览器本地存储权限'
+    return
+  }
+  viewRestoreTarget = null
+  savedViewExists.value = false
+  resetToDefaultView()
+  viewNoticeError.value = false
+  viewNotice.value = '已清除当前空间视角，已恢复默认视角'
+}
+
 function applyPhotoView() {
   const plan = decorPlan.value, data = sceneData.value
   if (!plan || !data || !camera || !controls || !root || !decorMeshes) return
@@ -516,20 +619,8 @@ function applyPhotoView() {
   }
   controls.update()
   decorMeshes.fixtures.visible = useEye
-  const accent = plan.panel?.wallIndex
-  const centerX = (data.bounds.minX + data.bounds.maxX) / 2
-  const centerY = (data.bounds.minY + data.bounds.maxY) / 2
   // Hide the foreground walls in the overview so they do not hide the layout.
-  root.traverse(object => {
-    const index = object.userData.decorWallIndex as number | undefined
-    if (index === undefined || !data.walls[index]) return
-    const { a, b } = data.walls[index]
-    const midX = (a[0] + b[0]) / 2, midY = (a[1] + b[1]) / 2
-    const nx = a[1] - b[1], ny = b[0] - a[0]
-    const cameraSide = (camera!.position.x - midX) * nx + (-camera!.position.z - midY) * ny
-    const interiorSide = (centerX - midX) * nx + (centerY - midY) * ny
-    object.visible = useEye || index === accent || cameraSide * interiorSide >= 0
-  })
+  syncDecorWallVisibility()
 }
 
 function changeFinish() {
@@ -537,7 +628,6 @@ function changeFinish() {
   hoverLabel.value = ''
   notice.value = ''
   showProductSelector.value = false
-  photoView.value = 'overview'
   framedFloorKey = ''
   if (sun) sun.color.setHex(decorPlan.value ? roomDecorThemes[decorPlan.value.theme].light : 0xfff2e0)
   if (ready3d.value) rebuild()
@@ -845,12 +935,17 @@ async function init() {
     const rect = renderer.domElement.getBoundingClientRect()
     return { x: rect.left + ((v.x + 1) / 2) * rect.width, y: rect.top + ((-v.y + 1) / 2) * rect.height }
   }
+  ;(window as any).__whiteModelCamera = () => camera && controls
+    ? { position: camera.position.toArray(), target: controls.target.toArray() }
+    : null
   ready3d.value = true
   rebuild()
 }
 
 function dispose() {
   delete (window as any).__whiteModelProject
+  delete (window as any).__whiteModelCamera
+  viewRestoreTarget = null
   modelToken++
   resizeObserver?.disconnect()
   resizeObserver = null
@@ -872,11 +967,18 @@ function dispose() {
 watch(show, async value => {
   if (value) {
     initError.value = ''; notice.value = ''; selectedId.value = ''
-    finish.value = 'model'; photoView.value = 'overview'
+    finish.value = 'slate'; photoView.value = 'eye'
     framedFloorKey = ''
+    viewNotice.value = ''; viewNoticeError.value = false
+    viewRestoreTarget = props.rememberView && activeZoneId.value ? activeZoneId.value : null
+    refreshSavedViewState()
     await nextTick()
     await init()
-  } else dispose()
+    consumeViewRestoreIfNeeded()
+  } else {
+    viewRestoreTarget = null
+    dispose()
+  }
 }, { immediate: true })
 
 watch(sceneKey, () => { if (ready3d.value) rebuild() })
@@ -887,7 +989,16 @@ watch(selectedId, () => syncSelectionVisuals())
 watch(() => furniture.value.map(item => item.id).join(','), ids => {
   selectedId.value = reconcileSelection(selectedId.value, ids ? ids.split(',') : [])
 })
-watch(activeZoneId, () => { selectedId.value = ''; notice.value = ''; showProductSelector.value = false })
+watch(activeZoneId, zoneId => {
+  selectedId.value = ''
+  notice.value = ''
+  showProductSelector.value = false
+  viewNotice.value = ''
+  viewNoticeError.value = false
+  refreshSavedViewState()
+  viewRestoreTarget = props.rememberView && show.value && zoneId ? zoneId : null
+  if (viewRestoreTarget) void nextTick(() => consumeViewRestoreIfNeeded())
+})
 
 onBeforeUnmount(dispose)
 
@@ -912,7 +1023,8 @@ const legend = [
       :data-selected="selectedId || undefined"
       :data-readonly="inspectionOnly || undefined"
       :data-finish="finish"
-      :data-view="decorated ? photoView : undefined"
+      :data-view="decorated ? effectivePhotoView : undefined"
+      :data-view-saved="savedViewExists || undefined"
       :data-furniture="sceneData?.volumes.filter(v => v.source === 'furniture').length ?? 0"
       :data-default-seats="sceneData?.workstationSeats.filter(seat => !seat.existingChairId).length ?? 0"
       :data-obstacles="(sceneData?.volumes.filter(v => v.source === 'obstacle').length ?? 0) + (sceneData?.windows.length ?? 0) + (sceneData?.doors.length ?? 0)"
@@ -935,10 +1047,10 @@ const legend = [
             </select>
           </label>
           <div v-if="decorated" class="flex rounded-lg border border-line" role="group" aria-label="取景">
-            <button type="button" class="rounded-l-lg px-2.5 py-1.5 text-xs" :class="photoView === 'overview' ? 'bg-cream font-semibold' : 'text-muted'" :aria-pressed="photoView === 'overview'" @click="photoView = 'overview'">俯视</button>
-            <button type="button" class="rounded-r-lg px-2.5 py-1.5 text-xs disabled:opacity-40" :class="photoView === 'eye' ? 'bg-cream font-semibold' : 'text-muted'" :aria-pressed="photoView === 'eye'" :disabled="!decorPlan?.eye" :title="decorPlan?.eye ? undefined : '空间内没有找到合适的取景点'" @click="photoView = 'eye'">人眼视角</button>
+            <button type="button" class="rounded-l-lg px-2.5 py-1.5 text-xs" :class="effectivePhotoView === 'overview' ? 'bg-cream font-semibold' : 'text-muted'" :aria-pressed="effectivePhotoView === 'overview'" @click="photoView = 'overview'">俯视</button>
+            <button type="button" class="rounded-r-lg px-2.5 py-1.5 text-xs disabled:opacity-40" :class="effectivePhotoView === 'eye' ? 'bg-cream font-semibold' : 'text-muted'" :aria-pressed="effectivePhotoView === 'eye'" :disabled="!decorPlan?.eye" :title="decorPlan?.eye ? undefined : '空间内没有找到合适的取景点'" @click="photoView = 'eye'">人眼视角</button>
           </div>
-          <button v-if="!inline" class="rounded-lg border border-line px-3 py-1.5 text-xs text-muted hover:bg-cream" :disabled="!ready3d" @click="openAiRender">AI 概念效果图</button>
+          <button v-if="!inline || showAiRender" class="rounded-lg border border-line px-3 py-1.5 text-xs text-muted hover:bg-cream" :disabled="!ready3d" @click="openAiRender">AI 概念效果图</button>
           <button class="rounded-lg border border-line px-3 py-1.5 text-xs" aria-label="关闭 3D 预览" @click="show = false">✕ 关闭</button>
         </div>
       </header>
@@ -952,7 +1064,8 @@ const legend = [
             <span v-for="[color, label] in legend" :key="label" class="flex items-center gap-1"><i class="inline-block h-2.5 w-2.5 rounded-sm border border-line" :style="{ background: color }"></i>{{ label }}</span>
           </div>
         </div>
-        <aside class="flex w-80 flex-none flex-col gap-3 overflow-y-auto border-l border-line bg-white p-3 text-xs max-md:absolute max-md:inset-x-0 max-md:bottom-0 max-md:max-h-[48%] max-md:border-l-0 max-md:border-t max-md:shadow-lg">
+        <aside class="flex w-80 flex-none flex-col overflow-hidden border-l border-line bg-white text-xs max-md:absolute max-md:inset-x-0 max-md:bottom-0 max-md:max-h-[48%] max-md:border-l-0 max-md:border-t max-md:shadow-lg">
+          <div class="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3">
           <div>
             <h3 class="mb-1 font-semibold text-ink">家具（{{ furnitureRows.length }} 项 · {{ furniture.length }} 件）</h3>
             <ul class="space-y-1">
@@ -961,7 +1074,7 @@ const legend = [
                   :class="row.ids.includes(selectedId) ? 'border-bronze bg-[#f7f0e6] text-ink' : 'border-line text-muted hover:bg-cream'"
                   :aria-pressed="row.ids.includes(selectedId)"
                   :data-testid="'white-model-select-' + row.item.id" @click="selectFurnitureRow(row)">
-                  {{ row.ids.length > 1 ? row.label : row.item.label || '家具' }} · {{ Math.round(row.item.w) }}×{{ Math.round(row.item.h) }}mm<span v-if="row.ids.length > 1"> · {{ row.ids.length }} 件</span>
+                  {{ row.label }} · {{ Math.round(row.item.w) }}×{{ Math.round(row.item.h) }}mm<span v-if="row.ids.length > 1"> · {{ row.ids.length }} 件</span>
                   <span v-if="sceneData?.workstationSeats.some(seat => row.ids.includes(seat.deskId))"> · 桌椅配套</span>
                 </button>
               </li>
@@ -985,6 +1098,14 @@ const legend = [
             </ul>
           </div>
           <p v-if="notice" class="rounded-lg bg-[#eef5ee] px-2.5 py-2 text-[#3c6b3c]" data-testid="white-model-notice">{{ notice }}</p>
+          </div>
+          <div v-if="rememberView" class="flex-none space-y-1.5 border-t border-line bg-bg px-3 py-2.5" data-testid="white-model-view-actions">
+            <div class="flex gap-2">
+              <button type="button" data-testid="white-model-save-view" class="flex-1 rounded-lg border border-accent bg-accent px-3 py-1.5 text-xs font-semibold text-white hover:bg-accent-ink disabled:opacity-40" :disabled="!ready3d" @click="saveCameraView">确认视角</button>
+              <button v-if="savedViewExists" type="button" data-testid="white-model-reset-view" class="rounded-lg border border-line bg-white px-3 py-1.5 text-xs text-muted hover:bg-cream disabled:opacity-40" :disabled="!ready3d" @click="resetCameraView">重置</button>
+            </div>
+            <p v-if="viewNotice" role="status" class="rounded-lg px-2.5 py-1.5 text-[11px] leading-relaxed" :class="viewNoticeError ? 'bg-[#fbf1ed] text-[#a65e4c]' : 'bg-[#eef5ee] text-[#3c6b3c]'">{{ viewNotice }}</p>
+          </div>
         </aside>
       </div>
       <OfficeCanvasFurnitureProductSelector v-if="!inspectionOnly && selectedItem" v-model:show="showProductSelector" :zone-id="activeZoneId" :item="selectedItem" @applied="onProductApplied" />

@@ -144,14 +144,15 @@ try {
   await productCanvas.click()
   await page.waitForURL(url => url.pathname === '/product-canvas')
   await page.getByTestId('product-canvas-page').waitFor()
-  await page.getByRole('heading', { name: '产品画布', exact: true }).waitFor()
-  await page.getByText('敬请期待', { exact: false }).waitFor()
+  await page.waitForFunction(() => document.querySelector('[data-testid="product-canvas-page"] [data-testid="white-model-preview"]')?.dataset.ready === 'true', undefined, { timeout: 15000 })
+  assert.match(await page.getByTestId('product-canvas-page').getByTestId('white-model-preview').locator('h2').textContent(), /3D 空间预览 · 导航测试房间/, '产品画布应直接展示 3D 白模')
   assert.equal(await productCanvas.getAttribute('aria-current'), 'page', '产品画布页应高亮产品画布入口')
 
   const expectProductCanvas = async entry => {
     await entry.click()
     await page.waitForURL(url => url.pathname === '/product-canvas' && url.searchParams.get('floorId') === 'FLOOR-NAV')
     await page.getByTestId('product-canvas-page').waitFor()
+    await page.waitForFunction(() => document.querySelector('[data-testid="product-canvas-page"] [data-testid="white-model-preview"]')?.dataset.ready === 'true', undefined, { timeout: 15000 })
   }
   await page.goto(baseUrl + '/canvas?floorId=FLOOR-NAV', { waitUntil: 'networkidle' })
   await expectProductCanvas(page.getByTestId('enter-product-canvas'))

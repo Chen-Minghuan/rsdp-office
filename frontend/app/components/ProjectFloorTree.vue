@@ -11,6 +11,7 @@ const route = useRoute()
 const router = useRouter()
 const { isProjectWorkflow, isProjectOverview, floorReady } = useWorkspaceNavigation()
 const isCanvasOverview = computed(() => route.name === 'canvas' && office.canvasMode === 'overview')
+const isProductCanvas = computed(() => route.name === 'product-canvas' || route.path.replace(/\/$/, '') === '/product-canvas')
 const hideOverviewActions = isProjectOverview
 const showCreate = ref(false)
 const showProjectList = ref(false)
@@ -147,6 +148,10 @@ async function selectSpace(zoneId: string) {
   }
   if (route.name === 'canvas' && zoneId === office.designZoneId) return
   if (!office.enterDesign(zoneId)) return
+  if (isProductCanvas.value) {
+    if (route.query.zoneId !== zoneId) await router.replace({ path: '/product-canvas', query: { floorId: workspace.currentFloorId, zoneId } })
+    return
+  }
   const target = productSchemeRoute(workspace.currentFloorId, zoneId, route.query)
   if (route.name !== 'canvas') await router.push(target)
   // 已在画布内时替换当前视图，避免每次切换空间都堆叠历史记录；共享路由会覆盖 mode/view。

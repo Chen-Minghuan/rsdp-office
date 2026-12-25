@@ -10,7 +10,8 @@ const workspace = useWorkspaceStore()
 
 function enterProductCanvas() {
   const floorId = workspace.currentFloorId
-  router.push({ path: '/product-canvas', query: floorId ? { floorId } : {} })
+  const zoneId = store.designZoneId
+  router.push({ path: '/product-canvas', query: { ...(floorId ? { floorId } : {}), ...(zoneId ? { zoneId } : {}) } })
 }
 
 /** 侧边栏可横向拖动调宽：上限为当前页面横向宽度的一半。 */

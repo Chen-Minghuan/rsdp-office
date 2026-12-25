@@ -116,6 +116,10 @@ try {
   const dialog = page.getByTestId('white-model-preview')
   await dialog.waitFor()
   await page.waitForFunction(() => document.querySelector('[data-testid="white-model-preview"]')?.dataset.ready === 'true', undefined, { timeout: 15000 })
+  assert.equal(await dialog.getAttribute('data-finish'), 'slate', '3D 白模默认浅灰商务装修预览')
+  assert.equal(await dialog.getAttribute('data-view'), 'eye', '3D 白模默认为人眼视角')
+  await dialog.getByRole('combobox', { name: '装修预览风格' }).selectOption('model')
+  await page.waitForFunction(() => document.querySelector('[data-testid="white-model-preview"]')?.dataset.finish === 'model')
   assert.equal(await dialog.getAttribute('data-furniture'), '3')
   assert.equal(await dialog.getAttribute('data-obstacles'), '1')
   assert.equal(await dialog.getAttribute('data-facilities'), '1')
@@ -330,6 +334,8 @@ try {
   await page.getByRole('button', { name: '3D 白模', exact: true }).click()
   await page.waitForFunction(() => document.querySelector('[data-testid="white-model-preview"]')?.dataset.ready === 'true', undefined, { timeout: 15000 })
   await page.waitForFunction(() => document.querySelector('[data-testid="white-model-preview"]')?.dataset.furniture === '16')
+  await dialog.getByRole('combobox', { name: '装修预览风格' }).selectOption('model')
+  await page.waitForFunction(() => document.querySelector('[data-testid="white-model-preview"]')?.dataset.finish === 'model')
   assert.equal(await dialog.getAttribute('data-default-seats'), '16', '16 个工位默认都有办公椅')
   assert.equal(await dialog.getAttribute('data-windows'), '2', '横竖墙窗均生成立体窗')
   assert.equal(await dialog.getAttribute('data-doors'), '2', '横竖墙的门洞生成门框与开启门扇')
@@ -367,10 +373,13 @@ try {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     store.objects.find(item => item.id === 'G1').w = 1400
     store.objects.find(item => item.id === 'G2').productId = 'P1'
-    store.objects.push({ id: 'GC1', kind: 'furniture', zoneId: 'GROUP', furnitureTemplateId: 'chair-office', label: '独立椅子', x: 18000, y: 500, w: 650, h: 650, rotation: 0, productId: '' }, { id: 'GC2', kind: 'furniture', zoneId: 'GROUP', furnitureTemplateId: 'chair-office', label: '独立椅子', x: 18000, y: 2000, w: 650, h: 650, rotation: 0, productId: '' })
+    store.objects.push({ id: 'GC1', kind: 'furniture', zoneId: 'GROUP', furnitureTemplateId: 'chair-office', label: '独立椅子', x: 18000, y: 500, w: 650, h: 650, rotation: 0, productId: '' }, { id: 'GC2', kind: 'furniture', zoneId: 'GROUP', furnitureTemplateId: 'chair-visitor', label: '独立椅子', x: 18000, y: 2000, w: 650, h: 650, rotation: 0, productId: '' })
   })
-  assert.equal(await groupRow.count(), 4, '只按不同模块规格拆分职员桌，普通家具逐件保留')
+  assert.equal(await groupRow.count(), 3, '相同名称和尺寸的家具只显示一行')
   assert.equal(await groupRow.filter({ hasText: '15 件' }).count(), 1)
+  const mergedChairs = groupRow.filter({ hasText: '独立椅子' })
+  assert.equal(await mergedChairs.count(), 1, '不同模板但名称和尺寸相同的普通家具合并显示')
+  assert.match(await mergedChairs.innerText(), /独立椅子.*650×650mm.*2 件/)
   assert.equal(await dialog.getAttribute('data-furniture'), '18', '聚合不减少场景实例数')
   await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
@@ -435,6 +444,8 @@ try {
   await page.waitForFunction(() => document.querySelector('[data-testid="white-model-preview"]')?.dataset.ready === 'true')
   const originalScene = await page.evaluate(() => JSON.stringify(document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').objects))
   const finish = page.getByRole('combobox', { name: '装修预览风格' })
+  await finish.selectOption('model')
+  await page.waitForFunction(() => document.querySelector('[data-testid="white-model-preview"]')?.dataset.finish === 'model')
   const viewport = page.getByTestId('white-model-viewport')
   const screenshotDir = process.env.ROOM_DECOR_SCREENSHOT_DIR
   if (screenshotDir) await mkdir(screenshotDir, { recursive: true })
@@ -481,6 +492,8 @@ try {
 
   await page.getByRole('button', { name: '3D 白模', exact: true }).click()
   await page.locator('[data-testid="white-model-preview"][data-ready="true"]').waitFor()
+  await dialog.getByRole('combobox', { name: '装修预览风格' }).selectOption('model')
+  await page.waitForFunction(() => document.querySelector('[data-testid="white-model-preview"]')?.dataset.finish === 'model')
   const aisleDragStart = await project('A')
   const aisleTarget = await project('point:2000,1800')
   await page.mouse.move(aisleDragStart.x, aisleDragStart.y)

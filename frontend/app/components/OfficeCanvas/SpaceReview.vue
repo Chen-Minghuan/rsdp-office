@@ -816,7 +816,8 @@ function closeOverlapEnterDialog() {
 }
 function onEnterProductCanvas() {
   const floorId = workspace.currentFloorId
-  router.push({ path: '/product-canvas', query: floorId ? { floorId } : {} })
+  const zoneId = selectedId.value || store.activeZoneId
+  router.push({ path: '/product-canvas', query: { ...(floorId ? { floorId } : {}), ...(zoneId ? { zoneId } : {}) } })
 }
 
 async function onAdvanceLayout() {

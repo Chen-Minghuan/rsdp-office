@@ -559,6 +559,17 @@ watch(() => store.designZoneId, (id, oldId) => {
   }
 })
 
+// 从产品画布「定位到 2D」进入时，在当前设计空间选中对应家具实例。
+watch(
+  [() => route.query.select, () => store.designZoneId, () => store.initialized, () => store.workspaceId],
+  ([select, zoneId, initialized]) => {
+    if (!initialized || typeof select !== 'string' || !select || !zoneId) return
+    const target = store.objects.find(object => object.kind === 'furniture' && object.id === select && object.zoneId === zoneId)
+    if (target) selectedId.value = target.id
+  },
+  { immediate: true },
+)
+
 // 从总览右键粘贴进入目标房间后，消费一次性会话预览；刷新或其他房间不会误消费。
 watch([() => store.pendingRoomLayoutPaste, () => store.canvasMode, () => store.designZoneId, () => store.initialized], ([pending, canvasMode, zoneId, initialized]) => {
   if (!initialized || !pending || canvasMode !== 'design' || pending.zoneId !== zoneId || pending.floorId !== store.workspaceId) return

@@ -14,6 +14,7 @@ const { isCollapsed, togglePanel } = useSidebarPanels()
 const structureCollapsed = computed(() => isCollapsed('structure'))
 const { floorReady } = useWorkspaceNavigation()
 const isCanvasOverview = computed(() => route.name === 'canvas' && office.canvasMode === 'overview')
+const isProductCanvas = computed(() => route.name === 'product-canvas' || route.path.replace(/\/$/, '') === '/product-canvas')
 
 const query = ref('')
 const searchInput = ref<HTMLInputElement | null>(null)
@@ -121,6 +122,10 @@ async function selectSpace(space: { id: string, spaceId: string | null, bound: b
     return
   }
   if (!office.enterDesign(space.id)) return
+  if (isProductCanvas.value) {
+    if (route.query.zoneId !== space.id) await router.replace({ path: '/product-canvas', query: { floorId, zoneId: space.id } })
+    return
+  }
   const target = productSchemeRoute(workspace.currentFloorId, space.id, route.query)
   if (route.name !== 'canvas') await router.push(target)
   else if (route.query.view !== 'products') await router.replace(target)
