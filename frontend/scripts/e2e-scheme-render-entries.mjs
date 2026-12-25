@@ -73,7 +73,7 @@ try {
     if (path.endsWith('/room-scheme/slots')) return ok({ activeSlot: 'A', active: [], inactive: [] })
     if (path.endsWith('/proposal-confirmation')) return ok(confirmation)
     if (path.endsWith('/product-bundles')) return ok([])
-    if (path.endsWith('/render-previews/models')) return ok({ defaultModel: 'qwen-image-3.0', models: ['qwen-image-3.0'] })
+    if (path.endsWith('/render-previews/models')) return ok({ models: ['qwen-image-3.0'] })
     if (path.endsWith(`/render-previews/${auditedPreviewId}`)) {
       auditedDetailReads++
       return ok(formalHistory.find(job => job.previewId === auditedPreviewId))

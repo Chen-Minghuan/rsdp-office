@@ -5,13 +5,14 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.rsdp.officeproduct.importer.common.BusinessException;
-import com.rsdp.officeproduct.importer.config.RenderProperties;
 import com.rsdp.officeproduct.importer.office.dto.RenderPreviewRequest;
 import com.rsdp.officeproduct.importer.office.entity.RenderPreview;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeWorkspaceLockMapper;
 import com.rsdp.officeproduct.importer.office.mapper.RenderPreviewMapper;
 import com.rsdp.officeproduct.importer.service.*;
-import com.rsdp.officeproduct.importer.service.prompt.PromptResources;
+import com.rsdp.officeproduct.importer.service.render.RenderImageModelAdapter;
+import com.rsdp.officeproduct.importer.service.render.RenderImageModelRegistry.Binding;
+import com.rsdp.officeproduct.importer.service.render.RenderImageModelResolver;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -25,7 +26,10 @@ import java.util.concurrent.RejectedExecutionException;
 @RequiredArgsConstructor
 @Slf4j
 public class RenderPreviewService {
-    private static final String DECOR_PROMPT = PromptResources.load("prompts/render/decor-single-image.txt").strip();
+    private static final String DECOR_PROMPT = com.rsdp.officeproduct.importer.service.prompt.PromptResources
+        .load("prompts/render/decor-single-image.md").strip();
+    private static final String PRESERVE_PROMPT = com.rsdp.officeproduct.importer.service.prompt.PromptResources
+        .load("prompts/render/preserve-layout.md").strip();
     private final OfficeService office;
     private final RenderProductReferences productReferences;
     private final RenderProductAuditService productAudit;
@@ -34,56 +38,29 @@ public class RenderPreviewService {
     private final RenderLayoutContext layoutContext;
     private final OfficeWorkspaceLockMapper workspaceLocks;
     private final RenderPreviewMapper previews;
-    private final QwenImageClient provider;
-    private final MiniMaxImageClient miniMax;
-    private final TtapiImageClient ttapi;
+    private final RenderImageModelResolver models;
     private final RenderPreviewFiles files;
-    private final RenderProperties properties;
     private final ObjectMapper json;
     private final OfficeProposalConfirmationService confirmations;
     private final OfficeProjectAccessService access;
     private final TransactionOperations transactions;
     private final Set<String> reviewingInstances=java.util.concurrent.ConcurrentHashMap.newKeySet();
-    /** Leaves margin beyond the five-minute HTTP read timeout without retaining crashed submissions for 23 hours. */
-    private static final java.time.Duration SUBMISSION_LEASE=java.time.Duration.ofMinutes(10);
-    private static final java.time.Duration MINIMAX_SUBMISSION_LEASE=java.time.Duration.ofMinutes(12);
 
-    public record ModelOptions(String defaultModel,List<String> models) {}
-
-    public ModelOptions modelOptions() {
-        String configured=properties.getModel();
-        var models=new ArrayList<String>(3);
-        if(provider.available())models.add(QwenImageClient.supportsModel(configured)?configured:"qwen-image-3.0");
-        if(miniMax.available())models.add(MiniMaxImageClient.supportsModel(configured)?configured:"MiniMax-H3-Image");
-        if(ttapi.available())models.add(TtapiImageClient.MODEL);
-        String defaultModel=models.contains(configured)?configured:models.isEmpty()?null:models.getFirst();
-        return new ModelOptions(defaultModel,List.copyOf(models));
-    }
+    public RenderImageModelResolver.Options modelOptions() { return models.options(); }
 
     public ObjectNode create(String projectId, RenderPreviewRequest request) {
         project(projectId);
         access.requireFloorAccess(projectId);
         validateRequest(request);
-        String model=request.getModel()==null?properties.getModel():request.getModel();
-        boolean useMiniMax=MiniMaxImageClient.supportsModel(model);
-        boolean useTtapi=TtapiImageClient.MODEL.equals(model);
-        boolean useFixedScene=useMiniMax||useTtapi;
+        String model=models.requestedId(request.getModel());
         boolean preserve=request.isPreserveLayout();
-        if(!useFixedScene&&!QwenImageClient.supportsModel(model))throw new BusinessException("不支持所选效果图模型，请刷新后重新选择");
         var options=RenderGenerationOptions.from(request.getPromptMode(),request.getReferenceMode(),request.getPromptExtend(),request.getSeed(),request.getSampleIndex());
-        if(preserve && (useFixedScene || !RenderPreviewScene.AUTOMATIC_VIEW.equals(request.getView())
-            || request.getSceneReference()==null || request.getDecoration()!=null || !options.includePlan())) {
-            throw new BusinessException("Qwen 保留排版需要固定机位白模和实例平面图");
-        }
-        if(request.getDecoration()!=null) validateDecoration(request,useFixedScene);
         if(request.getSceneReference()!=null && request.getSceneReference().labelPoints()!=null) {
             if(request.getDecoration()==null || preserve || !options.concise() || options.includePlan()) {
                 throw new BusinessException("自定义视角标签定位仅支持装修底图＋已选商品生成方式");
             }
             RenderSceneReference.requireValidLabelPointValues(request.getSceneReference().labelPoints());
         }
-        if(request.getSceneReference()!=null && !preserve && (!useFixedScene || !RenderPreviewScene.AUTOMATIC_VIEW.equals(request.getView())
-            || request.getPromptMode()!=null&&!options.concise()))throw new BusinessException("当前生成方式不支持固定机位白模参考");
         var capture=RenderSceneReference.decode(request.getSceneReference());
         long requestStartedAt=System.currentTimeMillis();
         JsonNode expected=RenderPreviewScene.canonical(request.getExpectedSnapshot());
@@ -108,23 +85,20 @@ public class RenderPreviewService {
         });
         if(selection.previous()!=null)return response(selection.previous());
 
-        // Configuration is local and cheap. Check it before any product-understanding VL call.
-        if(useMiniMax) {
-            miniMax.requireConfigured();
-            if(!options.promptExtend()||options.seed()!=null) throw new BusinessException("MiniMax H3 始终增强提示词，且不支持设置随机种子。请用普通生成入口");
-        } else if(useTtapi) {
-            ttapi.requireConfigured();
-            if(Boolean.TRUE.equals(request.getPromptExtend())||options.seed()!=null) throw new BusinessException("gemini-nano-banana-3 不支持 Direct 改写或固定种子，请使用普通生成入口");
-        } else provider.requireConfigured(model);
-        var effectiveOptions=options;
-        if(preserve) {
-            effectiveOptions=new RenderGenerationOptions(RenderGenerationOptions.PromptMode.CONCISE_V11,
-                RenderGenerationOptions.ReferenceMode.GUIDE_PLAN_PRODUCT,Boolean.TRUE.equals(request.getPromptExtend()),options.seed(),options.sampleIndex());
-        } else if(useFixedScene) {
-            var promptMode=request.getPromptMode()==null?RenderGenerationOptions.PromptMode.CONCISE_V11:options.promptMode();
-            effectiveOptions=new RenderGenerationOptions(promptMode,options.referenceMode(),useMiniMax,null,options.sampleIndex());
+        var binding = models.resolve(model);
+        var capabilities = binding.option().capabilities();
+        if(preserve && (!capabilities.preserveLayout() || !RenderPreviewScene.AUTOMATIC_VIEW.equals(request.getView())
+            || capture==null || request.getDecoration()!=null || !options.includePlan())) {
+            throw new BusinessException("保留排版需要支持此方式的模型、固定机位白模和实例平面图");
         }
-        PreparedSubmission prepared=prepareSubmission(projectId,request,selection,effectiveOptions,requestStartedAt,model,capture);
+        if(request.getDecoration()!=null) validateDecoration(request, capabilities);
+        if(capture!=null && !preserve && (!capabilities.fixedScene() || !RenderPreviewScene.AUTOMATIC_VIEW.equals(request.getView())
+            || request.getPromptMode()!=null&&!options.concise()))throw new BusinessException("当前生成方式不支持固定机位白模参考");
+        var effectiveOptions = models.configure(binding, request, options);
+        PreparedSubmission prepared=prepareSubmission(projectId,request,selection,effectiveOptions,requestStartedAt,binding,capture);
+        if (prepared.referenceImages().size() > capabilities.maxReferences()) {
+            throw new BusinessException("当前模型最多支持 " + capabilities.maxReferences() + " 张参考图，请减少商品或更换模型");
+        }
         prepared.entry().setContentHash(currentHash);
         Reservation reservation=inTransaction(()->{
             workspaceLocks.lockWorkspace(projectId);
@@ -140,97 +114,42 @@ public class RenderPreviewService {
         });
         if(!reservation.created())return response(reservation.entry());
 
-        RenderPreview entry=reservation.entry();
-        if(useMiniMax)return startMiniMax(entry,prepared.referenceImages());
-        if(useTtapi&&ttapi.openAiMode())return startTtapiOpenAi(entry,prepared.referenceImages());
+        var entry = reservation.entry();
+        var input = new RenderImageModelAdapter.Request(model, prepared.referenceImages(), entry.getPrompt(), effectiveOptions);
+        if (!capabilities.background()) return response(submit(entry, binding.adapter(), input));
+        ObjectNode reserved = response(entry);
         try {
-            if(useTtapi) {
-                var submission=ttapi.submit(prepared.referenceImages(),entry.getPrompt());
-                entry.setProviderTaskId(submission.jobId());entry.setProviderRequestId(submission.requestId());
-            } else {
-                JsonNode result=provider.submit(model,prepared.referenceImages(),entry.getPrompt(),effectiveOptions);
-                String taskId=result.path("output").path("task_id").asText();
-                if(!taskId.matches("[A-Za-z0-9_-]{1,128}"))throw new BusinessException("生图服务没有返回有效任务，请核对百炼请求记录后重试");
-                entry.setProviderTaskId(taskId);entry.setProviderRequestId(result.path("request_id").asText());
-            }
-            entry.setStatus("PENDING");updateTiming(entry,timing->timing.put("submittedAt",System.currentTimeMillis()));
-        } catch(BusinessException e) {
-            failSubmission(entry,e.getMessage());
-        }
-        return response(saveSubmission(entry));
-    }
-
-    private ObjectNode startMiniMax(RenderPreview entry,List<byte[]> images) {
-        // Return the reserved record without waiting for the synchronous MiniMax API.
-        ObjectNode reserved=response(entry);
-        try {
-            miniMax.execute(()->{
-                try { generateWithMiniMax(entry,images); }
+            binding.adapter().execute(() -> {
+                try { submit(entry, binding.adapter(), input); }
                 catch(RuntimeException error) {
-                    log.warn("Could not finalize MiniMax render {} ({})",entry.getPreviewId(),error.getClass().getSimpleName());
+                    log.warn("Could not finalize render {} ({})",entry.getPreviewId(),error.getClass().getSimpleName());
                 }
             });
             return reserved;
         } catch(RejectedExecutionException busy) {
-            failSubmission(entry,"MiniMax 生成任务较多，请稍后重新生成");
+            failSubmission(entry,binding.option().label()+" 生成任务较多，请稍后重新生成");
             return response(saveSubmission(entry));
         }
     }
 
-    private void generateWithMiniMax(RenderPreview entry,List<byte[]> images) {
+    private RenderPreview submit(RenderPreview entry, RenderImageModelAdapter adapter, RenderImageModelAdapter.Request input) {
         try {
-            updateTiming(entry,timing->timing.put("submittedAt",System.currentTimeMillis()));
-            var result=miniMax.generate(entry.getModel(),images,entry.getPrompt());
+            boolean background = adapter.capabilities().background();
+            if (background) updateTiming(entry,timing->timing.put("submittedAt",System.currentTimeMillis()));
+            var result = adapter.submit(input);
             entry.setProviderRequestId(result.requestId());
-            updateTiming(entry,timing->timing.put("providerCompletedAt",System.currentTimeMillis()));
-            entry.setImageUrl(files.savePngResult(entry.getPreviewId(),result.png()));
-            entry.setStatus("SUCCEEDED");
-            updateTiming(entry,timing->timing.put("readyAt",System.currentTimeMillis()));
+            entry.setProviderTaskId(result.taskId());
+            if (!background) updateTiming(entry,timing->timing.put("submittedAt",System.currentTimeMillis()));
+            applyResult(entry, adapter, result, false);
         } catch(BusinessException error) {
             failSubmission(entry,error.getMessage());
         } catch(RuntimeException error) {
-            log.warn("MiniMax render {} failed ({})",entry.getPreviewId(),error.getClass().getSimpleName());
-            failSubmission(entry,"MiniMax 效果图处理失败，请核对平台记录后重试");
+            log.warn("Render {} failed ({})",entry.getPreviewId(),error.getClass().getSimpleName());
+            failSubmission(entry,"效果图处理失败，请核对平台记录后重试");
         }
         RenderPreview saved=saveSubmission(entry);
         if("SUCCEEDED".equals(saved.getStatus()))auditResult(saved);
-    }
-
-    private ObjectNode startTtapiOpenAi(RenderPreview entry,List<byte[]> images) {
-        // Return the reserved record without waiting for the synchronous OpenAI-compatible API.
-        ObjectNode reserved=response(entry);
-        try {
-            ttapi.execute(()->{
-                try { generateWithTtapiOpenAi(entry,images); }
-                catch(RuntimeException error) {
-                    log.warn("Could not finalize banana render {} ({})",entry.getPreviewId(),error.getClass().getSimpleName());
-                }
-            });
-            return reserved;
-        } catch(RejectedExecutionException busy) {
-            failSubmission(entry,"gemini-nano-banana-3 生成任务较多，请稍后重新生成");
-            return response(saveSubmission(entry));
-        }
-    }
-
-    private void generateWithTtapiOpenAi(RenderPreview entry,List<byte[]> images) {
-        try {
-            updateTiming(entry,timing->timing.put("submittedAt",System.currentTimeMillis()));
-            var result=ttapi.generateOpenAi(images,entry.getPrompt());
-            entry.setProviderRequestId(result.requestId());
-            updateTiming(entry,timing->timing.put("providerCompletedAt",System.currentTimeMillis()));
-            entry.setImageUrl(result.png()!=null?files.savePngResult(entry.getPreviewId(),result.png())
-                :files.downloadTtapi(entry.getPreviewId(),result.imageUrl()));
-            entry.setStatus("SUCCEEDED");
-            updateTiming(entry,timing->timing.put("readyAt",System.currentTimeMillis()));
-        } catch(BusinessException error) {
-            failSubmission(entry,error.getMessage());
-        } catch(RuntimeException error) {
-            log.warn("Banana render {} failed ({})",entry.getPreviewId(),error.getClass().getSimpleName());
-            failSubmission(entry,"gemini-nano-banana-3 效果图处理失败，请核对网关记录后重试");
-        }
-        RenderPreview saved=saveSubmission(entry);
-        if("SUCCEEDED".equals(saved.getStatus()))auditResult(saved);
+        return saved;
     }
 
     private void failSubmission(RenderPreview entry,String message) {
@@ -243,6 +162,7 @@ public class RenderPreviewService {
         return inTransaction(()->{
             RenderPreview current=previews.lock(entry.getProjectId(),entry.getPreviewId());
             if(current==null)throw new BusinessException("效果预览任务在提交前被移除");
+            if(current != entry && !"SUBMITTING".equals(current.getStatus())) return current;
             copySubmissionState(entry,current);previews.update(current);return current;
         });
     }
@@ -265,11 +185,9 @@ public class RenderPreviewService {
     }
 
     private PreparedSubmission prepareSubmission(String projectId,RenderPreviewRequest request,SceneSelection selection,
-                                                  RenderGenerationOptions options,long requestStartedAt,String model,RenderSceneReference capture) {
-        boolean useMiniMax=MiniMaxImageClient.supportsModel(model);
-        boolean useTtapi=TtapiImageClient.MODEL.equals(model);
+                                                  RenderGenerationOptions options,long requestStartedAt,Binding binding,RenderSceneReference capture) {
         boolean preserve=request.isPreserveLayout();
-        boolean sceneReference=preserve||(useMiniMax||useTtapi)&&options.concise();
+        boolean sceneReference=preserve||binding.option().capabilities().fixedScene()&&options.concise();
         JsonNode scene=selection.scene();
         var bindings=RenderFurnitureBindings.from(scene);
         var spatial=RenderSpatialControl.prepare(scene,bindings,capture==null?null:capture.frame());
@@ -281,21 +199,22 @@ public class RenderPreviewService {
         entry.setZoneName(scene.path("zone").path("name").asText("未命名空间"));entry.setCanvasRevision(selection.canvasRevision());
         entry.setClientChangeId(request.getClientChangeId());entry.setSnapshotJson(encode(scene));
         entry.setStyle(request.getStyle());entry.setView(request.getView());entry.setInstructions(request.getInstructions());
-        entry.setModel(model);entry.setProviderBaseUrl(useTtapi?ttapi.base():useMiniMax?miniMax.base():provider.base());entry.setStatus("SUBMITTING");
+        entry.setModel(binding.option().id());entry.setProviderBaseUrl(binding.baseUrl());entry.setStatus("SUBMITTING");
+        ObjectNode storedScene=scene.deepCopy();
+        ObjectNode references=storedScene.putObject("renderProductReferences");
+        references.putObject("modelRoute").put("format", binding.option().format()).put("protocol", binding.option().format());
+        references.set("modelOption", json.valueToTree(binding.option()));
         entry.setCreatedAt(LocalDateTime.now());entry.setUpdatedAt(entry.getCreatedAt());
         boolean decorated=request.getDecoration()!=null;
-        if(decorated && request.getReferenceMode()==null) return prepareDecoration(entry,selection,request,capture,requestStartedAt);
+        if(decorated && request.getReferenceMode()==null) return prepareDecoration(entry,selection,request,capture,requestStartedAt,storedScene);
         var physicalContext=layoutContext.prepare(projectId,scene);
         var products=productReferences.prepare(scene,bindings);
         if(decorated && products.images().isEmpty()) throw new BusinessException("请先绑定至少一款有参考图的商品，或选择单图软装预览");
-        entry.setPrompt(RenderPromptCompiler.compile(scene,entry.getStyle(),entry.getInstructions(),bindings,physicalContext,products,spatial,options,entry.getView(),sceneReference,decorated,preserve));
-        if(preserve) {
-            entry.setPrompt("以图1为固定机位的轴测渲染底稿。每张桌子都必须保留自己的完整桌面及各自的桌腿或支撑柜。相接桌面之间留可见细分缝，原排版净距保持不变。不能把相邻桌面连成一张长板，不能只画桌柜而省略桌面或桌腿。软装不得遮盖桌面分缝或支撑结构。\n"+entry.getPrompt());
-        }
+        String prompt = RenderPromptCompiler.compile(scene,entry.getStyle(),entry.getInstructions(),bindings,physicalContext,products,spatial,options,entry.getView(),sceneReference,decorated,preserve);
+        entry.setPrompt(preserve ? PRESERVE_PROMPT + "\n" + prompt : prompt);
         var planGuide=RenderPlanGuide.render(spatial,sceneReference,sceneReference);
         entry.setReferenceUrl(files.reference(entry.getPreviewId()+"-plan",planGuide.image()));
         var referenceImages=new ArrayList<byte[]>();
-        ObjectNode storedScene=scene.deepCopy();ObjectNode references=storedScene.putObject("renderProductReferences");
         references.put("sourceType",decorated?"decoratedThreeScene":capture==null?"spaceGuide":"sharedThreeScene");
         references.put("bindingVersion","furniture-product-v2");references.put("submissionState","SUBMITTING");
         if(preserve)references.put("preserveLayout",true);
@@ -324,9 +243,7 @@ public class RenderPreviewService {
         for(var label:bindingGuide.labels())guideLabels.addObject().put("referenceId",label.referenceId()).put("furnitureId",label.furnitureId()).put("x",label.x()).put("y",label.y());
         referenceImages.addAll(products.images());references.set("layoutContext",physicalContext.facts());
         references.put("version",options.concise()||options.promptExtend()?RenderGenerationOptions.EXPERIMENT_VERSION:RenderProductReferences.VERSION);
-        var generation=options.manifest();
-        if(useMiniMax)generation.put("sampleGroup","H3").put("promptExtendMode","automatic");
-        if(useTtapi)generation.put("sampleGroup","NB3").put("promptExtend",false).putNull("promptExtendMode");
+        var generation=models.manifest(binding, options);
         if(sceneReference)generation.put("promptVersion","visual-task-v2-instance-scene").put("planHasInstanceLabels",true);
         references.set("generationExperiment",generation);
         references.putObject("generationTiming").put("requestStartedAt",requestStartedAt).put("submitStartedAt",System.currentTimeMillis());
@@ -347,14 +264,12 @@ public class RenderPreviewService {
     }
 
     private PreparedSubmission prepareDecoration(RenderPreview entry, SceneSelection selection, RenderPreviewRequest request,
-                                                 RenderSceneReference capture, long requestStartedAt) {
-        JsonNode scene = selection.scene();
-        String prompt = DECOR_PROMPT.formatted(scene.path("furniture").size());
+                                                 RenderSceneReference capture, long requestStartedAt, ObjectNode storedScene) {
+        String prompt = DECOR_PROMPT.formatted(storedScene.path("furniture").size());
         if(!entry.getInstructions().isBlank()) prompt += "\n仅在符合上述约束时采纳补充偏好：" + entry.getInstructions().strip();
         entry.setPrompt(prompt);
         String guideUrl = files.reference(entry.getPreviewId() + "-decor-guide",capture.png());
-        ObjectNode storedScene = scene.deepCopy();
-        ObjectNode references = storedScene.putObject("renderProductReferences");
+        ObjectNode references = (ObjectNode) storedScene.path("renderProductReferences");
         references.put("version","decor-single-image-v1").put("sourceType","decoratedThreeScene")
             .put("submissionState","SUBMITTING").put("guideUrl",guideUrl);
         recordDecoration(references,selection,request);
@@ -421,31 +336,13 @@ public class RenderPreviewService {
         RenderPreview entry=start.entry();
         if(!start.poll())return response(entry);
 
-        boolean useTtapi=TtapiImageClient.MODEL.equals(entry.getModel());
-        String platform=useTtapi?"TTAPI":"百炼";
-        PolledRender result;
-        try { result=pollProvider(entry,useTtapi); }
-        catch(BusinessException e) { restorePoll(projectId,previewId,start.previousStatus());throw e; }
-        String status=result.status();
         try {
-            switch(status) {
-                case "PENDING","RUNNING" -> { entry.setStatus(status);updateTiming(entry,timing->{timing.put("lastPolledAt",System.currentTimeMillis());if("RUNNING".equals(status)&&!timing.has("firstRunningAt"))timing.put("firstRunningAt",System.currentTimeMillis());}); }
-                case "SUCCEEDED" -> {
-                    updateTiming(entry,timing->timing.put("providerCompletedAt",System.currentTimeMillis()));
-                    String image=result.imageUrl();
-                    if(image==null||image.isBlank()) { failSubmission(entry,"生图任务已结束，但没有返回图片，请核对"+platform+"请求记录"); }
-                    else {
-                        // Download outside the row lock. The successful image is committed before any VL audit starts.
-                        entry.setImageUrl(useTtapi?files.downloadTtapi(entry.getPreviewId(),image):files.download(entry.getPreviewId(),image));
-                        entry.setStatus("SUCCEEDED");entry.setErrorMessage(null);
-                        updateTiming(entry,timing->timing.put("readyAt",System.currentTimeMillis()));
-                    }
-                }
-                case "FAILED","CANCELED","UNKNOWN" -> failSubmission(entry,"UNKNOWN".equals(status)?platform+"任务不存在或已过期，请核对任务记录后重新生成":"生图任务失败或被取消，请检查"+platform+"任务详情、内容要求及额度后重试");
-                default -> throw new BusinessException("暂时无法读取生图任务状态，请稍后查询");
-            }
-        } catch(BusinessException e) { restorePoll(projectId,previewId,start.previousStatus());throw e; }
-        if(result.requestId()!=null)entry.setProviderRequestId(result.requestId());
+            var route = decode(entry.getSnapshotJson()).path("renderProductReferences").path("modelRoute");
+            var adapter = models.polling(entry.getModel(), entry.getProviderBaseUrl(), route);
+            var result = adapter.poll(entry.getProviderTaskId(), entry.getProviderBaseUrl());
+            applyResult(entry, adapter, result, true);
+            if (result.requestId()!=null) entry.setProviderRequestId(result.requestId());
+        } catch(RuntimeException error) { restorePoll(projectId,previewId,start.previousStatus());throw error; }
         entry.setUpdatedAt(LocalDateTime.now());
         RenderPreview finished=inTransaction(()->{
             RenderPreview current=previews.lock(projectId,previewId);
@@ -458,24 +355,33 @@ public class RenderPreviewService {
         return response(finished);
     }
 
-    private PolledRender pollProvider(RenderPreview entry,boolean useTtapi) {
-        if(useTtapi) {
-            var result=ttapi.poll(entry.getProviderTaskId());
-            return new PolledRender(result.status(),result.imageUrl(),null);
-        }
-        JsonNode result=provider.poll(entry.getProviderTaskId(),entry.getProviderBaseUrl());
-        JsonNode output=result.path("output");
-        String status=output.path("task_status").asText();
-        String requestId=result.path("request_id").asText(null);
-        if("SUCCEEDED".equals(status)) {
-            for(JsonNode choice:output.path("choices"))for(JsonNode part:choice.path("message").path("content")) {
-                if(part.hasNonNull("image"))return new PolledRender(status,part.path("image").asText(),requestId);
+    private void applyResult(RenderPreview entry, RenderImageModelAdapter adapter, RenderImageModelAdapter.Result result, boolean poll) {
+        switch (result.status()) {
+            case PENDING, RUNNING -> {
+                entry.setStatus(result.status().name());
+                if (poll) updateTiming(entry, timing -> {
+                    timing.put("lastPolledAt", System.currentTimeMillis());
+                    if (result.status() == RenderImageModelAdapter.Status.RUNNING && !timing.has("firstRunningAt")) {
+                        timing.put("firstRunningAt", System.currentTimeMillis());
+                    }
+                });
             }
+            case SUCCEEDED -> {
+                updateTiming(entry, timing -> timing.put("providerCompletedAt", System.currentTimeMillis()));
+                if (result.png() == null && (result.imageUrl() == null || result.imageUrl().isBlank())) {
+                    failSubmission(entry, "生图任务已结束，但没有返回图片，请核对" + adapter.platform() + "请求记录");
+                    return;
+                }
+                entry.setImageUrl(result.png() != null ? files.savePngResult(entry.getPreviewId(), result.png())
+                    : adapter.download(files, entry.getPreviewId(), result.imageUrl()));
+                entry.setStatus("SUCCEEDED");
+                entry.setErrorMessage(null);
+                updateTiming(entry, timing -> timing.put("readyAt", System.currentTimeMillis()));
+            }
+            case UNKNOWN -> failSubmission(entry, adapter.platform() + "任务不存在或已过期，请核对任务记录后重新生成");
+            case FAILED, CANCELED -> failSubmission(entry, "生图任务失败或被取消，请检查" + adapter.platform() + "任务详情、内容要求及额度后重试");
         }
-        return new PolledRender(status,null,requestId);
     }
-
-    private record PolledRender(String status,String imageUrl,String requestId) {}
 
     private PollStart beginPoll(String projectId,String previewId) {
         RenderPreview entry=previews.lock(projectId,previewId);
@@ -488,7 +394,7 @@ public class RenderPreviewService {
         } else if("SUBMITTING".equals(status)&&submissionReserved(entry)&&submissionLeaseActive(entry)) {
             return new PollStart(entry,false,null);
         } else if(entry.getProviderTaskId()==null) {
-            String platform=TtapiImageClient.MODEL.equals(entry.getModel())?(ttapi.openAiMode()?TtapiImageClient.MODEL:"TTAPI"):MiniMaxImageClient.supportsModel(entry.getModel())?"MiniMax":"百炼";
+            String platform=models.platform(entry.getModel());
             failSubmission(entry,"提交结果未知，请核对"+platform+"请求记录后重试");
         } else {
             String previousStatus="POLLING".equals(status)?"RUNNING":status;
@@ -501,8 +407,7 @@ public class RenderPreviewService {
 
     private boolean submissionLeaseActive(RenderPreview entry) {
         LocalDateTime reservedAt=entry.getUpdatedAt()!=null?entry.getUpdatedAt():entry.getCreatedAt();
-        var lease=MiniMaxImageClient.supportsModel(entry.getModel())?MINIMAX_SUBMISSION_LEASE:SUBMISSION_LEASE;
-        return reservedAt!=null&&reservedAt.isAfter(LocalDateTime.now().minus(lease));
+        return reservedAt!=null&&reservedAt.isAfter(LocalDateTime.now().minusMinutes(models.leaseMinutes(entry.getModel())));
     }
     private boolean submissionReserved(RenderPreview entry) {
         JsonNode stored=decode(entry.getSnapshotJson());
@@ -555,8 +460,9 @@ public class RenderPreviewService {
             if(references.has("productUnderstanding")) { result.set("productUnderstanding",references.get("productUnderstanding")); result.put("agentStatus",references.path("productUnderstanding").path("status").asText("UNAVAILABLE")); } }
         result.put("productImagesUsed", references!=null && !references.path("items").isEmpty());
         if(references!=null&&references.has("decoration")) result.set("decoration",references.path("decoration"));
-        if((MiniMaxImageClient.supportsModel(entry.getModel())||result.path("preserveLayout").asBoolean()
-            ||(TtapiImageClient.MODEL.equals(entry.getModel())&&ttapi.openAiMode()))&&"SUCCEEDED".equals(entry.getStatus())
+        JsonNode option = historicalOption(entry, references);
+        if (!option.isNull()) result.set("modelOption", option);
+        if((option.path("capabilities").path("background").asBoolean()||result.path("preserveLayout").asBoolean())&&"SUCCEEDED".equals(entry.getStatus())
             &&references!=null&&needsAudit(entry,references)&&entry.getUpdatedAt()!=null
             &&entry.getUpdatedAt().isAfter(LocalDateTime.now().minusMinutes(11))) result.put("auditPending",true);
         boolean stale=true;
@@ -572,6 +478,11 @@ public class RenderPreviewService {
         } catch (BusinessException ignored) { /* A deleted/unavailable room makes this a historical result. */ }
         result.put("stale",stale || entry.getConfirmationId() != null && !entry.getConfirmationId().equals(currentConfirmationId));
         return result;
+    }
+
+    private JsonNode historicalOption(RenderPreview entry, JsonNode references) {
+        if (references != null && references.hasNonNull("modelOption")) return references.path("modelOption");
+        return json.valueToTree(models.historicalOption(entry.getModel()));
     }
 
     private void auditResult(RenderPreview entry) {
@@ -620,11 +531,14 @@ public class RenderPreviewService {
     public ObjectNode reviewInstances(String floorId,String previewId) {
         project(floorId);id(previewId,"预览 ID");access.requireFloorAccess(floorId);
         RenderPreview entry=previews.findByFloorAndId(floorId,previewId);
-        if(entry==null || !"SUCCEEDED".equals(entry.getStatus()) || !QwenImageClient.supportsModel(entry.getModel())) {
-            throw new BusinessException("请选择已经生成的 Qwen 效果图");
+        if(entry==null || !"SUCCEEDED".equals(entry.getStatus())) {
+            throw new BusinessException("请选择已经生成的效果图");
         }
         JsonNode stored=decode(entry.getSnapshotJson());
         JsonNode references=stored.path("renderProductReferences");
+        if (!historicalOption(entry, references).path("capabilities").path("instanceAudit").asBoolean()) {
+            throw new BusinessException("此效果图不支持逐件审核");
+        }
         if(!references.isObject())throw new BusinessException("该记录没有可核对的排版快照");
         var savedAudit=references.path("instanceAudit");
         if(savedAudit.isObject()&&!"UNAVAILABLE".equals(savedAudit.path("status").asText()))return response(entry);
@@ -672,12 +586,12 @@ public class RenderPreviewService {
         if (!"ISOMETRIC".equals(request.getView())&&!RenderPreviewScene.AUTOMATIC_VIEW.equals(request.getView())) throw new BusinessException("效果图视角模式无效，请重新打开发起");
         if (request.getViewImage()!=null && !request.getViewImage().isBlank()) throw new BusinessException("效果图使用已保存排版的空间结构参考，请重新打开发起");
     }
-    private void validateDecoration(RenderPreviewRequest request, boolean supportsFixedScene) {
+    private void validateDecoration(RenderPreviewRequest request, RenderImageModelAdapter.Capabilities capabilities) {
         boolean singleImage=request.getPromptMode()==null && request.getReferenceMode()==null;
         boolean withProducts="CONCISE_V11".equals(request.getPromptMode()) && "GUIDE_PRODUCT".equals(request.getReferenceMode());
-        if(!supportsFixedScene || !RenderPreviewScene.AUTOMATIC_VIEW.equals(request.getView()) || !(singleImage || withProducts)
+        if(!capabilities.decoration() || !RenderPreviewScene.AUTOMATIC_VIEW.equals(request.getView()) || !(singleImage || withProducts && capabilities.decorProducts())
             || request.getPromptExtend()!=null || request.getSeed()!=null || request.getSampleIndex()!=null) {
-            throw new BusinessException("单图软装预览请使用 gemini-nano-banana-3 或 MiniMax H3 常规生成入口");
+            throw new BusinessException("请使用支持对应软装预览方式的模型和常规生成参数");
         }
         String theme = request.getDecoration().theme();
         if(!"slate".equals(theme) && !"oak".equals(theme)) throw new BusinessException("请选择有效的装修风格");

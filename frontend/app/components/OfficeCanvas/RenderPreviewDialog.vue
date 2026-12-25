@@ -23,16 +23,19 @@ const modelOptions = ref<RenderModelOptions | null>(null)
 const selectedModel = ref('')
 const loadingModels = ref(false)
 const modelError = ref('')
-const bananaModel = 'gemini-nano-banana-3'
+const modelOption = (id?: string) => modelOptions.value?.options?.find(option => option.id === id)
+const jobOption = (job: RenderPreview) => job.modelOption ?? modelOption(job.model)
+const capabilities = computed(() => modelOption(selectedModel.value)?.capabilities)
 const renderMode = ref<'standard' | 'decor' | 'decor-products'>('standard')
 const decoration = ref<RenderDecoration>({ theme: 'slate', plant: false, wallAccent: false, linearLights: false })
 const decorOptions = { plant: '绿植', wallAccent: '墙饰', linearLights: '线性灯' } as const
-const isMiniMax = (model?: string) => model?.startsWith('MiniMax-H3-Image') ?? false
-const isQwen = (model?: string) => model?.startsWith('qwen-image-') ?? false
-const qwenMode = ref<'auto' | 'preserve'>('auto')
-const preserveLayout = computed(() => isQwen(selectedModel.value) && qwenMode.value === 'preserve')
-const usesFixedScene = (model?: string) => isMiniMax(model) || model === bananaModel
-const useDecoration = computed(() => usesFixedScene(selectedModel.value) && renderMode.value !== 'standard')
+const cameraMode = ref<'auto' | 'preserve'>('auto')
+const preserveLayout = computed(() => capabilities.value?.preserveLayout && cameraMode.value === 'preserve')
+const useDecoration = computed(() => capabilities.value?.decoration && renderMode.value !== 'standard'
+  && (renderMode.value !== 'decor-products' || capabilities.value.decorProducts))
+watch(capabilities, support => {
+  if (support && !support.decorProducts && renderMode.value === 'decor-products') renderMode.value = 'standard'
+})
 const useDecorProducts = computed(() => useDecoration.value && renderMode.value === 'decor-products')
 const hasSavedCameraView = ref(false)
 function readSavedCameraView(): CameraViewSnapshot | null {
@@ -40,10 +43,11 @@ function readSavedCameraView(): CameraViewSnapshot | null {
     return parseCameraViewSnapshot(localStorage.getItem(cameraViewStorageKey(store.workspaceId || '', zoneId.value)))
   } catch { return null }
 }
-const modelLabel = (model?: string) => model?.replace(/^qwen-image/, 'Qwen-Image') || ''
+const modelLabel = (model?: string) => modelOption(model)?.label ?? model ?? ''
 const modelReady = computed(() => modelOptions.value?.models.includes(selectedModel.value) ?? false)
 const route = useRoute()
-const experimentEnabled = computed(() => route.query.renderExperiment === '1' && isQwen(selectedModel.value) && !preserveLayout.value)
+const experimentEnabled = computed(() => route.query.renderExperiment === '1' && capabilities.value?.seed
+  && capabilities.value.promptExtend === 'DIRECT' && !preserveLayout.value && !useDecoration.value)
 const experimentGroup = ref<'A' | 'B' | 'C' | 'D' | 'E'>('E')
 const experimentSample = ref(1)
 const experimentSeed = computed(() => 1100 + experimentSample.value)
@@ -58,9 +62,16 @@ const selectedId = ref('')
 const selected = computed(() => jobs.value.find(item => item.previewId === selectedId.value) || jobs.value[0])
 const usesBindingGuide = computed(() => selected.value?.productReferences?.generationImages?.some(item => item.role === 'FURNITURE_BINDING_GUIDE'))
 const instanceGuideUrl = computed(() => selected.value?.productReferences?.generationImages?.find(item => item.role === 'INSTANCE_LAYOUT_GUIDE')?.url)
-const alternateDecorModel = computed(() => selected.value?.status === 'FAILED' && selected.value.decoration &&
-  selected.value.model === bananaModel ? modelOptions.value?.models.find(isMiniMax) : undefined)
-const headerModel = computed(() => modelLabel(props.canGenerate ? (modelReady.value ? selectedModel.value : undefined) : selected.value?.model))
+const alternateDecorModel = computed(() => {
+  const job = selected.value
+  if (job?.status !== 'FAILED' || !job.decoration) return
+  const format = jobOption(job)?.alternateFormat
+  if (!format) return
+  return modelOptions.value?.options?.find(option => option.format === format && option.id !== job.model
+    && option.capabilities.decoration && (job.generationExperiment?.referenceMode !== 'GUIDE_PRODUCT' || option.capabilities.decorProducts))
+})
+const headerModel = computed(() => props.canGenerate ? modelLabel(modelReady.value ? selectedModel.value : undefined)
+  : selected.value?.modelOption?.label ?? modelLabel(selected.value?.model))
 const loading = ref(false), submitting = ref(false), error = ref(''), notice = ref('')
 const reviewingInstances = ref(false)
 const ready = computed(() => snapshot.value?.zone.reviewUnit === 'mm' && (snapshot.value?.furniture.length || 0) > 0 && (!props.formal || !!props.confirmationId))
@@ -105,7 +116,7 @@ async function measureSpacing() {
 const activeCurrent = computed(() => jobs.value.some(item => renderPreviewActive(item.status) && !stale(item)
   && (props.formal ? item.confirmationId === props.confirmationId : item.purpose === 'CONCEPT_PREVIEW')))
 const stale = (job: RenderPreview) => job.stale || renderSnapshotKey(job.snapshot) !== currentKey.value
-const statusText = (job: RenderPreview) => ({ SUBMITTING: isMiniMax(job.model) || job.model === bananaModel ? '生成中' : '正在提交', PENDING: '排队中', POLLING: '正在查询', RUNNING: '生成中', SUCCEEDED: '已生成', FAILED: '生成失败' }[job.status] || job.status)
+const statusText = (job: RenderPreview) => ({ SUBMITTING: jobOption(job)?.capabilities.background ? '生成中' : '正在提交', PENDING: '排队中', POLLING: '正在查询', RUNNING: '生成中', SUCCEEDED: '已生成', FAILED: '生成失败' }[job.status] || job.status)
 const imageKind = (job: RenderPreview) => job.layoutSafeImageUrl ? '保留排版预览' : job.decoration ? '软装概念图' : job.purpose === 'CONFIRMED_SCHEME' ? '方案效果图' : '概念效果图'
 const qualityStatus = (job: RenderPreview) => {
   const product = job.qualityAudit?.status || 'UNAVAILABLE'
@@ -219,9 +230,9 @@ async function loadModels(ticket = sequence) {
     if (ticket !== sequence || !show.value) return
     if (!Array.isArray(response?.models)) throw new Error('暂时无法读取可用模型')
     modelOptions.value = response
-    const restored = [pending?.model, selectedModel.value, response.defaultModel]
+    const restored = [pending?.model, selectedModel.value]
       .find((model): model is string => !!model && response.models.includes(model))
-    selectedModel.value = restored ?? response.models[0] ?? ''
+    selectedModel.value = restored ?? ''
   } catch (failure) {
     if (ticket === sequence) modelError.value = message(failure)
   } finally {
@@ -267,8 +278,7 @@ async function generate() {
     ...(useDecorProducts.value ? { promptMode: 'CONCISE_V11', referenceMode: 'GUIDE_PRODUCT' } : {}),
     ...(props.formal ? { confirmationId: props.confirmationId } : {}) }
   // Reuse pre-selector requests only while the dialog is on the default model.
-  const retryModel = !pending?.model && selectedModel.value === modelOptions.value?.defaultModel ? undefined : options.model
-  const retry = pending && generationKey(pending) === generationKey({ ...options, model: retryModel }) ? pending : null
+  const retry = pending && generationKey(pending) === generationKey(options) ? pending : null
   submitting.value = true; error.value = ''; notice.value = ''
   let usedFallbackCamera = false
   try {
@@ -277,7 +287,7 @@ async function generate() {
       mode: store.canvasMode, designZoneId: store.designZoneId, revision, blank: store.blank })
     if (ticket !== sequence || expectedKey !== currentKey.value || !show.value || !props.canGenerate) return
     const request: RenderPreviewRequest = retry ? { ...retry, canvasRevision: revision } : { ...options, clientChangeId: createUuid() }
-    if (!retry && (usesFixedScene(request.model) || request.preserveLayout)) {
+    if (!retry && (modelOption(request.model)?.capabilities.fixedScene || request.preserveLayout)) {
       const room = objects.find(object => object.kind === 'zone' && object.id === request.zoneId)
       if (room?.kind === 'zone' && room.polygon && room.polygon.length >= 3) {
         try {
@@ -315,17 +325,18 @@ function retrySelected(model?: string) {
   const job = selected.value
   renderMode.value = job?.decoration ? job.generationExperiment?.referenceMode === 'GUIDE_PRODUCT' ? 'decor-products' : 'decor' : 'standard'
   if (job?.preserveLayout) {
-    if (!modelOptions.value?.models.includes(job.model)) {
+    if (!modelOption(job.model)?.capabilities.preserveLayout) {
       error.value = '此模型暂不可用，请选择可用的生图模型。'
       return
     }
     selectedModel.value = job.model
-    qwenMode.value = 'preserve'
+    cameraMode.value = 'preserve'
     instructions.value = job.instructions
   }
   if (job?.decoration) {
     const retryModel = model ?? job.model
-    if (!usesFixedScene(retryModel) || !modelOptions.value?.models.includes(retryModel)) {
+    const support = modelOption(retryModel)?.capabilities
+    if (!support?.decoration || (renderMode.value === 'decor-products' && !support.decorProducts)) {
       error.value = '此模型暂不可用，请选择可用的生图模型。'
       return
     }
@@ -349,7 +360,7 @@ async function reviewInstances(job: RenderPreview) {
 }
 
 function useProductDecoration(job: RenderPreview) {
-  if (!job.decoration) return
+  if (!job.decoration || !modelOption(job.model)?.capabilities.decorProducts) return
   renderMode.value = 'decor-products'
   if (modelOptions.value?.models.includes(job.model)) selectedModel.value = job.model
   decoration.value = { ...job.decoration }
@@ -409,23 +420,23 @@ onBeforeUnmount(() => { sequence++; clearTimeout(timer); window.removeEventListe
             <p v-if="snapshot?.zone.evidenceKind === 'DEMO'" class="render-hint">当前为演示空间，生成结果也保留演示来源。</p>
             <label v-if="props.canGenerate">生成模型
               <select v-model="selectedModel" aria-label="生成模型" :disabled="submitting || !modelOptions?.models.length">
-                <option v-if="!modelOptions?.models.length" :value="selectedModel" disabled>{{ loadingModels ? '正在读取模型…' : '暂无可用模型' }}</option>
+                <option value="" disabled>{{ loadingModels ? '正在读取模型…' : modelOptions?.models.length ? '请选择模型' : '暂无可用模型' }}</option>
                 <option v-for="model in modelOptions?.models" :key="model" :value="model">{{ modelLabel(model) }}</option>
               </select>
             </label>
             <p v-if="modelError" role="status" class="render-hint">{{ modelError }} <button type="button" class="underline" @click="loadModels()">重新读取模型</button></p>
-            <label v-if="props.canGenerate && isQwen(selectedModel)">出图方式
-              <select v-model="qwenMode" aria-label="Qwen 出图方式" :disabled="submitting">
+            <label v-if="props.canGenerate && capabilities?.preserveLayout">出图方式
+              <select v-model="cameraMode" aria-label="构图方式" :disabled="submitting">
                 <option value="auto">自动构图</option>
                 <option value="preserve">保留排版</option>
               </select>
             </label>
-            <template v-if="props.canGenerate && usesFixedScene(selectedModel)">
+            <template v-if="props.canGenerate && capabilities?.decoration">
               <label>出图方式
                 <select v-model="renderMode" :disabled="submitting">
                   <option value="standard">标准多图</option>
                   <option value="decor">单图软装预览（试验）</option>
-                  <option value="decor-products" :disabled="!selectedProductCount">装修底图＋已选商品</option>
+                  <option v-if="capabilities.decorProducts" value="decor-products" :disabled="!selectedProductCount">装修底图＋已选商品</option>
                 </select>
               </label>
               <template v-if="useDecoration">
@@ -462,7 +473,7 @@ onBeforeUnmount(() => { sequence++; clearTimeout(timer); window.removeEventListe
             <p v-if="loading" role="status" class="render-hint">正在读取记录…</p>
             <p v-else-if="!jobs.length" class="render-hint">尚无效果预览</p>
             <button v-for="job in jobs" :key="job.previewId" class="render-history-item" :class="{ selected: selected?.previewId === job.previewId }" @click="selectedId = job.previewId">
-              <span>{{ job.decoration ? '软装概念图' : job.generationExperiment?.planHasInstanceLabels ? '场景图机位' : job.view === 'AUTO' ? '自动构图' : job.sourceType === 'whiteModelView' ? '白模视角' : job.view === 'ISOMETRIC' ? '鸟瞰' : '室内透视' }} · {{ statusText(job) }} <b v-if="stale(job)">历史布局</b></span><small>{{ modelLabel(job.model) }}<template v-if="job.view !== 'AUTO'"> · {{ job.style }}</template> · {{ time(job.createdAt) }}</small>
+              <span>{{ job.decoration ? '软装概念图' : job.generationExperiment?.planHasInstanceLabels ? '场景图机位' : job.view === 'AUTO' ? '自动构图' : job.sourceType === 'whiteModelView' ? '白模视角' : job.view === 'ISOMETRIC' ? '鸟瞰' : '室内透视' }} · {{ statusText(job) }} <b v-if="stale(job)">历史布局</b></span><small>{{ job.modelOption?.label ?? modelLabel(job.model) }}<template v-if="job.view !== 'AUTO'"> · {{ job.style }}</template> · {{ time(job.createdAt) }}</small>
             </button>
           </aside>
           <main class="render-result" :aria-busy="submitting || (!auditView && selected && renderPreviewActive(selected.status))">
@@ -470,13 +481,13 @@ onBeforeUnmount(() => { sequence++; clearTimeout(timer); window.removeEventListe
             <p v-if="notice" role="status" class="render-hint">{{ notice }}</p>
             <template v-if="selected">
               <div class="render-result-heading"><strong>{{ selected.zoneName }} · {{ statusText(selected) }}</strong><span>{{ stale(selected) ? '布局已变化，需重新生成' : '对应当前布局' }}</span></div>
-              <p v-if="selected.generationExperiment && !usesFixedScene(selected.model)" class="render-hint" data-testid="render-generation-experiment">实验 {{ selected.generationExperiment.sampleGroup }}<template v-if="selected.generationExperiment.sampleIndex">-{{ selected.generationExperiment.sampleIndex }}</template> · {{ selected.generationExperiment.promptMode }} · {{ selected.generationExperiment.referenceMode }} · Prompt Extend {{ selected.generationExperiment.promptExtend ? selected.generationExperiment.promptExtendMode : 'false' }} · Seed {{ selected.generationExperiment.seed ?? '默认' }}</p>
-              <div v-if="selected.generationTiming" class="render-timing" data-testid="render-generation-timing"><strong>{{ timingTitle(selected) }}</strong><p v-if="timingDetail(selected)">{{ timingDetail(selected) }}</p><small v-if="selected.generationExperiment?.promptExtend && !usesFixedScene(selected.model)">Direct改写包含在本次任务耗时中，当前无法从服务商单独拆出改写耗时。</small></div>
+              <p v-if="selected.generationExperiment && !jobOption(selected)?.capabilities.fixedScene" class="render-hint" data-testid="render-generation-experiment">实验 {{ selected.generationExperiment.sampleGroup }}<template v-if="selected.generationExperiment.sampleIndex">-{{ selected.generationExperiment.sampleIndex }}</template> · {{ selected.generationExperiment.promptMode }} · {{ selected.generationExperiment.referenceMode }} · Prompt Extend {{ selected.generationExperiment.promptExtend ? selected.generationExperiment.promptExtendMode : 'false' }} · Seed {{ selected.generationExperiment.seed ?? '默认' }}</p>
+              <div v-if="selected.generationTiming" class="render-timing" data-testid="render-generation-timing"><strong>{{ timingTitle(selected) }}</strong><p v-if="timingDetail(selected)">{{ timingDetail(selected) }}</p><small v-if="selected.generationExperiment?.promptExtendMode === 'direct'">Direct改写包含在本次任务耗时中，当前无法从服务商单独拆出改写耗时。</small></div>
               <p v-if="selected.sourceType === 'whiteModelView'" class="render-hint" data-testid="render-source-type">结构参考：3D 白模视角截图（视角与布局以截图为准）</p>
               <div v-if="selected.decoration" class="render-hint flex flex-wrap items-baseline gap-x-3" data-testid="render-decor-result">
                 <span>软装概念图 · {{ roomDecorThemes[selected.decoration.theme].label }}。本次使用装修底图{{ selected.productImagesUsed ? '和已选商品参考。' : '和示意家具。' }}</span>
                 <a v-if="selected.layoutGuideUrl" :href="api.imageUrl(selected.layoutGuideUrl)" target="_blank" rel="noopener" class="underline">查看实际提交的装修底图</a>
-                <button v-if="props.canGenerate && selectedProductCount && selected.status === 'SUCCEEDED' && !selected.productImagesUsed"
+                <button v-if="props.canGenerate && modelOption(selected.model)?.capabilities.decorProducts && selectedProductCount && selected.status === 'SUCCEEDED' && !selected.productImagesUsed"
                   type="button" class="underline" :disabled="submitting || !modelReady" @click="useProductDecoration(selected)">切换到装修底图＋已选商品</button>
               </div>
               <p v-else-if="selected.snapshot.furniture.some(item => item.productId) && !selected.productImagesUsed" class="render-outdated" role="status">此任务未使用所选商品图片，请重新生成以参考商品外观。</p>
@@ -501,7 +512,7 @@ onBeforeUnmount(() => { sequence++; clearTimeout(timer); window.removeEventListe
                 <p v-for="item in selected.instanceAudit.observations?.filter(item => item.kind === 'DESK' && ['PARTIAL','MERGED'].includes(item.state))" :key="item.detectionId">{{ item.state === 'MERGED' ? '疑似合并' : '结构不完整' }}：{{ item.reason }}</p>
               </div>
               <details v-if="instanceGuideUrl" class="render-reference"><summary>查看图2 · 实例定位图</summary><img :src="api.imageUrl(instanceGuideUrl)" alt="实际提交的同机位编号图及平面实例图"></details>
-              <button v-if="props.canGenerate && isQwen(selected.model) && selected.status === 'SUCCEEDED' && !selected.auditPending && (!selected.instanceAudit || selected.instanceAudit.status === 'UNAVAILABLE')"
+              <button v-if="props.canGenerate && jobOption(selected)?.capabilities.instanceAudit && selected.status === 'SUCCEEDED' && !selected.auditPending && (!selected.instanceAudit || selected.instanceAudit.status === 'UNAVAILABLE')"
                 type="button" class="underline" :disabled="reviewingInstances" @click="reviewInstances(selected)">{{ reviewingInstances ? '正在逐件审核…' : '逐件复核' }}</button>
               <div v-if="selected.geometryAudit" class="render-audit" :class="'audit-' + selected.geometryAudit.status.toLowerCase()" data-testid="render-geometry-audit">
                 <strong>位置几何审核：{{ { PASS: '通过', FAIL: '未通过', UNCERTAIN: '需人工核对', UNAVAILABLE: '不可用' }[selected.geometryAudit.status] }}</strong>
@@ -518,7 +529,7 @@ onBeforeUnmount(() => { sequence++; clearTimeout(timer); window.removeEventListe
                 <strong>本次生成未完成</strong><p>{{ selected.errorMessage || '请重试生成' }}</p>
                 <p v-if="props.canGenerate && retryProblem" class="render-hint">{{ retryProblem }}</p>
                 <template v-else-if="props.canGenerate">
-                  <button v-if="alternateDecorModel" class="render-primary" :disabled="submitting || !ready || activeCurrent" @click="retrySelected(alternateDecorModel)">改用 MiniMax H3 生成</button>
+                  <button v-if="alternateDecorModel" class="render-primary" :disabled="submitting || !ready || activeCurrent" @click="retrySelected(alternateDecorModel.id)">改用 {{ alternateDecorModel.label }} 生成</button>
                   <button class="render-primary" :disabled="submitting || !ready || activeCurrent || !modelReady" @click="retrySelected()">按当前布局重试生成</button>
                 </template>
                 <figure v-if="selected.decoration && selected.layoutGuideUrl" class="w-full max-w-2xl text-left">
@@ -526,11 +537,11 @@ onBeforeUnmount(() => { sequence++; clearTimeout(timer); window.removeEventListe
                   <img class="render-image" :src="api.imageUrl(selected.layoutGuideUrl)" alt="本次已保存的装修底图">
                 </figure>
               </div>
-              <div v-if="selected.status === 'SUCCEEDED'" class="render-actions"><span v-if="selected.layoutSafeImageUrl">保留排版预览 · {{ selected.layoutSafeTone ? '3D 家具与 AI 色调' : '3D 家具底图' }}</span><span v-else>AI 生成 · {{ selected.decoration ? '软装概念图' : '概念预览' }} · {{ selected.model }}</span><button @click="download(selected)">下载图片</button></div>
+              <div v-if="selected.status === 'SUCCEEDED'" class="render-actions"><span v-if="selected.layoutSafeImageUrl">保留排版预览 · {{ selected.layoutSafeTone ? '3D 家具与 AI 色调' : '3D 家具底图' }}</span><span v-else>AI 生成 · {{ selected.decoration ? '软装概念图' : '概念预览' }} · {{ jobOption(selected)?.label ?? selected.model }}</span><button @click="download(selected)">下载图片</button></div>
               <details v-if="selected.layoutSafeImageUrl && selected.imageUrl" class="render-reference">
-                <summary>查看逐件审核有问题的 Qwen 原图</summary>
+                <summary>查看逐件审核有问题的原图</summary>
                 <p class="render-hint">上方预览使用画布家具的 3D 几何，实际款式细节可对照商品板。</p>
-                <img :src="api.imageUrl(selected.imageUrl)" alt="逐件审核有问题的 Qwen 原图">
+                <img :src="api.imageUrl(selected.imageUrl)" alt="逐件审核有问题的原图">
               </details>
               <details v-if="selected.productReferences?.furnitureBindings?.length" class="render-reference" data-testid="render-fp-bindings"><summary>查看本次 F/P 商品映射与地面坐标</summary><div class="render-hint"><template v-for="binding in selected.productReferences.furnitureBindings" :key="binding.referenceId"><p><strong>{{ binding.referenceId }} → {{ binding.productReferenceId || '未绑定商品' }}</strong>　{{ binding.type }} · {{ binding.location }}</p><p v-if="selected.productReferences.spatialControl?.furniture.find(item => item.F === binding.referenceId)" class="render-coordinate">世界中心 {{ selected.productReferences.spatialControl.furniture.find(item => item.F === binding.referenceId)?.worldCenterMm.join(', ') }} mm · 旋转 {{ binding.rotation }}° · 平面地面中心 {{ selected.productReferences.spatialControl.furniture.find(item => item.F === binding.referenceId)?.plan.groundCenter1000.join(', ') }} · 白模地面中心 {{ selected.productReferences.spatialControl.furniture.find(item => item.F === binding.referenceId)?.guide.groundCenter1000.join(', ') }}</p></template><p>坐标范围均为 0～1000；地面中心不是家具顶部或标签位置。编号不应出现在最终效果图中。</p></div></details>
               <details v-if="selected.productReferences?.spatialControl?.layoutSemantics?.length" class="render-reference" data-testid="render-layout-semantics"><summary>查看程序识别的排列特征</summary><div class="render-hint"><p v-for="(fact, index) in selected.productReferences.spatialControl.layoutSemantics" :key="index">{{ fact.description }}</p></div></details>
@@ -558,7 +569,7 @@ onBeforeUnmount(() => { sequence++; clearTimeout(timer); window.removeEventListe
               <details v-if="selected.viewImageUrl" class="render-reference" data-testid="render-view-source-detail"><summary>查看生成时的视角截图</summary><img :src="api.imageUrl(selected.viewImageUrl)" alt="生成时使用的 3D 白模视角截图"><p>本图以该白模截图的视角、透视与家具布局为结构参考生成。</p></details>
               <details v-if="selected.referenceUrl && !selected.planGuideUrl" class="render-reference"><summary>查看历史任务的布局参考 · {{ selected.snapshot.furniture.length }} 个模块</summary><img :src="api.imageUrl(selected.referenceUrl)" alt="历史任务的空间与家具布局参考图"><p>旧版平面图仅供人工核对，未参与生图。</p></details>
             </template>
-            <div v-else class="render-empty"><span>空间排版 → 效果预览</span><h3>看看这个空间的立体效果</h3><p>{{ usesFixedScene(selectedModel) ? '机位沿用立体场景图，模型根据空间选择材质和光照。' : '模型会根据空间和家具自行选择风格与取景。' }}</p></div>
+            <div v-else class="render-empty"><span>空间排版 → 效果预览</span><h3>看看这个空间的立体效果</h3><p>{{ capabilities?.fixedScene ? '机位沿用立体场景图，模型根据空间选择材质和光照。' : '模型会根据空间和家具自行选择风格与取景。' }}</p></div>
           </main>
         </div>
       </section>

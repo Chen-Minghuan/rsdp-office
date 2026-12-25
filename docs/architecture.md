@@ -224,7 +224,7 @@ Y 轴方向、平移、缩放、旋转使用明确可逆变换处理，不能各
 
 2026-12-04 [MiniMax H3 接入](tasks/RENDER-015-minimax-h3-image.md) 复用不可变的排版和选品快照。MiniMax 图片编辑请求由独立后台线程执行，PNG 保存后将同一预览记录更新为成功，视觉核对再补写结果。任务按实际模型记录。百炼历史任务继续通过原任务 ID 查询。
 
-效果图弹窗使用 `view=AUTO`，模型依据空间用途和可选补充偏好决定材质、配色与光照。`gemini-nano-banana-3` 与 MiniMax H3 的常规任务以立体场景图约束机位，Qwen 的自动构图由模型选择机位。自动模式沿用画面核对。历史固定投影任务继续使用中心偏移和 IoU 指标。`gemini-nano-banana-3` 按 `rsdp.render.ttapi.protocol`（`RSDP_RENDER_TTAPI_PROTOCOL`，默认 `auto`）选择协议：官方 `api.ttapi.org` 走 TTAPI 异步提交与轮询；默认中转地址 `https://ai2.tokenspace.net.cn`（New API 网关）走 OpenAI 兼容 `POST /v1/chat/completions`，复用 MiniMax 式后台线程池执行同步请求、将结果转存为本地 PNG 后补写审核，任务复用预览记录中的模型、供应商请求编号与快照。
+效果图弹窗使用 `view=AUTO`，模型依据空间用途和可选补充偏好决定材质、配色与光照。`gemini-nano-banana-3` 与 MiniMax H3 的常规任务以立体场景图约束机位，Qwen 的自动构图由模型选择机位。自动模式沿用画面核对。历史固定投影任务继续使用中心偏移和 IoU 指标。`gemini-nano-banana-3` 的请求格式由 `gemini` 或 `openAI` 协议适配器决定，供应商名称（当前为 TTAPI）只决定连接地址和密钥。官方 TTAPI 地址使用 `gemini` 原生异步提交与轮询，中转地址使用 `openAI` 兼容 `POST /v1/chat/completions`，复用 MiniMax 式后台线程池执行同步请求、将结果转存为本地 PNG 后补写审核，任务复用预览记录中的模型、供应商请求编号与快照。
 
 `gemini-nano-banana-3` 和 MiniMax H3 可用同一固定机位导出的装修底图生成效果图。Three.js 从保存场景放置可用软装，后端验证画布及方案快照、PNG 和机位，复用任务表、轮询与图片文件。单图模式只向模型发送底图与短提示词。「装修底图＋已选商品」依次发送装修底图、同机位家具编号图和商品板。按编号绑定款式，平面图用于结果核对，质量检查按固定机位检查实例位置及款式。任务记录包含装修设置、实际发送输入图的摘要、机位及用于软装避让的布置区。正式方案入口也保留方案快照校验。详见 [RENDER-021](tasks/RENDER-021-decor-render.md)。
 

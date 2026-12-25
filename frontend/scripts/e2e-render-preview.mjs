@@ -14,7 +14,16 @@ const app = spawn(process.execPath, ['.output/server/index.mjs'], { cwd, env: { 
 const picture = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aV1sAAAAASUVORK5CYII=', 'base64')
 const floorId = 'OFLR-RENDER'
 const projectId = 'OPRJ-RENDER'
-const bananaModel = 'gemini-nano-banana-3'
+const bananaModel = 'opaque-render-id'
+const fixedCapabilities = { fixedScene: true, decoration: true, decorProducts: true, preserveLayout: false,
+  instanceAudit: false, promptExtend: 'AUTOMATIC', seed: false, background: true, maxReferences: 3 }
+const modelOptions = [
+  { id: 'qwen-image-3.0', label: 'qwen-image-3.0', format: 'dashscope', capabilities: { fixedScene: false,
+    decoration: false, decorProducts: false, preserveLayout: true, instanceAudit: true, promptExtend: 'DIRECT', seed: true, background: false, maxReferences: 3 } },
+  { id: 'MiniMax-H3-Image', label: 'MiniMax-H3-Image', format: 'minimax', capabilities: fixedCapabilities },
+  { id: bananaModel, label: 'gemini-nano-banana-3', format: 'openAI', alternateFormat: 'minimax',
+    capabilities: { ...fixedCapabilities, promptExtend: 'NONE', maxReferences: 16 } },
+]
 const storageKey = 'rsdp-office-v01:MOCK-USER:' + floorId
 const zone = { id: 'ROOM-X', kind: 'zone', x: -6000, y: -4000, w: 6000, h: 4000, name: '效果预览办公室', zoneType: 'OPEN_OFFICE', seats: 4, note: '', tone: 'sand', reviewUnit: 'mm', reviewConfirmation: { status: 'CONFIRMED' }, evidenceKind: 'MANUAL', polygon: [[-6000, -4000], [0, -4000], [0, -2000], [-2000, -2000], [-2000, 0], [-6000, 0]] }
 const furniture = { id: 'F1', kind: 'furniture', zoneId: zone.id, x: -5500, y: -3500, w: 1200, h: 600, rotation: 90, productId: '', label: '职员直线桌', furnitureTemplateId: 'desk-straight', layoutConfirmed: false }
@@ -42,7 +51,7 @@ try {
       if (req.method() === 'PUT') saved = req.postDataJSON()
       return respond(saved)
     }
-    if (path.endsWith('/render-previews/models')) return respond({ defaultModel: 'qwen-image-3.0', models: ['qwen-image-3.0', 'MiniMax-H3-Image', bananaModel] })
+    if (path.endsWith('/render-previews/models')) return respond({ models: modelOptions.map(option => option.id), options: modelOptions })
     if (path.endsWith('/render-previews/layout-spacing')) {
       assert.equal(req.method(), 'GET')
       assert.equal(url.searchParams.get('zoneId'), zone.id)
@@ -142,6 +151,10 @@ try {
   await page.goto(baseUrl + '/canvas?mode=design&zoneId=ROOM-X&floorId=' + floorId + '&renderExperiment=1', { waitUntil: 'networkidle' })
   await open()
   await page.getByText('尚无效果预览', { exact: true }).waitFor()
+  const renderModel = page.getByLabel('生成模型', { exact: true })
+  assert.equal(await renderModel.inputValue(), '', '生图弹窗不预选模型')
+  assert.equal(await page.getByRole('button', { name: '生成效果预览', exact: true }).isDisabled(), true)
+  await renderModel.selectOption('qwen-image-3.0')
   await page.getByTestId('render-experiment-panel').waitFor()
   await page.getByRole('button', { name: '测量已保存的家具间距' }).click()
   await page.getByText('当前排版与已保存版本不同，请保存后重新测量').waitFor()
@@ -194,6 +207,7 @@ try {
 
   failedSubmission = true
 
+  await renderModel.selectOption('qwen-image-3.0')
   await page.getByRole('button', { name: '生成效果预览', exact: true }).click()
   await page.getByText('生图鉴权失败，请核对模型调用权限', { exact: true }).waitFor()
   assert.equal(submissions[1].view, 'AUTO')
@@ -261,7 +275,6 @@ try {
   await page.getByRole('button',{name:'刷新记录',exact:true}).click()
   await page.getByText('此任务未使用所选商品图片，请重新生成以参考商品外观。',{exact:true}).waitFor()
 
-  const renderModel = page.getByLabel('生成模型', { exact: true })
   await renderModel.selectOption('MiniMax-H3-Image')
   assert.equal(await page.getByTestId('render-experiment-panel').count(), 0)
   assert.match(await page.getByTestId('render-preview-dialog').locator('header').innerText(), /MiniMax-H3-Image/)
@@ -276,14 +289,14 @@ try {
   assert.ok(capture.frame.scale > 0)
   await page.getByText('查看图1 · 固定机位 Three.js 白模', { exact: true }).waitFor()
   await page.getByTestId('render-plan-guide').getByText('查看图2 · 平面实例图',{exact:true}).waitFor()
-  await page.locator('.render-history-item').filter({ hasText: 'Qwen-Image-3.0' }).first().click()
-  await page.getByText('AI 生成 · 概念预览 · qwen-image-3.0', { exact: true }).waitFor()
+  await page.locator('.render-history-item').filter({ hasText: 'qwen-image-3.0' }).first().click()
+  await page.getByText(`AI 生成 · 概念预览 · ${modelOptions[0].label}`, { exact: true }).waitFor()
   assert.equal(await renderModel.inputValue(), 'MiniMax-H3-Image')
 
   await renderModel.selectOption({ label: 'gemini-nano-banana-3' })
   assert.equal(await page.getByTestId('render-experiment-panel').count(), 0)
   await page.getByRole('button', { name: '生成效果预览', exact: true }).click()
-  await page.getByText(`AI 生成 · 概念预览 · ${bananaModel}`, { exact: true }).waitFor()
+  await page.getByText('AI 生成 · 概念预览 · gemini-nano-banana-3', { exact: true }).waitFor()
   assert.equal(submissions.at(-1).model, bananaModel)
   assert.ok(submissions.at(-1).sceneReference?.png.startsWith('data:image/png;base64,'))
   assert.equal(submissions.at(-1).seed, undefined)
@@ -296,7 +309,7 @@ try {
   await page.getByRole('checkbox', { name: '墙饰' }).check()
   await page.getByRole('checkbox', { name: '线性灯' }).check()
   await page.getByRole('button', { name: '生成软装预览', exact: true }).click()
-  await page.getByText(`AI 生成 · 软装概念图 · ${bananaModel}`, { exact: true }).waitFor()
+  await page.getByText('AI 生成 · 软装概念图 · gemini-nano-banana-3', { exact: true }).waitFor()
   const decorated = submissions.at(-1)
   assert.deepEqual(decorated.decoration, { theme: 'oak', plant: true, wallAccent: true, linearLights: true })
   assert.deepEqual(decorated.sceneReference.frame, standardCapture.frame, '两种方式共用固定机位')
@@ -306,10 +319,10 @@ try {
   assert.equal(await page.getByTestId('render-product-images-used').count(), 0)
 
   jobs[0].status = 'FAILED'
-  jobs[0].errorMessage = 'TTAPI 生图额度不足，请检查平台余额'
+  jobs[0].errorMessage = 'gemini 生图额度不足，请检查平台余额'
   await page.getByRole('button', { name: '刷新记录', exact: true }).click()
   await page.getByAltText('本次已保存的装修底图').waitFor()
-  await page.getByRole('button', { name: '改用 MiniMax H3 生成', exact: true }).click()
+  await page.getByRole('button', { name: '改用 MiniMax-H3-Image 生成', exact: true }).click()
   await page.getByText('AI 生成 · 软装概念图 · MiniMax-H3-Image', { exact: true }).waitFor()
   const alternate = submissions.at(-1)
   assert.equal(alternate.model, 'MiniMax-H3-Image')
@@ -359,11 +372,11 @@ try {
   await page.locator('.render-history-item').filter({ hasText: '历史固定视角' }).click()
   assert.match(await page.getByTestId('render-geometry-audit').innerText(), /中心偏移 1.0%/)
 
-  await page.locator('.render-history-item').filter({ hasText: 'Qwen-Image-3.0' }).first().click()
+  await page.locator('.render-history-item').filter({ hasText: 'qwen-image-3.0' }).first().click()
   await page.getByRole('button', { name:'逐件复核',exact:true }).click()
   await page.getByTestId('render-instance-audit').getByText('桌面缺失').waitFor()
   await renderModel.selectOption('qwen-image-3.0')
-  await page.getByLabel('Qwen 出图方式').selectOption('preserve')
+  await page.getByLabel('构图方式').selectOption('preserve')
   assert.equal(await page.getByTestId('render-experiment-panel').count(),0)
   await page.getByRole('button', { name:'生成效果预览',exact:true }).click()
   await page.getByTestId('render-instance-audit').getByText('F1：只有柜体').waitFor()
@@ -371,8 +384,8 @@ try {
   assert.ok(submissions.at(-1).sceneReference?.png.startsWith('data:image/png;base64,'))
   assert.equal(await page.getByTestId('render-quality-audit').getByText('布局或商品还原未通过').count(),1)
   assert.match(await page.getByRole('img', {name: zone.name+'保留排版预览'}).getAttribute('src'), /layout-safe\.png$/)
-  await page.getByText('查看逐件审核有问题的 Qwen 原图',{exact:true}).click()
-  await page.getByRole('img',{name:'逐件审核有问题的 Qwen 原图'}).waitFor()
+  await page.getByText('查看逐件审核有问题的原图',{exact:true}).click()
+  await page.getByRole('img',{name:'逐件审核有问题的原图'}).waitFor()
 
   assert.deepEqual(pageErrors, [])
   await page.keyboard.press('Escape')

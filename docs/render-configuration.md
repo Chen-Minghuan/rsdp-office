@@ -1,6 +1,6 @@
 # 单空间 AI 效果图
 
-更新日期：2026-12-24。空间效果图可选 `gemini-nano-banana-3`（默认走 OpenAI 兼容中转网关，也可直连 TTAPI 官方接口）、MiniMax H3 和 Qwen Image。各模型使用当前空间和家具参考图，结果由后端保存为 PNG。
+更新日期：2026-12-24。空间效果图可选 `gemini-nano-banana-3`（默认走 `openAI` 兼容中转，也可使用 `gemini` 原生接口）、MiniMax H3 和 Qwen Image。各模型使用当前空间和家具参考图，结果由后端保存为 PNG。
 
 ## 使用方式
 
@@ -15,7 +15,7 @@
 
 ### 单图软装预览
 
-选择 **gemini-nano-banana-3** 或 **MiniMax H3**，将 **出图方式** 切到 **单图软装预览（试验）**。选择浅灰商务或暖木自然，并按需勾选绿植、墙饰、线性灯。布局放不下时会略过相应元素。点击 **生成软装预览**。AI 生成失败时，页面直接展示已保存的装修底图。TTAPI 任务失败且已配置 MiniMax H3 时，可点击 **改用 MiniMax H3 生成**，按当前布局和该任务的软装设置提交一次新任务。
+选择 **gemini-nano-banana-3** 或 **MiniMax H3**，将 **出图方式** 切到 **单图软装预览（试验）**。选择浅灰商务或暖木自然，并按需勾选绿植、墙饰、线性灯。布局放不下时会略过相应元素。点击 **生成软装预览**。AI 生成失败时，页面直接展示已保存的装修底图。`gemini` 任务失败且已配置 MiniMax H3 时，可点击 **改用 MiniMax H3 生成**，按当前布局和该任务的软装设置提交一次新任务。
 
 请求使用 `view=AUTO`、固定机位 `sceneReference` 和 `decoration`。其中 `theme` 为 `slate` 或 `oak`，软装开关为 `plant`、`wallAccent`、`linearLights`。浏览器需要可用的 WebGL 来导出底图。单图结果标为软装概念图，正式方案入口发起时仍绑定该确认版本。用 **标准多图** 对照商品或生成正式款式参考。实际对照见 [RENDER-021](tasks/RENDER-021-decor-render.md)。
 
@@ -23,37 +23,55 @@
 
 ## 后端配置
 
-### gemini-nano-banana-3（OpenAI 中转网关 / TTAPI）
+模型目录使用 `rsdp.render.providers`，配置 key 直接表示请求格式：`dashscope`、`minimax`、`gemini` 或 `openAI`。每项配置 `base-url`、`api-key` 和 `models` 列表。模型列表中的字符串同时作为界面显示名称和供应商请求的 `model` 值。更换同格式供应商只修改地址、密钥和模型列表，不修改 Client。`GET /api/v1/office/projects/{projectId}/render-previews/models` 返回当前凭据和地址配置可用的模型 ID、格式和能力元数据。
+
+```yaml
+rsdp:
+  render:
+    providers:
+      dashscope:
+        base-url: ${RSDP_RENDER_BASE_URL:https://dashscope.aliyuncs.com/api/v1}
+        api-key: ${RSDP_RENDER_API_KEY:${DASHSCOPE_API_KEY:}}
+        models:
+          - qwen-image-3.0
+          - qwen-image-3.0-pro
+        preserve-layout: true
+        instance-audit: true
+        max-references: 3
+```
+
+新的 `application.yml` 不再配置 `protocol` 字段。`RenderProperties` 中旧字段仅作为迁移回退保留。生图格式由注册的 Client Factory 处理；增加请求格式时新增对应 Client 和 Factory。模型 ID 在所有格式间必须唯一。同一个模型若要切换 `gemini` 和 `openAI` 请求格式，需要将模型 ID 从一个格式列表移动到另一个格式列表，不能同时配置两次。
+
+### gemini-nano-banana-3（openAI 中转 / gemini 原生）
 
 在 Java 启动环境中设置 `RSDP_RENDER_TTAPI_API_KEY`，或者写入本机私有文件 `~/.config/rsdp-office/render-ttapi.properties`，然后重启后端。Docker Compose 从部署环境读取同名变量。请求基地址默认 `https://ai2.tokenspace.net.cn`，可通过 `RSDP_RENDER_TTAPI_BASE_URL` 覆盖，须为有效的 https 地址。
 
 ```properties
 RSDP_RENDER_TTAPI_API_KEY=你的密钥
 RSDP_RENDER_TTAPI_BASE_URL=https://ai2.tokenspace.net.cn
-# 可选：auto（默认）| openai | ttapi
-RSDP_RENDER_TTAPI_PROTOCOL=auto
-# 如需默认选中 banana，可设置：
-# RSDP_RENDER_MODEL=gemini-nano-banana-3
+# 可选：openAI（默认）| gemini。auto 仅兼容旧配置
+RSDP_RENDER_TTAPI_PROTOCOL=openAI
 ```
 
 协议由 `RSDP_RENDER_TTAPI_PROTOCOL` 与基地址共同决定：
 
-- `auto`（默认）：基地址主机是 TTAPI 官方 `api.ttapi.org` / `api.ttapi.io` 时使用 **TTAPI 原生异步协议**；其余地址（含默认的 `https://ai2.tokenspace.net.cn` New API 中转网关）使用 **OpenAI 兼容接口**。
-- `openai`：强制使用 OpenAI 兼容接口，地址为 `{baseUrl}/v1/chat/completions`（`baseUrl` 已以 `/v1` 结尾时直接拼接 `/chat/completions`），请求头 `Authorization: Bearer <key>`。
-- `ttapi`：强制使用 TTAPI 原生异步接口，提交 `POST {baseUrl}/gemini/image/generate`、查询 `GET {baseUrl}/gemini/image/fetch?jobId=…`，请求头 `TT-API-KEY: <key>`。注意默认的 `https://ai2.tokenspace.net.cn` 是 New API 网关，**没有** `/gemini/image/*` 路由（会返回前端 HTML），不要对它设置 `ttapi`。
+- `auto`（旧配置兼容）：基地址主机是 TTAPI 官方 `api.ttapi.org` / `api.ttapi.io` 时使用 **gemini 原生异步协议**；其余地址使用 **openAI 兼容接口**。新配置应明确填写 `gemini` 或 `openAI`，协议由请求格式决定，不由供应商名称决定。
+- `openAI`：强制使用 OpenAI 兼容接口，地址为 `{baseUrl}/v1/chat/completions`（`baseUrl` 已以 `/v1` 结尾时直接拼接 `/chat/completions`），请求头 `Authorization: Bearer <key>`。配置绑定不区分大小写，运行时和快照统一写成 `openAI`。
+- `gemini`：强制使用 gemini 原生异步接口，提交 `POST {baseUrl}/gemini/image/generate`、查询 `GET {baseUrl}/gemini/image/fetch?jobId=…`，请求头 `TT-API-KEY: <key>`。注意默认的 `https://ai2.tokenspace.net.cn` 是 New API 网关，**没有** `/gemini/image/*` 路由，不要对它设置 `gemini`。
+
+旧配置中的 `ttapi` 和小写 `openai` 仍作为兼容别名接受。运行时快照和状态文案统一使用 `gemini` 与 `openAI` 命名。
 
 **OpenAI 兼容模式行为**：提交请求后后端立即返回 `SUBMITTING` 记录，由独立后台线程池执行同步生图（最多并行 2 个，HTTP 超时 5 分钟，界面显示「生成中」），与 MiniMax 一样不会阻塞提交接口。请求体为标准 `chat.completions` 多模态消息（`model=gemini-nano-banana-3`、`stream=false`，文本提示词追加横向 3:2 画幅要求，参考图以 `data:image/png;base64,…` 的 `image_url` 依次传入）。解析结果时依次兼容 `message.images`、`content` 数组、文本中的 Markdown 图片（`![image](data:image/…;base64,…)`）或 `https://` 地址，以及 `data[].b64_json`。base64 图片（实测网关返回 JPEG）经像素上限校验后转为 PNG 直接保存；`https://` 图片地址走原有下载域名校验（允许配置的基地址域名与 `cdn.ttapi.io`、`cloudflarer2.ttapi.io`）后转存为 PNG。成图先落盘置为 `SUCCEEDED`，再异步补写质量审核（前端通过 `auditPending` 继续轮询）。连接超时或异常结果按失败处理，不自动重发以免重复计费；重试由用户点击发起，快照不一致时保留为历史预览。
 
-密钥生效后，概念预览和正式方案的「生成模型」均会显示 **gemini-nano-banana-3**。设置 `RSDP_RENDER_MODEL=gemini-nano-banana-3` 可将其设为默认模型（未设置时默认模型仍为 `RSDP_RENDER_MODEL` 指定的模型）。Qwen 的 Direct 改写和固定种子实验仍需选择 Qwen，`gemini-nano-banana-3` 不支持这两项参数。
+密钥生效后，概念预览和正式方案的「生成模型」列表会显示 **gemini-nano-banana-3**。打开弹窗后不会预选模型，须明确选择后才能生成。Qwen 的 Direct 改写和固定种子实验仍需选择 Qwen，`gemini-nano-banana-3` 不支持这两项参数。
 
-参考 [TTAPI 任务查询文档](https://docs.ttapi.io/api/cn/gemini/fetch)（仅 `ttapi` 原生模式适用）。
+参考 [TTAPI 任务查询文档](https://docs.ttapi.io/api/cn/gemini/fetch)（仅 `gemini` 原生模式适用）。
 
 ### MiniMax H3
 
 在启动环境或本机 `~/.config/rsdp-office/render-minimax.properties` 中指定以下配置，重启 Java 后端即可生效。
 
 ```properties
-RSDP_RENDER_MODEL=MiniMax-H3-Image
 RSDP_RENDER_MINIMAX_API_KEY=你的MiniMax密钥
 RSDP_RENDER_MINIMAX_BASE_URL=https://api.minimax.cn/v1
 ```
@@ -74,7 +92,6 @@ RSDP_RENDER_MINIMAX_BASE_URL=https://api.minimax.cn/v1
 
 ```properties
 DASHSCOPE_API_KEY=你的百炼密钥
-RSDP_RENDER_MODEL=qwen-image-3.0
 RSDP_RENDER_BASE_URL=https://dashscope.aliyuncs.com/api/v1
 ```
 
@@ -83,7 +100,6 @@ RSDP_RENDER_BASE_URL=https://dashscope.aliyuncs.com/api/v1
 | `DASHSCOPE_API_KEY` | 已有识别密钥默认同时供生图使用；账号需开通对应模型和地域权限 |
 | `RSDP_RENDER_API_KEY` | 可选独立生图密钥；不需要时省略，显式空值不会回退 |
 | `RSDP_RENDER_BASE_URL` | 百炼**原生 API** 基地址，末尾到 `/api/v1`；与识别的 `/compatible-mode/v1` 不同 |
-| `RSDP_RENDER_MODEL` | 配置弹窗默认模型和旧客户端未指定模型时使用的模型。也可将对应供应商的选项配置为 `qwen-image-3.0-pro`、`MiniMax-H3-Image-Highspeed` 或 `gemini-nano-banana-3` |
 | `RSDP_RENDER_STORAGE_DIRECTORY` | 本地图片目录，默认 `uploads/render-previews`；由后端提供 `/uploads/render-previews/**` |
 
 支持业务空间专属地址，例如 `https://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/api/v1`；新加坡地址为 `https://{WorkspaceId}.ap-southeast-1.maas.aliyuncs.com/api/v1`（旧地址 `https://dashscope-intl.aliyuncs.com/api/v1`）。密钥与地域需对应。

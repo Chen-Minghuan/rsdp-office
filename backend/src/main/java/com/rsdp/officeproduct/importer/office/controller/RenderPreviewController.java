@@ -6,6 +6,7 @@ import com.rsdp.officeproduct.importer.office.dto.RenderPreviewRequest;
 import com.rsdp.officeproduct.importer.office.service.OfficeProjectAccessService;
 import com.rsdp.officeproduct.importer.office.service.OfficeProjectPermission;
 import com.rsdp.officeproduct.importer.office.service.RenderPreviewService;
+import com.rsdp.officeproduct.importer.service.render.RenderImageModelResolver;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.*;
 import java.util.List;
@@ -27,7 +28,7 @@ public class RenderPreviewController {
         return Result.ok(service.list(projectId, zoneId));
     }
     @GetMapping("/models")
-    public Result<RenderPreviewService.ModelOptions> models(@PathVariable String projectId) {
+    public Result<RenderImageModelResolver.Options> models(@PathVariable String projectId) {
         access.requireFloorAccess(projectId);
         return Result.ok(service.modelOptions());
     }

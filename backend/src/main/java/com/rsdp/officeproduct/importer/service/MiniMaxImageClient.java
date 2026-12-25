@@ -3,11 +3,10 @@ package com.rsdp.officeproduct.importer.service;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.rsdp.officeproduct.importer.common.BusinessException;
-import com.rsdp.officeproduct.importer.config.RenderProperties;
+import com.rsdp.officeproduct.importer.config.RenderProperties.Connection;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.DisposableBean;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
-import org.springframework.stereotype.Service;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -24,36 +23,28 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
-@Service
 @RequiredArgsConstructor
 public class MiniMaxImageClient implements DisposableBean {
     private static final Set<String> BASE_URLS = Set.of("https://api.minimax.cn/v1", "https://api.minimax.io/v1");
     private static final Duration TIMEOUT = Duration.ofSeconds(615);
     private static final int MAX_RESPONSE_BYTES = 28_000_000;
-    private final RenderProperties properties;
+    private final Connection connection;
     private final ObjectMapper json;
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10))
         .followRedirects(HttpClient.Redirect.NEVER).build();
     private final ThreadPoolTaskExecutor workers = workers();
 
-    public static boolean supportsModel(String model) {
-        return "MiniMax-H3-Image".equals(model) || "MiniMax-H3-Image-Highspeed".equals(model);
-    }
-
     public boolean available() {
-        String key = properties.getMiniMax().getApiKey();
-        return key != null && !key.isBlank() && BASE_URLS.contains(base());
+        return !connection.apiKey().isBlank() && BASE_URLS.contains(base());
     }
 
     public void requireConfigured() {
-        String key = properties.getMiniMax().getApiKey();
-        if (key == null || key.isBlank()) throw new BusinessException("尚未配置 MiniMax 生图密钥，请设置 RSDP_RENDER_MINIMAX_API_KEY");
+        if (connection.apiKey().isBlank()) throw new BusinessException("尚未配置 MiniMax 生图密钥，请检查生图服务配置");
         if (!BASE_URLS.contains(base())) throw new BusinessException("MiniMax 生图地址须为中国站或国际站的官方 /v1 接口");
     }
 
     public String base() {
-        String url = properties.getMiniMax().getBaseUrl();
-        return url == null ? "" : url.strip().replaceAll("/+$", "");
+        return connection.baseUrl();
     }
 
     public void execute(Runnable render) { workers.execute(render); }
@@ -76,7 +67,6 @@ public class MiniMaxImageClient implements DisposableBean {
 
     HttpRequest request(String model, List<byte[]> references, String prompt) {
         requireConfigured();
-        if (!supportsModel(model)) throw new BusinessException("当前 MiniMax 生图模型未受支持");
         if (references == null || references.isEmpty() || references.size() > 3) throw new BusinessException("空间生图参考图数量须为 1 至 3 张");
         if (prompt == null || prompt.isBlank() || prompt.codePointCount(0, prompt.length()) > 32_000) {
             throw new BusinessException("MiniMax 生图提示词超出限制，请精简空间装修要求或减少单次模块数");
@@ -90,7 +80,7 @@ public class MiniMaxImageClient implements DisposableBean {
             if (body.length > 64 * 1024 * 1024) throw new BusinessException("MiniMax 生图参考图超过请求大小限制");
             return HttpRequest.newBuilder(URI.create(base() + "/images/edits"))
                 .timeout(TIMEOUT)
-                .header("Authorization", "Bearer " + properties.getMiniMax().getApiKey().strip())
+                .header("Authorization", "Bearer " + connection.apiKey())
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofByteArray(body)).build();
         } catch (IOException error) {
@@ -140,7 +130,7 @@ public class MiniMaxImageClient implements DisposableBean {
         return executor;
     }
 
-    @Override public void destroy() { workers.shutdown(); }
+    @Override public void destroy() { workers.shutdown(); http.close(); }
 
     public record GeneratedImage(String requestId, byte[] png) {}
 }

@@ -355,7 +355,7 @@ try {
       }
       return ok(confirmation)
     }
-    if (path.endsWith('/render-previews/models')) return ok({ defaultModel: 'qwen-image-3.0', models: ['qwen-image-3.0'] })
+    if (path.endsWith('/render-previews/models')) return ok({ models: ['qwen-image-3.0'] })
     if (path.endsWith('/render-previews')) {
       if (method === 'GET') return ok([])
       const body = request.postDataJSON()

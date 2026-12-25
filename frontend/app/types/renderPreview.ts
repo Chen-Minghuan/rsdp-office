@@ -40,8 +40,26 @@ export interface RenderPreviewRequest {
 }
 
 export interface RenderModelOptions {
-  defaultModel: string | null
   models: string[]
+  options?: RenderModelOption[]
+}
+
+export interface RenderModelOption {
+  id: string
+  label: string
+  format: string
+  alternateFormat?: string | null
+  capabilities: {
+    fixedScene: boolean
+    decoration: boolean
+    decorProducts: boolean
+    preserveLayout: boolean
+    instanceAudit: boolean
+    promptExtend: 'DIRECT' | 'AUTOMATIC' | 'NONE'
+    seed: boolean
+    background: boolean
+    maxReferences: number
+  }
 }
 
 export interface RenderQualityAudit {
@@ -128,6 +146,7 @@ export interface RenderProductUnderstanding {
 }
 
 export interface RenderPreview {
+  modelOption?: RenderModelOption
   previewId: string
   zoneId: string
   zoneName: string

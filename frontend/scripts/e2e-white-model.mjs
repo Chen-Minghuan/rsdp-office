@@ -52,7 +52,7 @@ try {
     if (path === '/api/v1/products/R1/local-replacements') {
       return respond(hasConfirmedReplacement ? [{ localProductId: 'L1', localVariantId: 'LOCAL-V1' }] : [])
     }
-    if (path.endsWith('/render-previews/models')) return respond({ defaultModel: 'qwen-image-3.0', models: ['qwen-image-3.0'] })
+    if (path.endsWith('/render-previews/models')) return respond({ models: ['qwen-image-3.0'] })
     if (path.endsWith('/render-previews') && request.method() === 'POST') {
       const body = request.postDataJSON()
       renderSubmissions.push(body)
