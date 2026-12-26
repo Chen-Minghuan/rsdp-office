@@ -8,26 +8,30 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
-class OpenAiImageClientTest {
+class OpenAiImageModelTest {
     @Test void supportsBackgroundInlinePngAndUrlResultsUsingGatewayDownloadChecks() {
         var http = mock(RenderImageProviderClient.class);
         var files = mock(RenderPreviewFiles.class);
-        var input = new RenderImageClient.Request("chat", List.of(new byte[]{1}), "布局", RenderGenerationOptions.baseline());
+        var input = new RenderImageModel.Request(List.of(new byte[]{1}), "布局", RenderGenerationOptions.baseline());
         String base = "https://api.ttapi.org";
         String url = base + "/image.png";
         byte[] png = {1, 2, 3};
         when(http.base()).thenReturn(base);
-        when(http.generateOpenAi(input.model(), input.references(), input.prompt())).thenReturn(
+        when(http.generateOpenAi("chat", input.references(), input.prompt())).thenReturn(
             new RenderImageProviderClient.OpenAiImage("inline", png, null), new RenderImageProviderClient.OpenAiImage("remote", null, url));
         when(files.downloadTtapi("preview", url, base)).thenReturn("saved.png");
-        try (var client = new OpenAiImageClient(http)) {
+        var config = new com.rsdp.officeproduct.importer.config.RenderProperties.ModelConfig();
+        config.setModelName("chat");
+        config.setModelId("local");
+        var settings = RenderImageModelRegistry.settings(new OpenAiImageModel.Factory(null), config);
+        try (var client = new OpenAiImageModel(settings, http)) {
             assertTrue(client.capabilities().background());
             var task = mock(Runnable.class);
             client.execute(task);
             verify(http).execute(task);
             assertArrayEquals(png, client.submit(input).png());
             var remote = client.submit(input);
-            assertEquals(RenderImageClient.Status.SUCCEEDED, remote.status());
+            assertEquals(RenderImageModel.Status.SUCCEEDED, remote.status());
             assertNull(remote.png());
             assertEquals("saved.png", client.download(files, "preview", remote.imageUrl()));
         }

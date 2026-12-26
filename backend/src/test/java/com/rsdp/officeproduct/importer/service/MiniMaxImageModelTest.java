@@ -2,7 +2,8 @@ package com.rsdp.officeproduct.importer.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.rsdp.officeproduct.importer.common.BusinessException;
-import com.rsdp.officeproduct.importer.config.RenderProperties.Connection;
+import com.rsdp.officeproduct.importer.config.RenderProperties.ModelConfig;
+import com.rsdp.officeproduct.importer.service.render.RenderImageModelRegistry;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
@@ -11,19 +12,26 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-class MiniMaxImageClientTest {
-    private final MiniMaxImageClient.Factory factory = new MiniMaxImageClient.Factory(new ObjectMapper());
-    private final MiniMaxImageClient client = factory.create(new Connection("https://api.minimax.cn/v1", "test-minimax"));
+class MiniMaxImageModelTest {
+    private final MiniMaxImageModel.Factory factory = new MiniMaxImageModel.Factory(new ObjectMapper());
+    private final MiniMaxImageModel client = model("https://api.minimax.cn/v1", "test-minimax");
+    private MiniMaxImageModel model(String baseUrl, String key) {
+        var config = new ModelConfig();
+        config.setModelName("MiniMax-H3-Image");
+        config.setBaseUrl(baseUrl);
+        config.setApiKey(key);
+        return factory.create(RenderImageModelRegistry.settings(factory, config));
+    }
 
     @AfterEach void close() { client.close(); }
 
     @Test void editsImagesUsingTheOfficialEndpointAndSeparateKey() {
-        try (var missing = factory.create(new Connection(client.base(), ""));
-             var wrong = factory.create(new Connection("https://example.com/v1", "test-minimax"))) {
+        try (var missing = model(client.base(), "");
+             var wrong = model("https://example.com/v1", "test-minimax")) {
             assertThrows(BusinessException.class, missing::requireConfigured);
             assertThrows(BusinessException.class, wrong::requireConfigured);
         }
-        var request=client.request("MiniMax-H3-Image",List.of(new byte[]{1,2,3}),"保持家具位置");
+        var request=client.request(List.of(new byte[]{1,2,3}),"保持家具位置");
         assertEquals("https://api.minimax.cn/v1/images/edits",request.uri().toString());
         assertEquals("POST",request.method());
         assertEquals("Bearer test-minimax",request.headers().firstValue("Authorization").orElseThrow());

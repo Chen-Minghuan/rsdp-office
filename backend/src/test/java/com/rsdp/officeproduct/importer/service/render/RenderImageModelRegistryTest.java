@@ -3,89 +3,125 @@ package com.rsdp.officeproduct.importer.service.render;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.config.RenderProperties;
-import com.rsdp.officeproduct.importer.service.MiniMaxImageClient;
-import com.rsdp.officeproduct.importer.service.QwenImageClient;
-import com.rsdp.officeproduct.importer.config.RenderProperties.Provider;
-import com.rsdp.officeproduct.importer.config.RenderProperties.Connection;
-import com.rsdp.officeproduct.importer.service.render.RenderImageClient.Capabilities;
-import com.rsdp.officeproduct.importer.service.render.RenderImageClient.Extension;
+import com.rsdp.officeproduct.importer.config.RenderProperties.ModelConfig;
+import com.rsdp.officeproduct.importer.office.service.RenderGenerationOptions;
+import com.rsdp.officeproduct.importer.service.DashScopeImageModel;
+import com.rsdp.officeproduct.importer.service.MiniMaxImageModel;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.context.properties.bind.Binder;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.boot.env.YamlPropertySourceLoader;
 import org.springframework.core.io.ClassPathResource;
+import org.springframework.http.MediaType;
 import org.springframework.mock.env.MockEnvironment;
+import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.web.client.RestTemplate;
 import java.util.List;
-import java.util.Set;
-import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.*;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 
 class RenderImageModelRegistryTest {
-    @Test void modelsShareClientAndEveryEnabledModelIsListed() {
-        var connections = new AtomicInteger();
-        var client = new StubClient();
-        var factory = new RenderImageClient.Factory() {
-            public Set<String> formats() { return Set.of("Test-Format"); }
-            public RenderImageClient create(Connection connection) {
-                connections.incrementAndGet();
-                assertEquals("https://render.example.test/v1", connection.baseUrl());
-                assertEquals("test-secret", connection.apiKey());
-                return client;
-            }
-        };
-        var properties = new RenderProperties();
-        properties.getProviders().put("test-format", provider(List.of("image-a", "image-b")));
-        assertFalse(properties.toString().contains("test-secret"));
-        var registry = new RenderImageModelRegistry(properties, List.of(factory));
+    @EnableConfigurationProperties(RenderProperties.class)
+    static class Config {}
 
-        assertEquals(1, connections.get());
-        assertSame(client, registry.require("image-a").client());
-        assertSame(client, registry.require("image-b").client());
-        assertEquals(List.of("image-a", "image-b"), registry.available().stream().map(RenderImageModelRegistry.Option::id).toList());
-        assertEquals("image-b", registry.require("image-b").option().label());
-        assertEquals("test-format", registry.require("image-b").client().format());
-        registry.destroy();
-        assertEquals(1, client.closed);
+    @Test void bindsGroupedModelsAndRejectsObsoleteConfiguration() {
+        var runner = new ApplicationContextRunner().withUserConfiguration(Config.class)
+            .withPropertyValues("rsdp.render.open-ai[0].model-name=shared", "rsdp.render.open-ai[0].model-id=first",
+                "rsdp.render.open-ai[1].model-name=shared", "rsdp.render.open-ai[1].model-label=Backup");
+        runner.run(context -> {
+            var models = context.getBean(RenderProperties.class).getOpenAi();
+            assertEquals(2, models.size());
+            assertEquals("first", models.getFirst().getModelId());
+            assertEquals("Backup", models.getLast().getModelLabel());
+        });
+        runner.withPropertyValues("rsdp.render.providers.openAI.models[0]=old").run(context ->
+            assertNotNull(context.getStartupFailure()));
     }
 
-    @Test void disabledModelsAreNotListedAndUnknownModelCannotResolve() {
+    @Test void closesAlreadyCreatedInstancesOnRegistrationFailure() {
         var properties = new RenderProperties();
-        var disabled = provider(List.of("hidden"));
+        properties.setDashscope(List.of(model("dup", "a", "one"), model("dup", "b", "two")));
+        var factory = mock(RenderImageModel.Factory.class);
+        var first = mock(RenderImageModel.class);
+        when(factory.format()).thenReturn("dashscope");
+        when(factory.supported()).thenReturn(new DashScopeImageModel.Factory(http).supported());
+        when(factory.create(any())).thenReturn(first);
+        assertThrows(IllegalArgumentException.class, () -> new RenderImageModelRegistry(properties, List.of(factory)));
+        verify(first).close();
+    }
+    private final RestTemplate http = new RestTemplate();
+    private final ObjectMapper json = new ObjectMapper();
+    private final List<RenderImageModel.Factory> factories = List.of(new DashScopeImageModel.Factory(http),
+        new MiniMaxImageModel.Factory(json), new GeminiImageModel.Factory(json), new OpenAiImageModel.Factory(json));
+
+    private ModelConfig model(String id, String name, String host) {
+        var config = new ModelConfig();
+        config.setModelId(id);
+        config.setModelName(name);
+        config.setBaseUrl("https://" + host + ".test/api/v1/");
+        config.setApiKey(" test-secret-" + host + " ");
+        return config;
+    }
+
+    @Test void sameProtocolIsolatesEndpointsKeysNamesAndOptions() throws Exception {
+        var properties = new RenderProperties();
+        var first = model("local-a", "shared", "one");
+        first.setModelLabel("首选");
+        first.setMaxReferences(2);
+        first.setSeed(false);
+        var second = model("local-b", "shared", "two");
+        var third = model(null, "other", "two");
+        var disabled = model("disabled", "shared", "one");
         disabled.setEnabled(false);
-        properties.getProviders().put("test-format", disabled);
-        var registry = new RenderImageModelRegistry(properties, List.of(new StubFactory()));
-
-        assertTrue(registry.available().isEmpty());
-        assertNull(registry.find("missing"));
-        assertThrows(BusinessException.class, () -> registry.require("missing"));
-        assertThrows(BusinessException.class, () -> new RenderImageModelResolver(registry).resolve("hidden"));
+        properties.setDashscope(List.of(first, second, third, disabled));
+        var server = MockRestServiceServer.bindTo(http).build();
+        var registry = new RenderImageModelRegistry(properties, factories);
+        try {
+            var resolver = new RenderImageModelResolver(registry);
+            assertEquals(List.of("local-a", "local-b", "other"), resolver.options().models());
+            assertEquals(List.of("首选", "shared", "other"), registry.available().stream().map(RenderImageModel.Option::label).toList());
+            assertFalse(json.writeValueAsString(resolver.options()).contains("test-secret"));
+            assertFalse(properties.toString().contains("test-secret"));
+            assertThrows(BusinessException.class, () -> resolver.resolve("disabled"));
+            assertThrows(BusinessException.class, () -> resolver.resolve("missing"));
+            assertNotSame(registry.require("local-a"), registry.require("local-b"));
+            var seeded = RenderGenerationOptions.from(null, null, null, 42L, null);
+            assertThrows(BusinessException.class, () -> registry.require("local-a").configure(seeded, false, true, null));
+            assertEquals(2, registry.require("local-a").capabilities().maxReferences());
+            assertEquals(3, registry.require("local-b").capabilities().maxReferences());
+            for (var config : List.of(first, second, third)) {
+                server.expect(requestTo(config.connection().baseUrl() + "/services/aigc/image-generation/generation"))
+                    .andExpect(header("Authorization", "Bearer " + config.connection().apiKey()))
+                    .andExpect(jsonPath("$.model").value(config.getModelName()))
+                    .andExpect(config == second ? jsonPath("$.parameters.seed").value(42) : jsonPath("$.parameters.seed").doesNotExist())
+                    .andRespond(withSuccess("{\"output\":{\"task_id\":\"task\"}}", MediaType.APPLICATION_JSON));
+            }
+            for (var id : resolver.options().models()) {
+                var instance = resolver.resolve(id);
+                var options = instance.configure(id.equals("local-b") ? seeded : RenderGenerationOptions.baseline(), false, true, null);
+                assertEquals("task", instance.submit(new RenderImageModel.Request(List.of(new byte[]{1}), "布局", options)).taskId());
+            }
+            server.verify();
+        } finally { registry.destroy(); }
     }
 
-    @Test void rejectsUnknownAndLegacyFormatsEvenWithRealGatewayFactories() {
-        var json = new ObjectMapper();
-        for (String key : List.of("auto", "ttapi", "shared")) {
-            var properties = new RenderProperties();
-            properties.getProviders().put(key, provider(List.of("model")));
-            assertThrows(IllegalArgumentException.class, () -> new RenderImageModelRegistry(properties,
-                List.of(new GeminiImageClient.Factory(json), new OpenAiImageClient.Factory(json))));
-        }
-    }
-
-    @Test void rejectsDuplicateFactoriesFormatsModelsAndCapabilityConflicts() {
+    @Test void rejectsDuplicateFactoriesMissingNamesDuplicateIdsAndInvalidCapabilities() {
         var properties = new RenderProperties();
-        var factory = new StubFactory();
+        var factory = factories.getFirst();
         assertThrows(IllegalStateException.class, () -> new RenderImageModelRegistry(properties, List.of(factory, factory)));
-        var first = provider(List.of("image-a"));
-        properties.getProviders().put("test-format", first);
-        properties.getProviders().put("TEST-FORMAT", provider(List.of("image-b")));
-        assertThrows(IllegalArgumentException.class, () -> new RenderImageModelRegistry(properties, List.of(factory)));
-        properties.getProviders().remove("TEST-FORMAT");
-        properties.getProviders().put("gemini", provider(List.of("image-a")));
-        assertThrows(IllegalArgumentException.class, () -> new RenderImageModelRegistry(properties,
-            List.of(factory, new GeminiImageClient.Factory(new ObjectMapper()))));
-        properties.getProviders().remove("gemini");
+        var first = model("id", " ", "one");
+        properties.getDashscope().add(first);
+        assertThrows(IllegalArgumentException.class, () -> new RenderImageModelRegistry(properties, factories));
+        first.setModelName("shared");
+        assertThrows(IllegalArgumentException.class, () -> new RenderImageModelRegistry(properties, List.of()));
+        properties.getGemini().add(model("id", "other", "two"));
+        assertThrows(IllegalArgumentException.class, () -> new RenderImageModelRegistry(properties, factories));
+        properties.getGemini().clear();
         first.setMaxReferences(4);
-        assertThrows(IllegalArgumentException.class, () -> new RenderImageModelRegistry(properties, List.of(factory)));
+        assertThrows(IllegalArgumentException.class, () -> new RenderImageModelRegistry(properties, factories));
     }
 
     @Test void bindsApplicationYamlWithOnlyTestCredentials() throws Exception {
@@ -94,64 +130,32 @@ class RenderImageModelRegistryTest {
         new YamlPropertySourceLoader().load("config", new ClassPathResource("application.yml"))
             .forEach(environment.getPropertySources()::addLast);
         var properties = Binder.get(environment).bind("rsdp.render", RenderProperties.class).get();
-        assertEquals(Set.of("dashscope", "minimax", "gemini", "openAI"), properties.getProviders().keySet());
-        var json = new ObjectMapper();
-        var registry = new RenderImageModelRegistry(properties, List.of(new QwenImageClient.Factory(new RestTemplate()),
-            new MiniMaxImageClient.Factory(json), new GeminiImageClient.Factory(json), new OpenAiImageClient.Factory(json)));
+        var registry = new RenderImageModelRegistry(properties, factories);
         try {
             assertEquals(List.of("qwen-image-3.0", "qwen-image-3.0-pro", "MiniMax-H3-Image", "MiniMax-H3-Image-Highspeed",
                 "gemini-nano-banana-3"), new RenderImageModelResolver(registry).options().models());
-            assertInstanceOf(QwenImageClient.class, registry.require("qwen-image-3.0").client());
-            assertInstanceOf(MiniMaxImageClient.class, registry.require("MiniMax-H3-Image").client());
-            assertInstanceOf(OpenAiImageClient.class, registry.require("gemini-nano-banana-3").client());
+            assertInstanceOf(DashScopeImageModel.class, registry.require("qwen-image-3.0"));
+            assertInstanceOf(MiniMaxImageModel.class, registry.require("MiniMax-H3-Image"));
+            assertInstanceOf(OpenAiImageModel.class, registry.require("gemini-nano-banana-3"));
             assertEquals("openAI", registry.require("gemini-nano-banana-3").option().format());
         } finally { registry.destroy(); }
     }
 
-    @Test void formatNotHostSelectsClientAndInvalidConnectionsAreFiltered() {
+    @Test void formatNotHostSelectsModelAndInvalidConnectionsAreFiltered() {
         var properties = new RenderProperties();
-        var open = provider(List.of("chat"));
+        var open = model("chat", "shared", "one");
         open.setBaseUrl("https://api.ttapi.org");
-        properties.getProviders().put("openai", open);
-        properties.getProviders().put("gemini", provider(List.of("native")));
-        var missing = provider(List.of("no-key"));
+        properties.getOpenAi().add(open);
+        properties.getGemini().add(model("native", "shared", "one"));
+        var missing = model(null, "no-key", "one");
         missing.setApiKey("");
-        missing.setBaseUrl("https://dashscope.aliyuncs.com/api/v1");
-        properties.getProviders().put("dashscope", missing);
-        properties.getProviders().put("minimax", provider(List.of("invalid-address")));
-        var json = new ObjectMapper();
-        var registry = new RenderImageModelRegistry(properties, List.of(new GeminiImageClient.Factory(json),
-            new OpenAiImageClient.Factory(json), new QwenImageClient.Factory(new RestTemplate()), new MiniMaxImageClient.Factory(json)));
+        properties.getDashscope().add(missing);
+        properties.getMinimax().add(model(null, "invalid-address", "one"));
+        var registry = new RenderImageModelRegistry(properties, factories);
         try {
-            assertEquals(List.of("openAI", "gemini"), registry.available().stream().map(RenderImageModelRegistry.Option::format).toList());
-            assertInstanceOf(OpenAiImageClient.class, registry.require("chat").client());
-            assertInstanceOf(GeminiImageClient.class, registry.require("native").client());
+            assertEquals(List.of("gemini", "openAI"), registry.available().stream().map(RenderImageModel.Option::format).toList());
+            assertInstanceOf(OpenAiImageModel.class, registry.require("chat"));
+            assertInstanceOf(GeminiImageModel.class, registry.require("native"));
         } finally { registry.destroy(); }
-    }
-
-    private static Provider provider(List<String> modelIds) {
-        var provider = new Provider();
-        provider.setBaseUrl("https://render.example.test/v1/");
-        provider.setApiKey(" test-secret ");
-        provider.setModels(modelIds);
-        return provider;
-    }
-
-    private static final class StubFactory implements RenderImageClient.Factory {
-        public Set<String> formats() { return Set.of("test-format"); }
-        public RenderImageClient create(Connection connection) { return new StubClient(); }
-    }
-
-    private static final class StubClient implements RenderImageClient {
-        private int closed;
-        public void close() { closed++; }
-        private final Capabilities capabilities = new Capabilities(false, false, false, false, false,
-            Extension.DIRECT, true, false, 3);
-        public String format() { return "test-format"; }
-        public String platform() { return "test"; }
-        public Capabilities capabilities() { return capabilities; }
-        public boolean available() { return true; }
-        public void requireConfigured(String model) { }
-        public Result submit(Request request) { return Result.accepted("task-1", "request-1"); }
     }
 }

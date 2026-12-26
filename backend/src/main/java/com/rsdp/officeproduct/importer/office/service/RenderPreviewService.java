@@ -10,8 +10,7 @@ import com.rsdp.officeproduct.importer.office.entity.RenderPreview;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeWorkspaceLockMapper;
 import com.rsdp.officeproduct.importer.office.mapper.RenderPreviewMapper;
 import com.rsdp.officeproduct.importer.service.*;
-import com.rsdp.officeproduct.importer.service.render.RenderImageClient;
-import com.rsdp.officeproduct.importer.service.render.RenderImageModelRegistry.Binding;
+import com.rsdp.officeproduct.importer.service.render.RenderImageModel;
 import com.rsdp.officeproduct.importer.service.render.RenderImageModelResolver;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -115,12 +114,12 @@ public class RenderPreviewService {
         if(!reservation.created())return response(reservation.entry());
 
         var entry = reservation.entry();
-        var input = new RenderImageClient.Request(model, prepared.referenceImages(), entry.getPrompt(), effectiveOptions);
-        if (!capabilities.background()) return response(submit(entry, binding.client(), input));
+        var input = new RenderImageModel.Request(prepared.referenceImages(), entry.getPrompt(), effectiveOptions);
+        if (!capabilities.background()) return response(submit(entry, binding, input));
         ObjectNode reserved = response(entry);
         try {
-            binding.client().execute(() -> {
-                try { submit(entry, binding.client(), input); }
+            binding.execute(() -> {
+                try { submit(entry, binding, input); }
                 catch(RuntimeException error) {
                     log.warn("Could not finalize render {} ({})",entry.getPreviewId(),error.getClass().getSimpleName());
                 }
@@ -132,7 +131,7 @@ public class RenderPreviewService {
         }
     }
 
-    private RenderPreview submit(RenderPreview entry, RenderImageClient client, RenderImageClient.Request input) {
+    private RenderPreview submit(RenderPreview entry, RenderImageModel client, RenderImageModel.Request input) {
         try {
             boolean background = client.capabilities().background();
             if (background) updateTiming(entry,timing->timing.put("submittedAt",System.currentTimeMillis()));
@@ -185,7 +184,7 @@ public class RenderPreviewService {
     }
 
     private PreparedSubmission prepareSubmission(String projectId,RenderPreviewRequest request,SceneSelection selection,
-                                                  RenderGenerationOptions options,long requestStartedAt,Binding binding,RenderSceneReference capture) {
+                                                  RenderGenerationOptions options,long requestStartedAt,RenderImageModel binding,RenderSceneReference capture) {
         boolean preserve=request.isPreserveLayout();
         boolean sceneReference=preserve||binding.option().capabilities().fixedScene()&&options.concise();
         JsonNode scene=selection.scene();
@@ -199,10 +198,10 @@ public class RenderPreviewService {
         entry.setZoneName(scene.path("zone").path("name").asText("未命名空间"));entry.setCanvasRevision(selection.canvasRevision());
         entry.setClientChangeId(request.getClientChangeId());entry.setSnapshotJson(encode(scene));
         entry.setStyle(request.getStyle());entry.setView(request.getView());entry.setInstructions(request.getInstructions());
-        entry.setModel(binding.option().id());entry.setProviderBaseUrl(binding.baseUrl());entry.setStatus("SUBMITTING");
+        entry.setModel(binding.option().id());entry.setProviderBaseUrl(binding.settings().connection().baseUrl());entry.setStatus("SUBMITTING");
         ObjectNode storedScene=scene.deepCopy();
         ObjectNode references=storedScene.putObject("renderProductReferences");
-        references.putObject("modelRoute").put("format", binding.option().format());
+        references.putObject("modelRoute").put("format", binding.option().format()).put("modelName", binding.settings().modelName());
         references.set("modelOption", json.valueToTree(binding.option()));
         entry.setCreatedAt(LocalDateTime.now());entry.setUpdatedAt(entry.getCreatedAt());
         boolean decorated=request.getDecoration()!=null;
@@ -339,7 +338,7 @@ public class RenderPreviewService {
         try {
             var route = decode(entry.getSnapshotJson()).path("renderProductReferences").path("modelRoute");
             var client = models.polling(entry.getModel(), entry.getProviderBaseUrl(), route);
-            var result = client.poll(entry.getProviderTaskId(), entry.getProviderBaseUrl());
+            var result = client.poll(entry.getProviderTaskId());
             applyResult(entry, client, result, true);
             if (result.requestId()!=null) entry.setProviderRequestId(result.requestId());
         } catch(RuntimeException error) { restorePoll(projectId,previewId,start.previousStatus());throw error; }
@@ -355,13 +354,13 @@ public class RenderPreviewService {
         return response(finished);
     }
 
-    private void applyResult(RenderPreview entry, RenderImageClient client, RenderImageClient.Result result, boolean poll) {
+    private void applyResult(RenderPreview entry, RenderImageModel client, RenderImageModel.Result result, boolean poll) {
         switch (result.status()) {
             case PENDING, RUNNING -> {
                 entry.setStatus(result.status().name());
                 if (poll) updateTiming(entry, timing -> {
                     timing.put("lastPolledAt", System.currentTimeMillis());
-                    if (result.status() == RenderImageClient.Status.RUNNING && !timing.has("firstRunningAt")) {
+                    if (result.status() == RenderImageModel.Status.RUNNING && !timing.has("firstRunningAt")) {
                         timing.put("firstRunningAt", System.currentTimeMillis());
                     }
                 });
@@ -586,7 +585,7 @@ public class RenderPreviewService {
         if (!"ISOMETRIC".equals(request.getView())&&!RenderPreviewScene.AUTOMATIC_VIEW.equals(request.getView())) throw new BusinessException("效果图视角模式无效，请重新打开发起");
         if (request.getViewImage()!=null && !request.getViewImage().isBlank()) throw new BusinessException("效果图使用已保存排版的空间结构参考，请重新打开发起");
     }
-    private void validateDecoration(RenderPreviewRequest request, RenderImageClient.Capabilities capabilities) {
+    private void validateDecoration(RenderPreviewRequest request, RenderImageModel.Capabilities capabilities) {
         boolean singleImage=request.getPromptMode()==null && request.getReferenceMode()==null;
         boolean withProducts="CONCISE_V11".equals(request.getPromptMode()) && "GUIDE_PRODUCT".equals(request.getReferenceMode());
         if(!capabilities.decoration() || !RenderPreviewScene.AUTOMATIC_VIEW.equals(request.getView()) || !(singleImage || withProducts && capabilities.decorProducts())

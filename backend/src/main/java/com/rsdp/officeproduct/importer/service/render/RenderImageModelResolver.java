@@ -5,9 +5,8 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.office.dto.RenderPreviewRequest;
 import com.rsdp.officeproduct.importer.office.service.RenderGenerationOptions;
-import com.rsdp.officeproduct.importer.service.render.RenderImageClient.Extension;
-import com.rsdp.officeproduct.importer.service.render.RenderImageModelRegistry.Binding;
-import com.rsdp.officeproduct.importer.service.render.RenderImageModelRegistry.Option;
+import com.rsdp.officeproduct.importer.service.render.RenderImageModel.Extension;
+import com.rsdp.officeproduct.importer.service.render.RenderImageModel.Option;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 import java.util.List;
@@ -31,35 +30,19 @@ public class RenderImageModelResolver {
         return model;
     }
 
-    public Binding resolve(String id) {
+    public RenderImageModel resolve(String id) {
         var binding = registry.require(id);
-        if (!binding.enabled()) throw new BusinessException("所选效果图模型已停用，请重新选择");
+        if (!binding.settings().enabled()) throw new BusinessException("所选效果图模型已停用，请重新选择");
         return binding;
     }
 
-    public RenderGenerationOptions configure(Binding binding, RenderPreviewRequest request, RenderGenerationOptions options) {
-        var capability = binding.option().capabilities();
-        binding.client().requireConfigured(binding.option().id());
-        if (options.seed() != null && !capability.seed()) throw new BusinessException("此模型不支持固定随机种子");
-        var extension = capability.promptExtend();
-        if (extension == Extension.AUTOMATIC && !options.promptExtend()) throw new BusinessException("此模型始终自动增强提示词");
-        if (extension == Extension.NONE && Boolean.TRUE.equals(request.getPromptExtend())) {
-            throw new BusinessException("此模型不支持 Direct 改写，请使用普通生成入口");
-        }
-        if (request.isPreserveLayout()) {
-            return new RenderGenerationOptions(RenderGenerationOptions.PromptMode.CONCISE_V11,
-                RenderGenerationOptions.ReferenceMode.GUIDE_PLAN_PRODUCT, Boolean.TRUE.equals(request.getPromptExtend()),
-                options.seed(), options.sampleIndex());
-        }
-        var mode = capability.fixedScene() && request.getPromptMode() == null
-            ? RenderGenerationOptions.PromptMode.CONCISE_V11 : options.promptMode();
-        return new RenderGenerationOptions(mode, options.referenceMode(), extension != Extension.NONE && options.promptExtend(),
-            options.seed(), options.sampleIndex());
+    public RenderGenerationOptions configure(RenderImageModel model, RenderPreviewRequest request, RenderGenerationOptions options) {
+        return model.configure(options, request.isPreserveLayout(), request.getPromptMode() == null, request.getPromptExtend());
     }
 
-    public ObjectNode manifest(Binding binding, RenderGenerationOptions options) {
+    public ObjectNode manifest(RenderImageModel binding, RenderGenerationOptions options) {
         var generation = options.manifest();
-        if (binding.sampleGroup() != null) generation.put("sampleGroup", binding.sampleGroup());
+        if (binding.settings().sampleGroup() != null) generation.put("sampleGroup", binding.settings().sampleGroup());
         if (binding.option().capabilities().promptExtend() == Extension.AUTOMATIC) generation.put("promptExtendMode", "automatic");
         return generation;
     }
@@ -71,23 +54,24 @@ public class RenderImageModelResolver {
 
     public String platform(String model) {
         var binding = registry.find(model);
-        return binding == null ? "生图平台" : binding.client().platform();
+        return binding == null ? "生图平台" : binding.platform();
     }
 
     public int leaseMinutes(String model) {
         var binding = registry.find(model);
-        return binding == null ? 12 : binding.client().leaseMinutes();
+        return binding == null ? 12 : binding.leaseMinutes();
     }
 
-    public RenderImageClient polling(String id, String submittedBaseUrl, JsonNode route) {
+    public RenderImageModel polling(String id, String submittedBaseUrl, JsonNode route) {
         var binding = registry.require(id);
-        var client = binding.client();
+        var settings = binding.settings();
         String savedFormat = historicalFormat(route, binding.option().format());
-        if (!Objects.equals(binding.baseUrl(), submittedBaseUrl) || binding.option().capabilities().background()
+        if (!Objects.equals(settings.connection().baseUrl(), submittedBaseUrl) || binding.option().capabilities().background()
+            || !settings.modelName().equals(route.path("modelName").asText(id))
             || !savedFormat.equals(binding.option().format())) {
-            throw new BusinessException("生图服务配置已变化，请恢复提交时的请求格式和地址后查询");
+            throw new BusinessException("生图服务配置已变化，请恢复提交时的模型、请求格式和地址后查询");
         }
-        return client;
+        return binding;
     }
 
     static String historicalFormat(JsonNode route, String fallback) {

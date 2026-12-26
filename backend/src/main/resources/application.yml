@@ -39,37 +39,37 @@ rsdp:
     bootstrap-username: ${RSDP_BOOTSTRAP_USERNAME:}
     bootstrap-password: ${RSDP_BOOTSTRAP_PASSWORD:}
   render:
-    providers:
-      dashscope:
+    dashscope:
+      - model-name: qwen-image-3.0
         base-url: ${RSDP_RENDER_BASE_URL:https://dashscope.aliyuncs.com/api/v1}
         api-key: ${RSDP_RENDER_API_KEY:${DASHSCOPE_API_KEY:}}
-        models:
-          - qwen-image-3.0
-          - qwen-image-3.0-pro
         sample-group: QWEN
         preserve-layout: true
         instance-audit: true
         max-references: 3
-      minimax:
+      - model-name: qwen-image-3.0-pro
+        base-url: ${RSDP_RENDER_BASE_URL:https://dashscope.aliyuncs.com/api/v1}
+        api-key: ${RSDP_RENDER_API_KEY:${DASHSCOPE_API_KEY:}}
+        sample-group: QWEN
+        preserve-layout: true
+        instance-audit: true
+        max-references: 3
+    minimax:
+      - model-name: MiniMax-H3-Image
         base-url: ${RSDP_RENDER_MINIMAX_BASE_URL:https://api.minimax.cn/v1}
         api-key: ${RSDP_RENDER_MINIMAX_API_KEY:}
-        models:
-          - MiniMax-H3-Image
-          - MiniMax-H3-Image-Highspeed
         sample-group: H3
         max-references: 3
-      gemini:
-        base-url: ${RSDP_RENDER_TTAPI_BASE_URL:https://api.ttapi.org}
-        api-key: ${RSDP_RENDER_TTAPI_API_KEY:}
-        models: []
-        alternate-format: minimax
-        sample-group: NB3
-        max-references: 16
-      openAI:
+      - model-name: MiniMax-H3-Image-Highspeed
+        base-url: ${RSDP_RENDER_MINIMAX_BASE_URL:https://api.minimax.cn/v1}
+        api-key: ${RSDP_RENDER_MINIMAX_API_KEY:}
+        sample-group: H3
+        max-references: 3
+    gemini: []
+    open-ai:
+      - model-name: gemini-nano-banana-3
         base-url: ${RSDP_RENDER_TTAPI_BASE_URL:https://ai2.tokenspace.net.cn}
         api-key: ${RSDP_RENDER_TTAPI_API_KEY:}
-        models:
-          - gemini-nano-banana-3
         alternate-format: minimax
         sample-group: NB3
         max-references: 16

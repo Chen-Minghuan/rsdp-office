@@ -4,16 +4,17 @@ import lombok.Data;
 import lombok.ToString;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.stereotype.Component;
-import java.util.LinkedHashMap;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 
 @Data
 @Component
-@ConfigurationProperties(prefix = "rsdp.render")
+@ConfigurationProperties(prefix = "rsdp.render", ignoreUnknownFields = false)
 public class RenderProperties {
-    private Map<String, Provider> providers = new LinkedHashMap<>();
+    private List<ModelConfig> dashscope = new ArrayList<>();
+    private List<ModelConfig> minimax = new ArrayList<>();
+    private List<ModelConfig> gemini = new ArrayList<>();
+    private List<ModelConfig> openAi = new ArrayList<>();
     private String storageDirectory = "uploads/render-previews";
     private ProductAgent productAgent = new ProductAgent();
     private GeometryAudit geometryAudit = new GeometryAudit();
@@ -38,11 +39,13 @@ public class RenderProperties {
     }
 
     @Data
-    public static class Provider {
+    public static class ModelConfig {
+        private String modelId;
+        private String modelName;
+        private String modelLabel;
         @ToString.Exclude
         private String apiKey;
         private String baseUrl;
-        private List<String> models = new ArrayList<>();
         private boolean enabled = true;
         private String alternateFormat;
         private String sampleGroup;

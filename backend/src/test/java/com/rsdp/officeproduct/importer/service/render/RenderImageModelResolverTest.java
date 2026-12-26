@@ -13,16 +13,19 @@ class RenderImageModelResolverTest {
         var properties = new RenderProperties();
         String base = "https://render.example.test";
         for (String format : List.of("gemini", "openAI")) {
-            var provider = new RenderProperties.Provider();
-            provider.setBaseUrl(base);
-            provider.setModels(List.of(format + "-model"));
-            properties.getProviders().put(format, provider);
+            var model = new RenderProperties.ModelConfig();
+            model.setBaseUrl(base);
+            model.setModelName(format + "-model");
+            (format.equals("gemini") ? properties.getGemini() : properties.getOpenAi()).add(model);
         }
-        var registry = new RenderImageModelRegistry(properties, List.of(new GeminiImageClient.Factory(json), new OpenAiImageClient.Factory(json)));
+        var registry = new RenderImageModelRegistry(properties, List.of(new GeminiImageModel.Factory(json), new OpenAiImageModel.Factory(json)));
         try {
             var resolver = new RenderImageModelResolver(registry);
             var route = json.createObjectNode().put("protocol", "ttapi");
-            assertInstanceOf(GeminiImageClient.class, resolver.polling("gemini-model", base, route));
+            assertInstanceOf(GeminiImageModel.class, resolver.polling("gemini-model", base, route));
+            route.put("modelName", "another-model");
+            assertThrows(BusinessException.class, () -> resolver.polling("gemini-model", base, route));
+            route.remove("modelName");
             assertThrows(BusinessException.class, () -> resolver.polling("gemini-model", base + "/other", route));
             route.put("format", "openai");
             assertThrows(BusinessException.class, () -> resolver.polling("gemini-model", base, route));
