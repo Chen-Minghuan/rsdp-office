@@ -32,6 +32,7 @@
 | [提示词 A/B/C/D 实验](tasks/RENDER-012-prompt-ab-experiment.md) | 完整/精简提示词、平面图贡献与 Prompt Extend 的对照实验 |
 | [MiniMax H3 空间效果图](tasks/RENDER-015-minimax-h3-image.md) | 多图生图、后台任务、历史记录兼容和本机验证 |
 | [TTAPI gemini-nano-banana-3 效果图](tasks/RENDER-019-ttapi-nano-banana-3.md) | 生图模型选择、参考图、异步任务与联调记录 |
+| [生图协议与供应商解耦](tasks/RENDER-025-image-protocols.md) | OpenAI 中转与 TTAPI 专用协议、旧配置迁移、图片下载策略 |
 | [生图模型独立实例](tasks/RENDER-024-image-model-instances.md) | 按协议分组、同名模型多地址、能力隔离、历史任务与迁移 |
 | [生图模型统一接入层（历史）](tasks/RENDER-023-image-model-adapter.md) | 初版模型注册、协议适配、能力配置、提示词资源和验证记录 |
 | [单图软装预览](tasks/RENDER-021-decor-render.md) | 固定机位装修底图、软装选项与实景排版对照 |

@@ -40,7 +40,9 @@ public record DashScopeImageModel(RestTemplate http, RenderImageModel.Settings s
             if (part.hasNonNull("image")) return Result.polled(status, requestId, part.path("image").asText());
         return Result.polled(status, requestId, null);
     }
-    public String download(RenderPreviewFiles files, String id, String url) { return files.download(id, url); }
+    public String download(RenderPreviewFiles files, String id, String url) {
+        return files.download(id, url, host -> host.endsWith(".aliyuncs.com") || settings().allowedImageHosts().contains(host));
+    }
 
     public void requireConfigured() {
         if (settings.connection().apiKey().isBlank()) throw new BusinessException("尚未配置百炼生图密钥，请检查生图服务配置");

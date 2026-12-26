@@ -1,22 +1,22 @@
 package com.rsdp.officeproduct.importer.service.render;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.rsdp.officeproduct.importer.service.RenderImageProviderClient;
+import com.rsdp.officeproduct.importer.service.TtapiImageClient;
 import com.rsdp.officeproduct.importer.service.RenderPreviewFiles;
 import org.springframework.stereotype.Component;
 
-public record GeminiImageModel(RenderImageModel.Settings settings, RenderImageProviderClient client) implements RenderImageModel {
+public record TtapiImageModel(RenderImageModel.Settings settings, TtapiImageClient client) implements RenderImageModel {
     @Component public record Factory(ObjectMapper json) implements RenderImageModel.Factory {
-        public String format() { return "gemini"; }
+        public String format() { return "ttapi"; }
         public Capabilities supported() { return new Capabilities(true, true, true, false, false, Extension.NONE, false, false, 16); }
-        public GeminiImageModel create(Settings settings) {
-            return new GeminiImageModel(settings, new RenderImageProviderClient(settings.connection(), json));
+        public TtapiImageModel create(Settings settings) {
+            return new TtapiImageModel(settings, new TtapiImageClient(settings.connection(), json));
         }
     }
-    public String platform() { return "gemini"; }
+    public String platform() { return "TTAPI"; }
     public boolean available() { return client.available(); }
     public void requireConfigured() { client.requireConfigured(); }
-    public void close() { client.destroy(); }
+    public void close() { client.close(); }
     public Result submit(Request request) {
         validate(request);
         var result = client.submit(settings.modelName(), request.references(), request.prompt());
@@ -26,5 +26,8 @@ public record GeminiImageModel(RenderImageModel.Settings settings, RenderImagePr
         var result = client.poll(taskId);
         return Result.polled(result.status(), null, result.imageUrl());
     }
-    public String download(RenderPreviewFiles files, String id, String url) { return files.downloadTtapi(id, url, client.base()); }
+    public String download(RenderPreviewFiles files, String id, String url) {
+        return files.download(id, url, host -> settings.allowsGatewayImage(host)
+            || host.equals("cdn.ttapi.io") || host.equals("cloudflarer2.ttapi.io"));
+    }
 }

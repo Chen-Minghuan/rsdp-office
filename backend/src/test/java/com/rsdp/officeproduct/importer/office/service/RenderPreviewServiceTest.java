@@ -92,7 +92,7 @@ class RenderPreviewServiceTest {
         var registry=new RenderImageModelRegistry(properties,List.of(
             register(properties.getDashscope(),provider,new DashScopeImageModel.Factory(null),QWEN,"https://dashscope.aliyuncs.com/api/v1"),
             register(properties.getMinimax(),miniMax,new MiniMaxImageModel.Factory(json),MINI,"https://api.minimax.cn/v1"),
-            register(properties.getGemini(),gemini,new GeminiImageModel.Factory(json),NATIVE,GEMINI_BASE),
+            register(properties.getTtapi(),gemini,new TtapiImageModel.Factory(json),NATIVE,GEMINI_BASE),
             register(properties.getOpenAi(),openAi,new OpenAiImageModel.Factory(json),CHAT,OPENAI_BASE)));
         clearInvocations(provider,miniMax,gemini,openAi);
         service=new RenderPreviewService(office,products,productAudit,geometryAudit,instanceAudit,physicalContext,projects,mapper,
@@ -109,9 +109,9 @@ class RenderPreviewServiceTest {
         when(projects.lockWorkspace("PROJECT")).thenReturn(1);
         when(provider.submit(any())).thenReturn(Result.accepted("task-1","req-1"));
         when(provider.poll(anyString())).thenReturn(Result.polled("SUCCEEDED",null,"https://result.oss-cn-beijing.aliyuncs.com/image.png"));
-        when(provider.download(same(files),anyString(),anyString())).thenAnswer(call->files.download(call.getArgument(1),call.getArgument(2)));
+        when(provider.download(same(files),anyString(),anyString())).thenAnswer(call->files.download(call.getArgument(1),call.getArgument(2),host->host.endsWith(".aliyuncs.com")));
         when(files.reference(anyString(),any())).thenReturn("/uploads/render-previews/reference.png");
-        when(files.download(anyString(),anyString())).thenReturn("/uploads/render-previews/result.png");
+        when(files.download(anyString(),anyString(),any())).thenReturn("/uploads/render-previews/result.png");
         when(files.read(anyString())).thenReturn(new byte[]{1,2,3});
         when(productAudit.audit(any(),any(),anyList(),any(),any(),any(),anyBoolean())).thenReturn(json.createObjectNode().put("status","PASS"));
         when(productAudit.unavailable()).thenReturn(json.createObjectNode().put("status","UNAVAILABLE"));
@@ -335,6 +335,7 @@ class RenderPreviewServiceTest {
         String id=created.path("previewId").asText();
         assertEquals("PENDING",created.path("status").asText());
         assertEquals(GEMINI_BASE,records.get(id).getProviderBaseUrl());
+        assertEquals("ttapi",created.at("/productReferences/modelRoute/format").asText());
         assertEquals("PENDING",service.get("PROJECT",id).path("status").asText());
         assertThrows(BusinessException.class,()->service.get("PROJECT",id));
         assertEquals("PENDING",records.get(id).getStatus());
@@ -761,7 +762,7 @@ class RenderPreviewServiceTest {
             assertEquals("/uploads/render-previews/result.png",done.path("imageUrl").asText());
             assertFalse(done.has("qualityAudit"));assertFalse(done.has("geometryAudit"));assertFalse(done.has("generationTiming"));
         }
-        verify(files,times(2)).download(anyString(),anyString());
+        verify(files,times(2)).download(anyString(),anyString(),any());
         verify(productAudit,never()).audit(any(),any(),anyList(),any(),any(),any(),anyBoolean());
         verify(geometryAudit,never()).audit(any(),any(),any(),any());
     }
@@ -772,7 +773,7 @@ class RenderPreviewServiceTest {
         var done=service.get("PROJECT",id);
         assertEquals("SUCCEEDED",done.path("status").asText()); assertTrue(done.path("stale").asBoolean());
         assertEquals(-5500,done.path("snapshot").path("furniture").get(0).path("x").asInt());
-        assertEquals(-5100,objects.get(1).path("x").asInt()); verify(files).download(eq(id),anyString());
+        assertEquals(-5100,objects.get(1).path("x").asInt()); verify(files).download(eq(id),anyString(),any());
         assertEquals("PASS",done.path("qualityAudit").path("status").asText());
         assertEquals("PASS",done.path("geometryAudit").path("status").asText());
         assertTrue(done.path("generationTiming").path("requestStartedAt").asLong()>0);assertTrue(done.path("generationTiming").path("submittedAt").asLong()>0);
@@ -930,7 +931,7 @@ class RenderPreviewServiceTest {
         doAnswer(call->{assertFalse(inTransaction[0],"轮询不能持有预览行锁");return Result.polled("SUCCEEDED",null,"https://example.com/result.png");})
             .when(provider).poll(anyString());
         doAnswer(call->{assertFalse(inTransaction[0],"图片下载不能持有预览行锁");return "/uploads/render-previews/result.png";})
-            .when(files).download(anyString(),anyString());
+            .when(files).download(anyString(),anyString(),any());
         doAnswer(call->{
             assertFalse(inTransaction[0],"商品审核不能持有预览行锁");
             assertEquals("SUCCEEDED",records.get(id).getStatus(),"成功图片必须先保存再审核");

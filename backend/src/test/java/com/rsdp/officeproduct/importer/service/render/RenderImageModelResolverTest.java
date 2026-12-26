@@ -18,11 +18,16 @@ class RenderImageModelResolverTest {
             model.setModelName(format + "-model");
             (format.equals("gemini") ? properties.getGemini() : properties.getOpenAi()).add(model);
         }
-        var registry = new RenderImageModelRegistry(properties, List.of(new GeminiImageModel.Factory(json), new OpenAiImageModel.Factory(json)));
+        var registry = new RenderImageModelRegistry(properties, List.of(new TtapiImageModel.Factory(json), new OpenAiImageModel.Factory(json)));
         try {
             var resolver = new RenderImageModelResolver(registry);
             var route = json.createObjectNode().put("protocol", "ttapi");
-            assertInstanceOf(GeminiImageModel.class, resolver.polling("gemini-model", base, route));
+            assertInstanceOf(TtapiImageModel.class, resolver.polling("gemini-model", base, route));
+            route.put("protocol", "gemini");
+            assertInstanceOf(TtapiImageModel.class, resolver.polling("gemini-model", base, route));
+            route.remove("protocol");
+            route.put("format", "gemini");
+            assertInstanceOf(TtapiImageModel.class, resolver.polling("gemini-model", base, route));
             route.put("modelName", "another-model");
             assertThrows(BusinessException.class, () -> resolver.polling("gemini-model", base, route));
             route.remove("modelName");

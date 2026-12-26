@@ -5,6 +5,7 @@ import com.rsdp.officeproduct.importer.office.service.RenderGenerationOptions;
 import com.rsdp.officeproduct.importer.service.RenderPreviewFiles;
 import com.rsdp.officeproduct.importer.config.RenderProperties.Connection;
 import java.util.List;
+import java.util.Set;
 
 public interface RenderImageModel extends AutoCloseable {
     interface Factory {
@@ -13,7 +14,13 @@ public interface RenderImageModel extends AutoCloseable {
         RenderImageModel create(Settings settings);
     }
     record Option(String id, String label, String format, String alternateFormat, Capabilities capabilities) {}
-    record Settings(Option option, String modelName, Connection connection, boolean enabled, String sampleGroup) {}
+    record Settings(Option option, String modelName, Connection connection, boolean enabled, String sampleGroup,
+                    Set<String> allowedImageHosts) {
+        public boolean allowsGatewayImage(String host) {
+            return allowedImageHosts.contains(host) || connection.validHttps()
+                && java.net.URI.create(connection.baseUrl()).getHost().equalsIgnoreCase(host);
+        }
+    }
     Settings settings();
     default Option option() { return settings().option(); }
     default Capabilities capabilities() { return option().capabilities(); }

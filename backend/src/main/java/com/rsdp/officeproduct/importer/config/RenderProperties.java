@@ -6,6 +6,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.stereotype.Component;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 
 @Data
 @Component
@@ -13,6 +14,8 @@ import java.util.List;
 public class RenderProperties {
     private List<ModelConfig> dashscope = new ArrayList<>();
     private List<ModelConfig> minimax = new ArrayList<>();
+    private List<ModelConfig> ttapi = new ArrayList<>();
+    @Deprecated
     private List<ModelConfig> gemini = new ArrayList<>();
     private List<ModelConfig> openAi = new ArrayList<>();
     private String storageDirectory = "uploads/render-previews";
@@ -46,6 +49,9 @@ public class RenderProperties {
         @ToString.Exclude
         private String apiKey;
         private String baseUrl;
+        private String defaultBaseUrl;
+        private Connection legacyConnection;
+        private Set<String> allowedImageHosts = Set.of();
         private boolean enabled = true;
         private String alternateFormat;
         private String sampleGroup;
@@ -56,7 +62,14 @@ public class RenderProperties {
         private Boolean instanceAudit;
         private Boolean seed;
 
-        public Connection connection() { return new Connection(baseUrl, apiKey); }
+        public Connection connection() {
+            var selected = new Connection(baseUrl, apiKey);
+            if (selected.baseUrl().isEmpty() && selected.apiKey().isEmpty() && legacyConnection != null) {
+                selected = legacyConnection;
+            }
+            return selected.baseUrl().isEmpty() && defaultBaseUrl != null
+                ? new Connection(defaultBaseUrl, selected.apiKey()) : selected;
+        }
     }
 
     @Data

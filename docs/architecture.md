@@ -226,9 +226,11 @@ Y 轴方向、平移、缩放、旋转使用明确可逆变换处理，不能各
 
 效果图弹窗使用 `view=AUTO`，模型依据空间用途和可选补充偏好决定材质、配色与光照。`gemini-nano-banana-3` 与 MiniMax H3 的常规任务以立体场景图约束机位，Qwen 的自动构图由模型选择机位。自动模式沿用画面核对。历史固定投影任务继续使用中心偏移和 IoU 指标。
 
-[RENDER-024](tasks/RENDER-024-image-model-instances.md) 在 `rsdp.render` 下按 `dashscope`、`minimax`、`gemini`、`open-ai` 分组。每种协议的 Factory 按列表项创建独立 `RenderImageModel`，注册表以全局唯一的 `model-id` 索引。模型绑定上游名称、地址、凭据与能力，业务层显式选 ID，生成请求只传参考图、提示词和参数。`gemini`、`dashscope` 提交远程任务并轮询，`open-ai`、`minimax` 在本地后台执行同步请求。统一结果经图片校验后落盘并补写审核。
+[RENDER-025](tasks/RENDER-025-image-protocols.md) 延续 [RENDER-024](tasks/RENDER-024-image-model-instances.md) 的独立实例。`rsdp.render` 按 `dashscope`、`minimax`、`ttapi`、`open-ai` 分组。每种协议的 Factory 按列表项创建独立 `RenderImageModel`，注册表以全局唯一的 `model-id` 索引。模型绑定上游名称、地址、凭据与能力，业务层显式选 ID，生成请求只传参考图、提示词和参数。`ttapi`、`dashscope` 提交远程任务并轮询，`open-ai`、`minimax` 在本地后台执行同步请求。统一结果经图片校验后落盘并补写审核。
 
-任务记录保存模型 ID 和提交地址，快照保存 `modelOption`、`modelRoute.format` 和 `modelRoute.modelName`，不保存密钥。轮询核对地址、格式和实际请求名；旧快照缺少请求名时按原 ID 校验，兼容 `protocol` 与旧 `ttapi` 名称。配置变化不会触发自动重发。详见[迁移说明](render-configuration.md#后端配置)。
+`OpenAiImageClient` 与 `TtapiImageClient` 独立处理请求、鉴权和解析，共用 `RenderImageHttpClient` 的限长 HTTP 与 `RenderImageCodec` 的图片校验和转换。下载由实例提供域名规则，`RenderPreviewFiles` 不持有供应商凭据。默认 Nano Banana 走 OpenAI 兼容中转，不是 Google Gemini 原生协议。
+
+任务记录保存模型 ID 和提交地址，快照保存 `modelOption`、`modelRoute.format` 和 `modelRoute.modelName`，不保存密钥。轮询核对地址、格式和实际请求名；旧快照缺少请求名时按原 ID 校验，兼容 `protocol`，旧 `gemini` 实为 `ttapi`。配置变化不会触发自动重发。详见[迁移说明](render-configuration.md#后端配置)。
 
 `gemini-nano-banana-3` 和 MiniMax H3 可用同一固定机位导出的装修底图生成效果图。Three.js 从保存场景放置可用软装，后端验证画布及方案快照、PNG 和机位，复用任务表、轮询与图片文件。单图模式只向模型发送底图与短提示词。「装修底图＋已选商品」依次发送装修底图、同机位家具编号图和商品板。按编号绑定款式，平面图用于结果核对，质量检查按固定机位检查实例位置及款式。任务记录包含装修设置、实际发送输入图的摘要、机位及用于软装避让的布置区。正式方案入口也保留方案快照校验。详见 [RENDER-021](tasks/RENDER-021-decor-render.md)。
 

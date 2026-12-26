@@ -16,56 +16,42 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-class RenderImageProviderClientTest {
+class OpenAiImageClientTest {
     private static final String MODEL = "gemini-nano-banana-3";
-    private final RenderImageProviderClient client = new RenderImageProviderClient(
-        new Connection("https://ai2.tokenspace.net.cn", " test-ttapi "), new ObjectMapper());
+    private final OpenAiImageClient client = new OpenAiImageClient(
+        new Connection("https://ai2.tokenspace.net.cn", " test-relay "), new ObjectMapper());
 
-    @AfterEach void close() { client.destroy(); }
-
-    @Test void defaultsToTheConfiguredRelayAndSendsTheKeyHeader() {
-        assertEquals("https://ai2.tokenspace.net.cn", client.base());
-        var request = client.geminiRequest(MODEL, List.of(new byte[]{1, 2, 3}), "保持布局");
-        assertEquals("https://ai2.tokenspace.net.cn/gemini/image/generate", request.uri().toString());
-        assertEquals("POST", request.method());
-        assertEquals("test-ttapi", request.headers().firstValue("TT-API-KEY").orElseThrow());
-    }
-
-    @Test void overridesTheBaseUrlAndTrimsTrailingSlashes() {
-        var relay = new RenderImageProviderClient(new Connection("https://relay.example.test/proxy/", "test"), new ObjectMapper());
-        try {
-            assertEquals("https://relay.example.test/proxy", relay.base());
-            var request = relay.geminiRequest(MODEL, List.of(new byte[]{1}), "保持布局");
-            assertEquals("https://relay.example.test/proxy/gemini/image/generate", request.uri().toString());
-        } finally { relay.destroy(); }
-    }
+    @AfterEach void close() { client.close(); }
 
     @Test void requiresAKeyAndValidHttpsBaseUrl() {
-        for (var connection : List.of(new Connection(client.base(), ""), new Connection("http://relay.example.test", "test"),
+        for (var connection : List.of(new Connection("https://relay.test", ""), new Connection("http://relay.example.test", "test"),
                 new Connection("not a url", "test"))) {
-            var invalid = new RenderImageProviderClient(connection, new ObjectMapper());
-            try {
+            try (var invalid = new OpenAiImageClient(connection, new ObjectMapper())) {
                 assertFalse(invalid.available());
                 assertThrows(BusinessException.class, invalid::requireConfigured);
-            } finally { invalid.destroy(); }
+            }
         }
         assertTrue(client.available());
         assertDoesNotThrow(client::requireConfigured);
     }
 
     @Test void openAiEndpointDoesNotDuplicateVersionOrSwitchOnOfficialHost() {
-        assertEquals("https://ai2.tokenspace.net.cn/v1/chat/completions", client.openAiEndpoint());
-        var official = new RenderImageProviderClient(new Connection("https://api.ttapi.org/v1/", "test"), new ObjectMapper());
-        try {
-            assertEquals("https://api.ttapi.org/v1/chat/completions", official.openAiEndpoint());
-        } finally { official.destroy(); }
+        try (var official = new OpenAiImageClient(new Connection("https://api.ttapi.org/v1/", "test"), new ObjectMapper())) {
+            var request = official.openAiRequest(MODEL, List.of(new byte[]{1}), "布局");
+            assertEquals("https://api.ttapi.org/v1/chat/completions", request.uri().toString());
+        }
     }
 
     @Test void buildsOpenAiChatCompletionsRequestWithBearerKeyAndNoTtapiHeader() throws Exception {
         var request = client.openAiRequest(MODEL, List.of(new byte[]{1, 2, 3}, new byte[]{4, 5}), "保持布局");
         assertEquals("https://ai2.tokenspace.net.cn/v1/chat/completions", request.uri().toString());
         assertEquals("POST", request.method());
-        assertEquals("Bearer test-ttapi", request.headers().firstValue("Authorization").orElseThrow());
+        assertEquals("Bearer test-relay", request.headers().firstValue("Authorization").orElseThrow());
+        assertEquals(300, request.timeout().orElseThrow().toSeconds());
+        var payload = RenderImageHttpClientTest.body(request);
+        assertEquals(MODEL, payload.path("model").asText());
+        assertEquals(3, payload.at("/messages/0/content").size());
+        assertFalse(payload.has("refer_images") || payload.has("sync_return"));
         assertTrue(request.headers().firstValue("TT-API-KEY").isEmpty());
         assertEquals("application/json", request.headers().firstValue("Content-Type").orElseThrow());
         assertThrows(BusinessException.class, () -> client.openAiRequest(MODEL, List.of(), "保持布局"));

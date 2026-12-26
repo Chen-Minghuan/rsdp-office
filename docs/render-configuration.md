@@ -1,6 +1,6 @@
 # 单空间 AI 效果图
 
-更新日期：2026-12-26。空间效果图可选 `gemini-nano-banana-3`（默认走 `openAI` 兼容中转，也可使用 `gemini` 原生接口）、MiniMax H3 和 Qwen Image。各模型使用当前空间和家具参考图，结果由后端保存为 PNG。
+更新日期：2026-12-26。空间效果图可选 `gemini-nano-banana-3`（默认走 OpenAI 兼容中转，可另配 TTAPI 专用协议）、MiniMax H3 和 Qwen Image。各模型使用当前空间和家具参考图，结果由后端保存为 PNG。
 
 ## 使用方式
 
@@ -15,7 +15,7 @@
 
 ### 单图软装预览
 
-选择 **gemini-nano-banana-3** 或 **MiniMax H3**，将 **出图方式** 切到 **单图软装预览（试验）**。选择浅灰商务或暖木自然，并按需勾选绿植、墙饰、线性灯。布局放不下时会略过相应元素。点击 **生成软装预览**。AI 生成失败时，页面直接展示已保存的装修底图。`gemini` 任务失败且已配置 MiniMax H3 时，可点击 **改用 MiniMax H3 生成**，按当前布局和该任务的软装设置提交一次新任务。
+选择 **gemini-nano-banana-3** 或 **MiniMax H3**，将 **出图方式** 切到 **单图软装预览（试验）**。选择浅灰商务或暖木自然，并按需勾选绿植、墙饰、线性灯。布局放不下时会略过相应元素。点击 **生成软装预览**。AI 生成失败时，页面直接展示已保存的装修底图。`gemini-nano-banana-3` 任务失败且已配置 MiniMax H3 时，可点击 **改用 MiniMax H3 生成**，按当前布局和该任务的软装设置提交一次新任务。
 
 请求使用 `view=AUTO`、固定机位 `sceneReference` 和 `decoration`。其中 `theme` 为 `slate` 或 `oak`，软装开关为 `plant`、`wallAccent`、`linearLights`。浏览器需要可用的 WebGL 来导出底图。单图结果标为软装概念图，正式方案入口发起时仍绑定该确认版本。用 **标准多图** 对照商品或生成正式款式参考。实际对照见 [RENDER-021](tasks/RENDER-021-decor-render.md)。
 
@@ -23,7 +23,7 @@
 
 ## 后端配置
 
-`rsdp.render` 下的 `dashscope`、`minimax`、`gemini`、`open-ai` 分别是模型列表。每项必填 `model-name`（上游请求名），可选 `model-id`（全局唯一，创建任务时提交的 `model`）和 `model-label`（界面名称），省略时都取 `model-name`。同一个上游模型走两个地址时至少为其中一个设置不同的 ID，建议两个名称也便于区分。例如：
+`rsdp.render` 下的 `dashscope`、`minimax`、`ttapi`、`open-ai` 分别是模型列表。每项必填 `model-name`（上游请求名），可选 `model-id`（全局唯一，创建任务时提交的 `model`）和 `model-label`（界面名称），省略时都取 `model-name`。同一个上游模型走两个地址时至少为其中一个设置不同的 ID，建议两个名称也便于区分。例如：
 
 ```yaml
 rsdp:
@@ -31,8 +31,8 @@ rsdp:
     open-ai:
       - model-name: gemini-nano-banana-3
         model-label: Gemini Nano Banana 3
-        base-url: ${RSDP_RENDER_TTAPI_BASE_URL:https://ai2.tokenspace.net.cn}
-        api-key: ${RSDP_RENDER_TTAPI_API_KEY:}
+        base-url: ${RSDP_RENDER_OPENAI_BASE_URL:https://ai2.tokenspace.net.cn}
+        api-key: ${RSDP_RENDER_OPENAI_API_KEY:}
         sample-group: NB3
         alternate-format: minimax
         max-references: 16
@@ -48,40 +48,43 @@ rsdp:
 
 **旧部署迁移**：将 `rsdp.render.providers.<format>.models` 的每个字符串改为对应协议列表下的一项 `model-name`，复制原连接、能力、采样组和备用格式到各项，原 `openAI` 改用 `open-ai`。不改原 ID 时无需显式填写 `model-id`。内置配置已迁移，沿用[原地址与密钥环境变量](../backend/src/main/resources/application.yml)。Spring 配置覆盖列表时需提供完整列表。移除旧 `RSDP_RENDER_MODEL`、`RSDP_RENDER_TTAPI_PROTOCOL`，不按域名推断协议。没有默认模型，每次新建请求都必须明确选择模型，不自动切换备用地址。
 
-### gemini-nano-banana-3（openAI 中转 / gemini 原生）
+### gemini-nano-banana-3（OpenAI 中转 / TTAPI 专用生图）
 
-在 Java 启动环境中设置 `RSDP_RENDER_TTAPI_API_KEY`，或者写入本机私有文件 `~/.config/rsdp-office/render-ttapi.properties`，然后重启后端。Docker Compose 从部署环境读取同名变量。请求基地址默认 `https://ai2.tokenspace.net.cn`，可通过 `RSDP_RENDER_TTAPI_BASE_URL` 覆盖，须为有效的 https 地址。
+在 Java 启动环境或 `~/.config/rsdp-office/render-openai.properties` 中设置以下变量并重启后端。Docker Compose 从部署环境读取同名变量。地址须为有效的 HTTPS 地址。
 
 ```properties
-RSDP_RENDER_TTAPI_API_KEY=你的密钥
-RSDP_RENDER_TTAPI_BASE_URL=https://ai2.tokenspace.net.cn
+RSDP_RENDER_OPENAI_API_KEY=你的密钥
+RSDP_RENDER_OPENAI_BASE_URL=https://ai2.tokenspace.net.cn
 ```
 
-模型所在的格式列表决定请求方式，只修改地址不会切换接口：
+仅内置中转项在两个新变量都为空时回退到 `RSDP_RENDER_TTAPI_BASE_URL` 和 `RSDP_RENDER_TTAPI_API_KEY`（继续加载 `render-ttapi.properties`）。只设新地址不会使用旧密钥；只设新密钥使用默认地址 `https://ai2.tokenspace.net.cn`。迁移自定义地址时请同时更新两项。覆盖整个列表后需自行提供完整连接。模型所在列表决定请求方式，只修改地址不会切换接口：
 
 - `openAI`：强制使用 OpenAI 兼容接口，地址为 `{baseUrl}/v1/chat/completions`（`baseUrl` 已以 `/v1` 结尾时直接拼接 `/chat/completions`），请求头 `Authorization: Bearer <key>`。配置绑定不区分大小写，运行时和快照统一写成 `openAI`。
-- `gemini`：强制使用 gemini 原生异步接口，提交 `POST {baseUrl}/gemini/image/generate`、查询 `GET {baseUrl}/gemini/image/fetch?jobId=…`，请求头 `TT-API-KEY: <key>`。注意默认的 `https://ai2.tokenspace.net.cn` 是 New API 网关，**没有** `/gemini/image/*` 路由，不要对它设置 `gemini`。
+- `ttapi`：TTAPI 专用协议，提交 `POST {baseUrl}/gemini/image/generate`、查询 `GET {baseUrl}/gemini/image/fetch?jobId=…`，请求头 `TT-API-KEY: <key>`。这不是 Google Gemini 原生 `generateContent`，项目未接入后者。默认中转地址不支持 `/gemini/image/*`。
 
-例如将内置模型切换到原生异步接口时，在 `rsdp.render` 下调整以下两个列表，将 `RSDP_RENDER_TTAPI_BASE_URL` 改为支持原生接口的地址，配置对应密钥并重启后端。如需保留其他中转模型，请勿清空整个 `open-ai` 列表。
+直连默认关闭（`ttapi: []`），仅设置直连环境变量不会开启。要与中转并存，在 `rsdp.render` 下配置以下列表并单独设置直连密钥。已有直连任务需保留其原 ID 和请求地址；与中转重名时调整另一项的 ID。
 
 ```yaml
-gemini:
-  - model-name: gemini-nano-banana-3
-    base-url: ${RSDP_RENDER_TTAPI_BASE_URL:https://api.ttapi.org}
-    api-key: ${RSDP_RENDER_TTAPI_API_KEY:}
+ttapi:
+  - model-id: banana-3-direct
+    model-name: gemini-nano-banana-3
+    model-label: Nano Banana 3（TTAPI 直连）
+    base-url: ${RSDP_RENDER_TTAPI_DIRECT_BASE_URL:https://api.ttapi.org}
+    api-key: ${RSDP_RENDER_TTAPI_DIRECT_API_KEY:}
     sample-group: NB3
     alternate-format: minimax
     max-references: 16
-open-ai: []
 ```
 
-`ttapi`、`auto` 不再是可注册的格式。新快照的 `modelRoute` 写入 `format` 与 `modelName`；历史快照仍可读取旧 `protocol`，其中 `ttapi` 按 `gemini`、`openai` 按 `openAI` 处理，缺少请求名时沿用原 ID。切换前建议先等原任务结束：轮询时会核对提交地址、格式和请求名，不匹配时需恢复原配置，不自动重发生图。已完成记录不回写。
+弃用的 `gemini` 列表仅映射到 `ttapi`，两列表同时非空会阻止启动。新快照的 `modelRoute` 写入 `format` 与 `modelName`；历史 `format` 或 `protocol` 为 `gemini`、`ttapi` 时均按 `ttapi`，`openai` 按 `openAI` 处理，缺少请求名时沿用原 ID。轮询核对提交地址、格式和请求名，不匹配时需恢复原配置，不自动重发生图。已完成记录不回写。
 
-**OpenAI 兼容模式行为**：提交请求后后端立即返回 `SUBMITTING` 记录，由独立后台线程池执行同步生图（最多并行 2 个，HTTP 超时 5 分钟，界面显示「生成中」），与 MiniMax 一样不会阻塞提交接口。请求体为标准 `chat.completions` 多模态消息（`model=gemini-nano-banana-3`、`stream=false`，文本提示词追加横向 3:2 画幅要求，参考图以 `data:image/png;base64,…` 的 `image_url` 依次传入）。解析结果时依次兼容 `message.images`、`content` 数组、文本中的 Markdown 图片（`![image](data:image/…;base64,…)`）或 `https://` 地址，以及 `data[].b64_json`。base64 图片（实测网关返回 JPEG）经像素上限校验后转为 PNG 直接保存；`https://` 图片地址走原有下载域名校验（允许配置的基地址域名与 `cdn.ttapi.io`、`cloudflarer2.ttapi.io`）后转存为 PNG。成图先落盘置为 `SUCCEEDED`，再异步补写质量审核（前端通过 `auditPending` 继续轮询）。连接超时或异常结果按失败处理，不自动重发以免重复计费；重试由用户点击发起，快照不一致时保留为历史预览。
+**OpenAI 兼容模式行为**：提交后返回 `SUBMITTING`，每个实例独立后台执行同步请求（最多并行 2 个，超时 5 分钟）。使用 `chat.completions` 多模态消息、`stream=false`，文本追加横向 3:2 画幅要求，参考图按顺序传入 `image_url`。结果兼容 `message.images`、`content` 数组、Markdown 图片、Base64、HTTPS 地址以及 `data[].b64_json`。保存 PNG 后置为 `SUCCEEDED`，再异步补写审核（`auditPending`）。异常不自动重发，快照不一致保留为历史预览。
+
+**下载和限额**：OpenAI 默认仅允许实例基地址域名，TTAPI 额外允许 `cdn.ttapi.io` 和 `cloudflarer2.ttapi.io`。如网关返回独立 CDN，可逐项添加 `allowed-image-hosts: [cdn.example.com]`，只接受精确域名。仅 HTTPS 默认端口或 443，不跟随重定向，不转发凭据。TTAPI 提交和查询各限 35 秒；两协议请求体上限 64 MiB、响应上限 2800 万字节。图片上限 2000 万字节、2000 万像素。
 
 密钥生效后，概念预览和正式方案的「生成模型」列表会显示 **gemini-nano-banana-3**。打开弹窗后不会预选模型，须明确选择后才能生成。Qwen 的 Direct 改写和固定种子实验仍需选择 Qwen，`gemini-nano-banana-3` 不支持这两项参数。
 
-参考 [TTAPI 任务查询文档](https://docs.ttapi.io/api/cn/gemini/fetch)（仅 `gemini` 原生模式适用）。
+参考 [TTAPI 生图](https://docs.ttapi.io/api/en/gemini/generate.md)和[任务查询](https://docs.ttapi.io/api/en/gemini/fetch.md)（仅 `ttapi` 适用）。
 
 ### MiniMax H3
 

@@ -76,7 +76,6 @@ public class RenderImageModelResolver {
 
     static String historicalFormat(JsonNode route, String fallback) {
         String value = route.path("format").asText(route.path("protocol").asText(fallback));
-        String format = RenderImageModelRegistry.canonicalFormat(value);
-        return "ttapi".equals(format) ? "gemini" : format;
+        return RenderImageModelRegistry.migratedFormat(value);
     }
 }

@@ -14,6 +14,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Locale;
+import java.util.stream.Collectors;
 
 @Component
 public final class RenderImageModelRegistry implements DisposableBean {
@@ -27,10 +29,14 @@ public final class RenderImageModelRegistry implements DisposableBean {
                 throw new IllegalStateException("生图格式无效或重复注册：" + format);
             }
         }
+        var legacy = properties.getGemini();
+        if (!legacy.isEmpty() && !properties.getTtapi().isEmpty()) {
+            throw new IllegalArgumentException("旧 gemini 与 ttapi 生图列表不能同时配置，请合并到 ttapi");
+        }
         try {
             register("dashscope", properties.getDashscope(), factoriesByFormat);
             register("minimax", properties.getMinimax(), factoriesByFormat);
-            register("gemini", properties.getGemini(), factoriesByFormat);
+            register("ttapi", legacy.isEmpty() ? properties.getTtapi() : legacy, factoriesByFormat);
             register("openAI", properties.getOpenAi(), factoriesByFormat);
         } catch (RuntimeException failure) {
             destroy();
@@ -57,14 +63,29 @@ public final class RenderImageModelRegistry implements DisposableBean {
         if (!id.matches("[A-Za-z0-9_.:/-]{1,64}")) throw new IllegalArgumentException("生图模型 ID 无效：" + id);
         String label = Objects.requireNonNullElse(definition.getModelLabel(), name).strip();
         String alternate = definition.getAlternateFormat();
-        if (alternate != null) alternate = canonicalFormat(alternate);
+        if (alternate != null) alternate = migratedFormat(alternate);
         var option = new Option(id, label.isEmpty() ? name : label, canonicalFormat(factory.format()), alternate,
             restrict(definition, factory.supported()));
-        return new Settings(option, name, definition.connection(), definition.isEnabled(), definition.getSampleGroup());
+        var hosts = definition.getAllowedImageHosts().stream().map(RenderImageModelRegistry::exactHost)
+            .collect(Collectors.toUnmodifiableSet());
+        return new Settings(option, name, definition.connection(), definition.isEnabled(), definition.getSampleGroup(), hosts);
+    }
+
+    private static String exactHost(String value) {
+        String host = value.strip().toLowerCase(Locale.ROOT);
+        if (host.isEmpty() || !host.equals(java.net.URI.create("https://" + host).getHost())) {
+            throw new IllegalArgumentException("allowed-image-hosts 必须为精确域名");
+        }
+        return host;
+    }
+
+    static String migratedFormat(String value) {
+        String format = canonicalFormat(value);
+        return "gemini".equals(format) ? "ttapi" : format;
     }
 
     static String canonicalFormat(String value) {
-        String format = value == null ? "" : value.strip().toLowerCase(java.util.Locale.ROOT);
+        String format = value == null ? "" : value.strip().toLowerCase(Locale.ROOT);
         return "openai".equals(format) ? "openAI" : format;
     }
 

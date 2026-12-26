@@ -3,7 +3,7 @@ server:
 
 spring:
   config:
-    import: optional:file:./.env[.properties],optional:file:../.env[.properties],optional:file:${user.home}/.config/rsdp-office/render-minimax.properties,optional:file:${user.home}/.config/rsdp-office/render-ttapi.properties
+    import: optional:file:./.env[.properties],optional:file:../.env[.properties],optional:file:${user.home}/.config/rsdp-office/render-minimax.properties,optional:file:${user.home}/.config/rsdp-office/render-ttapi.properties,optional:file:${user.home}/.config/rsdp-office/render-openai.properties
   application:
     name: office-product-import
   datasource:
@@ -65,11 +65,15 @@ rsdp:
         api-key: ${RSDP_RENDER_MINIMAX_API_KEY:}
         sample-group: H3
         max-references: 3
-    gemini: []
+    ttapi: []
     open-ai:
       - model-name: gemini-nano-banana-3
-        base-url: ${RSDP_RENDER_TTAPI_BASE_URL:https://ai2.tokenspace.net.cn}
-        api-key: ${RSDP_RENDER_TTAPI_API_KEY:}
+        base-url: ${RSDP_RENDER_OPENAI_BASE_URL:}
+        api-key: ${RSDP_RENDER_OPENAI_API_KEY:}
+        default-base-url: https://ai2.tokenspace.net.cn
+        legacy-connection:
+          base-url: ${RSDP_RENDER_TTAPI_BASE_URL:}
+          api-key: ${RSDP_RENDER_TTAPI_API_KEY:}
         alternate-format: minimax
         sample-group: NB3
         max-references: 16

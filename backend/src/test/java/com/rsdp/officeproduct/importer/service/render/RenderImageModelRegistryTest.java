@@ -55,7 +55,7 @@ class RenderImageModelRegistryTest {
     private final RestTemplate http = new RestTemplate();
     private final ObjectMapper json = new ObjectMapper();
     private final List<RenderImageModel.Factory> factories = List.of(new DashScopeImageModel.Factory(http),
-        new MiniMaxImageModel.Factory(json), new GeminiImageModel.Factory(json), new OpenAiImageModel.Factory(json));
+        new MiniMaxImageModel.Factory(json), new TtapiImageModel.Factory(json), new OpenAiImageModel.Factory(json));
 
     private ModelConfig model(String id, String name, String host) {
         var config = new ModelConfig();
@@ -141,21 +141,55 @@ class RenderImageModelRegistryTest {
         } finally { registry.destroy(); }
     }
 
+    @Test void defaultGatewaySelectsOneWholeConnection() throws Exception {
+        var environment = new MockEnvironment().withProperty("RSDP_RENDER_TTAPI_API_KEY", "old-key")
+            .withProperty("RSDP_RENDER_TTAPI_BASE_URL", "https://old.test")
+            .withProperty("RSDP_RENDER_TTAPI_DIRECT_API_KEY", "direct-key");
+        new YamlPropertySourceLoader().load("config", new ClassPathResource("application.yml"))
+            .forEach(environment.getPropertySources()::addLast);
+        var binder = Binder.get(environment);
+        java.util.function.Supplier<RenderProperties.Connection> connection = () -> binder.bind("rsdp.render", RenderProperties.class)
+            .get().getOpenAi().getFirst().connection();
+        assertEquals(new RenderProperties.Connection("https://old.test", "old-key"), connection.get());
+        environment.setProperty("RSDP_RENDER_OPENAI_BASE_URL", "https://new.test");
+        assertEquals(new RenderProperties.Connection("https://new.test", ""), connection.get());
+        environment.setProperty("RSDP_RENDER_OPENAI_API_KEY", "new-key");
+        assertEquals(new RenderProperties.Connection("https://new.test", "new-key"), connection.get());
+        environment.setProperty("RSDP_RENDER_OPENAI_BASE_URL", "");
+        assertEquals(new RenderProperties.Connection("https://ai2.tokenspace.net.cn", "new-key"), connection.get());
+        assertTrue(binder.bind("rsdp.render", RenderProperties.class).get().getTtapi().isEmpty());
+    }
+
+    @Test void rejectsAmbiguousListsAndNonExactCdnHosts() {
+        var properties = new RenderProperties();
+        var config = model("direct", "shared", "one");
+        properties.getTtapi().add(config);
+        properties.getGemini().add(model("legacy", "shared", "two"));
+        assertThrows(IllegalArgumentException.class, () -> new RenderImageModelRegistry(properties, factories));
+        properties.getGemini().clear();
+        for (String invalid : List.of("*.example.test", "https://cdn.test", "host.test:443", "host.test/path", "user@host.test")) {
+            config.setAllowedImageHosts(java.util.Set.of(invalid));
+            assertThrows(IllegalArgumentException.class, () -> new RenderImageModelRegistry(properties, factories));
+        }
+    }
+
     @Test void formatNotHostSelectsModelAndInvalidConnectionsAreFiltered() {
         var properties = new RenderProperties();
         var open = model("chat", "shared", "one");
         open.setBaseUrl("https://api.ttapi.org");
         properties.getOpenAi().add(open);
-        properties.getGemini().add(model("native", "shared", "one"));
+        properties.getGemini().add(model("native", "shared", "two"));
         var missing = model(null, "no-key", "one");
         missing.setApiKey("");
         properties.getDashscope().add(missing);
         properties.getMinimax().add(model(null, "invalid-address", "one"));
         var registry = new RenderImageModelRegistry(properties, factories);
         try {
-            assertEquals(List.of("gemini", "openAI"), registry.available().stream().map(RenderImageModel.Option::format).toList());
+            assertEquals(List.of("ttapi", "openAI"), registry.available().stream().map(RenderImageModel.Option::format).toList());
             assertInstanceOf(OpenAiImageModel.class, registry.require("chat"));
-            assertInstanceOf(GeminiImageModel.class, registry.require("native"));
+            assertInstanceOf(TtapiImageModel.class, registry.require("native"));
+            assertEquals("test-secret-one", registry.require("chat").settings().connection().apiKey());
+            assertEquals("test-secret-two", registry.require("native").settings().connection().apiKey());
         } finally { registry.destroy(); }
     }
 }
