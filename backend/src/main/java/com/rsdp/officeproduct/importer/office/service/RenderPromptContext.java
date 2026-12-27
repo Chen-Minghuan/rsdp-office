@@ -9,7 +9,7 @@ import java.util.List;
 record RenderPromptContext(RenderPromptMode mode, String view, String style, String instructions, JsonNode scene,
                            RenderFurnitureBindings.Prepared bindings, RenderLayoutContext.Prepared physical,
                            RenderProductReferences.Prepared products, RenderSpatialControl.Prepared spatial,
-                           List<ImageReference> generationImages, PromptProtocol protocol) {
+                           List<ImageReference> generationImages, PromptProtocol protocol, boolean decorOrientationPlan) {
     RenderPromptContext {
         if (mode == null || protocol == null || scene == null || !scene.path("furniture").isArray()
             || mode != RenderPromptMode.DECOR_SINGLE && (bindings == null || physical == null || products == null || spatial == null)) {
@@ -21,7 +21,7 @@ record RenderPromptContext(RenderPromptMode mode, String view, String style, Str
 
     static RenderPromptContext decoration(JsonNode scene, String instructions, List<ImageReference> images, PromptProtocol protocol) {
         return new RenderPromptContext(RenderPromptMode.DECOR_SINGLE, RenderPreviewScene.AUTOMATIC_VIEW, "", instructions,
-            scene, null, null, RenderProductReferences.Prepared.empty(), null, images, protocol);
+            scene, null, null, RenderProductReferences.Prepared.empty(), null, images, protocol, false);
     }
 
     boolean automatic() { return RenderPreviewScene.AUTOMATIC_VIEW.equals(view); }

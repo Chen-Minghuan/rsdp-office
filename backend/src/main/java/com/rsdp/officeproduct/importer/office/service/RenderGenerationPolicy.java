@@ -11,7 +11,7 @@ import com.rsdp.officeproduct.importer.service.render.RenderImageModel.Generatio
 final class RenderGenerationPolicy {
     private RenderGenerationPolicy() {}
 
-    record Plan(RenderGenerationOptions options, RenderPromptMode mode) {
+    record Plan(RenderGenerationOptions options, RenderPromptMode mode, boolean decorOrientationPlan) {
         boolean sceneReference() { return mode.fixedScene(); }
 
         GenerationParameters parameters() {
@@ -25,6 +25,7 @@ final class RenderGenerationPolicy {
                 generation.put("promptExtendMode", "automatic");
             }
             if (sceneReference()) generation.put("promptVersion", "visual-task-v2-instance-scene").put("planHasInstanceLabels", true);
+            if (decorOrientationPlan) generation.put("promptVersion", "decor-orientation-v1");
             return generation;
         }
     }
@@ -62,7 +63,12 @@ final class RenderGenerationPolicy {
         boolean extend = preserve || capabilities.promptExtend() == Extension.NONE
             ? Boolean.TRUE.equals(request.getPromptExtend()) : requested.promptExtend();
         var effective = new RenderGenerationOptions(mode, references, extend, requested.seed(), requested.sampleIndex());
-        var plan = new Plan(effective, promptMode(request, capabilities, effective));
+        var promptMode = promptMode(request, capabilities, effective);
+        boolean orientation = promptMode == RenderPromptMode.DECOR_PRODUCTS && model.settings().option().decorOrientationPlan();
+        if (orientation && capabilities.maxReferences() < 4) {
+            throw new BusinessException("装修底图＋已选商品需要至少 4 张参考图，请提高模型参考图上限或更换模型");
+        }
+        var plan = new Plan(effective, promptMode, orientation);
         capabilities.validate(plan.parameters());
         return plan;
     }

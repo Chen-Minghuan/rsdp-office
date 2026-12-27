@@ -23,7 +23,7 @@ const modelOptions = [
     decoration: false, decorProducts: false, preserveLayout: true, instanceAudit: true, promptExtend: 'DIRECT', seed: true, background: false, maxReferences: 3 } },
   { id: 'MiniMax-H3-Image', label: 'MiniMax-H3-Image', format: 'minimax', capabilities: fixedCapabilities },
   { id: bananaModel, label: 'gemini-nano-banana-3', format: 'openAI', alternateFormat: 'minimax',
-    capabilities: { ...fixedCapabilities, promptExtend: 'NONE', maxReferences: 16 } },
+    capabilities: { ...fixedCapabilities, decorOrientationPlan: true, promptExtend: 'NONE', maxReferences: 16 } },
 ]
 const storageKey = 'rsdp-office-v01:MOCK-USER:' + floorId
 const zone = { id: 'ROOM-X', kind: 'zone', x: -6000, y: -4000, w: 6000, h: 4000, name: '效果预览办公室', zoneType: 'OPEN_OFFICE', seats: 4, note: '', tone: 'sand', reviewUnit: 'mm', reviewConfirmation: { status: 'CONFIRMED' }, evidenceKind: 'MANUAL', polygon: [[-6000, -4000], [0, -4000], [0, -2000], [-2000, -2000], [-2000, 0], [-6000, 0]] }
@@ -117,8 +117,11 @@ try {
           for (const key of ['planGuideUrl', 'referenceUrl', 'productUnderstanding', 'productReferences', 'qualityAudit', 'layoutContext']) delete job[key]
         } else if (job.productReferences) {
           job.productReferences.generationImages = [
+            { role: 'DECORATED_THREE_SCENE', url: job.layoutGuideUrl, sha256: 'mock-scene' },
             { role: 'FURNITURE_BINDING_GUIDE', url: job.productReferences.bindingGuideUrl, sha256: 'mock-guide' },
+            { role: 'PRODUCT_BOARD', url: job.productReferences.sheetUrls[0], sha256: 'mock-board' },
           ]
+          if (body.model === bananaModel) job.productReferences.generationImages.push({ role: 'SEMANTIC_PLAN', url: job.planGuideUrl, sha256: 'mock-plan' })
         }
       }
       jobs.unshift(job); byChange.set(body.clientChangeId, job)
@@ -394,9 +397,16 @@ try {
     return button && !button.disabled
   })
   await page.evaluate(key => localStorage.removeItem(key), cameraViewKey)
+  assert.equal(await page.getByText(/图4：平面核对图/).count(), 0)
+  await renderModel.selectOption(bananaModel)
+  await page.getByText(/图4：平面核对图/).waitFor()
+  await page.getByText('查看平面核对图', { exact: true }).waitFor()
   await page.getByRole('button', { name: '生成软装预览', exact: true }).click()
   await page.getByText('当前空间未保存 3D 视角，本次图1已回退使用默认 3D 机位生成。', { exact: true }).waitFor()
   const fallbackCapture = submissions.at(-1)
+  assert.equal(fallbackCapture.model, bananaModel)
+  await page.getByText('查看图4 · 平面核对图', { exact: true }).click()
+  await page.getByTestId('render-plan-guide').getByText(/办公桌坐人侧/).waitFor()
   assert.equal(fallbackCapture.referenceMode, 'GUIDE_PRODUCT')
   assert.ok(Array.isArray(fallbackCapture.sceneReference?.labelPoints) && fallbackCapture.sceneReference.labelPoints.length === 1)
   assert.notEqual(fallbackCapture.sceneReference.png, withProducts.sceneReference.png, '无保存视角时回退默认机位')

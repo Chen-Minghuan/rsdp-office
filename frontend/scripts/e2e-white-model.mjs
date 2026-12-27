@@ -365,8 +365,10 @@ try {
     store.objects.find(item => item.id === 'G2').productId = 'P1'
     store.objects.push({ id: 'GC1', kind: 'furniture', zoneId: 'GROUP', furnitureTemplateId: 'chair-office', label: '独立椅子', x: 18000, y: 500, w: 650, h: 650, rotation: 0, productId: '' }, { id: 'GC2', kind: 'furniture', zoneId: 'GROUP', furnitureTemplateId: 'chair-office', label: '独立椅子', x: 18000, y: 2000, w: 650, h: 650, rotation: 0, productId: '' })
   })
-  assert.equal(await groupRow.count(), 4, '只按不同模块规格拆分职员桌，普通家具逐件保留')
+  assert.equal(await groupRow.count(), 3, '所有家具均按类型与尺寸合并，不同尺寸仍拆行')
   assert.equal(await groupRow.filter({ hasText: '15 件' }).count(), 1)
+  assert.equal(await groupRow.filter({ hasText: '办公转椅' }).count(), 1, '同类型同尺寸普通椅子也合并')
+  assert.match(await groupRow.filter({ hasText: '办公转椅' }).innerText(), /650×650mm.*2 件/)
   assert.equal(await dialog.getAttribute('data-furniture'), '18', '聚合不减少场景实例数')
   await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
@@ -394,6 +396,7 @@ try {
   const renderDialog = page.getByRole('dialog', { name: '单空间效果预览' })
   await renderDialog.waitFor()
   await renderDialog.getByRole('combobox', { name: '生成模型' }).locator('option[value="qwen-image-3.0"]').waitFor({ state: 'attached' })
+  await renderDialog.getByRole('combobox', { name: '生成模型' }).selectOption('qwen-image-3.0')
   assert.equal(await page.getByTestId('render-view-image').count(), 0)
   assert.equal(await renderDialog.getByText(/观察视角/).count(), 0)
   await page.getByRole('button', { name: '生成效果预览', exact: true }).click()
@@ -598,6 +601,37 @@ try {
   assert.equal(await page.evaluate(() => Object.keys(localStorage).filter(key => key.startsWith('rsdp-office:product-canvas-camera-view:')).length), 0, '重置清除当前空间 localStorage 视角数据')
   await productPreview.getByRole('combobox', { name: '装修预览风格' }).selectOption('model')
   await page.waitForFunction(() => document.querySelector('[data-testid="white-model-preview"]')?.dataset.finish === 'model')
+
+  // 长家具列表只滚动内容区，底部视角操作的位置不随条目数量或滚动位置变化。
+  const sidebarContent = productPreview.getByTestId('white-model-sidebar-content')
+  const cameraActions = productPreview.getByTestId('white-model-camera-view-actions')
+  const actionBoxBefore = await cameraActions.boundingBox()
+  assert.ok(actionBoxBefore, '视角操作应始终可见')
+  await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    for (let i = 0; i < 24; i++) store.objects.push({
+      id: `SIDEBAR-${i}`, kind: 'furniture', zoneId: 'Z1', furnitureTemplateId: 'cabinet-low', label: '底抽柜',
+      x: 300 + (i % 6) * 700, y: 3000 + Math.floor(i / 6) * 500, w: 400 + i * 10, h: 400, heightMm: 400, rotation: 0, productId: '',
+    })
+  })
+  await page.waitForFunction(() => {
+    const content = document.querySelector('[data-testid="white-model-sidebar-content"]')
+    return content && content.scrollHeight > content.clientHeight
+  })
+  assert.ok(await productPreview.getByTestId('white-model-furniture-row').count() > 20, '不同尺寸家具形成足够长的列表')
+  const actionBoxWithLongList = await cameraActions.boundingBox()
+  assert.ok(actionBoxWithLongList && Math.abs(actionBoxWithLongList.y - actionBoxBefore.y) < 1, '家具增多后视角操作保持原位置')
+  await sidebarContent.evaluate(element => { element.scrollTop = element.scrollHeight })
+  const actionBoxAfterScroll = await cameraActions.boundingBox()
+  assert.ok(actionBoxAfterScroll && Math.abs(actionBoxAfterScroll.y - actionBoxBefore.y) < 1, '内容滚动后视角操作仍固定')
+  await productPreview.screenshot({ path: '/tmp/rsdp-white-model-fixed-camera-actions.png', animations: 'disabled' })
+  const asideBox = await productPreview.locator('aside').boundingBox()
+  assert.ok(asideBox && actionBoxAfterScroll.y + actionBoxAfterScroll.height <= asideBox.y + asideBox.height + 1, '视角操作始终位于侧栏可见范围内')
+  await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    store.objects = store.objects.filter(item => !item.id.startsWith('SIDEBAR-'))
+  })
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid="white-model-furniture-row"]').length === 3)
 
   await productPreview.getByTestId('white-model-select-A').click()
   await productPreview.getByTestId('white-model-locate').click()

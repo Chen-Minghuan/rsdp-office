@@ -292,7 +292,7 @@ public class RenderPreviewService {
             var physical = layoutContext.prepare(projectId, scene);
             var products = prepareSceneImages(entry, selection, request, capture, plan, bindings, spatial, references, images);
             context = new RenderPromptContext(plan.mode(), entry.getView(), entry.getStyle(), entry.getInstructions(),
-                scene, bindings, physical, products, spatial, images.references(), protocol);
+                scene, bindings, physical, products, spatial, images.references(), protocol, plan.decorOrientationPlan());
             references.set("layoutContext", physical.facts());
             references.set("generationExperiment", plan.manifest(binding.settings()));
             references.withObject("/spatialControl/renderPolicy").put("lockCamera", context.lockCamera());
@@ -318,7 +318,7 @@ public class RenderPreviewService {
         boolean sceneReference = plan.sceneReference();
         var products=productReferences.prepare(scene,bindings);
         if(decorated && products.boards().isEmpty()) throw new BusinessException("请先绑定至少一款有参考图的商品，或选择单图软装预览");
-        var planGuide=RenderPlanGuide.render(spatial,sceneReference,sceneReference);
+        var planGuide=RenderPlanGuide.render(spatial,sceneReference,sceneReference,plan.decorOrientationPlan());
         entry.setReferenceUrl(files.reference(entry.getPreviewId()+"-plan",planGuide.image()));
         references.put("sourceType",decorated?"decoratedThreeScene":capture==null?"spaceGuide":"sharedThreeScene");
         references.put("bindingVersion","furniture-product-v2");references.put("submissionState","SUBMITTING");
@@ -360,6 +360,7 @@ public class RenderPreviewService {
             urls.add(url);
             images.addBoard(index, url, board);
         }
+        if (plan.decorOrientationPlan()) images.add(SEMANTIC_PLAN, entry.getReferenceUrl(), planGuide.image());
         return products;
     }
 

@@ -43,11 +43,16 @@ class RenderPromptCompilerTest {
 
     private static RenderPromptContext context(ObjectNode scene, RenderPromptMode mode, String view, String instructions,
             RenderGenerationImages images, List<ProductBoard> boards, PromptProtocol protocol) {
+        return context(scene, mode, view, instructions, images, boards, protocol, false);
+    }
+
+    private static RenderPromptContext context(ObjectNode scene, RenderPromptMode mode, String view, String instructions,
+            RenderGenerationImages images, List<ProductBoard> boards, PromptProtocol protocol, boolean orientation) {
         var bindings = RenderFurnitureBindings.from(scene);
         return new RenderPromptContext(mode, view, "现代简约", instructions, scene, bindings,
             new RenderLayoutContext.Prepared(JSON.objectNode().put("openingsKnown", true)),
             new RenderProductReferences.Prepared(boards, JSON.objectNode()), RenderSpatialControl.prepare(scene, bindings),
-            images.references(), protocol);
+            images.references(), protocol, orientation);
     }
 
     static String compileScene(ObjectNode scene, RenderPromptMode mode, String view, String instructions) {
@@ -101,6 +106,12 @@ class RenderPromptCompilerTest {
         var decorated = RenderPromptCompiler.compile(context(scene, DECOR_PRODUCTS, "AUTO", "", decor, boards(scene), PromptProtocol.NATIVE)).prompt();
         assertTrue(decorated.contains("图3与图1使用相同机位") && decorated.contains("图2为商品参考板"));
         assertTrue(decorated.contains("会议家具（橡木）") && decorated.contains("按图3的实例编号"));
+        assertThrows(BusinessException.class, () -> RenderPromptCompiler.compile(
+            context(scene, DECOR_PRODUCTS, "AUTO", "", decor, boards(scene), PromptProtocol.NATIVE, true)));
+        var reordered = images(DECORATED_THREE_SCENE, SEMANTIC_PLAN, FURNITURE_BINDING_GUIDE);
+        reordered.addBoard(0, "products", new byte[]{8});
+        var oriented = RenderPromptCompiler.compile(context(scene, DECOR_PRODUCTS, "AUTO", "", reordered, boards(scene), PromptProtocol.NATIVE, true)).prompt();
+        assertTrue(oriented.contains("图2是当前空间的俯视平面核对图") && oriented.contains("图4中的商品拍摄角度"));
     }
 
     @Test void aspectIsAddedExactlyOnceBeforeCheckingFinalUnicodeLength() {

@@ -8,6 +8,7 @@ import com.rsdp.officeproduct.importer.service.MiniMaxImageModel;
 import com.rsdp.officeproduct.importer.service.render.OpenAiImageModel;
 import com.rsdp.officeproduct.importer.service.render.RenderImageModel;
 import com.rsdp.officeproduct.importer.service.render.RenderImageModelRegistry;
+import com.rsdp.officeproduct.importer.service.render.TtapiImageModel;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -92,6 +93,26 @@ class RenderGenerationPolicyTest {
         request.setPromptExtend(null);
         request.setSeed(42L);
         assertThrows(BusinessException.class, () -> resolve(none));
+    }
+
+    @Test void ttapiGeminiNeedsFourSlotsOnlyForDecorProducts() {
+        var config = new RenderProperties.ModelConfig();
+        config.setModelName("gemini-nano-banana-3");
+        config.setModelId("custom-instance");
+        var factory = new TtapiImageModel.Factory(null);
+        var model = mock(RenderImageModel.class);
+        when(model.settings()).thenAnswer(call -> RenderImageModelRegistry.settings(factory, config));
+        when(model.capabilities()).thenAnswer(call -> model.settings().option().capabilities());
+        request.setView("AUTO");
+        request.setSceneReference(new RenderPreviewRequest.SceneReference("capture", null));
+        assertFalse(resolve(model).decorOrientationPlan());
+        request.setDecoration(new RenderPreviewRequest.Decoration("oak",true,false,false));
+        assertFalse(resolve(model).decorOrientationPlan());
+        request.setPromptMode("CONCISE_V11");
+        request.setReferenceMode("GUIDE_PRODUCT");
+        assertTrue(resolve(model).decorOrientationPlan());
+        config.setMaxReferences(3);
+        assertTrue(assertThrows(BusinessException.class, () -> resolve(model)).getMessage().contains("4 张参考图"));
     }
 
     @Test void decorationRequiresFixedCaptureAndAcceptsSingleOrProductModesOnly() {

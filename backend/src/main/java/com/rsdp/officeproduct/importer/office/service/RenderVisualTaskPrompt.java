@@ -1,9 +1,11 @@
 package com.rsdp.officeproduct.importer.office.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.rsdp.officeproduct.importer.service.prompt.PromptResources;
 
 /** Compiles the same validated scene facts into a short visual editing task for the controlled B/C/D arms. */
 final class RenderVisualTaskPrompt {
+    private static final String ORIENTATION = PromptResources.load("prompts/render/decor-orientation.md").strip();
     private RenderVisualTaskPrompt() {}
     static String build(RenderPromptContext context, RenderImagePrompt images) {
         var spatial = context.spatial();
@@ -12,6 +14,13 @@ final class RenderVisualTaskPrompt {
         if(mode == RenderPromptMode.DECOR_PRODUCTS) text.append("将").append(images.guide()).append("的装修底图润饰为写实效果图。保持墙地饰面以及图中已有绿植、墙饰和灯具的位置。淡化的前侧墙是剖视表达，保留剖视。商品参考板的外观仅应用于下文绑定的家具实例。\n");
         else text.append("商品参考图不提供家具数量、摆放位置或房间设计。将当前白模忠实转换为照片级写实的3D室内效果图，应用指定商品外观，但不重新设计房间。\n");
         text.append("场景严格保持").append(spatial.furniture().size()).append("件家具，不得新增、删除、复制或重新排列。\n");
+        if (context.decorOrientationPlan()) {
+            text.append(ORIENTATION.formatted(images.guide(), images.binding(), images.boardLabels(), images.plan())).append('\n');
+            for (var item : spatial.furniture()) {
+                text.append(item.referenceId()).append('：').append(item.type()).append('，')
+                    .append(RenderFurnitureOrientation.from(item.source()).description()).append("。\n");
+            }
+        }
         if(!spatial.spacingDescription().isBlank())text.append(spatial.spacingDescription()).append('\n');
         appendProducts(text, context.bindings(), mode == RenderPromptMode.DECOR_PRODUCTS || mode == RenderPromptMode.PRESERVE_LAYOUT);
         appendLayout(text,spatial);

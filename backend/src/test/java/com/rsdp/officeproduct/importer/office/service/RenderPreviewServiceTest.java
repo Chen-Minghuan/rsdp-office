@@ -514,7 +514,9 @@ class RenderPreviewServiceTest {
         assertEquals(BooleanNode.TRUE, catalog.at("/options/1/capabilities/background"));
         assertEquals(BooleanNode.TRUE, catalog.at("/options/2/capabilities/background"));
         assertEquals("AUTOMATIC", catalog.at("/options/1/capabilities/promptExtend").asText());
-        assertEquals(9, catalog.at("/options/1/capabilities").size());
+        assertEquals(10, catalog.at("/options/1/capabilities").size());
+        assertEquals(BooleanNode.FALSE, catalog.at("/options/1/capabilities/decorOrientationPlan"));
+        assertEquals(BooleanNode.FALSE, catalog.at("/options/2/capabilities/decorOrientationPlan"));
         assertFalse(catalog.toString().contains("executionMode"));
         assertFalse(catalog.toString().contains("supportsDeferredDownload"));
         var created = service.create("PROJECT", request(MINI));
@@ -1033,6 +1035,49 @@ class RenderPreviewServiceTest {
                 && prompt.contains("浅橡木职员桌（白色侧柜）") && prompt.contains("P1外观使用数量为1件")
                 && !prompt.contains("空间左侧后侧的"));
         verify(productAudit).audit(any(),any(),anyList(),any(),any(),any(),eq(false));
+    }
+
+    @Test void geminiDecorProductsReloadsFourImagesAndUsesPlanBearingsForAllInstances() throws Exception {
+        var properties = new RenderProperties();
+        var factory = register(properties.getOpenAi(),openAi,new OpenAiImageModel.Factory(json),"studio",OPENAI_BASE);
+        properties.getOpenAi().getFirst().setModelName(CHAT);
+        service = newService(new RenderImageModelResolver(new RenderImageModelRegistry(properties,List.of(factory))));
+        when(openAi.available()).thenReturn(true);
+        assertTrue(service.modelOptions().options().getFirst().capabilities().decorOrientationPlan());
+        ((ObjectNode)objects.get(1)).put("productId","SKU-1").put("furnitureTemplateId","desk-straight");
+        objects.addObject().put("id","seat").put("kind","furniture").put("zoneId","ROOM").put("label","办公椅")
+            .put("x",-3200).put("y",-3500).put("w",600).put("h",600).put("rotation",0).put("furnitureTemplateId","chair-office");
+        sync();
+        var request = decorationRequest();
+        request.setModel("studio");
+        request.setPromptMode("CONCISE_V11");
+        request.setReferenceMode("GUIDE_PRODUCT");
+        byte[] base = RenderSceneReference.decode(request.getSceneReference()).png();
+        byte[] board = {9,8,7};
+        var product = json.createObjectNode().put("productId","SKU-1").put("referenceId","P1").put("name","办公桌");
+        when(products.prepare(any(),any(RenderFurnitureBindings.Prepared.class))).thenReturn(selectedProduct(board,product));
+        when(openAi.submit(any())).thenReturn(Result.generated("decor-products",base,null));
+        when(files.savePngResult(anyString(),same(base))).thenReturn("/uploads/render-previews/decor-products.png");
+        var created = service.create("PROJECT",request);
+        var manifest = created.at("/productReferences/generationImages");
+        assertEquals(List.of("DECORATED_THREE_SCENE","FURNITURE_BINDING_GUIDE","PRODUCT_BOARD","SEMANTIC_PLAN"),manifest.findValuesAsText("role"));
+        assertEquals(created.get("planGuideUrl"),manifest.get(3).get("url"));
+        scheduledTask(created.path("previewId").asText()).run();
+        var input = submitted(openAi,"studio");
+        assertEquals(4,input.references().size());
+        assertArrayEquals(base,input.references().getFirst());
+        assertArrayEquals(board,input.references().get(2));
+        for (int index = 0; index < manifest.size(); index++) {
+            assertEquals(manifest.get(index).path("sha256").asText(), VisionImagePreparer.sha256(input.references().get(index)));
+        }
+        var image = javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(input.references().getLast()));
+        var scene = request.getExpectedSnapshot();
+        var frame = RenderSpatialControl.prepare(scene,RenderFurnitureBindings.from(scene)).planFrame();
+        var center = frame.pixel(new java.awt.geom.Point2D.Double(-2900,-3200));
+        assertEquals(new java.awt.Color(190,58,14).getRGB(),image.getRGB((int)center.x,(int)center.y-15));
+        assertTrue(input.prompt().contains("图4是当前空间的俯视平面核对图"));
+        assertTrue(input.prompt().contains("F1：办公桌，坐人侧朝左（270°）"));
+        assertTrue(input.prompt().contains("F2：办公椅，正面朝上（0°）"));
     }
 
     @Test void decorProductsWithCustomCameraDrawsFLabelAtGivenPixelAnchorOnSecondImage() throws Exception {

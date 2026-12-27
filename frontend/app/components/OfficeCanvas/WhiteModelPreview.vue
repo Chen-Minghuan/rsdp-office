@@ -75,21 +75,21 @@ const decorPlan = computed(() => {
 })
 
 const selectedItem = computed(() => furniture.value.find(item => item.id === selectedId.value) || null)
-// 列表按模块与布局规格合并职员桌，商品绑定/排版来源不拆行；属性仍读取实际选中实例。
+// 列表按显示类型、图例形态与布局规格合并所有家具；商品绑定/排版来源不拆行，属性仍读取实际选中实例。
 const furnitureRows = computed(() => {
   const rows: Array<{ item: FurnitureObject; ids: string[]; label: string }> = []
   const groups = new Map<string, typeof rows[number]>()
   for (const item of furniture.value) {
     const template = item.furnitureTemplateId ? furnitureById.get(item.furnitureTemplateId) : undefined
-    const staffDesk = (item.moduleSnapshot?.category || template?.category) === '职员桌'
-    const key = staffDesk ? JSON.stringify([
-      item.furnitureTemplateId || item.moduleSnapshot?.id, item.moduleSnapshot?.kind, item.moduleSnapshot?.glyphTemplateId,
+    const label = item.moduleSnapshot?.name || template?.name || item.label || '家具'
+    const key = JSON.stringify([
+      label, item.moduleSnapshot?.kind || template?.kind, item.moduleSnapshot?.glyphTemplateId,
       item.w, item.h, item.heightMm, item.wingWidthMm,
-    ]) : item.id
+    ])
     const existing = groups.get(key)
     if (existing) existing.ids.push(item.id)
     else {
-      const row = { item, ids: [item.id], label: staffDesk ? item.moduleSnapshot?.name || template?.name || item.label || '职员桌' : item.label || '家具' }
+      const row = { item, ids: [item.id], label }
       groups.set(key, row)
       rows.push(row)
     }
@@ -1032,41 +1032,43 @@ const legend = [
             <span v-for="[color, label] in legend" :key="label" class="flex items-center gap-1"><i class="inline-block h-2.5 w-2.5 rounded-sm border border-line" :style="{ background: color }"></i>{{ label }}</span>
           </div>
         </div>
-        <aside class="flex w-80 flex-none flex-col gap-3 overflow-y-auto border-l border-line bg-white p-3 text-xs max-md:absolute max-md:inset-x-0 max-md:bottom-0 max-md:max-h-[48%] max-md:border-l-0 max-md:border-t max-md:shadow-lg">
-          <div>
-            <h3 class="mb-1 font-semibold text-ink">家具（{{ furnitureRows.length }} 项 · {{ furniture.length }} 件）</h3>
-            <ul class="space-y-1">
-              <li v-for="row in furnitureRows" :key="row.item.id" data-testid="white-model-furniture-row" :data-count="row.ids.length">
-                <button class="w-full rounded-lg border px-2.5 py-1.5 text-left transition"
-                  :class="row.ids.includes(selectedId) ? 'border-bronze bg-[#f7f0e6] text-ink' : 'border-line text-muted hover:bg-cream'"
-                  :aria-pressed="row.ids.includes(selectedId)"
-                  :data-testid="'white-model-select-' + row.item.id" @click="selectFurnitureRow(row)">
-                  {{ row.ids.length > 1 ? row.label : row.item.label || '家具' }} · {{ Math.round(row.item.w) }}×{{ Math.round(row.item.h) }}mm<span v-if="row.ids.length > 1"> · {{ row.ids.length }} 件</span>
-                  <span v-if="sceneData?.workstationSeats.some(seat => row.ids.includes(seat.deskId))"> · 桌椅配套</span>
-                </button>
-              </li>
-            </ul>
+        <aside class="flex w-80 flex-none flex-col overflow-hidden border-l border-line bg-white p-3 text-xs max-md:absolute max-md:inset-x-0 max-md:bottom-0 max-md:max-h-[48%] max-md:border-l-0 max-md:border-t max-md:shadow-lg">
+          <div class="min-h-0 flex-1 space-y-3 overflow-y-auto" data-testid="white-model-sidebar-content">
+            <div>
+              <h3 class="mb-1 font-semibold text-ink">家具（{{ furnitureRows.length }} 项 · {{ furniture.length }} 件）</h3>
+              <ul class="space-y-1">
+                <li v-for="row in furnitureRows" :key="row.item.id" data-testid="white-model-furniture-row" :data-count="row.ids.length">
+                  <button class="w-full rounded-lg border px-2.5 py-1.5 text-left transition"
+                    :class="row.ids.includes(selectedId) ? 'border-bronze bg-[#f7f0e6] text-ink' : 'border-line text-muted hover:bg-cream'"
+                    :aria-pressed="row.ids.includes(selectedId)"
+                    :data-testid="'white-model-select-' + row.item.id" @click="selectFurnitureRow(row)">
+                    {{ row.ids.length > 1 ? row.label : row.item.label || '家具' }} · {{ Math.round(row.item.w) }}×{{ Math.round(row.item.h) }}mm<span v-if="row.ids.length > 1"> · {{ row.ids.length }} 件</span>
+                    <span v-if="sceneData?.workstationSeats.some(seat => row.ids.includes(seat.deskId))"> · 桌椅配套</span>
+                  </button>
+                </li>
+              </ul>
+            </div>
+            <OfficeCanvasSelectedFurniturePanel
+              :item="selectedItem" :zone="zone" :readonly="inspectionOnly"
+              :products="store.products" :catalog-status="store.catalogStatus" @retry-catalog="store.loadProductCatalog()"
+              @rotate="rotateSelected" @replace-module="replaceModule"
+              @change-product="showProductSelector = true" @locate="locateSelected" />
+            <p v-if="selectedWorkstationSeat" class="text-[11px] text-muted" data-testid="white-model-paired-seat">{{ selectedWorkstationSeat.existingChairId ? '桌椅配套 · 已有独立座椅' : '默认配套办公椅 · 随工位一起移动、旋转' }}</p>
+            <p v-if="!selectedItem || inspectionOnly" class="text-[11px] leading-relaxed text-muted" data-testid="white-model-camera-help">W/A/S/D 按当前视角水平移动 100 mm · Shift 500 mm · Alt 10 mm</p>
+            <p v-else class="text-[11px] leading-relaxed text-muted" data-testid="white-model-keyboard-help">W/A/S/D 按当前视角移动家具 10 mm · Shift 100 mm · Alt 1 mm · Ctrl/⌘+Z 撤销；点击空白后 W/A/S/D 平移视角</p>
+            <div>
+              <h3 class="mb-1 font-semibold text-ink">设施标注（{{ sceneData?.facilities.length || 0 }}）</h3>
+              <ul class="space-y-1 text-muted">
+                <li v-for="f in sceneData?.facilities || []" :key="f.id" class="flex items-center gap-1.5">
+                  <i class="inline-block h-2.5 w-2.5 rounded-full" :style="{ background: '#' + (FACILITY_COLORS[f.kind] ?? 0x9a938a).toString(16).padStart(6, '0') }"></i>
+                  {{ f.label }}<span class="text-[10px]">{{ facilityKindLabel[f.kind] }}<template v-if="f.clearanceMm"> · 净空 {{ f.clearanceMm }}mm</template></span>
+                </li>
+                <li v-if="!sceneData?.facilities.length" class="text-muted">当前空间没有设施标注</li>
+              </ul>
+            </div>
+            <p v-if="notice" class="rounded-lg bg-[#eef5ee] px-2.5 py-2 text-[#3c6b3c]" data-testid="white-model-notice">{{ notice }}</p>
           </div>
-          <OfficeCanvasSelectedFurniturePanel
-            :item="selectedItem" :zone="zone" :readonly="inspectionOnly"
-            :products="store.products" :catalog-status="store.catalogStatus" @retry-catalog="store.loadProductCatalog()"
-            @rotate="rotateSelected" @replace-module="replaceModule"
-            @change-product="showProductSelector = true" @locate="locateSelected" />
-          <p v-if="selectedWorkstationSeat" class="text-[11px] text-muted" data-testid="white-model-paired-seat">{{ selectedWorkstationSeat.existingChairId ? '桌椅配套 · 已有独立座椅' : '默认配套办公椅 · 随工位一起移动、旋转' }}</p>
-          <p v-if="!selectedItem || inspectionOnly" class="text-[11px] leading-relaxed text-muted" data-testid="white-model-camera-help">W/A/S/D 按当前视角水平移动 100 mm · Shift 500 mm · Alt 10 mm</p>
-          <p v-else class="text-[11px] leading-relaxed text-muted" data-testid="white-model-keyboard-help">W/A/S/D 按当前视角移动家具 10 mm · Shift 100 mm · Alt 1 mm · Ctrl/⌘+Z 撤销；点击空白后 W/A/S/D 平移视角</p>
-          <div>
-            <h3 class="mb-1 font-semibold text-ink">设施标注（{{ sceneData?.facilities.length || 0 }}）</h3>
-            <ul class="space-y-1 text-muted">
-              <li v-for="f in sceneData?.facilities || []" :key="f.id" class="flex items-center gap-1.5">
-                <i class="inline-block h-2.5 w-2.5 rounded-full" :style="{ background: '#' + (FACILITY_COLORS[f.kind] ?? 0x9a938a).toString(16).padStart(6, '0') }"></i>
-                {{ f.label }}<span class="text-[10px]">{{ facilityKindLabel[f.kind] }}<template v-if="f.clearanceMm"> · 净空 {{ f.clearanceMm }}mm</template></span>
-              </li>
-              <li v-if="!sceneData?.facilities.length" class="text-muted">当前空间没有设施标注</li>
-            </ul>
-          </div>
-          <p v-if="notice" class="rounded-lg bg-[#eef5ee] px-2.5 py-2 text-[#3c6b3c]" data-testid="white-model-notice">{{ notice }}</p>
-          <div v-if="persistCameraView" class="mt-auto flex flex-none items-center gap-2 border-t border-line pt-3" data-testid="white-model-camera-view-actions">
+          <div v-if="persistCameraView" class="mt-3 flex flex-none items-center gap-2 border-t border-line pt-3" data-testid="white-model-camera-view-actions">
             <button type="button" class="flex-1 rounded-lg bg-bronze px-3 py-2 text-xs font-semibold text-white hover:bg-bronze-dark disabled:opacity-45"
               data-testid="white-model-confirm-view" :disabled="!ready3d" @click="confirmCameraView">确认视角</button>
             <button v-if="hasSavedCameraView" type="button" class="rounded-lg border border-line bg-white px-3 py-2 text-xs text-ink hover:bg-cream disabled:opacity-45"

@@ -61,6 +61,8 @@ const jobs = ref<RenderPreview[]>([])
 const selectedId = ref('')
 const selected = computed(() => jobs.value.find(item => item.previewId === selectedId.value) || jobs.value[0])
 const usesBindingGuide = computed(() => selected.value?.productReferences?.generationImages?.some(item => item.role === 'FURNITURE_BINDING_GUIDE'))
+const orientationPlanNumber = computed(() => usesBindingGuide.value
+  ? (selected.value?.productReferences?.generationImages?.findIndex(item => item.role === 'SEMANTIC_PLAN') ?? -1) + 1 : 0)
 const instanceGuideUrl = computed(() => selected.value?.productReferences?.generationImages?.find(item => item.role === 'INSTANCE_LAYOUT_GUIDE')?.url)
 const alternateDecorModel = computed(() => {
   const job = selected.value
@@ -470,7 +472,12 @@ onBeforeUnmount(() => { sequence++; clearTimeout(timer); window.removeEventListe
             <label>补充偏好（选填）<textarea v-model="instructions" aria-label="效果图补充偏好" maxlength="500" rows="3" :disabled="submitting" placeholder="例如：灰色地毯、柔和自然光"></textarea></label>
             <details v-if="experimentEnabled" class="render-experiment" data-testid="render-experiment-panel" open><summary>生图提示词 A/B 实验</summary><label>实验组<select v-model="experimentGroup" aria-label="生图实验组" :disabled="submitting"><option value="A">A · 当前完整技术版</option><option value="B">B · 精简视觉任务版</option><option value="C">C · 精简版且不发送平面图</option><option value="D">D · 精简版＋Direct改写</option><option value="E">E · 完整技术版＋Direct改写</option></select></label><label>样本序号<input v-model.number="experimentSample" aria-label="实验样本序号" type="number" min="1" max="999" :disabled="submitting"></label><p>Seed {{ experimentSeed }} · 每次点击只创建1次收费生图，不会自动批量生成。</p></details>
             <p v-if="experimentEnabled" class="render-hint">当前选择实验 {{ experimentGroup }}：{{ experimentGroup === 'A' || experimentGroup === 'E' ? '完整提示词' : '精简提示词' }}，{{ experimentGroup === 'C' ? '不发送平面图，但保留审核平面图' : '发送无编号平面图' }}，Prompt Extend {{ experimentGroup === 'D' || experimentGroup === 'E' ? 'direct' : 'false' }}。</p>
-            <p v-else-if="useDecorProducts" class="render-hint">图1 使用当前空间已保存的 3D 视角渲染装修底图<template v-if="!hasSavedCameraView">（当前未检测到已保存视角，本次将回退默认 3D 机位；可在产品画布 3D 中点击「确认视角」保存）</template>，图2 为同机位 F 编号图，图3 为已选商品参考板。</p>
+            <p v-else-if="useDecorProducts" class="render-hint">
+              图1：无编号装修底图，按已保存的 3D 视角确定机位和空间结构。<template v-if="!hasSavedCameraView">（当前未检测到已保存视角，本次将回退默认 3D 机位；可在产品画布 3D 中点击「确认视角」保存）</template><br>
+              图2：同机位 F 编号图，定位每件家具。<br>
+              图3：已选商品参考板，确定家具外观。
+              <template v-if="capabilities?.decorOrientationPlan"><br>图4：平面核对图，确定每件家具的实际摆放朝向。</template>
+            </p>
             <p v-else-if="useDecoration" class="render-hint">使用一张固定机位的装修底图。可布置的位置不足时略过相应软装。家具外观以底图中的示意模型为参考。</p>
             <p v-else class="render-hint">按当前空间轮廓和 {{ snapshot?.furniture.length || 0 }} 个家具模块生成。结构图和平面图提供排布，商品图提供外观，模块净距由后端从已保存排版计算。</p>
             <p v-if="selectedProductCount && (!useDecoration || useDecorProducts)" class="render-hint" data-testid="render-selected-products">已绑定 {{ selectedProductCount }} 款商品。候选图片单款最多 4 张；启用商品理解时，程序按识别结果选择 1–2 张，不可用时按静态规则参考外观。</p>
@@ -582,7 +589,14 @@ onBeforeUnmount(() => { sequence++; clearTimeout(timer); window.removeEventListe
                 <p v-if="selected.layoutContext.unresolvedOpeningIds?.length">另有 {{ selected.layoutContext.unresolvedOpeningIds.length }} 处门窗净空未能可靠贴墙，未在效果图中猜测位置。</p>
               </div></details>
               <details v-if="selected.layoutGuideUrl && !(selected.decoration && selected.status === 'FAILED')" class="render-reference"><summary>{{ selected.decoration ? '查看本次装修底图' : selected.sourceType === 'sharedThreeScene' ? '查看图1 · 固定机位 Three.js 白模' : '查看实际参与生图的图1 · 无编号45°空间参考' }}</summary><img :src="api.imageUrl(selected.layoutGuideUrl)" :alt="selected.decoration ? '实际参与生图的装修底图' : '实际参与生图的无编号空间立体参考'"><p v-if="selected.sourceType === 'sharedThreeScene'">沿用 3D 白模的家具和墙体模型，以固定机位导出。</p><p v-else-if="!selected.decoration">用于核对空间和家具的立体布局。</p></details>
-              <details v-if="selected.planGuideUrl" class="render-reference" data-testid="render-plan-guide"><summary>{{ selected.generationExperiment?.referenceMode === 'GUIDE_PRODUCT' ? '查看平面核对图' : `查看图2 · ${selected.generationExperiment?.planHasInstanceLabels ? '平面实例图' : '平面布局'}` }}</summary><img :src="api.imageUrl(selected.planGuideUrl)" alt="平面布局参考"><p v-if="selected.generationExperiment?.planHasInstanceLabels">F 编号对应每件家具，箭头表示朝向。未选款家具单独标出。</p><p v-else>用于核对家具数量、位置、朝向和间距。</p></details>
+              <details v-if="selected.planGuideUrl" class="render-reference" data-testid="render-plan-guide">
+                <summary v-if="orientationPlanNumber">查看图{{ orientationPlanNumber }} · 平面核对图</summary>
+                <summary v-else>{{ selected.generationExperiment?.referenceMode === 'GUIDE_PRODUCT' ? '查看平面核对图' : `查看图2 · ${selected.generationExperiment?.planHasInstanceLabels ? '平面实例图' : '平面布局'}` }}</summary>
+                <img :src="api.imageUrl(selected.planGuideUrl)" alt="平面布局参考">
+                <p v-if="orientationPlanNumber">按 F 编号对照图2。箭头指向椅子和沙发的面向、办公桌坐人侧、柜门开启侧或前台接待面；多向工位分别标出各坐人侧。无明确正面的家具仅用线段标示布局轴向。</p>
+                <p v-else-if="selected.generationExperiment?.planHasInstanceLabels">F 编号对应每件家具，箭头表示朝向。未选款家具单独标出。</p>
+                <p v-else>用于核对家具数量、位置、朝向和间距。</p>
+              </details>
               <details v-if="selected.productReferences?.bindingGuideUrl" class="render-reference" data-testid="render-binding-guide">
                 <summary>{{ usesBindingGuide ? '查看图2 · 同机位家具编号图' : '查看仅供审核的 F 编号45°参考' }}</summary>
                 <img :src="api.imageUrl(selected.productReferences.bindingGuideUrl)" :alt="usesBindingGuide ? '本次提交的同机位家具编号图' : '仅供商品审核和人工追溯的带F编号空间参考'">

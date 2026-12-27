@@ -36,7 +36,9 @@ final class RenderImagePrompt {
                 && Set.of(THREE_SCENE, CLEAN_GUIDE, SEMANTIC_PLAN).containsAll(roles);
             case PRESERVE_LAYOUT -> roles.equals(Set.of(THREE_SCENE, INSTANCE_LAYOUT_GUIDE));
             case DECOR_SINGLE -> roles.equals(Set.of(DECORATED_THREE_SCENE)) && boards.isEmpty();
-            case DECOR_PRODUCTS -> roles.equals(Set.of(DECORATED_THREE_SCENE, FURNITURE_BINDING_GUIDE)) && !boards.isEmpty();
+            case DECOR_PRODUCTS -> !boards.isEmpty() && roles.equals(context.decorOrientationPlan()
+                ? Set.of(DECORATED_THREE_SCENE, FURNITURE_BINDING_GUIDE, SEMANTIC_PLAN)
+                : Set.of(DECORATED_THREE_SCENE, FURNITURE_BINDING_GUIDE));
         };
         if (!valid) throw invalid();
         if (context.mode() == RenderPromptMode.DECOR_SINGLE) return;

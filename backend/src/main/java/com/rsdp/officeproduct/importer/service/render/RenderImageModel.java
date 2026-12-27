@@ -21,7 +21,7 @@ public interface RenderImageModel extends AutoCloseable {
     }
     enum DeliveryType { INLINE_PNG, REMOTE_URL, NONE }
     record Option(String id, String label, String format, String alternateFormat, Capabilities capabilities,
-                  ExecutionMode executionMode, boolean supportsDeferredDownload) {
+                  ExecutionMode executionMode, boolean supportsDeferredDownload, boolean decorOrientationPlan) {
         public boolean canDeferDownload() {
             return executionMode == ExecutionMode.LOCAL_SYNC && supportsDeferredDownload;
         }

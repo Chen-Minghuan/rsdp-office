@@ -53,6 +53,7 @@ export interface RenderModelOption {
     fixedScene: boolean
     decoration: boolean
     decorProducts: boolean
+    decorOrientationPlan?: boolean
     preserveLayout: boolean
     instanceAudit: boolean
     promptExtend: 'DIRECT' | 'AUTOMATIC' | 'NONE'
