@@ -110,11 +110,9 @@ class RenderPreviewServiceTest {
         return new RenderProductReferences.Prepared(List.of(new RenderProductReferences.ProductBoard(board, List.of(product))), json.createObjectNode());
     }
 
-    private void assertTechnicalBaselineWithoutProducts(String expected, String prompt) {
-        assertFalse(prompt.contains("商品参考板使用P编号"));
-        String formerClause = "；后续商品参考板使用P编号标识商品组";
-        int position = prompt.indexOf("。共", prompt.indexOf("家具身份与商品映射："));
-        assertBaseline(expected, new StringBuilder(prompt).insert(position, formerClause).toString());
+    private void assertNoProductBoard(String prompt) {
+        assertFalse(prompt.contains("商品参考板") || prompt.contains("商品照片") || prompt.contains("P编号") || prompt.contains("F/P") || prompt.contains("\"P\":"));
+        assertTrue(prompt.contains("未选款，保留中性色的通用外观"));
     }
 
     @BeforeEach void setup() throws Exception {
@@ -297,11 +295,14 @@ class RenderPreviewServiceTest {
         assertEquals(6,first.path("snapshot").path("zone").path("polygon").size());
         var input = submitted(provider,QWEN);
         assertFalse(input.prompt().contains("图3为带P编号"));
-        assertTechnicalBaselineWithoutProducts("b425092b40658d6b4e1f01479a4cd7d5b3558ac910091951a93fb3ec1348a530", input.prompt());
+        assertNoProductBoard(input.prompt());
+        assertTrue(input.prompt().contains("保持原有剖视表达"));
+        assertBaseline("1a13d2790b3e995f55a15e66e8eeec276230a79b578ad1f93f44a31465bd4904", input.prompt());
         var saved = records.get(first.path("previewId").asText());
+        assertEquals("fbcccb02320766c9c959d14ed8b48afa7e4bb2eb8968b42022d1f8b5d0a963ae", saved.getContentHash());
         var metadata = json.readTree(saved.getSnapshotJson()).at("/renderProductReferences/promptMetadata");
         assertEquals("TECHNICAL", metadata.path("mode").asText());
-        assertEquals("render-prompt-v1", metadata.path("version").asText());
+        assertEquals("render-prompt-v2", metadata.path("version").asText());
         assertEquals(saved.getPrompt(), input.prompt());
         assertTrue(input.negativePrompt().contains("低清晰度"));
         assertEquals(metadata.path("negativePrompt").asText(), input.negativePrompt());
@@ -327,7 +328,10 @@ class RenderPreviewServiceTest {
         var input=submitted(provider,QWEN);
         assertEquals(2,input.references().size());
         String prompt=input.prompt();
-        assertTechnicalBaselineWithoutProducts("b90556aa020fe7aed4859b435875a61c4fb6db6a9f15ed072068c0f17109f7a4", prompt);
+        assertNoProductBoard(prompt);
+        assertTrue(prompt.contains("成图按实体建筑墙面表现"));
+        assertBaseline("3498ceee45be5976f5d306a909dd4f3e588b63e5979aca8cbe497a5108549aef", prompt);
+        assertEquals("f49c28024a4f37bf1b88521c568d24b214e83a1394b1d058852fe93a88ceed54", records.get(id).getContentHash());
         assertTrue(prompt.contains("自行选择装修风格")&&prompt.contains("室内摄影机位")&&prompt.contains("柔和自然光")
                 &&prompt.contains("家具数量")&&prompt.contains("worldGroundPolygon")
                 &&!prompt.contains("决定最终相机")&&!prompt.contains("guidePolygon1000"));
@@ -404,7 +408,9 @@ class RenderPreviewServiceTest {
         assertEquals("PASS",saved.path("geometryAudit").path("status").textValue());
         var input = submitted(miniMax,MINI);
         assertEquals(2,input.references().size());
-        assertBaseline("35ea080325ea5a08b8be8ad2bf8869e5bfb5dbef66c2f6e6845be11cf855a730", input.prompt());
+        assertNoProductBoard(input.prompt());
+        assertTrue(input.prompt().contains("保持原有剖视表达"));
+        assertBaseline("3f9409947d3594f98e51c245805120769b405e331457d66f97270c65950c657c", input.prompt());
         verifyNoInteractions(provider);
     }
 
@@ -424,6 +430,8 @@ class RenderPreviewServiceTest {
         var input=submitted(provider,QWEN);
         assertArrayEquals(png,input.references().getFirst());
         assertTrue(input.prompt().contains("各自的桌腿")&&input.prompt().contains("沿用图1的机位"));
+        assertNoProductBoard(input.prompt());
+        assertEquals("preserve-layout-v2-structured", created.at("/generationExperiment/promptVersion").asText());
         assertFalse(input.prompt().contains("图3"));
         assertFalse(input.options().promptExtend());
         var done=service.get("PROJECT",created.path("previewId").asText());
@@ -956,8 +964,9 @@ class RenderPreviewServiceTest {
         assertEquals(1,input.references().size());
         assertArrayEquals(png,input.references().getFirst());
         String prompt=input.prompt();
-        assertTrue(prompt.contains("保持图中 1 件家具") && prompt.contains("柔和自然光") && prompt.length()<210);
-        assertBaseline("45b3b554741e909ca02105d633f7f1ead18fe041a8788b3e0e165a8657b6830f", prompt);
+        assertTrue(prompt.contains("场景严格保持1件家具") && prompt.contains("柔和自然光") && prompt.contains("底图主题为「暖木自然」"));
+        assertFalse(prompt.contains("商品") || prompt.contains("3500K"));
+        assertBaseline("b9a471ecfce0d032ebe6a7e475354ce008fe9a465faeb897a1450faa0e3a51ce", prompt);
 
         assertEquals(id,service.create("PROJECT",request).path("previewId").asText());
         request.setDecoration(new RenderPreviewRequest.Decoration("oak",false,true,false));
@@ -994,11 +1003,37 @@ class RenderPreviewServiceTest {
         var input=submitted(miniMax,request.getModel());
         assertEquals(1,input.references().size());
         assertArrayEquals(png,input.references().getFirst());
-        assertTrue(input.prompt().contains("保持图中 1 件家具"));
+        assertTrue(input.prompt().contains("场景严格保持1件家具"));
         var result=service.get("PROJECT",created.path("previewId").asText());
         assertEquals("SUCCEEDED",result.path("status").asText());
         assertEquals("/uploads/render-previews/decor-h3.png",result.path("imageUrl").asText());
         verifyNoInteractions(gemini,openAi,products,productAudit,geometryAudit);
+    }
+
+    @Test void noFadedWallInCaptureDoesNotImplyACutaway() throws Exception {
+        var request = decorationRequest();
+        var image = new java.awt.image.BufferedImage(1536,1024,java.awt.image.BufferedImage.TYPE_INT_RGB);
+        var graphics = image.createGraphics();
+        try {
+            graphics.setColor(java.awt.Color.LIGHT_GRAY);
+            graphics.fillRect(0,0,1536,720);
+            graphics.setColor(java.awt.Color.WHITE);
+            graphics.fillRect(0,720,1536,304);
+            graphics.setColor(java.awt.Color.DARK_GRAY);
+            graphics.fillRect(400,500,780,60);
+            graphics.fillRect(400,560,50,300);
+            graphics.fillRect(1130,560,50,300);
+        } finally { graphics.dispose(); }
+        var bytes = new java.io.ByteArrayOutputStream();
+        ImageIO.write(image,"png",bytes);
+        request.setSceneReference(new RenderPreviewRequest.SceneReference("data:image/png;base64," + Base64.getEncoder().encodeToString(bytes.toByteArray()),request.getSceneReference().frame()));
+        when(gemini.submit(any())).thenReturn(Result.accepted("opaque","req"));
+        service.create("PROJECT", request);
+        var input = submitted(gemini,NATIVE);
+        assertArrayEquals(bytes.toByteArray(),input.references().getFirst());
+        assertTrue(input.prompt().contains("仅对输入底图中已经淡化的近侧墙"));
+        assertTrue(input.prompt().contains("如果底图不存在淡化墙，不得自行增加剖切或透明效果"));
+        assertFalse(input.prompt().contains("成图按实体"));
     }
 
     @Test void decorationWithProductsSendsTheDecoratedBaseAnAlignedBindingGuideAndTheSelectedProductBoard() {
@@ -1033,7 +1068,8 @@ class RenderPreviewServiceTest {
         assertFalse(Arrays.equals(base,images.get(1)));
         assertArrayEquals(board,images.get(2));
         String prompt=input.prompt();
-        assertFalse(prompt.contains("【软装设计要求】"));
+        assertEquals("decor-products-v2-structured", created.at("/generationExperiment/promptVersion").asText());
+        assertTrue(prompt.contains("底图缺失的项目不得补画") && prompt.contains("底图主题为「暖木自然」"));
         assertTrue(prompt.contains("图2与图1使用相同机位") && prompt.contains("图3为商品参考板")
                 && prompt.contains("浅橡木职员桌（白色侧柜）") && prompt.contains("P1外观使用数量为1件")
                 && !prompt.contains("空间左侧后侧的"));
@@ -1042,11 +1078,13 @@ class RenderPreviewServiceTest {
 
     @ParameterizedTest
     @CsvSource({
-        "false,false,false", "true,false,false", "false,true,false", "false,false,true",
-        "true,true,false", "true,false,true", "false,true,true", "true,true,true"
+        "slate,false,false,false", "slate,true,false,false", "slate,false,true,false", "slate,false,false,true",
+        "slate,true,true,false", "slate,true,false,true", "slate,false,true,true", "slate,true,true,true",
+        "oak,false,false,false", "oak,true,false,false", "oak,false,true,false", "oak,false,false,true",
+        "oak,true,true,false", "oak,true,false,true", "oak,false,true,true", "oak,true,true,true"
     })
-    void geminiDecorProductsKeepsFourImagesAndBearingsWithSelectedSoftDecor(
-            boolean plant, boolean wallAccent, boolean linearLights) throws Exception {
+    void geminiDecorProductsKeepsFourImagesAndBearingsWithSelectedStyleAndSoftDecor(
+            String theme, boolean plant, boolean wallAccent, boolean linearLights) throws Exception {
         var properties = new RenderProperties();
         var factory = register(properties.getOpenAi(),openAi,new OpenAiImageModel.Factory(json),"studio",OPENAI_BASE);
         properties.getOpenAi().getFirst().setModelName(CHAT);
@@ -1059,8 +1097,10 @@ class RenderPreviewServiceTest {
         sync();
         var request = decorationRequest();
         request.setModel("studio");
-        request.setDecoration(new RenderPreviewRequest.Decoration("oak", plant, wallAccent, linearLights));
-        request.setInstructions("柔和自然光");
+        request.setDecoration(new RenderPreviewRequest.Decoration(theme, plant, wallAccent, linearLights));
+        boolean oak = theme.equals("oak");
+        String preference = oak ? "灰色地毯" : "深色实木地板";
+        request.setInstructions(preference);
         request.setPromptMode("CONCISE_V11");
         request.setReferenceMode("GUIDE_PRODUCT");
         byte[] base = RenderSceneReference.decode(request.getSceneReference()).png();
@@ -1093,21 +1133,84 @@ class RenderPreviewServiceTest {
         assertEquals(records.get(created.path("previewId").asText()).getPrompt(), prompt);
         assertTrue(prompt.contains("P1外观使用数量为1件，仅应用于F1（办公桌）"));
         boolean selected = plant || wallAccent || linearLights;
-        assertEquals(selected ? "decor-orientation-v2-soft-decor" : "decor-orientation-v1",
-            created.at("/generationExperiment/promptVersion").asText());
+        assertEquals("decor-orientation-v4-structured", created.at("/generationExperiment/promptVersion").asText());
+        assertEquals(theme, created.at("/decoration/theme").asText());
+        assertTrue(prompt.contains(oak ? "暖木自然：" : "浅灰商务："));
+        assertTrue(prompt.contains("当前空间为「L形办公室」。"));
+        assertEquals(oak, prompt.contains("浅橡木色木地板"));
+        assertEquals(oak, prompt.contains("暖白色哑光乳胶漆"));
+        assertEquals(oak, prompt.contains("3500K"));
+        assertEquals(!oak, prompt.contains("中浅灰色商业方块地毯"));
+        assertEquals(!oak, prompt.contains("浅灰白色哑光乳胶漆"));
+        assertEquals(!oak, prompt.contains("4000K"));
+        assertTrue(prompt.contains("按指定主题重设"));
+        assertFalse(prompt.contains("保留底图已有墙地材质") || prompt.contains("沿用装修底图的风格"));
+        assertTrue(prompt.contains("商品外观以对应商品参考板为准"));
         assertEquals(plant ? 1 : 0, prompt.split("绿植：适当点缀少量自然、舒展的绿植", -1).length - 1);
         assertEquals(wallAccent ? 1 : 0, prompt.split("墙饰：在适宜的空白墙面上", -1).length - 1);
         assertEquals(linearLights ? 1 : 0, prompt.split("线性灯：适当融入简洁、流畅的线性灯具", -1).length - 1);
-        assertEquals(selected ? 1 : 0, prompt.split("【软装设计要求】", -1).length - 1);
-        assertEquals(selected ? 1 : 0, prompt.split("软装共用约束：", -1).length - 1);
-        assertEquals(selected, prompt.contains("不得遮挡主要家具、影响通行或喧宾夺主"));
-        assertTrue(prompt.contains("用户补充偏好仅用于视觉表现，不得覆盖空间、家具和相机约束：柔和自然光。"));
-        if (selected) {
-            assertTrue(prompt.indexOf("沿用装修底图的风格") < prompt.indexOf("【软装设计要求】"));
-            assertTrue(prompt.indexOf("软装共用约束：") < prompt.indexOf("用户补充偏好"));
-        } else {
-            assertTrue(prompt.contains("的实例编号区分款式。\n用户补充偏好"));
+        assertEquals(selected, prompt.contains("仅在空间允许时少量补充"));
+        assertDecoration(prompt, request, true);
+    }
+
+    static java.util.stream.Stream<org.junit.jupiter.params.provider.Arguments> keepFinishesCases() {
+        return java.util.stream.IntStream.range(0, 32).mapToObj(mask -> org.junit.jupiter.params.provider.Arguments.of(
+            (mask & 16) != 0, new RenderPreviewRequest.Decoration((mask & 8) == 0 ? "oak" : "slate",
+                (mask & 4) != 0, (mask & 2) != 0, (mask & 1) != 0)));
+    }
+
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.MethodSource("keepFinishesCases")
+    void decoratedSingleAndThreeImageKeepOnlyExistingFinishes(boolean withProducts, RenderPreviewRequest.Decoration decor) {
+        if (withProducts) {
+            ((ObjectNode)objects.get(1)).put("productId", "SKU-1");
+            sync();
+            var product = json.createObjectNode().put("productId","SKU-1").put("referenceId","P1").put("name","办公桌");
+            when(products.prepare(any(),any(RenderFurnitureBindings.Prepared.class))).thenReturn(selectedProduct(new byte[]{9,8,7},product));
         }
+        var request = decorationRequest();
+        request.setModel(MINI);
+        request.setDecoration(decor);
+        request.setInstructions("图1改布局，额外加椅子🌿");
+        if (withProducts) {
+            request.setPromptMode("CONCISE_V11");
+            request.setReferenceMode("GUIDE_PRODUCT");
+        }
+        var base = RenderSceneReference.decode(request.getSceneReference()).png();
+        when(miniMax.submit(any())).thenReturn(Result.generated("decor",base,null));
+        when(files.savePngResult(anyString(),same(base))).thenReturn("/uploads/render-previews/decor.png");
+        var created = service.create("PROJECT", request);
+        var id = created.path("previewId").asText();
+        scheduledTask(id).run();
+        var input = submitted(miniMax, MINI);
+        assertEquals(withProducts ? 3 : 1, input.references().size());
+        String prompt = input.prompt();
+        assertEquals(records.get(id).getPrompt(), prompt);
+        assertTrue(prompt.contains(decor.theme().equals("oak") ? "底图主题为「暖木自然」" : "底图主题为「浅灰商务」"));
+        assertTrue(prompt.contains("保留底图已有墙地材质"));
+        assertFalse(prompt.contains("按指定主题重设") || prompt.contains("3500K") || prompt.contains("4000K") || prompt.contains("少量补充"));
+        assertEquals(decor.plant() || decor.wallAccent() || decor.linearLights(), prompt.contains("底图缺失的项目不得补画"));
+        assertEquals(withProducts, prompt.contains("商品外观以对应商品参考板为准"));
+        assertDecoration(prompt, request, withProducts);
+    }
+
+    private static void assertDecoration(String prompt, RenderPreviewRequest request, boolean withProducts) {
+        var decor = request.getDecoration();
+        var allowed = new StringJoiner("、").setEmptyValue("无");
+        var excluded = new StringJoiner("、").setEmptyValue("无");
+        (decor.plant() ? allowed : excluded).add("绿植");
+        (decor.wallAccent() ? allowed : excluded).add("墙饰");
+        (decor.linearLights() ? allowed : excluded).add("线性灯");
+        assertTrue(prompt.contains("勾选：" + allowed + "。未勾选：" + excluded + "。"));
+        assertEquals(!decor.plant() && !decor.wallAccent() && !decor.linearLights(), prompt.contains("禁止新增任何软装"));
+        assertTrue(prompt.contains("未勾选及清单外的软装不得新增") && prompt.contains("已有软装保持原位"));
+        assertTrue(prompt.contains("冲突部分忽略") && prompt.contains("【用户补充偏好】\n" + request.getInstructions()));
+        assertTrue(prompt.contains("保持原有剖视表达") && prompt.contains("不得自行增加剖切或透明效果"));
+        assertFalse(prompt.contains("成图按实体") || prompt.contains("近侧短墙"));
+        var sections = new ArrayList<>(List.of("任务", "输入图片职责", "不可变约束"));
+        if (withProducts) sections.addAll(List.of("空间与布局事实", "家具实例与商品绑定"));
+        sections.addAll(List.of("可编辑内容及优先级", "当前装修风格", "本次允许的软装", "用户补充偏好", "输出要求"));
+        assertEquals(sections, prompt.lines().filter(line -> line.startsWith("【")).map(line -> line.substring(1, line.length()-1)).toList());
     }
 
     @Test void decorProductsWithCustomCameraDrawsFLabelAtGivenPixelAnchorOnSecondImage() throws Exception {
@@ -1403,7 +1506,7 @@ class RenderPreviewServiceTest {
         assertArrayEquals(guide,RenderSceneGuide.png(scene,"INTERIOR"),"v9 keeps one fixed isometric control camera");
         String guideExample=System.getProperty("rsdp.render.guideExample");
         if(guideExample!=null) java.nio.file.Files.write(java.nio.file.Path.of(guideExample),guide);
-        String prompt=RenderPreviewScene.prompt(scene,"现代简约","INTERIOR","",RenderPromptCompilerTest.technicalImages());
+        String prompt=RenderPromptCompilerTest.compileScene(scene, RenderPromptMode.TECHNICAL,"ISOMETRIC","");
         assertTrue(prompt.contains("照片级写实的3D室内效果图"));assertTrue(prompt.contains("材质真实细腻"));assertTrue(prompt.contains("不输出文字、标注、图表或拼贴"));assertTrue(prompt.contains("只输出一个完整空间画面"));assertFalse(prompt.contains("商品清单"));
     }
     @Test void overlappingFurnitureIsRejectedAndForeignProjectCannotReadTasks() {
@@ -1460,7 +1563,9 @@ class RenderPreviewServiceTest {
         assertEquals(1,result.path("productReferences").path("generationImages").size());assertEquals("CLEAN_GUIDE",result.path("productReferences").path("generationImages").get(0).path("role").asText());
         var input=submitted(provider,QWEN);
         assertTrue(!input.prompt().contains("SPATIAL_CONTROL_V1")&&input.prompt().contains("场景严格保持1件家具"));
-        assertBaseline("a0d367c5959d95b322f346d5cc56bdb9016275aa99f31abcacf4fae286c2b6fb", input.prompt());
+        assertNoProductBoard(input.prompt());
+        assertEquals("3258fb9197ebeeac5336ae281682caf0a1842936d1cf3b98d7c7cddf00c32708",records.get(result.path("previewId").asText()).getContentHash());
+        assertBaseline("d5a676df9d4beb79c9944152cfb3012bf59ed4a91269727f9ae5e85052a9d627", input.prompt());
         assertEquals(1,input.references().size());
         var collision=request();collision.setPromptMode("CONCISE_V11");assertThrows(BusinessException.class,()->service.create("PROJECT",collision));
     }    @Test void legacyScreenshotsAndInteriorRequestsAreRejectedBeforeBilling() throws Exception {

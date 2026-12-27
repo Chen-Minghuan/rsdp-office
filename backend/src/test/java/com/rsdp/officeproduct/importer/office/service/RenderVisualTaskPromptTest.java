@@ -13,8 +13,8 @@ class RenderVisualTaskPromptTest {
         String prompt=RenderPromptCompilerTest.compileScene(scene, RenderPromptMode.CONCISE, "ISOMETRIC", "柔和自然光");
         assertFalse(prompt.contains("SPATIAL_CONTROL_V1"));assertFalse(prompt.contains("worldCenterMm"));assertFalse(prompt.contains("groundPolygon1000"));assertFalse(prompt.contains("PHYSICAL"));
         assertTrue(prompt.contains("场景严格保持9件家具"));assertTrue(prompt.contains("P1外观使用数量为6件"));assertTrue(prompt.contains("P2外观使用数量为1件"));assertTrue(prompt.contains("P3外观使用数量为2件"));
-        assertTrue(prompt.contains("两条彼此相对的直线排"));assertTrue(prompt.contains("3把座椅组成直线一排"));assertTrue(prompt.contains("端部1把座椅"));assertTrue(prompt.contains("柔和自然光"));
-        assertTrue(prompt.contains("成图按实体墙表现这些墙面"));assertTrue(prompt.contains("必须保留在同一墙面"));
+        assertTrue(prompt.contains("两排均与F2的长边平行"));assertTrue(prompt.contains("3把座椅组成直线一排"));assertTrue(prompt.contains("保持端部居中关系"));assertTrue(prompt.contains("柔和自然光"));
+        assertTrue(prompt.contains("保持原有剖视表达"));assertTrue(prompt.contains("必须保留在同一墙面"));
         assertEquals("B",options.group());assertEquals("visual-task-v1",options.promptVersion());
     }
     @Test void unselectedSeatInSameRowNeverInheritsTheSelectedProduct() {

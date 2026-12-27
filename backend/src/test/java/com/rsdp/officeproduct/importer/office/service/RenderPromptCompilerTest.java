@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.rsdp.officeproduct.importer.common.BusinessException;
+import com.rsdp.officeproduct.importer.office.dto.RenderPreviewRequest.Decoration;
 import com.rsdp.officeproduct.importer.office.service.RenderGenerationImages.ImageRole;
 import com.rsdp.officeproduct.importer.office.service.RenderProductReferences.ProductBoard;
 import com.rsdp.officeproduct.importer.service.DashScopeImageModel;
@@ -20,6 +21,8 @@ import static org.junit.jupiter.api.Assertions.*;
 class RenderPromptCompilerTest {
     private static final JsonNodeFactory JSON = JsonNodeFactory.instance;
     private final ObjectNode scene = RenderSpatialControlTest.meetingScene(new ObjectMapper());
+    private static final Decoration DECOR = new Decoration("slate", false, false, false);
+    private static final RenderPromptPolicy SINGLE = RenderPromptPolicy.resolve(DECOR_SINGLE, "AUTO", true, true, DECOR, false);
 
     static RenderImagePrompt technicalImages() {
         var images = images(CLEAN_GUIDE, CLEAN_PLAN);
@@ -49,10 +52,14 @@ class RenderPromptCompilerTest {
     private static RenderPromptContext context(ObjectNode scene, RenderPromptMode mode, String view, String instructions,
             RenderGenerationImages images, List<ProductBoard> boards, PromptProtocol protocol, boolean orientation) {
         var bindings = RenderFurnitureBindings.from(scene);
+        var roles = images.references().stream().map(RenderGenerationImages.ImageReference::role).toList();
+        var policy = RenderPromptPolicy.resolve(mode, view, mode.fixedScene() && !roles.contains(CLEAN_GUIDE),
+            mode == TECHNICAL || mode == PRESERVE_LAYOUT || mode != DECOR_PRODUCTS && (roles.contains(CLEAN_PLAN) || roles.contains(SEMANTIC_PLAN)),
+            mode == DECOR_PRODUCTS ? DECOR : null, orientation);
         return new RenderPromptContext(mode, view, "现代简约", instructions, scene, bindings,
             new RenderLayoutContext.Prepared(JSON.objectNode().put("openingsKnown", true)),
             new RenderProductReferences.Prepared(boards, JSON.objectNode()), RenderSpatialControl.prepare(scene, bindings),
-            images.references(), protocol, orientation, null);
+            images.references(), protocol, policy);
     }
 
     static String compileScene(ObjectNode scene, RenderPromptMode mode, String view, String instructions) {
@@ -82,6 +89,9 @@ class RenderPromptCompilerTest {
         assertEquals(List.of("CLEAN_PLAN", "PRODUCT_BOARD", "CLEAN_GUIDE", "PRODUCT_BOARD"), images.manifest().findValuesAsText("role"));
         assertArrayEquals(products.getFirst().bytes(), images.bytes().getLast());
         assertTrue(compiled.negativePrompt().contains("规格表") && compiled.negativePrompt().contains("多视图拼贴"));
+        assertFalse(compiled.negativePrompt().contains("重复家具"));
+        assertTrue(compiled.negativePrompt().contains("超出布局数量的额外家具，家具重影，相邻独立家具错误合并"));
+        assertTrue(prompt.contains("同一P可以应用到多个F"));
         assertFalse(prompt.contains("输出画面比例"));
     }
 
@@ -92,6 +102,54 @@ class RenderPromptCompilerTest {
         assertTrue(prompt.contains("图2为商品参考板"));
         assertFalse(prompt.contains("图3") || prompt.contains("商品视觉档案") || prompt.contains("P1商品外观："));
         assertTrue(prompt.contains("自行选择最能展示"));
+        assertFalse(prompt.contains("【本次允许的软装】") || prompt.contains("按指定主题重设") || prompt.contains("图2平面"));
+    }
+
+    @Test void wallAndCameraPoliciesAreExclusiveAcrossViewAndGuideSources() {
+        for (var mode : List.of(TECHNICAL, CONCISE, FIXED_SCENE, PRESERVE_LAYOUT)) {
+            for (var view : List.of("AUTO", "ISOMETRIC")) {
+                if (mode == PRESERVE_LAYOUT && !view.equals("AUTO")) continue;
+                for (var source : List.of(CLEAN_GUIDE, THREE_SCENE)) {
+                    if (source == THREE_SCENE && (!mode.fixedScene() || !view.equals("AUTO"))) continue;
+                    if (source == CLEAN_GUIDE && mode == PRESERVE_LAYOUT) continue;
+                    var plan = mode == PRESERVE_LAYOUT ? INSTANCE_LAYOUT_GUIDE : mode == FIXED_SCENE ? SEMANTIC_PLAN : CLEAN_PLAN;
+                    var images = images(source, plan);
+                    images.addBoard(0,"board",new byte[]{8});
+                    var context = context(scene,mode,view,"",images,boards(scene),PromptProtocol.NATIVE);
+                    String prompt = RenderPromptCompiler.compile(context).prompt();
+                    boolean fixed = mode.fixedScene() || view.equals("ISOMETRIC");
+                    assertEquals(fixed, prompt.contains("严格沿用图1的机位"));
+                    assertEquals(fixed, prompt.contains("保持原有剖视表达"));
+                    assertEquals(fixed, prompt.contains("如果底图不存在淡化墙，不得自行增加剖切或透明效果"));
+                    assertEquals(!fixed, prompt.contains("成图按实体建筑墙面表现"));
+                    assertEquals(!fixed, prompt.contains("自行选择最能展示"));
+                    assertEquals(view.equals("ISOMETRIC"), prompt.contains("风格：现代简约"));
+                    assertFalse(prompt.contains("近侧短墙") || prompt.contains("成图按实体墙表现这些墙面"));
+                    assertFalse(prompt.contains("【本次允许的软装】") || prompt.contains("【用户补充偏好】"));
+                    assertTrue(prompt.contains("平面方向标记仅表示布局旋转"));
+                    assertEquals(mode == TECHNICAL, prompt.contains("SPATIAL_CONTROL_V1="));
+                }
+            }
+        }
+    }
+
+    @Test void policiesCannotInventCapturesDecorationsOrOrientationPlans() {
+        assertThrows(BusinessException.class, () -> RenderPromptPolicy.resolve(FIXED_SCENE,"AUTO",true,true,DECOR,false));
+        assertThrows(BusinessException.class, () -> RenderPromptPolicy.resolve(DECOR_PRODUCTS,"AUTO",true,false,null,true));
+        assertThrows(BusinessException.class, () -> RenderPromptPolicy.resolve(DECOR_SINGLE,"AUTO",true,true,DECOR,true));
+        assertThrows(BusinessException.class, () -> RenderPromptPolicy.resolve(DECOR_SINGLE,"AUTO",false,true,DECOR,false));
+        assertThrows(BusinessException.class, () -> RenderPromptPolicy.resolve(DECOR_SINGLE,"AUTO",true,true,new Decoration("bad",false,false,false),false));
+        assertThrows(BusinessException.class, () -> RenderPromptPolicy.resolve(PRESERVE_LAYOUT,"AUTO",false,true,null,false));
+        assertThrows(BusinessException.class, () -> RenderPromptPolicy.resolve(CONCISE,"AUTO",true,true,null,false));
+        var capture = RenderPromptPolicy.resolve(FIXED_SCENE, "AUTO", true, true, null, false);
+        var bindings = RenderFurnitureBindings.from(scene);
+        for (var refs : List.of(images(CLEAN_GUIDE,SEMANTIC_PLAN), images(THREE_SCENE), images(THREE_SCENE,CLEAN_PLAN))) {
+            refs.addBoard(0,"board",new byte[]{8});
+            var mismatch = new RenderPromptContext(FIXED_SCENE,"AUTO","","",scene,bindings,
+                new RenderLayoutContext.Prepared(JSON.objectNode()),new RenderProductReferences.Prepared(boards(scene), JSON.objectNode()),
+                RenderSpatialControl.prepare(scene,bindings),refs.references(),PromptProtocol.NATIVE,capture);
+            assertThrows(BusinessException.class, () -> RenderPromptCompiler.compile(mismatch));
+        }
     }
 
     @Test void preserveAndDecoratedPromptsUseActualCameraAndBindingNumbers() {
@@ -114,17 +172,31 @@ class RenderPromptCompilerTest {
         assertTrue(oriented.contains("图2是当前空间的俯视平面核对图") && oriented.contains("图4中的商品拍摄角度"));
     }
 
+    @Test void decoratedStyleAndConstraintsCountTowardsFinalPromptLimit() {
+        var images = images(DECORATED_THREE_SCENE, FURNITURE_BINDING_GUIDE, SEMANTIC_PLAN);
+        images.addBoard(0, "products", new byte[]{8});
+        var products = boards(scene);
+        String prompt = RenderPromptCompiler.compile(context(scene, DECOR_PRODUCTS, "AUTO", "柔光🌿", images,
+            products, PromptProtocol.NATIVE, true)).prompt();
+        assertTrue(prompt.contains("【当前装修风格】") && prompt.contains("浅灰商务："));
+        int length = prompt.codePointCount(0, prompt.length());
+        assertEquals(prompt, RenderPromptCompiler.compile(context(scene, DECOR_PRODUCTS, "AUTO", "柔光🌿", images,
+            products, new PromptProtocol(false, false, length), true)).prompt());
+        assertThrows(BusinessException.class, () -> RenderPromptCompiler.compile(context(scene, DECOR_PRODUCTS, "AUTO",
+            "柔光🌿", images, products, new PromptProtocol(false, false, length - 1), true)));
+    }
+
     @Test void aspectIsAddedExactlyOnceBeforeCheckingFinalUnicodeLength() {
         var protocol = new OpenAiImageModel.Factory(null).promptProtocol();
         var refs = images(DECORATED_THREE_SCENE).references();
-        String prompt = RenderPromptCompiler.compile(RenderPromptContext.decoration(scene, "柔和自然光", refs, protocol)).prompt();
-        assertTrue(prompt.contains("保持图中 9 件家具"));
+        String prompt = RenderPromptCompiler.compile(RenderPromptContext.decoration(scene, "柔和自然光", refs, protocol, SINGLE)).prompt();
+        assertTrue(prompt.contains("场景严格保持9件家具"));
         assertEquals(1, prompt.split("柔和自然光", -1).length - 1);
         assertEquals(1, prompt.split("输出画面比例：横向 3:2。", -1).length - 1);
         String exact = "柔和自然光" + "🌿".repeat(32_000 - prompt.codePointCount(0, prompt.length()));
-        var result = RenderPromptCompiler.compile(RenderPromptContext.decoration(scene, exact, refs, protocol));
+        var result = RenderPromptCompiler.compile(RenderPromptContext.decoration(scene, exact, refs, protocol, SINGLE));
         assertNull(result.negativePrompt());
-        assertThrows(BusinessException.class, () -> RenderPromptCompiler.compile(RenderPromptContext.decoration(scene, exact + "多", refs, protocol)));
+        assertThrows(BusinessException.class, () -> RenderPromptCompiler.compile(RenderPromptContext.decoration(scene, exact + "多", refs, protocol, SINGLE)));
     }
 
     @Test void rejectsMissingOrConflictingRolesAndIncompleteBoardMapping() {
@@ -137,6 +209,6 @@ class RenderPromptCompilerTest {
         missing.addBoard(0, "products", new byte[]{8});
         var partial = List.of(new ProductBoard(new byte[]{8}, boards(scene).getFirst().groups().subList(0, 1)));
         assertThrows(BusinessException.class, () -> RenderPromptCompiler.compile(context(scene, TECHNICAL, "AUTO", "", missing, partial, PromptProtocol.NATIVE)));
-        assertThrows(BusinessException.class, () -> RenderPromptCompiler.compile(RenderPromptContext.decoration(scene, "", missing.references(), PromptProtocol.NATIVE)));
+        assertThrows(BusinessException.class, () -> RenderPromptCompiler.compile(RenderPromptContext.decoration(scene, "", missing.references(), PromptProtocol.NATIVE, SINGLE)));
     }
 }

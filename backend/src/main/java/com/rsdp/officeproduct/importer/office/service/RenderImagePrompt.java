@@ -8,7 +8,7 @@ import java.util.EnumMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
+import java.util.EnumSet;
 import static com.rsdp.officeproduct.importer.office.service.RenderGenerationImages.ImageRole.*;
 
 final class RenderImagePrompt {
@@ -29,19 +29,23 @@ final class RenderImagePrompt {
 
     void validate(RenderPromptContext context) {
         var roles = labels.keySet();
-        boolean valid = switch (context.mode()) {
-            case TECHNICAL -> roles.equals(Set.of(CLEAN_GUIDE, CLEAN_PLAN));
-            case CONCISE -> roles.equals(Set.of(CLEAN_GUIDE)) || roles.equals(Set.of(CLEAN_GUIDE, CLEAN_PLAN));
-            case FIXED_SCENE -> (roles.contains(THREE_SCENE) ^ roles.contains(CLEAN_GUIDE))
-                && Set.of(THREE_SCENE, CLEAN_GUIDE, SEMANTIC_PLAN).containsAll(roles);
-            case PRESERVE_LAYOUT -> roles.equals(Set.of(THREE_SCENE, INSTANCE_LAYOUT_GUIDE));
-            case DECOR_SINGLE -> roles.equals(Set.of(DECORATED_THREE_SCENE)) && boards.isEmpty();
-            case DECOR_PRODUCTS -> !boards.isEmpty() && roles.equals(context.decorOrientationPlan()
-                ? Set.of(DECORATED_THREE_SCENE, FURNITURE_BINDING_GUIDE, SEMANTIC_PLAN)
-                : Set.of(DECORATED_THREE_SCENE, FURNITURE_BINDING_GUIDE));
-        };
-        if (!valid) throw invalid();
-        if (context.mode() == RenderPromptMode.DECOR_SINGLE) return;
+        var policy = context.policy();
+        boolean captured = roles.contains(THREE_SCENE) || roles.contains(DECORATED_THREE_SCENE);
+        boolean includePlan = roles.contains(INSTANCE_LAYOUT_GUIDE) || roles.contains(CLEAN_PLAN)
+            || context.mode() == RenderPromptMode.FIXED_SCENE && roles.contains(SEMANTIC_PLAN);
+        if (!policy.equals(RenderPromptPolicy.resolve(context.mode(), context.view(), captured, includePlan,
+            policy.decoration(), context.decorOrientationPlan()))) throw invalid();
+        var expected = EnumSet.of(policy.guideRole());
+        if (policy.planRole() != null) expected.add(policy.planRole());
+        if (context.mode() == RenderPromptMode.DECOR_PRODUCTS) {
+            if (boards.isEmpty()) throw invalid();
+            expected.add(FURNITURE_BINDING_GUIDE);
+        }
+        if (!roles.equals(expected)) throw invalid();
+        if (context.mode() == RenderPromptMode.DECOR_SINGLE) {
+            if (!boards.isEmpty()) throw invalid();
+            return;
+        }
         var products = context.products().boards();
         if (boards.size() != products.size()) throw invalid();
         var selected = context.bindings().selectedProducts();
@@ -67,24 +71,26 @@ final class RenderImagePrompt {
     String board(int index) { return boards.get(index); }
     String boardLabels() { return String.join("、", boards.values()); }
 
-    String technicalDescription(boolean automatic) {
-        if (automatic) return guide() + "提供房间立体结构，" + plan() + "提供家具位置、数量、朝向、占地和通道关系。参考图用于核对空间，成图采用自行选定的摄影机位。F/P编号仅表示家具及其外观映射。";
-        return TECHNICAL.formatted(guide(), plan());
-    }
-
-    String visualDescription(boolean lockCamera) {
-        var text = new StringBuilder(guide()).append(lockCamera ? "决定最终相机、房间结构和立体布局。" : "提供房间结构和家具的立体布局。");
+    String description(RenderPromptContext context) {
+        if (context.mode() == RenderPromptMode.DECOR_SINGLE) return guide() + "是唯一的装修底图，以图中空间、示意家具和已有软装为准。";
+        var text = new StringBuilder();
+        if (context.mode() == RenderPromptMode.TECHNICAL) text.append(TECHNICAL.formatted(guide(), plan()));
+        else if (binding() != null) text.append(guide()).append("为装修底图，提供房间结构、家具投影和已有软装位置。");
+        else text.append(guide()).append("提供房间结构和家具的立体布局。");
         if (labels.containsKey(INSTANCE_LAYOUT_GUIDE)) {
             text.append(INSTANCE.formatted(guide(), labels.get(INSTANCE_LAYOUT_GUIDE)));
-            if (!boards.isEmpty()) text.append("逐个把").append(boardLabels()).append("的指定款式覆盖到").append(guide()).append("中原有家具的投影上，");
-            text.append("保留原桌面完整长度和支撑。\n");
+            if (!boards.isEmpty()) text.append("逐个把").append(boardLabels()).append("的指定款式覆盖到").append(guide()).append("中原有家具的投影上。");
         } else if (binding() != null) {
-            text.append("%2$s与%1$s使用相同机位，F编号标在%1$s所对应的家具上。先用%2$s定位每件家具，再按%3$s和下文的F/P关系还原款式。编号只用于定位。\n"
-                .formatted(guide(), binding(), boardLabels()));
-        } else if (plan() != null) {
-            text.append(plan()).append(labels.containsKey(SEMANTIC_PLAN) ? "是平面实例图，补充确认F编号、数量、地面排列和朝向。\n" : "用于核对家具数量和地面排列。\n");
+            text.append(binding()).append("与").append(guide()).append("使用相同机位，按").append(binding()).append("的实例编号定位家具并区分款式。");
+        } else if (plan() != null && context.mode() != RenderPromptMode.TECHNICAL) {
+            text.append(plan()).append(labels.containsKey(SEMANTIC_PLAN) ? "是平面实例图，核对F编号、数量和地面排列。" : "是无编号平面图，核对家具数量和地面排列。");
         }
-        for (String board : boards.values()) text.append(board).append("为商品参考板，只提供指定实例的商品外观。\n");
+        if (binding() == null && (plan() != null || labels.containsKey(INSTANCE_LAYOUT_GUIDE))) {
+            text.append("平面方向标记仅表示布局旋转，不指定家具正面、坐人侧或柜门开启侧。");
+        }
+        if (!boards.isEmpty()) text.append('\n').append(boardLabels()).append("为商品参考板，只提供对应P商品的外观，不决定数量、位置、机位或摆放朝向。");
+        if (context.decorOrientationPlan()) text.append('\n').append(plan()).append("是当前空间的俯视平面核对图，按相同F编号逐件对应").append(binding())
+            .append("，确定地面位置、实际使用朝向和相互关系。").append(boardLabels()).append("中的商品拍摄角度不代表摆放朝向。");
         return text.toString();
     }
 }

@@ -182,26 +182,4 @@ public final class RenderPreviewScene {
         catch (IOException e) { throw new BusinessException("布局参考图生成失败"); }
     }
 
-    static String prompt(JsonNode scene, String style, String view, String instructions, RenderImagePrompt images) {
-        boolean automatic = AUTOMATIC_VIEW.equals(view);
-        StringBuilder text=new StringBuilder("生成一张满幅、照片级写实的3D室内效果图，材质真实细腻，光影自然，透视准确，结构合理，构图饱满，细节精致。严格遵循输入参考，不输出文字、标注、图表或拼贴。\n");
-        text.append(images.technicalDescription(automatic)).append('\n');
-        text.append("严格保持结构参考中的空间轮廓、家具数量、相对位置、尺寸比例及朝向，不擅自增删、移动或改换家具类型；商品外观替换仅按F/P映射执行。\n");
-        if (automatic) text.append(automaticDirection(scene));
-        else text.append("视角：").append("ISOMETRIC".equals(view) ? "45度斜俯视鸟瞰，保持房间全部墙体，在画面内尽量呈现主要家具。" : "室内人眼高度广角透视，保持空间和家具关系，合理选择能看见主要家具的机位。");
-        if (!automatic) text.append("\n风格：").append(style).append("。自然柔和光照，清晰细腻。空间：").append(scene.path("zone").path("name").asText()).append("。\n");
-        text.append("未选商品的模块按家具类型表达，不宣称还原真实商品。结构参考中的各块仅表示对应家具的位置。最终只输出一个完整空间画面，不输出F/P编号、标签、参考板、拼贴或中间步骤。\n");
-        TreeMap<String,Integer> types=new TreeMap<>();
-        for(JsonNode item:scene.path("furniture")) {
-            String label=item.path("label").asText(item.path("furnitureTemplateId").asText("办公家具"));
-            types.merge(label,1,Integer::sum);
-        }
-        text.append("模块构成：");types.forEach((label,count)->text.append(label.substring(0,Math.min(label.length(),48))).append("共").append(count).append("件；"));text.append('\n');
-        if (!instructions.isBlank()) text.append("补充偏好（不得覆盖布局约束）：").append(instructions);
-        return text.toString();
-    }
-
-    static String automaticDirection(JsonNode scene) {
-        return "空间为「"+scene.path("zone").path("name").asText()+"」。根据房间用途、已选家具和补充偏好，自行选择装修风格、墙地材质、配色和照明。自行选择最能展示空间与家具的室内摄影机位，尽量完整呈现布局和主要家具，避免遮挡和局部裁切。\n";
-    }
 }

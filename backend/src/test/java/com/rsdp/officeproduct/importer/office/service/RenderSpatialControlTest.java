@@ -14,6 +14,25 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 class RenderSpatialControlTest {
+    @Test void technicalPromptUsesExactRotationAndMirrorAxesWithoutChangingTheSavedManifest() throws Exception {
+        var mapper = new ObjectMapper();
+        var scene = meetingScene(mapper);
+        ((ObjectNode)scene.at("/furniture/0")).put("rotation", -37.5).put("mirrorY",true);
+        var spatial = RenderSpatialControl.prepare(scene,RenderFurnitureBindings.from(scene));
+        var before = spatial.manifest().deepCopy();
+        for (boolean automatic : List.of(true,false)) {
+            String prompt = spatial.prompt(automatic,RenderPromptCompilerTest.technicalImages());
+            var seat = mapper.readTree(prompt.split("SPATIAL_CONTROL_V1=",2)[1]).at("/furniture/0");
+            assertEquals(-37.5,seat.path("rotation").asDouble());
+            assertEquals(seat.get("rotationDegrees"), seat.get("rotation"));
+            assertTrue(seat.path("mirrorY").asBoolean());
+            assertFalse(seat.path("mirrorX").asBoolean());
+            assertFalse(seat.has("mirrored"));
+            assertEquals(!automatic, seat.has("guide"));
+            assertEquals(before, spatial.manifest());
+        }
+    }
+
     private final ObjectMapper json=new ObjectMapper();
 
     static ObjectNode meetingScene(ObjectMapper json) {

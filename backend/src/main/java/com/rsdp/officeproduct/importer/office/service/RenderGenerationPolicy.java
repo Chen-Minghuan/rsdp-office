@@ -3,7 +3,6 @@ package com.rsdp.officeproduct.importer.office.service;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.office.dto.RenderPreviewRequest;
-import com.rsdp.officeproduct.importer.office.dto.RenderPreviewRequest.Decoration;
 import com.rsdp.officeproduct.importer.service.render.RenderImageModel;
 import com.rsdp.officeproduct.importer.service.render.RenderImageModel.Capabilities;
 import com.rsdp.officeproduct.importer.service.render.RenderImageModel.Extension;
@@ -12,8 +11,9 @@ import com.rsdp.officeproduct.importer.service.render.RenderImageModel.Generatio
 final class RenderGenerationPolicy {
     private RenderGenerationPolicy() {}
 
-    record Plan(RenderGenerationOptions options, RenderPromptMode mode, boolean decorOrientationPlan, Decoration softDecor) {
+    record Plan(RenderGenerationOptions options, RenderPromptMode mode, RenderPromptPolicy policy) {
         boolean sceneReference() { return mode.fixedScene(); }
+        boolean decorOrientationPlan() { return policy.decorOrientationPlan(); }
 
         GenerationParameters parameters() {
             return new GenerationParameters(options.promptExtend(), options.seed());
@@ -25,9 +25,15 @@ final class RenderGenerationPolicy {
             if (settings.option().capabilities().promptExtend() == Extension.AUTOMATIC) {
                 generation.put("promptExtendMode", "automatic");
             }
-            if (sceneReference()) generation.put("promptVersion", "visual-task-v2-instance-scene").put("planHasInstanceLabels", true);
-            if (decorOrientationPlan) generation.put("promptVersion",
-                softDecor == null ? "decor-orientation-v1" : "decor-orientation-v2-soft-decor");
+            if (sceneReference()) generation.put("planHasInstanceLabels", true);
+            generation.put("promptVersion", switch (mode) {
+                case TECHNICAL -> "technical-v11-structured";
+                case CONCISE -> "visual-task-v3-structured";
+                case FIXED_SCENE -> "fixed-scene-v3-structured";
+                case PRESERVE_LAYOUT -> "preserve-layout-v2-structured";
+                case DECOR_PRODUCTS -> decorOrientationPlan() ? "decor-orientation-v4-structured" : "decor-products-v2-structured";
+                case DECOR_SINGLE -> throw new IllegalStateException("单图装修不使用实验参数");
+            });
             return generation;
         }
     }
@@ -70,9 +76,8 @@ final class RenderGenerationPolicy {
         if (orientation && capabilities.maxReferences() < 4) {
             throw new BusinessException("装修底图＋已选商品需要至少 4 张参考图，请提高模型参考图上限或更换模型");
         }
-        var decoration = request.getDecoration();
-        boolean guideSoftDecor = orientation && (decoration.plant() || decoration.wallAccent() || decoration.linearLights());
-        var plan = new Plan(effective, promptMode, orientation, guideSoftDecor ? decoration : null);
+        var policy = RenderPromptPolicy.resolve(promptMode, request.getView(), captured, effective.includePlan(), request.getDecoration(), orientation);
+        var plan = new Plan(effective, promptMode, policy);
         capabilities.validate(plan.parameters());
         return plan;
     }
@@ -94,8 +99,6 @@ final class RenderGenerationPolicy {
             || request.getPromptExtend() != null || request.getSeed() != null || request.getSampleIndex() != null) {
             throw new BusinessException("请使用支持对应软装预览方式的模型和常规生成参数");
         }
-        String theme = request.getDecoration().theme();
-        if (!"slate".equals(theme) && !"oak".equals(theme)) throw new BusinessException("请选择有效的装修风格");
         if (request.getSceneReference() == null) throw new BusinessException("单图软装预览需要固定机位的装修底图");
     }
 }

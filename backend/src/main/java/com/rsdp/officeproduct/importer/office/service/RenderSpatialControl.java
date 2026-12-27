@@ -46,16 +46,36 @@ public final class RenderSpatialControl {
             StringBuilder text=new StringBuilder(automatic
                 ?"\n空间控制数据用于保持真实布局。world为毫米坐标，plan为" + images.plan() + "的平面坐标，均不规定成图的相机和投影。必须保持每件家具的地面中心、完整占地轮廓、朝向和相邻间距，不得重新布局。\n"
                 :"\n" + SPATIAL_PROMPT.formatted(images.guide(), images.plan()) + "\n");
-            for(JsonNode item:manifest.path("layoutSemantics")) {
-                text.append("FALLBACK".equals(item.path("kind").asText()) ? RenderLayoutSemantics.fallback(images.plan()) : item.path("description").asText()).append('\n');
-            }
-            ObjectNode compact=JsonNodeFactory.instance.objectNode();compact.set("room",manifest.get("room"));compact.set("furniture",manifest.get("furniture"));
-            if(automatic) {
-                compact=compact.deepCopy();
-                ((ObjectNode)compact.get("room")).remove("guidePolygon1000");
-                for(JsonNode item:compact.path("furniture"))((ObjectNode)item).remove("guide");
+            text.append(layoutDescription(images)).append('\n');
+            var compact = JsonNodeFactory.instance.objectNode();
+            ObjectNode roomData = manifest.get("room").deepCopy();
+            if (automatic) roomData.remove("guidePolygon1000");
+            compact.set("room", roomData);
+            var items = compact.putArray("furniture");
+            for (int index = 0; index < furniture.size(); index++) {
+                ObjectNode item = manifest.path("furniture").get(index).deepCopy();
+                if (automatic) item.remove("guide");
+                if (images.boardLabels().isEmpty()) item.remove("P");
+                double degrees = item.path("rotationDegrees").asDouble();
+                if (degrees != item.path("rotation").asDouble()) item.put("rotation", degrees);
+                var source = furniture.get(index).source();
+                if (source.path("mirrorY").asBoolean()) {
+                    item.remove("mirrored");
+                    item.put("mirrorX", source.path("mirrorX").asBoolean()).put("mirrorY", true);
+                }
+                items.add(item);
             }
             return text.append("SPATIAL_CONTROL_V1=").append(compact.toString()).append('\n').toString();
+        }
+
+        String layoutDescription(RenderImagePrompt images) {
+            var lines = new StringJoiner("\n");
+            for (var fact : manifest.path("layoutSemantics")) {
+                lines.add("FALLBACK".equals(fact.path("kind").asText())
+                    ? RenderLayoutSemantics.fallback(images.plan() == null ? images.guide() : images.plan())
+                    : fact.path("description").asText());
+            }
+            return lines.toString();
         }
     }
     private record Pending(JsonNode source,RenderFurnitureBindings.Binding binding,List<Point2D.Double> polygon,double height) {}

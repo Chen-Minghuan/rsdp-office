@@ -5,7 +5,7 @@
 ## 使用方式
 
 1. 在 `/canvas` 进入单空间设计，校准实际比例并摆放家具。
-2. 打开 **AI 效果图** 或从 3D 白模点击 **AI 概念效果图**，选择 **生成模型**。可选填补充偏好，装修风格、材质和灯光由模型根据空间决定。`gemini-nano-banana-3` 和 MiniMax H3 的常规任务使用立体场景图的固定机位。
+2. 打开 **AI 效果图** 或从 3D 白模点击 **AI 概念效果图**，选择 **生成模型**。可选填补充偏好，常规任务的装修风格、材质和灯光由模型根据空间决定。`gemini-nano-banana-3` 和 MiniMax H3 的常规任务使用立体场景图的固定机位。
 3. 点击 **生成效果预览**。系统先保存当前排版，再提交立体参考、平面图和可用的商品板。`gemini-nano-banana-3` 和 MiniMax H3 复用前端白模几何，离屏导出固定机位立体场景，配合带 F 编号与朝向箭头的实例平面图及带 F/P 对应关系的商品板。浏览器无法导出时，后端提供简化结构图。精简提示词携带实例选款、实算间距和生成约束，另存一张带 F 标记的立体图供审核使用。
 4. 项目成员等待生成时可关闭窗口继续编辑，重新打开后会读取历史任务并查询进行中的任务。系统管理员巡查可手动刷新已保存的记录。任务完成后可查看参考布局、自动核对结果、生成耗时并下载图片。
 
@@ -23,7 +23,9 @@
 
 `model-name: gemini-nano-banana-3` 的装修选品任务另发 **图4：平面核对图**，`max-references` 须至少为 4。模型目录由 `capabilities.decorOrientationPlan` 标识该策略，与实例 ID、显示名无关。图4箭头和提示词按同一快照逐件确定椅子、沙发面向、办公桌坐人侧、柜门和前台正面；仅有布局轴向的家具不标正面。MiniMax H3 保持三图。历史展示按 `generationImages` 中实际的 `FURNITURE_BINDING_GUIDE` 与 `SEMANTIC_PLAN` 判断，不追溯改写。见 [RENDER-031](tasks/RENDER-031-decor-orientation.md)。
 
-仅上述 Gemini **装修底图＋已选商品** 模式将「添加软装」的勾选项同时写入生图提示词。绿植、墙饰、线性灯可任意组合；优先强化底图已有的软装，未明显呈现时可在合适位置少量补充，不得改变布局、遮挡商品或占用通道。选中任一项时，`generationExperiment.promptVersion` 为 `decor-orientation-v2-soft-decor`；未勾选的类别不追加引导，全不选时保持原文及 `decor-orientation-v1`。这是视觉偏好，不保证每项都能出现在成图中。见 [RENDER-032](tasks/RENDER-032-gemini-soft-decor.md)。
+装修单图和普通三图装修选品明确写入底图主题、勾选和未勾选项，保留墙地材质、配色、纹理方向和分缝。仅润饰已有勾选项，不补画底图里缺失的软装。标准多图没有装修勾选上下文。
+
+仅上述 Gemini 四图装修选品按指定主题重设环境材质、配色和光照，保留墙地几何和分缝，商品颜色及材质仍以商品板为准。浅灰商务（`slate`）指定灰色方块地毯、浅灰白墙、中性白光（约 4000K）；暖木自然（`oak`）指定浅橡木地板、米白墙、暖白光（约 3500K）。色温仅作视觉参考。优先强化已有勾选项，仅当空间允许时少量补充缺失的勾选项。不得遮挡商品或占用通道。所有装修模式全不选时均明确禁止新增软装，线性灯开关不限制环境光。新四图任务使用 `decor-orientation-v4-structured`，取代 [RENDER-033](tasks/RENDER-033-gemini-decor-style.md) 的旧版提示词。
 
 ## 后端配置
 
@@ -173,7 +175,7 @@ Compose 已传入生图配置并为默认图片目录配置独立持久卷。手
 
 新任务由 `RenderGenerationPolicy` 确定完整技术、精简、固定机位、保留排版、单图软装或装修选品模式。提交给模型的图片、`generationImages` 清单和图号来自同一有序集合。只用于审核的平面图、编号图不参与生图编号；没有商品板的保留排版任务不引用商品板图号。原有 A/B/C/D/E 请求、商品数量限制和幂等规则不变。
 
-`render-prompt-v1` 在入库前编译最终文本。OpenAI 兼容协议的横向 3:2 要求由编译器追加，最终文本与 MiniMax 一样按 32,000 个 Unicode 码点校验。其他协议保持原生尺寸或画幅参数。DashScope 的 `negative_prompt` 独立编译，不混入正向文本。
+`render-prompt-v2` 在入库前按需编译任务、图片职责、不可变约束、空间与布局事实、家具与绑定、编辑优先级、风格、软装、偏好和输出要求。自动构图按实体墙表现；固定白模、保留排版、装修及新发起的旧 `ISOMETRIC` 请求锁定底图机位，保持已有淡化前墙，不凭空剖切。无商品板时不要求应用商品。OpenAI 兼容协议的横向 3:2 要求由编译器追加，最终文本与 MiniMax 一样按 32,000 个 Unicode 码点校验。其他协议保持原生尺寸或画幅参数。DashScope 的 `negative_prompt` 独立编译，禁止额外家具、重影和错误合并，不抑制合法同款。见 [RENDER-034](tasks/RENDER-034-structured-render-prompts.md)。
 
 `office_render_preview.prompt` 只保存最终正向文本；`snapshot_json.renderProductReferences.promptMetadata` 私有保存 `mode`、`version` 和可选的 `negativePrompt`。创建、详情与列表响应不公开这些内容。同步与后台提交都使用已存文本，供应商内部增强结果不在此列。旧任务不补写画幅或负向文本，查询、审核和补下载不重新编译，无需改表或新增配置。详见 [RENDER-030](tasks/RENDER-030-unified-prompt-compiler.md)。
 
@@ -198,6 +200,8 @@ HTTP 408、429、5xx、临时网络或保存失败时，最早在 5、15、30 �
 非法地址、链接失效、模型路由不匹配、图片不合规或次数耗尽时，返回 `FAILED` 和只读的 `failureStage: "DOWNLOAD"`。成功或最终失败清空私有结果地址。无需也不能在原任务重新提交生图；核对平台记录后，用户可确认费用风险并创建新任务。升级与回退见 [RENDER-027](tasks/RENDER-027-openai-download-recovery.md)。
 
 ## 所选商品外观参考（2026-10-20）
+
+以下按日期记录历史演进。当前参考图数量、角色、墙体表现与提示词策略以上方「使用方式」及「提示词编译与保存」为准；技术版包含空间 JSON，精简版也可包含经验证的间距及偏移毫米值。
 
 已选品模块会按后端可用商品目录读取图片、去重并生成无P文字的商品参考板，与无文字45°结构图一起发送给模型；最多24种商品、总计最多三张输入图。缺图或商品不可用时生成前报错，不退回通用家具。记录包含 productImagesUsed 和 productReferences（商品/规格/照片摘要、家具绑定及 sheetUrls），这些参考数据保留在后台，页面可展开核对实际使用的参考板。旧图没有自动补用照片，需要重新生成；尚未选品仍可生成概念预览。文件从本系统 uploads/images 读取，独立外链应先入库，格式不可解码时补充 PNG/JPG。详见 [RENDER-003](tasks/RENDER-003-selected-product-image-references.md)。
 
@@ -224,7 +228,7 @@ PNG 保存后，系统使用现有 Qwen-VL 配置核对家具数量、相对布�
 
 ## 三图空间控制与几何审核（2026-11-24，实验）
 
-`spatial-control-v1` 保存世界毫米地面轮廓及图1/图2各自的 `0～1000` 地面中心和多边形。`RenderLayoutSemantics` 根据实际布局写出两排直线、F顺序、共线偏差、相邻中心间距、旋转和头尾居中关系，禁止模型改成交错、弧形或散乱布局。
+`spatial-control-v1` 保存世界毫米地面轮廓及立体和平面参考各自的 `0～1000` 地面中心和多边形。`RenderLayoutSemantics` 仅在有证据时描述直线、顺序、间距、旋转和端部居中。偏心端椅与错位排保持原偏移，归属存疑或未被结构覆盖的座椅逐件回退，不按最近主体强行分配。
 
 几何审核阈值可通过 `RSDP_RENDER_GEOMETRY_AUDIT_CENTER_PASS_RATIO`、`CENTER_FAIL_RATIO`、`IOU_PASS`、`IOU_FAIL`、`MIN_CONFIDENCE` 和 `ROOM_IOU_PASS` 配置，完整变量名见 `.env.example`。v10 的观测提示词不提供预期数量或目标坐标，避免审核模型照抄答案；类别仅作为轻量匹配因素。默认值仅为实验起点，必须用真实样本校准。数值坐标和审核不能等价于 ControlNet、蒙版或三维几何硬约束。详见 [RENDER-011](tasks/RENDER-011-spatial-layout-control.md)。
 

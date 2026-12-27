@@ -11,7 +11,7 @@ final class RenderProductAppearancePrompt {
 
     static String technical(RenderProductReferences.Prepared products, RenderFurnitureBindings.Prepared bindings, RenderImagePrompt images) {
         if (products.boards().isEmpty()) return "";
-        var text = new StringBuilder("\n").append(CONSTRAINTS.formatted(images.guide(), images.plan(), images.boardLabels())).append('\n');
+        var text = new StringBuilder(CONSTRAINTS).append('\n');
         var selected = bindings.selectedProducts();
         boolean agentUsed = false;
         for (int index = 0; index < products.boards().size(); index++) {
@@ -42,9 +42,10 @@ final class RenderProductAppearancePrompt {
                     text.append(images.board(index)).append("第").append(++groupNumber).append("个商品组对应").append(ref).append("。\n");
                 }
                 var profile = product.path("visualProfile");
-                if (mode != RenderPromptMode.DECOR_PRODUCTS && !hasProfile(profile)) continue;
+                boolean named = mode == RenderPromptMode.DECOR_PRODUCTS && !product.path("name").asText("").isBlank();
+                if (!named && !hasProfile(profile)) continue;
                 text.append(ref).append("商品外观：");
-                if (mode == RenderPromptMode.DECOR_PRODUCTS) {
+                if (named) {
                     text.append(product.path("name").asText());
                     String variant = product.path("variant").asText();
                     if (!variant.isBlank()) text.append("（").append(variant).append("）");

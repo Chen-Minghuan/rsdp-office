@@ -31,6 +31,7 @@ class RenderGenerationPolicyTest {
     }
 
     private RenderGenerationPolicy.Plan resolve(RenderImageModel model) {
+        if (request.getView() == null) request.setView("AUTO");
         return RenderGenerationPolicy.resolve(model, request, RenderGenerationPolicy.requested(request));
     }
 
@@ -47,6 +48,8 @@ class RenderGenerationPolicyTest {
         var plan = resolve(direct);
         var manifest = plan.manifest(direct.settings());
         assertEquals(group, manifest.path("sampleGroup").asText());
+        assertEquals("AE".contains(group) ? "technical-v11-structured" : "visual-task-v3-structured", manifest.path("promptVersion").asText());
+        assertEquals("AE".contains(group) ? "technical-v10" : "visual-task-v1", plan.options().manifest().path("promptVersion").asText());
         assertEquals("AE".contains(group) ? RenderPromptMode.TECHNICAL : RenderPromptMode.CONCISE, plan.mode());
         assertEquals(7, manifest.path("sampleIndex").asInt());
         assertEquals(new RenderImageModel.GenerationParameters(extend == null || extend, 42L), plan.parameters());
@@ -84,7 +87,7 @@ class RenderGenerationPolicyTest {
         var manifest = plan.manifest(automatic.settings());
         assertEquals("custom", manifest.path("sampleGroup").asText());
         assertEquals("automatic", manifest.path("promptExtendMode").asText());
-        assertEquals("visual-task-v2-instance-scene", manifest.path("promptVersion").asText());
+        assertEquals("fixed-scene-v3-structured", manifest.path("promptVersion").asText());
         assertFalse(resolve(none).parameters().promptExtend());
         request.setPromptExtend(false);
         assertThrows(BusinessException.class, () -> resolve(automatic));

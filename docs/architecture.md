@@ -514,6 +514,12 @@ RENDER-010 2026-11-24 更新：新生图任务的首图、页面核对和生成�
 
 v9 曾将带F的图1/图2送入生图；真实样本出现编号和椅子复制后，v10 改为无F编号的45°结构图和平面控制图，带F白模只供审核，图3仍为带P商品板。`RenderSpatialControl` 统一世界毫米、`z=0`地面轮廓和两套`0～1000`投影坐标；`RenderLayoutSemantics` 从坐标生成两排直线、顺序、间距、旋转和头尾关系，视觉智能体不得决定这些事实。`RenderGeometryAuditService` 不再向观测模型提供预期数量或坐标，只要求其从结果图穷举实例；随后由 `RenderGeometryMetrics` 独立进行一对一匹配，计算中心偏移和地面IoU，类别不覆盖几何。所有输入、映射和审核保存在原任务快照，不新增映射表，不自动重试收费生图。详见 [RENDER-011](tasks/RENDER-011-spatial-layout-control.md)。
 
+## 六模式提示词契约（RENDER-034）
+
+2026-12-27 [RENDER-034](tasks/RENDER-034-structured-render-prompts.md) 更新历史实验实现：`RenderGenerationPolicy` 按请求、模型能力和有效选项确定模式及 `RenderPromptPolicy`；`RenderImagePrompt` 核对实际底图来源、平面图角色及商品板映射。`RenderPromptCompiler` 统一编译最终文本，`RenderVisualTaskPrompt` 负责环境与软装。自动构图按实体墙表现；锁定机位时只保留输入已有剖视。装修上下文不等同于四图能力。
+
+技术与精简文本共用 `RenderSpatialControl` 的逐件布局事实。只有唯一归属且几何支持时才输出桌椅关系，其他座椅按房间平面外框左上角的毫米偏移和布局旋转描述。语义不反写设计几何。请求内容哈希保留原 `RenderGenerationOptions.manifest()`，实际版本由 `Plan.manifest()` 落库；单图不生成实验记录。私有 `promptMetadata` 与正向正文一并保存，后台不按新模板重编译历史任务。见[生图配置](render-configuration.md#提示词编译与保存)。
+
 ## 提示词与参考图对照实验（RENDER-012，实验）
 
 RenderGenerationOptions 显式定义 A/B/C/D/E；缺省使用正式 E（完整技术提示词＋Direct）。RenderVisualTaskPrompt 从同一 RenderLayoutSemantics 结构化事实生成无坐标 JSON 的精简任务，Java 仍保存完整空间事实。C 只从生图输入移除平面图，审核继续使用；D/E 使用 prompt_extend=direct，其中 E 保留 A 的完整技术提示词。实验参数、seed、实际图片角色与哈希进入原任务快照并参与幂等，不新增表、不自动批量收费生图。任务快照另存 generationTiming 时间戳，接口计算准备、提交、服务生成和图片下载耗时，页面实时显示等待及最终耗时；Direct 改写包含在服务生成阶段，当前不能单独拆分。详见 [RENDER-012](tasks/RENDER-012-prompt-ab-experiment.md)。

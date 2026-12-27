@@ -287,12 +287,12 @@ public class RenderPreviewService {
         RenderPromptContext context;
         if (plan.mode() == RenderPromptMode.DECOR_SINGLE) {
             prepareDecoration(entry, selection, request, capture, references, images);
-            context = RenderPromptContext.decoration(scene, entry.getInstructions(), images.references(), protocol);
+            context = RenderPromptContext.decoration(scene, entry.getInstructions(), images.references(), protocol, plan.policy());
         } else {
             var physical = layoutContext.prepare(projectId, scene);
             var products = prepareSceneImages(entry, selection, request, capture, plan, bindings, spatial, references, images);
             context = new RenderPromptContext(plan.mode(), entry.getView(), entry.getStyle(), entry.getInstructions(),
-                scene, bindings, physical, products, spatial, images.references(), protocol, plan.decorOrientationPlan(), plan.softDecor());
+                scene, bindings, physical, products, spatial, images.references(), protocol, plan.policy());
             references.set("layoutContext", physical.facts());
             references.set("generationExperiment", plan.manifest(binding.settings()));
             references.withObject("/spatialControl/renderPolicy").put("lockCamera", context.lockCamera());
