@@ -102,36 +102,65 @@ try {
   const page = await context.newPage()
   const pageErrors = []
   page.on('pageerror', error => pageErrors.push(error.message))
-  await page.goto(baseUrl + '/canvas?mode=design&view=products&zoneId=ROOM&floorId=' + floorId)
+  const schemeUrl = baseUrl + '/canvas?mode=design&view=products&zoneId=ROOM&renderExperiment=1&floorId=' + floorId
+  await page.goto(schemeUrl)
   await page.getByTestId('product-scheme').waitFor()
   const output = page.locator('.scheme-output')
 
-  // 1. 方案确认前：AI 效果图打开概念预览，不要求确认
-  await output.getByRole('button', { name: 'AI 效果图', exact: true }).click()
-  const concept = page.getByRole('dialog', { name: '单空间效果预览' })
+  assert.equal(await page.getByRole('button', { name: /^(3D 白模|AI 效果图)$/ }).count(), 0)
+  const enterModel = async () => {
+    await page.getByRole('link', { name: '产品画布', exact: true }).click()
+    await page.locator('[data-testid="white-model-preview"][data-ready="true"]').waitFor()
+  }
+  const returnToScheme = async () => {
+    await page.getByRole('button', { name: '返回空间编辑', exact: true }).click()
+    await output.waitFor()
+    const query = new URL(page.url()).searchParams
+    assert.equal(query.get('floorId'), floorId)
+    assert.equal(query.get('zoneId'), zone.id)
+    assert.equal(query.get('renderExperiment'), '1')
+    assert.equal(query.has('render'), false)
+  }
+  await enterModel()
+  await page.evaluate(() => {
+    const original = Storage.prototype.setItem
+    Storage.prototype.setItem = function (key, value) {
+      if (!key.startsWith('rsdp-office:product-canvas-camera-view:')) return original.call(this, key, value)
+      Storage.prototype.setItem = original
+      throw new DOMException('Storage unavailable', 'QuotaExceededError')
+    }
+  })
+  await page.getByTestId('white-model-confirm-view').click()
+  await page.getByTestId('white-model-notice').filter({ hasText: '无法保存当前视角' }).waitFor()
+  assert.equal(new URL(page.url()).searchParams.has('render'), false)
+  assert.equal(renderWrites, 0)
+  await page.getByTestId('white-model-confirm-view').click()
+  const concept = page.getByRole('region', { name: '单空间效果预览' })
   await concept.waitFor()
-  await concept.getByRole('combobox', { name: '生成模型' }).locator('option[value="qwen-image-3.0"]').waitFor({ state: 'attached' })
+  await concept.getByLabel('生成模型').selectOption('qwen-image-3.0')
   const conceptGenerate = concept.getByRole('button', { name: '生成效果预览', exact: true })
   assert.equal(await conceptGenerate.isDisabled(), false, '方案确认前概念预览应可生成')
   await conceptGenerate.click()
   await concept.getByText('测试供应商响应', { exact: true }).waitFor()
   assert.ok(conceptSubmitted, '方案确认前应提交概念预览请求')
   assert.equal(conceptSubmitted.confirmationId, undefined, '概念预览请求不能携带确认 ID')
-  await concept.getByRole('button', { name: '关闭效果预览' }).click()
+  await concept.getByRole('button', { name: '返回调整视角' }).click()
   await concept.waitFor({ state: 'hidden' })
 
   // 2. 方案确认后：生成方案效果图仍走正式方案，携带当前确认 ID
   confirmation = { confirmationId: 'PROP-ENTRY', canvasRevision: canvas.revision, confirmedAt: new Date().toISOString(), current: true }
-  await page.reload()
+  await page.goto(schemeUrl)
   await page.getByTestId('product-scheme').waitFor()
   await output.getByRole('button', { name: '生成方案效果图', exact: true }).click()
-  const formal = page.getByRole('dialog', { name: '方案效果图' })
+  const formal = page.getByRole('region', { name: '方案效果图' })
   await formal.waitFor()
+  assert.equal(new URL(page.url()).searchParams.get('render'), 'formal')
+  await page.reload()
+  await formal.getByLabel('生成模型').selectOption('qwen-image-3.0')
   await formal.getByRole('button', { name: '生成方案效果图', exact: true }).click()
   await formal.getByText('测试供应商响应', { exact: true }).waitFor()
   assert.equal(formalRequests.at(-1)?.confirmationId, 'PROP-ENTRY', '正式方案请求必须携带当前确认 ID')
-  await formal.getByRole('button', { name: '关闭效果预览' }).click()
-  await formal.waitFor({ state: 'hidden' })
+  await returnToScheme()
 
   // 3. 生成记录中重试正式任务，沿用当前有效的确认 ID。
   const recordsButton = output.getByRole('button', { name: '生成记录', exact: true })
@@ -139,11 +168,11 @@ try {
   const submitRetry = page.waitForRequest(request => request.method() === 'POST' && new URL(request.url()).pathname.endsWith('/render-previews'))
   await recordsButton.click()
   await formal.getByText('测试供应商响应', { exact: true }).waitFor()
+  await formal.getByLabel('生成模型').selectOption('qwen-image-3.0')
   await retryButton(formal).click()
   assert.equal((await submitRetry).postDataJSON().confirmationId, 'PROP-ENTRY')
   await formal.getByText('测试供应商响应', { exact: true }).waitFor()
-  await formal.getByRole('button', { name: '关闭效果预览' }).click()
-  await formal.waitFor({ state: 'hidden' })
+  await returnToScheme()
 
   // 历史确认的记录只读，不能用新的确认 ID 重试。概念窗口也不能重试正式记录。
   formalHistory.unshift({ ...formalHistory[0], previewId: 'RPRE-OLD', confirmationId: 'PROP-OLD', stale: true,
@@ -151,22 +180,35 @@ try {
   await recordsButton.click()
   await formal.getByText('此记录绑定的方案已失效，请确认当前方案后生成新的效果图。', { exact: true }).waitFor()
   assert.equal(await retryButton(formal).count(), 0)
-  await formal.getByRole('button', { name: '关闭效果预览' }).click()
-  await formal.waitFor({ state: 'hidden' })
-  await output.getByRole('button', { name: 'AI 效果图', exact: true }).click()
+  formalHistory.push({ ...formalHistory[1], previewId: 'RPRE-IMAGE', status: 'SUCCEEDED', style: '历史', imageUrl: '/uploads/render-previews/example.png' })
+  await returnToScheme()
+  await output.locator('.scheme-thumbnail').click()
+  await formal.locator('.render-image[src$="/example.png"]').waitFor({ state: 'attached' })
+  assert.equal(new URL(page.url()).searchParams.get('previewId'), 'RPRE-IMAGE')
+  await page.reload()
+  await formal.locator('.render-image[src$="/example.png"]').waitFor({ state: 'attached' })
+  formalHistory.pop()
+  confirmation = { ...confirmation, canvasRevision: canvas.revision - 1 }
+  await page.goto(page.url() + '&confirmationId=PROP-ENTRY')
+  await formal.getByLabel('生成模型').selectOption('qwen-image-3.0')
+  await formal.getByText('请到全案清单确认当前楼层方案。', { exact: true }).waitFor()
+  assert.ok(await formal.getByRole('button', { name: '生成方案效果图' }).isDisabled())
+  await returnToScheme()
+  await enterModel()
+  await page.getByTestId('white-model-confirm-view').click()
   await concept.getByText('请在产品选型的「生成记录」中重试正式效果图。', { exact: true }).waitFor()
   assert.equal(await retryButton(concept).count(), 0)
-  await concept.getByRole('button', { name: '关闭效果预览' }).click()
+  await concept.getByRole('button', { name: '返回调整视角' }).click()
   await concept.waitFor({ state: 'hidden' })
+  await page.getByRole('button', { name: '关闭 3D 预览' }).click()
+  await output.waitFor()
 
   // 4. 未摆家具的房间仍显示白模墙体。
   await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     store.objects = store.objects.filter(item => item.kind === 'zone')
   })
-  const whiteModelButton = output.getByRole('button', { name: '3D 白模', exact: true })
-  assert.equal(await whiteModelButton.isDisabled(), false, '空房间不应禁用 3D 白模')
-  await whiteModelButton.click()
+  await enterModel()
   const whiteModel = page.getByTestId('white-model-preview')
   await whiteModel.waitFor()
   assert.equal(await whiteModel.getAttribute('data-furniture'), '0', '空房间白模应显示 0 件家具')
@@ -196,7 +238,7 @@ try {
   const auditedJob = { ...formalHistory[1], previewId: auditedPreviewId, zoneName: zone.name, status: 'RUNNING', errorMessage: null,
     createdAt: new Date(Date.now() + 2000).toISOString() }
   formalHistory.unshift(auditedJob)
-  await page.reload()
+  await page.goto(schemeUrl)
   await page.getByTestId('canvas-audit-badge').waitFor()
   await recordsButton.click()
   await formal.getByText(`${zone.name} · 生成中`, { exact: true }).waitFor()

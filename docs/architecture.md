@@ -220,11 +220,11 @@ Y 轴方向、平移、缩放、旋转使用明确可逆变换处理，不能各
 2026-10-15 新增用户明确要求的单空间二维**概念效果预览**，作为排版后的辅助入口，允许未确认排版/未选商品，不替代下述正式方案效果图契约。
 后端以保存画布中的空间和家具投影生成不可变 `CONCEPT_PREVIEW` 快照与 PNG 参考图，调用 Qwen-Image-3.0 原生异步接口；独立 `office_render_preview` 表和本地图片目录保存结果。
 前后端比较当前空间的轮廓、家具位置/尺寸/旋转、商品与目录快照，旧图标记历史，不写回当前画布；仅视图和其他空间变化不影响此预览。
-接口、配置、幂等、失败恢复与窗口轮询的时限见 [生图配置](render-configuration.md)。楼层确认后的效果图继续使用此任务管线，详见 [FLOW-007](tasks/FLOW-007-product-scheme.md)。
+接口、配置、幂等、失败恢复与预览页轮询的时限见 [生图配置](render-configuration.md)。楼层确认后的效果图继续使用此任务管线，详见 [FLOW-007](tasks/FLOW-007-product-scheme.md)。
 
 2026-12-04 [MiniMax H3 接入](tasks/RENDER-015-minimax-h3-image.md) 复用不可变的排版和选品快照。MiniMax 图片编辑请求由独立后台线程执行，PNG 保存后将同一预览记录更新为成功，视觉核对再补写结果。任务按实际模型记录。百炼历史任务继续通过原任务 ID 查询。
 
-效果图弹窗使用 `view=AUTO`，模型依据空间用途和可选补充偏好决定材质、配色与光照。`gemini-nano-banana-3` 与 MiniMax H3 的常规任务以立体场景图约束机位，Qwen 的自动构图由模型选择机位。自动模式沿用画面核对。历史固定投影任务继续使用中心偏移和 IoU 指标。
+产品画布的页内效果预览使用 `view=AUTO`，模型依据空间用途和可选补充偏好决定材质、配色与光照。`gemini-nano-banana-3` 与 MiniMax H3 的常规任务以立体场景图约束机位，Qwen 的自动构图由模型选择机位。自动模式沿用画面核对。历史固定投影任务继续使用中心偏移和 IoU 指标。
 
 [RENDER-025](tasks/RENDER-025-image-protocols.md) 延续 [RENDER-024](tasks/RENDER-024-image-model-instances.md) 的独立实例。`rsdp.render` 按 `dashscope`、`minimax`、`ttapi`、`open-ai` 分组。每种协议的 Factory 按列表项创建独立 `RenderImageModel`，注册表以全局唯一的 `model-id` 索引。模型绑定上游名称、地址、凭据与能力，业务层显式选 ID，生成请求只传参考图、提示词和参数。`ttapi`、`dashscope` 提交远程任务并轮询，`open-ai`、`minimax` 在本地后台执行同步请求。统一结果经图片校验后落盘并补写审核。
 

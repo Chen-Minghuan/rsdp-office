@@ -1,4 +1,4 @@
-import { projectBenchPath, projectOverviewRoute } from '~/utils/projectBenchRoutes'
+import { productCanvasRoute, projectBenchPath, projectOverviewRoute } from '~/utils/projectBenchRoutes'
 
 export function useWorkspaceNavigation() {
   const route = useRouter().currentRoute
@@ -21,7 +21,7 @@ export function useWorkspaceNavigation() {
       { id: 'products', label: '产品库', to: '/products', pending: false },
       { id: 'workbench', label: '项目工作台', to: floorId ? projectOverviewRoute(floorId) : projectBenchPath, pending: false },
       { id: 'space', label: '空间编辑', to: { path: '/canvas', query: { floorId } }, pending: false },
-      { id: 'productCanvas', label: '产品画布', to: { path: '/product-canvas', query: { floorId } }, pending: false },
+      { id: 'productCanvas', label: '产品画布', to: productCanvasRoute(floorId, undefined, route.value.query), pending: false },
       { id: 'proposalBook', label: '提案册', to: { path: '/proposal-book', query: { floorId } }, pending: false },
       { id: 'proposal', label: '全案清单', to: { path: '/proposal', query: { floorId } }, pending: false },
     ]

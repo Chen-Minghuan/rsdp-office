@@ -5,7 +5,7 @@ import type { SpaceToolbarPointerTool, SpaceToolbarToolState } from '~/types/spa
 import type { AnnotationPopoverKind } from './SpaceAnnotationPopovers.vue'
 
 const store = useOfficeStore()
-const props = defineProps<{ viewRotation?: number; previewInFooter?: boolean; zoomPercent?: number; temporaryPanning?: boolean; canvasHeight?: number; objectDragging?: boolean; hasDrawingUnderlay: boolean; readOnly?: boolean; locked?: boolean; canMirror?: boolean; canRotate?: boolean }>()
+const props = defineProps<{ viewRotation?: number; hideSnap?: boolean; zoomPercent?: number; temporaryPanning?: boolean; canvasHeight?: number; objectDragging?: boolean; hasDrawingUnderlay: boolean; readOnly?: boolean; locked?: boolean; canMirror?: boolean; canRotate?: boolean }>()
 const showDimensions = defineModel<boolean>('showDimensions', { default: true })
 const measureLinkActive = defineModel<boolean>('measureLinkActive', { default: false })
 const snapEnabled = defineModel<boolean>('snapEnabled', { default: true })
@@ -38,8 +38,6 @@ const emit = defineEmits<{
   zoomPercent: [percent: number]
   fit: []
   fitAll: []
-  render: []
-  whiteModel: []
   rotate: [degrees: number]
   exitRoom: []
   mirror: [axis: 'x' | 'y']
@@ -59,8 +57,7 @@ function onHistoryShortcut(event: KeyboardEvent) {
   if (event.defaultPrevented) return
   const target = event.target instanceof HTMLElement ? event.target : null
   if (target?.isContentEditable || target?.closest('input, textarea, select, [contenteditable], [role="textbox"], [role="combobox"], [role="spinbutton"]')) return
-  // 弹层打开时不操作底层画布；3D 白模弹层无 aria-modal，单独守卫。
-  if (document.querySelector('[aria-modal="true"], dialog:modal, [data-testid="white-model-preview"]')) return
+  if (document.querySelector('[aria-modal="true"], dialog:modal')) return
   // 方案保存等忙碌态用 inert 禁用工具栏按钮，窗口级快捷键也要同样停用。
   if (rootElement.value?.closest('[inert]')) return
   if (key === 'z' ? undoDisabled.value : redoDisabled.value) return
@@ -262,11 +259,7 @@ const designPointerTools = computed<SpaceToolbarPointerTool[]>(() => [
         <OfficeCanvasSpaceAnnotationPopovers v-if="openPopover === 'channels'" open-popover="channels" :zone="zone" :read-only="props.readOnly" @close="openPopover = null" />
       </template>
       <template #extras>
-        <button v-if="!props.previewInFooter" class="mx-0.5 px-2 py-1.5 rounded-md text-[11px] border border-line" :aria-pressed="snapEnabled" aria-label="家具吸附" title="拖动/放置家具时吸附到墙面和其他模块（50mm）" @click="snapEnabled = !snapEnabled">吸附</button>
-        <template v-if="!props.previewInFooter">
-          <button type="button" class="flex flex-none flex-col items-center gap-[5px] rounded-md px-2 py-[7px] text-[10px] leading-[1.2] text-[rgb(100,106,115)] hover:bg-accent-tint" @click="emit('whiteModel')"><span>3D 白模</span><AppIcon name="cube" size="5" /></button>
-          <button type="button" class="flex flex-none flex-col items-center gap-[5px] rounded-md px-2 py-[7px] text-[10px] leading-[1.2] text-[rgb(100,106,115)] hover:bg-accent-tint" @click="emit('render')"><span>AI 效果图</span><AppIcon name="reference" size="5" /></button>
-        </template>
+        <button v-if="!props.hideSnap" class="mx-0.5 px-2 py-1.5 rounded-md text-[11px] border border-line" :aria-pressed="snapEnabled" aria-label="家具吸附" title="拖动/放置家具时吸附到墙面和其他模块（50mm）" @click="snapEnabled = !snapEnabled">吸附</button>
       </template>
     </OfficeCanvasSpaceToolbar>
     <template v-else>

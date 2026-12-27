@@ -2,18 +2,16 @@
 import type { LayoutPreview, LayoutReferenceEditing } from '~/types/layoutPlanning'
 import type { OfficeModuleTemplate } from '~/types/officeModule'
 import { furnitureById } from '~/utils/manualFurniture'
+import { productCanvasRoute } from '~/utils/projectBenchRoutes'
 
 const store = useOfficeStore()
 const guard = useRecognitionGuard()
 const router = useRouter()
+const route = useRoute()
 const workspace = useWorkspaceStore()
 
 function enterProductCanvas() {
-  const floorId = workspace.currentFloorId
-  const query: Record<string, string> = {}
-  if (floorId) query.floorId = floorId
-  if (store.designZoneId) query.zoneId = store.designZoneId
-  router.push({ path: '/product-canvas', query })
+  router.push(productCanvasRoute(workspace.currentFloorId, store.designZoneId || undefined, route.query))
 }
 
 /** 侧边栏可横向拖动调宽：上限为当前页面横向宽度的一半。 */

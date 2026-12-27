@@ -6,9 +6,8 @@ import { createUuid } from '~/utils/uuid'
 import { roomDecorThemes } from '~/utils/furniture3d/roomDecorPlan'
 import { cameraViewStorageKey, parseCameraViewSnapshot, type CameraViewSnapshot } from '~/utils/furniture3d/cameraView'
 
-const show = defineModel<boolean>('show', { default: false })
+const emit = defineEmits<{ back: [] }>()
 const props = defineProps<{ formal?: boolean; canGenerate: boolean; confirmationId?: string; initialPreviewId?: string }>()
-const dialogElement = ref<HTMLElement | null>(null)
 const store = useOfficeStore()
 const workspace = useWorkspaceStore()
 const auth = useAuth()
@@ -90,7 +89,7 @@ const measuredSpacing = ref<RenderFurnitureSpacing | null>(null)
 const measuringSpacing = ref(false)
 const spacingError = ref('')
 let spacingRequestId = 0
-watch([show, currentKey, () => store.workspaceId, () => props.confirmationId], () => {
+watch([currentKey, () => props.confirmationId], () => {
   spacingRequestId++
   measuredSpacing.value = null
   measuringSpacing.value = false
@@ -211,14 +210,14 @@ const needsPolling = (job: RenderPreview) => renderPreviewActive(job.status) || 
 
 function schedule(ticket: number) {
   clearTimeout(timer)
-  if (ticket === sequence && show.value && !auditView.value && jobs.value.some(needsPolling)) timer = setTimeout(() => poll(ticket), 3000)
+  if (ticket === sequence && !auditView.value && jobs.value.some(needsPolling)) timer = setTimeout(() => poll(ticket), 3000)
 }
 
 async function poll(ticket = sequence) {
-  if (ticket !== sequence || !show.value || auditView.value) return
+  if (ticket !== sequence || auditView.value) return
   const active = jobs.value.filter(needsPolling)
   const results = await Promise.allSettled(active.map(item => api.get(item.previewId)))
-  if (ticket !== sequence || !show.value || auditView.value) return
+  if (ticket !== sequence || auditView.value) return
   let failure = ''
   results.forEach(result => {
     if (result.status === 'fulfilled') { try { merge(result.value) } catch (problem) { failure = message(problem) } }
@@ -235,7 +234,7 @@ async function loadModels(ticket = sequence) {
   modelError.value = ''
   try {
     const response = await api.models()
-    if (ticket !== sequence || !show.value) return
+    if (ticket !== sequence) return
     if (!Array.isArray(response?.models)) throw new Error('暂时无法读取可用模型')
     modelOptions.value = response
     const restored = [pending?.model, selectedModel.value]
@@ -264,10 +263,12 @@ async function load() {
   if (props.canGenerate) void loadModels(ticket)
   try {
     const response = await api.list(zoneId.value)
-    if (ticket !== sequence || !show.value) return
+    if (ticket !== sequence) return
     if (!Array.isArray(response)) throw new Error('效果预览接口尚未就绪，请启动最新后端')
     response.forEach(merge)
-    selectedId.value = jobs.value.find(job => job.previewId === props.initialPreviewId)?.previewId || jobs.value[0]?.previewId || ''
+    const initial = jobs.value.find(job => job.previewId === props.initialPreviewId)
+    if (props.initialPreviewId && !initial) notice.value = '指定的效果图不在当前空间的生成记录中。'
+    selectedId.value = initial?.previewId || jobs.value[0]?.previewId || ''
     await poll(ticket)
   } catch (failure) { if (ticket === sequence) error.value = message(failure) }
   finally { if (ticket === sequence) loading.value = false }
@@ -285,7 +286,8 @@ async function generate() {
     ...(useDecoration.value ? { decoration: { ...decoration.value } } : {}),
     ...(useDecorProducts.value ? { promptMode: 'CONCISE_V11', referenceMode: 'GUIDE_PRODUCT' } : {}),
     ...(props.formal ? { confirmationId: props.confirmationId } : {}) }
-  // Reuse pre-selector requests only while the dialog is on the default model.
+  const stillCurrent = () => ticket === sequence && expectedKey === currentKey.value && props.canGenerate
+    && (!props.formal || (options.confirmationId === props.confirmationId && revision === store.canvasRevision))
   const retry = pending && generationKey(pending) === generationKey(options) ? pending : null
   if (!retry && (selected.value?.failureStage === 'DOWNLOAD' || currentJobs.value[0]?.failureStage === 'DOWNLOAD')
     && !window.confirm('原任务可能已计费，重新生成可能产生额外费用。请先核对平台记录。确定要重新生成吗？')) return
@@ -295,7 +297,7 @@ async function generate() {
     // Flush a copy; backend compares both the revision and the selected room snapshot.
     await useOfficeApi().saveCanvas({ objects, files: JSON.parse(JSON.stringify(store.files)),
       mode: store.canvasMode, designZoneId: store.designZoneId, revision, blank: store.blank })
-    if (ticket !== sequence || expectedKey !== currentKey.value || !show.value || !props.canGenerate) return
+    if (!stillCurrent()) return
     const request: RenderPreviewRequest = retry ? { ...retry, canvasRevision: revision } : { ...options, clientChangeId: createUuid() }
     if (!retry && (modelOption(request.model)?.capabilities.fixedScene || request.preserveLayout)) {
       const room = objects.find(object => object.kind === 'zone' && object.id === request.zoneId)
@@ -314,13 +316,13 @@ async function generate() {
         } catch { /* Standard renders allow a server-generated structural guide. */ }
       }
     }
-    if (ticket !== sequence || expectedKey !== currentKey.value || !show.value || !props.canGenerate) return
+    if (!stillCurrent()) return
     if (request.decoration && !request.sceneReference) throw new Error('装修底图导出失败。可以重试，或切换为标准多图生成。')
     if (request.preserveLayout && !request.sceneReference) throw new Error('固定机位白模导出失败，请重试。')
     remember(request, storageKey)
     const job = await api.create(request)
     try { sessionStorage.removeItem(storageKey) } catch {}
-    if (ticket !== sequence || !show.value) return
+    if (ticket !== sequence) return
     pending = null
     merge(job); selectedId.value = job.previewId
     if (expectedKey !== currentKey.value) notice.value = '布局已变化，本次结果将保留为历史预览。'
@@ -393,41 +395,35 @@ async function download(job: RenderPreview) {
   } catch (failure) { error.value = message(failure) }
 }
 
-watch([show, zoneId, () => store.workspaceId, () => props.formal, () => props.confirmationId, () => props.canGenerate], ([open]) => {
-  sequence++; clearTimeout(timer)
-  if (open && zoneId.value) {
-    renderMode.value = 'standard'
-    load()
-  }
-}, { immediate: true })
-watch(show, async open => {
-  clearInterval(clockTimer)
-  if (!open) return
-  clock.value = Date.now()
-  clockTimer = setInterval(() => { clock.value = Date.now() }, 1000)
-  await nextTick()
-  dialogElement.value?.focus()
-})
-onUnmounted(() => clearInterval(clockTimer))
-function trapFocus(event: KeyboardEvent) {
-  const controls = Array.from(dialogElement.value?.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), summary') || [])
-    .filter(element => element.getClientRects().length)
-  const first = controls[0], last = controls[controls.length - 1]
-  if (event.shiftKey && (document.activeElement === first || document.activeElement === dialogElement.value)) { event.preventDefault(); last?.focus() }
-  else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus() }
-}
 function handleEscape(event: KeyboardEvent) {
-  if (show.value && event.key === 'Escape') { show.value = false; event.preventDefault() }
+  if (event.defaultPrevented || event.isComposing || event.key !== 'Escape') return
+  event.preventDefault()
+  emit('back')
 }
-onMounted(() => window.addEventListener('keydown', handleEscape))
-onBeforeUnmount(() => { sequence++; clearTimeout(timer); window.removeEventListener('keydown', handleEscape) })
+watch(() => props.canGenerate, load)
+onMounted(() => {
+  void load()
+  clockTimer = setInterval(() => { clock.value = Date.now() }, 1000)
+  window.addEventListener('keydown', handleEscape)
+})
+onBeforeUnmount(() => {
+  sequence++
+  spacingRequestId++
+  clearTimeout(timer)
+  clearInterval(clockTimer)
+  window.removeEventListener('keydown', handleEscape)
+})
 </script>
 
 <template>
-  <Teleport to="body">
-    <div v-if="show" class="render-backdrop" @click.self="show = false" @keydown.esc="show = false">
-      <section ref="dialogElement" role="dialog" aria-modal="true" aria-labelledby="render-preview-title" tabindex="-1" class="render-dialog" data-testid="render-preview-dialog" @keydown.tab="trapFocus">
-        <header><div><h2 id="render-preview-title">{{ props.formal ? '方案效果图' : '单空间效果预览' }}</h2><p>{{ snapshot?.zone.name || '当前空间' }}<template v-if="headerModel"> · {{ headerModel }}</template> · 二维图片</p></div><button aria-label="关闭效果预览" @click="show = false">✕</button></header>
+      <section aria-labelledby="render-preview-title" class="render-preview" data-testid="render-preview">
+        <header>
+          <div>
+            <h2 id="render-preview-title">{{ props.formal ? '方案效果图' : '单空间效果预览' }}</h2>
+            <p>{{ snapshot?.zone.name || '当前空间' }}<template v-if="headerModel"> · {{ headerModel }}</template> · 二维图片</p>
+          </div>
+          <button type="button" @click="emit('back')">{{ props.formal ? '返回空间编辑' : '返回调整视角' }}</button>
+        </header>
         <div class="render-content">
           <aside class="render-settings">
             <div class="render-concept">{{ props.formal ? '生成绑定所确认的方案版本，请对照排版和商品核对图片。' : '概念效果图，用于查看空间氛围，家具数量、位置和款式需对照排版核对。' }}</div>
@@ -495,7 +491,7 @@ onBeforeUnmount(() => { sequence++; clearTimeout(timer); window.removeEventListe
               <span>{{ job.decoration ? '软装概念图' : job.generationExperiment?.planHasInstanceLabels ? '场景图机位' : job.view === 'AUTO' ? '自动构图' : job.sourceType === 'whiteModelView' ? '白模视角' : job.view === 'ISOMETRIC' ? '鸟瞰' : '室内透视' }} · {{ statusText(job) }} <b v-if="stale(job)">历史布局</b></span><small>{{ job.modelOption?.label ?? modelLabel(job.model) }}<template v-if="job.view !== 'AUTO'"> · {{ job.style }}</template> · {{ time(job.createdAt) }}</small>
             </button>
           </aside>
-          <main class="render-result" :aria-busy="submitting || (!auditView && selected && renderPreviewActive(selected.status))">
+          <div class="render-result" :aria-busy="submitting || (!auditView && selected && renderPreviewActive(selected.status))">
             <p v-if="error" role="alert" class="render-error">{{ error }} <button v-if="!auditView && jobs.some(needsPolling)" @click="poll()">重新查询任务</button></p>
             <p v-if="notice" role="status" class="render-hint">{{ notice }}</p>
             <template v-if="selected">
@@ -549,10 +545,10 @@ onBeforeUnmount(() => { sequence++; clearTimeout(timer); window.removeEventListe
                   <p v-if="auditView">仅查看已保存的状态，项目成员查询时可继续下载。</p>
                   <template v-else>
                     <p v-if="selected.errorMessage">{{ selected.errorMessage }}</p>
-                    <p>关闭窗口后，已开始的下载会继续。如需重试，请重新打开窗口，临时链接可能过期。</p>
+                    <p>离开预览后，已开始的下载会继续。如需重试，请尽快返回生成记录，临时链接可能过期。</p>
                   </template>
                 </template>
-                <p v-else>可关闭窗口继续排版，稍后打开查看。</p>
+                <p v-else>可返回继续排版，稍后在生成记录中查看。</p>
               </div>
               <div v-else class="render-wait">
                 <strong>{{ selected.failureStage === 'DOWNLOAD' ? '效果图已生成，但未能保存' : '本次生成未完成' }}</strong><p>{{ selected.errorMessage || '请重试生成' }}</p>
@@ -606,11 +602,9 @@ onBeforeUnmount(() => { sequence++; clearTimeout(timer); window.removeEventListe
               <details v-if="selected.referenceUrl && !selected.planGuideUrl" class="render-reference"><summary>查看历史任务的布局参考 · {{ selected.snapshot.furniture.length }} 个模块</summary><img :src="api.imageUrl(selected.referenceUrl)" alt="历史任务的空间与家具布局参考图"><p>旧版平面图仅供人工核对，未参与生图。</p></details>
             </template>
             <div v-else class="render-empty"><span>空间排版 → 效果预览</span><h3>看看这个空间的立体效果</h3><p>{{ capabilities?.fixedScene ? '机位沿用立体场景图，模型根据空间选择材质和光照。' : '模型会根据空间和家具自行选择风格与取景。' }}</p></div>
-          </main>
+          </div>
         </div>
       </section>
-    </div>
-  </Teleport>
 </template>
 
 <style scoped>
@@ -618,7 +612,53 @@ onBeforeUnmount(() => { sequence++; clearTimeout(timer); window.removeEventListe
 .render-decor > div{display:flex;flex-wrap:wrap;gap:6px 12px}
 .render-settings .render-decor label{flex-direction:row;align-items:center;font-weight:400;cursor:pointer}
 .render-settings .render-decor input{width:14px;height:14px;padding:0;accent-color:#9c7047}
-.render-backdrop{position:fixed;inset:0;z-index:95;background:#25231f85;display:flex;align-items:center;justify-content:center;padding:24px}.render-dialog{width:min(1240px,96vw);height:min(850px,94vh);display:flex;flex-direction:column;background:#fff;border-radius:18px;box-shadow:0 25px 80px #0003;color:#45413b;overflow:hidden}.render-dialog header{display:flex;justify-content:space-between;align-items:center;padding:18px 24px;border-bottom:1px solid #e9e3db}.render-dialog h2{font-size:19px;font-weight:700}.render-dialog header p{font-size:12px;color:#8a8073;margin-top:4px}.render-dialog header button{padding:8px 12px;font-size:18px}.render-content{display:flex;flex:1;min-height:0}.render-settings{width:300px;flex:none;border-right:1px solid #e9e3db;overflow:auto;padding:18px;display:flex;flex-direction:column;gap:14px}.render-concept{font-size:12px;line-height:1.7;background:#f7efe1;color:#866a39;padding:12px;border-radius:10px}.render-settings label{display:flex;flex-direction:column;gap:7px;font-size:12px;font-weight:600}.render-settings input,.render-settings select,.render-settings textarea{border:1px solid #ded8cf;border-radius:8px;padding:9px;font-size:12px;font-weight:400;background:white;width:100%}.render-hint{font-size:11px;line-height:1.8;color:#888075}.render-primary{border-radius:9px;background:#9c7047;color:white;padding:11px 14px;font-size:12px;font-weight:600}.render-primary:disabled{opacity:.5;cursor:not-allowed}.render-history-heading{display:flex;justify-content:space-between;font-size:12px;border-top:1px solid #e9e3db;padding-top:16px}.render-history-heading button,.render-actions button{color:#976c43;font-size:12px}.render-history-item{text-align:left;border:1px solid #e8e1d8;border-radius:8px;padding:10px;font-size:11px}.render-history-item.selected{border-color:#ae8254;background:#fcf7ef}.render-history-item small{display:block;color:#8a8073;margin-top:5px}.render-history-item b{font-size:10px;color:#b17529;margin-left:4px}.render-result{flex:1;min-width:0;overflow:auto;background:#faf8f5;padding:22px;display:flex;flex-direction:column;gap:14px}.render-result-heading{display:flex;justify-content:space-between;gap:10px;font-size:13px}.render-result-heading span{font-size:11px;color:#8a8073}.render-outdated{background:#fff0d9;color:#986f2d;padding:10px;border-radius:8px;font-size:12px}.render-error{background:#fff0ed;color:#a64c38;padding:12px;border-radius:8px;font-size:12px;line-height:1.7}.render-error button{text-decoration:underline;margin-left:8px}.render-image{width:100%;max-height:530px;object-fit:contain;background:#eee9e0;border-radius:12px}.render-wait,.render-empty{flex:1;min-height:280px;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:16px;text-align:center;padding:30px}.render-wait p,.render-empty p{font-size:12px;line-height:1.8;color:#8a8073}.render-empty span{font-size:11px;color:#a17d54;letter-spacing:2px}.render-empty h3{font-size:23px;font-weight:600}.render-spinner{width:34px;height:34px;border:3px solid #e8dfd1;border-top-color:#9c7047;border-radius:50%;animation:render-spin 1s linear infinite}.render-actions{display:flex;justify-content:space-between;align-items:center}.render-actions span{font-size:10px;color:#8a8073}.render-actions button{border:1px solid #d9c9b5;border-radius:8px;padding:7px 14px}.render-reference{font-size:11px;color:#82786b}.render-reference summary{cursor:pointer;padding:6px 0}.render-reference img{width:100%;max-height:320px;object-fit:contain;background:white;border-radius:8px}.render-reference p{margin-top:7px}@keyframes render-spin{to{transform:rotate(360deg)}}@media(max-width:760px){.render-backdrop{padding:8px}.render-content{flex-direction:column;overflow:auto}.render-settings{width:auto;border-right:0;border-bottom:1px solid #e9e3db;overflow:visible}.render-result{overflow:visible;min-height:400px}.render-result-heading{flex-direction:column}}
+.render-preview{display:flex;flex:1;min-width:0;flex-direction:column;background:#fff;color:#45413b;overflow:hidden;overflow-wrap:anywhere}
+.render-preview header{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:14px 20px;border-bottom:1px solid #e9e3db}
+.render-preview h2{font-size:18px;font-weight:700}
+.render-preview header p{font-size:12px;color:#8a8073;margin-top:4px}
+.render-preview header button{flex:none;padding:8px 12px;font-size:12px;border:1px solid #ded8cf;border-radius:8px}
+.render-preview header button:hover{background:#faf8f5}
+.render-content{display:flex;flex:1;min-height:0}
+.render-settings{width:300px;flex:none;border-left:1px solid #e9e3db;overflow:auto;padding:18px;display:flex;flex-direction:column;gap:14px}
+.render-settings>*{flex-shrink:0;min-width:0}
+.render-concept{font-size:12px;line-height:1.7;background:#f7efe1;color:#866a39;padding:12px;border-radius:10px}
+.render-settings label{display:flex;flex-direction:column;gap:7px;font-size:12px;font-weight:600}
+.render-settings input,.render-settings select,.render-settings textarea{border:1px solid #ded8cf;border-radius:8px;padding:9px;font-size:12px;font-weight:400;background:white;width:100%}
+.render-hint{font-size:11px;line-height:1.8;color:#888075}
+.render-primary{border-radius:9px;background:#9c7047;color:white;padding:11px 14px;font-size:12px;font-weight:600}
+.render-primary:disabled{opacity:.5;cursor:not-allowed}
+.render-history-heading{display:flex;justify-content:space-between;font-size:12px;border-top:1px solid #e9e3db;padding-top:16px}
+.render-history-heading button,.render-actions button{color:#976c43;font-size:12px}
+.render-history-item{text-align:left;border:1px solid #e8e1d8;border-radius:8px;padding:10px;font-size:11px}
+.render-history-item.selected{border-color:#ae8254;background:#fcf7ef}
+.render-history-item small{display:block;color:#8a8073;margin-top:5px}
+.render-history-item b{font-size:10px;color:#b17529;margin-left:4px}
+.render-result{order:-1;flex:1;min-width:0;overflow:auto;background:#faf8f5;padding:22px;display:flex;flex-direction:column;gap:14px}
+.render-result-heading{display:flex;justify-content:space-between;gap:10px;font-size:13px}
+.render-result-heading span{font-size:11px;color:#8a8073}
+.render-outdated{background:#fff0d9;color:#986f2d;padding:10px;border-radius:8px;font-size:12px}
+.render-error{background:#fff0ed;color:#a64c38;padding:12px;border-radius:8px;font-size:12px;line-height:1.7}
+.render-error button{text-decoration:underline;margin-left:8px}
+.render-image{width:100%;flex:none;max-height:70vh;object-fit:contain;background:#eee9e0;border-radius:12px}
+.render-wait,.render-empty{flex:1;min-height:280px;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:16px;text-align:center;padding:30px}
+.render-wait p,.render-empty p{font-size:12px;line-height:1.8;color:#8a8073}
+.render-empty span{font-size:11px;color:#a17d54;letter-spacing:2px}
+.render-empty h3{font-size:23px;font-weight:600}
+.render-spinner{width:34px;height:34px;border:3px solid #e8dfd1;border-top-color:#9c7047;border-radius:50%;animation:render-spin 1s linear infinite}
+.render-actions{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px}
+.render-actions span{font-size:10px;color:#8a8073}
+.render-actions button{border:1px solid #d9c9b5;border-radius:8px;padding:7px 14px}
+.render-reference{font-size:11px;color:#82786b}
+.render-reference summary{cursor:pointer;padding:6px 0}
+.render-reference img{width:100%;max-height:320px;object-fit:contain;background:white;border-radius:8px}
+.render-reference p{margin-top:7px}
+@keyframes render-spin{to{transform:rotate(360deg)}}
+@media(max-width:760px){
+  .render-content{flex-direction:column;overflow:auto}
+  .render-settings{width:auto;border-left:0;border-top:1px solid #e9e3db;overflow:visible}
+  .render-result{flex:none;overflow:visible;min-height:320px;padding:16px}
+  .render-result-heading{flex-direction:column}
+}
 .render-agent{padding:10px 12px;border-radius:8px;font-size:12px;line-height:1.7;background:#edf4f6;color:#39616b}.agent-partial,.agent-unavailable{background:#fff0d9;color:#986f2d}.agent-disabled,.agent-not_required{background:#f3f0eb;color:#82786b}.render-audit{padding:11px 13px;border-radius:8px;font-size:12px;line-height:1.7}.render-audit p{margin-top:4px}.audit-pass{background:#edf6ed;color:#376b3d}.audit-fail{background:#fff0ed;color:#a64c38}.audit-uncertain,.audit-unavailable{background:#fff0d9;color:#986f2d}
 .render-coordinate{padding-left:10px;color:#6d7478}.render-experiment{padding:10px 0;font-size:11px}.render-experiment summary{cursor:pointer;font-weight:600}.render-experiment p{color:#82786b;line-height:1.5}.render-timing{padding:8px 12px;border-radius:8px;background:#edf4f6;color:#39616b;font-size:12px}.render-timing p,.render-timing small{display:block;margin-top:3px}.render-hint strong{color:#62574b}
 </style>

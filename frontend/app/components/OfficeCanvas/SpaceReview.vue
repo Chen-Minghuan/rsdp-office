@@ -3,7 +3,7 @@ import SpatialCanvas from './SpatialCanvas.vue'
 import RoomActionMenu from './RoomActionMenu.vue'
 import ReviewRoomList from './ReviewRoomList.vue'
 import { sameOriginAssetUrl } from '~/utils/apiBase'
-import { productSchemeRoute, projectOverviewRoute } from '~/utils/projectBenchRoutes'
+import { productCanvasRoute, productSchemeRoute, projectOverviewRoute } from '~/utils/projectBenchRoutes'
 import SpaceTemplateDialog from './SpaceTemplateDialog.vue'
 import GeometryContentGuardDialog from './GeometryContentGuardDialog.vue'
 import { reviewScene, reviewSceneBounds, geometryForZone, zoneMeasurements, ringProblem, zoneGeometryProblem, zoneLayoutProblem, zoneOverlapNames, zoneReviewMessage, zoneRing } from '~/utils/spatial/review'
@@ -811,7 +811,7 @@ function closeOverlapEnterDialog() {
 }
 function onEnterProductCanvas() {
   const floorId = workspace.currentFloorId
-  router.push({ path: '/product-canvas', query: floorId ? { floorId } : {} })
+  router.push(productCanvasRoute(floorId, undefined, route.query))
 }
 
 async function onAdvanceLayout() {

@@ -8,7 +8,7 @@ import { drawingMatchesPlan, drawingNotYetRecognized, recognitionRunning } from 
 import { drawingFileKind } from '~/utils/drawingUpload'
 import { loadFloorFile } from '~/utils/floorFileStorage'
 import { sameOriginAssetUrl } from '~/utils/apiBase'
-import { projectBenchPath, projectOverviewRoute } from '~/utils/projectBenchRoutes'
+import { productCanvasRoute, projectBenchPath, projectOverviewRoute } from '~/utils/projectBenchRoutes'
 import { furnitureById } from '~/utils/manualFurniture'
 import { catalogSelectionQuery, catalogSelectionSlots, slotItemBadge } from '~/utils/catalogSelection'
 import { isMeetingAutoLayoutPrimary } from '~/utils/autoLayoutPrimary'
@@ -66,8 +66,6 @@ function unlockDesignZone() {
   notifyCanvas(problem || '已解锁，可继续编辑；本次操作可撤销', problem ? 'warning' : 'success')
 }
 const referenceEditing = ref<LayoutReferenceEditing | null>(null)
-const showRenderPreview = ref(false)
-const showWhiteModel = ref(false)
 const showSizeDialog = ref(false)
 const sizeDialogItemId = ref<string | null>(null)
 const sizeDialogReferenceMark = shallowRef<LayoutReferenceMark | null>(null)
@@ -91,13 +89,9 @@ const sizeDialogItem = computed<FurnitureObject | null>(() => {
 const showBulkReplace = ref(false)
 const bulkReplaceItem = ref<FurnitureObject | null>(null)
 const bulkReplaceItemIds = ref<string[]>([])
-const selectedRenderId = ref<string>()
-/** 概念预览与正式方案共用弹窗，模式由入口决定，不跟随页面身份。 */
-const renderFormal = ref(false)
-function openRenderPreview(previewId?: string, formal = false) {
-  renderFormal.value = formal
-  selectedRenderId.value = previewId
-  showRenderPreview.value = true
+function openRenderPreview(previewId?: string) {
+  if (!store.designZoneId) return
+  void router.push(productCanvasRoute(store.workspaceId, store.designZoneId, route.query, 'formal', previewId))
 }
 const sizeMessage = ref('')
 let sizeMessageTimer: ReturnType<typeof setTimeout> | undefined
@@ -213,12 +207,11 @@ const schemeTarget = computed<SchemeFurnitureTarget | null>(() => {
 const {
   state: schemeState, busy: schemeBusy, error: schemeError, message: schemeMessage, source: schemeSource, step: schemeStep, favoriteSection,
   sourceError, bundles, bundleId, clipboard, room: schemeRoom, selectedCount,
-  canEdit: canEditScheme, canApply, canClear, currentConfirmation, renders, refreshRenders, refreshBundles, change: changeScheme, copy: copyScheme,
+  canEdit: canEditScheme, canApply, canClear, currentConfirmation, renders, refreshBundles, change: changeScheme, copy: copyScheme,
   applicationDialog, applicationBusy, applyingRspuId, productMatch, applyProduct, changeProductMatchVariant, cancelProductMatch, confirmProductMatch,
   closeApplicationDialog, applyBundle, applyPreviewedProducts,
 } = useProductScheme(isProductScheme, schemeTarget)
 const canApplySingle = computed(() => canEditScheme.value && !designZoneLocked.value && !roomLayoutPasteActive.value && schemeLayoutReady.value && (!!schemeTarget.value || canApply.value))
-watch(showRenderPreview, open => { if (!open && isProductScheme.value) void refreshRenders() })
 const renderFiles = useRenderPreviewApi()
 /** 画布单选家具所在槽位：提供「单独选品（仅此把）」入口，不影响同组其他家具。 */
 const inspectedSlot = computed(() => {
@@ -544,8 +537,6 @@ watch(() => store.designZoneId, (id, oldId) => {
   if (layoutPreview.value?.roomLayoutPaste) layoutPreview.value = null
   selectedId.value = null
   tool.value = 'select'
-  showRenderPreview.value = false
-  showWhiteModel.value = false
   store.cancelFurniturePlacement()
   store.cancelChannelPlacement()
   if (id && route.query.zoneId !== id) {
@@ -573,12 +564,6 @@ watch([() => store.pendingRoomLayoutPaste, () => store.canvasMode, () => store.d
   }
   nextTick(() => boardRef.value?.fitBoard())
 }, { immediate: true, flush: 'post' })
-
-// 3D「定位到 2D」：关闭预览并在无限画布中选中同一家具实例
-function onLocateFrom3d(id: string) {
-  showWhiteModel.value = false
-  selectedId.value = id
-}
 
 // 独立产品画布通过一次性路由参数返回 2D，并恢复同一家具实例的选择。
 watch([() => route.query.furnitureId, () => store.initialized, () => store.canvasMode, () => store.designZoneId],
@@ -652,7 +637,7 @@ watch(() => store.designZoneId && store.canEnterZoneLayout(store.designZoneId), 
           :has-drawing-underlay="!!floorPlanImageUrl"
           :view-rotation="viewRotation"
           :mode="mode"
-          :preview-in-footer="isProductScheme"
+          :hide-snap="isProductScheme"
           :zoom-percent="boardRef?.zoomPercent ?? 100"
           :temporary-panning="temporaryPanning"
           :object-dragging="boardDragging"
@@ -668,8 +653,6 @@ watch(() => store.designZoneId && store.canEnterZoneLayout(store.designZoneId), 
           @zoom-percent="boardRef?.setZoomPercent($event)"
           @fit="fitBoard"
           @fit-all="fitAllBoard"
-          @render="openRenderPreview()"
-          @white-model="showWhiteModel = true"
           @rotate="boardRef?.rotateView($event)"
           @exit-room="store.setCanvasMode('overview')"
           @mirror="boardRef?.mirrorSelection($event)"
@@ -766,12 +749,10 @@ watch(() => store.designZoneId && store.canEnterZoneLayout(store.designZoneId), 
         </template>
       </OfficeCanvasDesignWorkflowSidebar>
       <footer v-if="isProductScheme" class="scheme-output" :inert="schemeBusy || undefined">
-        <button type="button" :disabled="!schemeRoom" @click="showWhiteModel = true">3D 白模</button>
-        <button v-if="canEditScheme" type="button" @click="openRenderPreview()">AI 效果图</button>
-        <button v-if="canEditScheme && currentConfirmation" class="scheme-generate" type="button" @click="openRenderPreview(undefined, true)">生成方案效果图</button>
+        <button v-if="canEditScheme && currentConfirmation" class="scheme-generate" type="button" @click="openRenderPreview()">生成方案效果图</button>
         <NuxtLink v-else-if="canEditScheme" class="scheme-generate" :to="proposalRoute">去全案清单确认</NuxtLink>
-        <button type="button" @click="openRenderPreview(undefined, true)">生成记录</button>
-        <button v-for="image in renders" :key="image.previewId" class="scheme-thumbnail" type="button" :aria-label="image.decoration ? '软装概念图' : image.style + '效果图'" :title="image.decoration ? '软装概念图' : undefined" @click="openRenderPreview(image.previewId, true)">
+        <button type="button" @click="openRenderPreview()">生成记录</button>
+        <button v-for="image in renders" :key="image.previewId" class="scheme-thumbnail" type="button" :aria-label="image.decoration ? '软装概念图' : image.style + '效果图'" :title="image.decoration ? '软装概念图' : undefined" @click="openRenderPreview(image.previewId)">
           <img :src="renderFiles.imageUrl(image.imageUrl)" :alt="image.decoration ? '软装概念图' : image.style" :class="{ 'opacity-50': image.stale }">
         </button>
       </footer>
@@ -779,9 +760,6 @@ watch(() => store.designZoneId && store.canEnterZoneLayout(store.designZoneId), 
 
     <OfficeCanvasSchemeProductApplyDialog :dialog="applicationDialog" :busy="schemeBusy || applicationBusy" :error="schemeError"
       @close="closeApplicationDialog" @apply-preview="applyPreviewedProducts" />
-    <OfficeCanvasRenderPreviewDialog v-model:show="showRenderPreview" :formal="renderFormal" :can-generate="canEditScheme"
-      :confirmation-id="renderFormal && canEditScheme ? currentConfirmation : undefined" :initial-preview-id="selectedRenderId" />
-    <OfficeCanvasWhiteModelPreview v-model:show="showWhiteModel" :readonly="canvasReadOnly || (isProductScheme && !canEditScheme)" @ai-render="openRenderPreview()" @locate="onLocateFrom3d" />
     <OfficeCanvasFurnitureSizeDialog v-if="store.designZoneId" v-model:show="showSizeDialog" :item="sizeDialogItem" :item-ids="sizeDialogItemIds" :anchor="sizeDialogAnchor"
       :can-edit-group="!!sizeDialogGroupTemplate" :reference-editing="sizeDialogReferenceIndex !== null ? referenceEditing : null" :reference-index="sizeDialogReferenceIndex"
       :view-rotation="viewRotation"

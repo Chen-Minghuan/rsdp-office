@@ -196,7 +196,7 @@ pnpm dev --port 3001
 |---|---|---|---|
 | 1 | 项目工作台 | `/workspace/project-bench`、`?view=overview&floorId=…` | 分别进入项目列表和当前楼层总览；带楼层 `floorId` 的旧 `?floorId=…`、`?view=drawing` 地址重定向到对应楼层总览，仅 `?view=drawing` 回到项目列表。CAD/PDF/PNG 在总览逐层上传，默认手动点击「识别图纸」，PDF 可选页 |
 | 2 | 空间编辑 | `/canvas?floorId=…` | 空间核对、毫米编辑、比例校准、空间模板及排版入口；楼层图纸识别进行中只显示识别状态，不显示画布；产品选型复用 `/canvas?mode=design&view=products&floorId=…&zoneId=…` |
-| 3 | 产品画布 | `/product-canvas?floorId=…&zoneId=…` | 内联复用交互式 3D 白模，支持视角、装修预览、家具编辑、选品、AI 概念效果图及返回 2D 定位；沿用空间复核和只读门禁 |
+| 3 | 产品画布 | `/product-canvas?floorId=…&zoneId=…` | 默认进入 3D 编辑，确认视角后切至 `render=concept`；产品选型的正式生成与记录进入 `render=formal`，可带 `previewId` 定位历史图。刷新保留预览，沿用空间复核和只读限制 |
 | 4 | 提案册 | `/proposal-book?floorId=…` | 查看当前楼层方案与提案内容 |
 | 5 | 全案清单 | `/proposal?floorId=…` | 查看当前楼层的家具配置、数量与报价，核对选品后确认方案 |
 

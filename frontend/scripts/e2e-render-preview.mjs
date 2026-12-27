@@ -156,14 +156,15 @@ try {
   const pageErrors = []
   page.on('pageerror', error => pageErrors.push(error.message))
   const open = async () => {
-    await page.getByRole('button', { name: 'AI 效果图', exact: true }).click()
-    await page.getByRole('dialog', { name: '单空间效果预览' }).waitFor()
+    await page.getByTestId('white-model-confirm-view').click()
+    await page.getByRole('region', { name: '单空间效果预览' }).waitFor()
+    assert.equal(new URL(page.url()).searchParams.get('renderExperiment'), '1')
   }
-  await page.goto(baseUrl + '/canvas?mode=design&zoneId=ROOM-X&floorId=' + floorId + '&renderExperiment=1', { waitUntil: 'networkidle' })
+  await page.goto(baseUrl + '/product-canvas?zoneId=ROOM-X&floorId=' + floorId + '&renderExperiment=1', { waitUntil: 'networkidle' })
   await open()
   await page.getByText('尚无效果预览', { exact: true }).waitFor()
   const renderModel = page.getByLabel('生成模型', { exact: true })
-  assert.equal(await renderModel.inputValue(), '', '生图弹窗不预选模型')
+  assert.equal(await renderModel.inputValue(), '', '生图页面不预选模型')
   assert.equal(await page.getByRole('button', { name: '生成效果预览', exact: true }).isDisabled(), true)
   await renderModel.selectOption('qwen-image-3.0')
   await page.getByTestId('render-experiment-panel').waitFor()
@@ -192,7 +193,8 @@ try {
   assert.equal(await page.getByRole('button', { name: '当前布局正在生成…', exact: true }).isDisabled(), true)
 
   // Close/reload while pending, then edit this room before the late result arrives.
-  await page.getByRole('button', { name: '关闭效果预览' }).click()
+  await page.getByRole('button', { name: '返回调整视角' }).click()
+  await page.getByTestId('white-model-preview').waitFor()
   saved = JSON.parse(JSON.stringify(saved)); saved.revision++; saved.objects[1].x += 200
   await page.evaluate(({ data, key }) => {
     const local = JSON.parse(localStorage.getItem(key) || '{}')
@@ -240,7 +242,8 @@ try {
   await page.getByText('对应当前布局', { exact: true }).waitFor()
   assert.equal(submissions.length, 3, '查询失败后的重试不得创建新任务')
   assert.ok(polls >= 3)
-  await page.getByRole('button', {name:'关闭效果预览',exact:true}).click()
+  await page.getByRole('button', { name: '返回调整视角' }).click()
+  await page.getByTestId('white-model-preview').waitFor()
   boundProduct = true
   await page.evaluate(() => {
     const store=document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
@@ -251,6 +254,7 @@ try {
     })
   })
   await open()
+  await renderModel.selectOption('qwen-image-3.0')
   await page.getByTestId('render-selected-products').waitFor()
   await page.getByLabel('生图实验组', { exact: true }).selectOption('E')
   await page.getByRole('button',{name:'生成效果预览',exact:true}).click()
@@ -293,7 +297,7 @@ try {
 
   await renderModel.selectOption('MiniMax-H3-Image')
   assert.equal(await page.getByTestId('render-experiment-panel').count(), 0)
-  assert.match(await page.getByTestId('render-preview-dialog').locator('header').innerText(), /MiniMax-H3-Image/)
+  assert.match(await page.getByTestId('render-preview').locator('header').innerText(), /MiniMax-H3-Image/)
   await page.getByRole('button', { name: '生成效果预览', exact: true }).click()
   await page.getByText('AI 生成 · 概念预览 · MiniMax-H3-Image', { exact: true }).waitFor()
   assert.equal(submissions.at(-1).model, 'MiniMax-H3-Image')
@@ -434,8 +438,9 @@ try {
 
   assert.deepEqual(pageErrors, [])
   await page.keyboard.press('Escape')
-  await page.getByRole('dialog', { name: '单空间效果预览' }).waitFor({ state: 'hidden' })
-  assert.equal(await page.getByRole('dialog', { name: '单空间效果预览' }).count(), 0)
+  await page.getByTestId('render-preview').waitFor({ state: 'detached' })
+  await page.getByRole('button', { name: '关闭 3D 预览' }).click()
+  await page.getByTestId('product-scheme').waitFor()
   await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     const original = store.objects.find(item => item.id === 'F1')

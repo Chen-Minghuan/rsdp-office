@@ -29,21 +29,15 @@ const props = withDefaults(defineProps<{
   zoneId?: string
   /** 只读：可选中查看属性，禁止拖动/旋转/替换（方案确认页）。 */
   readonly?: boolean
-  /** 内联嵌入（方案页标签页）；缺省为全屏浮层。 */
-  inline?: boolean
-  /** 内联产品画布也提供 AI 概念效果图；提案册内联只读视图保持隐藏。 */
-  showAiAction?: boolean
   /** 每次打开时的默认装修风格；其他复用页面仍默认原始白模。 */
   defaultFinish?: 'model' | RoomDecorTheme
   /** 每次打开时的默认取景；没有可用取景点时仍降级为俯视。 */
   defaultPhotoView?: 'overview' | 'eye'
   /** 是否提供「确认视角/重置」并把当前 3D 机位持久化到 localStorage（产品画布开启）。 */
   persistCameraView?: boolean
-}>(), { zoneId: '', readonly: false, inline: false, showAiAction: false, defaultFinish: 'model', defaultPhotoView: 'overview', persistCameraView: false })
+}>(), { zoneId: '', readonly: false, defaultFinish: 'model', defaultPhotoView: 'overview', persistCameraView: false })
 
-const show = defineModel<boolean>('show', { default: false })
-/** 生图弹窗负责保存布局并使用固定机位导出参考图。 */
-const emit = defineEmits<{ (event: 'ai-render'): void; (event: 'locate', id: string): void }>()
+const emit = defineEmits<{ close: []; 'confirm-view': []; locate: [id: string] }>()
 
 const store = useOfficeStore()
 
@@ -581,7 +575,7 @@ function confirmCameraView() {
     notice.value = '浏览器本地存储不可用，无法保存当前视角'
     return
   }
-  openAiRender()
+  emit('confirm-view')
 }
 
 function resetCameraView() {
@@ -702,7 +696,7 @@ function commitDrag(id: string, originX: number, originZ: number) {
 }
 
 async function onKeydown(event: KeyboardEvent) {
-  if (event.defaultPrevented || !show.value || !ready3d.value || !camera || !controls
+  if (event.defaultPrevented || !ready3d.value || !camera || !controls
     || dragging || pointerDown || showProductSelector.value) return
   const target = event.target instanceof HTMLElement ? event.target : null
   if (target?.isContentEditable || target?.closest('input, textarea, select, [role="textbox"], [role="combobox"], [role="spinbutton"]')) return
@@ -773,10 +767,6 @@ function locateSelected() {
   emit('locate', item.id)
 }
 
-function openAiRender() {
-  emit('ai-render')
-}
-
 /** 选中视觉：材质提亮/自发光 + 占地轮廓框 + 底部选中标记（均不写回设计数据）。 */
 function syncSelectionVisuals(rebuildGeometry = true) {
   for (const [meshId, mesh] of furnitureMeshes) {
@@ -818,7 +808,7 @@ function syncGroundMarker(rebuildGeometry = false) {
   selectionFrame.rotation.y = mesh.rotation.y
 }
 
-async function init() {
+function init() {
   if (!host.value || renderer) return
   try {
     renderer = new THREE.WebGLRenderer({ antialias: true })
@@ -942,20 +932,7 @@ function dispose() {
   furnitureMeshes.clear(); dragging = null; pointerDown = null; ready3d.value = false
 }
 
-watch(show, async value => {
-  if (value) {
-    initError.value = ''; notice.value = ''; selectedId.value = ''
-    finish.value = props.defaultFinish; photoView.value = props.defaultPhotoView
-    framedFloorKey = ''
-    hasSavedCameraView.value = false
-    await nextTick()
-    await init()
-    // 重开时 changeFinish 可能先恢复俯视；初始化完成后再次应用页面指定的默认取景。
-    photoView.value = props.defaultPhotoView
-    await nextTick()
-    restoreSavedCameraView()
-  } else dispose()
-}, { immediate: true })
+onMounted(init)
 
 watch(sceneKey, () => { if (ready3d.value) rebuild() })
 watch(finish, changeFinish)
@@ -984,10 +961,7 @@ const legend = [
 </script>
 
 <template>
-  <Teleport to="body" :disabled="inline">
-    <div v-if="show" :class="inline
-      ? 'relative flex h-full min-h-[320px] w-full flex-col bg-[#faf8f5]'
-      : 'fixed inset-0 z-[90] flex flex-col bg-[#faf8f5]'"
+    <div class="relative flex h-full min-h-[320px] w-full flex-col bg-[#faf8f5]"
       data-testid="white-model-preview"
       @keydown="onKeydown"
       :data-ready="ready3d || undefined"
@@ -1020,8 +994,7 @@ const legend = [
             <button type="button" class="rounded-l-lg px-2.5 py-1.5 text-xs" :class="photoView === 'overview' ? 'bg-cream font-semibold' : 'text-muted'" :aria-pressed="photoView === 'overview'" @click="photoView = 'overview'">俯视</button>
             <button type="button" class="rounded-r-lg px-2.5 py-1.5 text-xs disabled:opacity-40" :class="photoView === 'eye' ? 'bg-cream font-semibold' : 'text-muted'" :aria-pressed="photoView === 'eye'" :disabled="!decorPlan?.eye" :title="decorPlan?.eye ? undefined : '空间内没有找到合适的取景点'" @click="photoView = 'eye'">人眼视角</button>
           </div>
-          <button v-if="!inline || showAiAction" class="rounded-lg border border-line px-3 py-1.5 text-xs text-muted hover:bg-cream" :disabled="!ready3d" @click="openAiRender">AI 概念效果图</button>
-          <button class="rounded-lg border border-line px-3 py-1.5 text-xs" aria-label="关闭 3D 预览" @click="show = false">✕ 关闭</button>
+          <button class="rounded-lg border border-line px-3 py-1.5 text-xs" aria-label="关闭 3D 预览" @click="emit('close')">✕ 关闭</button>
         </div>
       </header>
       <div class="relative flex min-h-0 flex-1">
@@ -1080,5 +1053,4 @@ const legend = [
       </div>
       <OfficeCanvasFurnitureProductSelector v-if="!inspectionOnly && selectedItem" v-model:show="showProductSelector" :zone-id="activeZoneId" :item="selectedItem" @applied="onProductApplied" />
     </div>
-  </Teleport>
 </template>
