@@ -3,6 +3,7 @@ package com.rsdp.officeproduct.importer.office.service;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.office.dto.RenderPreviewRequest;
+import com.rsdp.officeproduct.importer.office.dto.RenderPreviewRequest.Decoration;
 import com.rsdp.officeproduct.importer.service.render.RenderImageModel;
 import com.rsdp.officeproduct.importer.service.render.RenderImageModel.Capabilities;
 import com.rsdp.officeproduct.importer.service.render.RenderImageModel.Extension;
@@ -11,7 +12,7 @@ import com.rsdp.officeproduct.importer.service.render.RenderImageModel.Generatio
 final class RenderGenerationPolicy {
     private RenderGenerationPolicy() {}
 
-    record Plan(RenderGenerationOptions options, RenderPromptMode mode, boolean decorOrientationPlan) {
+    record Plan(RenderGenerationOptions options, RenderPromptMode mode, boolean decorOrientationPlan, Decoration softDecor) {
         boolean sceneReference() { return mode.fixedScene(); }
 
         GenerationParameters parameters() {
@@ -25,7 +26,8 @@ final class RenderGenerationPolicy {
                 generation.put("promptExtendMode", "automatic");
             }
             if (sceneReference()) generation.put("promptVersion", "visual-task-v2-instance-scene").put("planHasInstanceLabels", true);
-            if (decorOrientationPlan) generation.put("promptVersion", "decor-orientation-v1");
+            if (decorOrientationPlan) generation.put("promptVersion",
+                softDecor == null ? "decor-orientation-v1" : "decor-orientation-v2-soft-decor");
             return generation;
         }
     }
@@ -68,7 +70,9 @@ final class RenderGenerationPolicy {
         if (orientation && capabilities.maxReferences() < 4) {
             throw new BusinessException("装修底图＋已选商品需要至少 4 张参考图，请提高模型参考图上限或更换模型");
         }
-        var plan = new Plan(effective, promptMode, orientation);
+        var decoration = request.getDecoration();
+        boolean guideSoftDecor = orientation && (decoration.plant() || decoration.wallAccent() || decoration.linearLights());
+        var plan = new Plan(effective, promptMode, orientation, guideSoftDecor ? decoration : null);
         capabilities.validate(plan.parameters());
         return plan;
     }

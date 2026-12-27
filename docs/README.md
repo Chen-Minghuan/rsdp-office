@@ -34,6 +34,7 @@
 | [TTAPI gemini-nano-banana-3 效果图](tasks/RENDER-019-ttapi-nano-banana-3.md) | 生图模型选择、参考图、异步任务与联调记录 |
 | [统一效果图提示词编译与提交](tasks/RENDER-030-unified-prompt-compiler.md) | 六种模式、图号与实际图片同源、正负向文本保存及协议透传 |
 | [Gemini 装修选品朝向核对](tasks/RENDER-031-decor-orientation.md) | 图4平面核对图、逐件使用朝向与历史三图兼容 |
+| [Gemini 装修选品软装引导](tasks/RENDER-032-gemini-soft-decor.md) | 绿植、墙饰、线性灯按勾选追加提示词，保留布局和商品约束 |
 | [生图执行、交付与生成策略解耦](tasks/RENDER-028-generation-policy.md) | 协议声明、同步 URL 补下载、生成策略与历史快照兼容 |
 | [OpenAI 结果补下载](tasks/RENDER-027-openai-download-recovery.md) | 结果地址持久化、查询时补下载、次数和计费边界 |
 | [后台生图共享调度器](tasks/RENDER-026-shared-render-scheduler.md) | 单 JVM 并发、按模型限额、有界等待和超时处理 |

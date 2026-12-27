@@ -23,6 +23,8 @@
 
 `model-name: gemini-nano-banana-3` 的装修选品任务另发 **图4：平面核对图**，`max-references` 须至少为 4。模型目录由 `capabilities.decorOrientationPlan` 标识该策略，与实例 ID、显示名无关。图4箭头和提示词按同一快照逐件确定椅子、沙发面向、办公桌坐人侧、柜门和前台正面；仅有布局轴向的家具不标正面。MiniMax H3 保持三图。历史展示按 `generationImages` 中实际的 `FURNITURE_BINDING_GUIDE` 与 `SEMANTIC_PLAN` 判断，不追溯改写。见 [RENDER-031](tasks/RENDER-031-decor-orientation.md)。
 
+仅上述 Gemini **装修底图＋已选商品** 模式将「添加软装」的勾选项同时写入生图提示词。绿植、墙饰、线性灯可任意组合；优先强化底图已有的软装，未明显呈现时可在合适位置少量补充，不得改变布局、遮挡商品或占用通道。选中任一项时，`generationExperiment.promptVersion` 为 `decor-orientation-v2-soft-decor`；未勾选的类别不追加引导，全不选时保持原文及 `decor-orientation-v1`。这是视觉偏好，不保证每项都能出现在成图中。见 [RENDER-032](tasks/RENDER-032-gemini-soft-decor.md)。
+
 ## 后端配置
 
 `rsdp.render` 下的 `dashscope`、`minimax`、`ttapi`、`open-ai` 分别是模型列表。每项必填 `model-name`（上游请求名），可选 `model-id`（全局唯一，创建任务时提交的 `model`）和 `model-label`（界面名称），省略时都取 `model-name`。同一个上游模型走两个地址时至少为其中一个设置不同的 ID，建议两个名称也便于区分。例如：

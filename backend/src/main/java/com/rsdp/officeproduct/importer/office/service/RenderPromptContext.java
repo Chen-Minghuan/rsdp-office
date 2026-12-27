@@ -2,6 +2,7 @@ package com.rsdp.officeproduct.importer.office.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.rsdp.officeproduct.importer.common.BusinessException;
+import com.rsdp.officeproduct.importer.office.dto.RenderPreviewRequest.Decoration;
 import com.rsdp.officeproduct.importer.office.service.RenderGenerationImages.ImageReference;
 import com.rsdp.officeproduct.importer.service.render.RenderImageModel.PromptProtocol;
 import java.util.List;
@@ -9,7 +10,8 @@ import java.util.List;
 record RenderPromptContext(RenderPromptMode mode, String view, String style, String instructions, JsonNode scene,
                            RenderFurnitureBindings.Prepared bindings, RenderLayoutContext.Prepared physical,
                            RenderProductReferences.Prepared products, RenderSpatialControl.Prepared spatial,
-                           List<ImageReference> generationImages, PromptProtocol protocol, boolean decorOrientationPlan) {
+                           List<ImageReference> generationImages, PromptProtocol protocol, boolean decorOrientationPlan,
+                           Decoration softDecor) {
     RenderPromptContext {
         if (mode == null || protocol == null || scene == null || !scene.path("furniture").isArray()
             || mode != RenderPromptMode.DECOR_SINGLE && (bindings == null || physical == null || products == null || spatial == null)) {
@@ -21,7 +23,7 @@ record RenderPromptContext(RenderPromptMode mode, String view, String style, Str
 
     static RenderPromptContext decoration(JsonNode scene, String instructions, List<ImageReference> images, PromptProtocol protocol) {
         return new RenderPromptContext(RenderPromptMode.DECOR_SINGLE, RenderPreviewScene.AUTOMATIC_VIEW, "", instructions,
-            scene, null, null, RenderProductReferences.Prepared.empty(), null, images, protocol, false);
+            scene, null, null, RenderProductReferences.Prepared.empty(), null, images, protocol, false, null);
     }
 
     boolean automatic() { return RenderPreviewScene.AUTOMATIC_VIEW.equals(view); }

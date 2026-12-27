@@ -52,7 +52,7 @@ class RenderPromptCompilerTest {
         return new RenderPromptContext(mode, view, "现代简约", instructions, scene, bindings,
             new RenderLayoutContext.Prepared(JSON.objectNode().put("openingsKnown", true)),
             new RenderProductReferences.Prepared(boards, JSON.objectNode()), RenderSpatialControl.prepare(scene, bindings),
-            images.references(), protocol, orientation);
+            images.references(), protocol, orientation, null);
     }
 
     static String compileScene(ObjectNode scene, RenderPromptMode mode, String view, String instructions) {

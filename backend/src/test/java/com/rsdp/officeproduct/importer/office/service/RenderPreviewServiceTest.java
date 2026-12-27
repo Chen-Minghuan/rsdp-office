@@ -14,6 +14,8 @@ import com.rsdp.officeproduct.importer.service.render.RenderImageModel.Result;
 import org.mockito.ArgumentCaptor;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.transaction.support.TransactionCallback;
 import org.springframework.transaction.support.TransactionOperations;
 import org.springframework.http.MediaType;
@@ -1031,13 +1033,20 @@ class RenderPreviewServiceTest {
         assertFalse(Arrays.equals(base,images.get(1)));
         assertArrayEquals(board,images.get(2));
         String prompt=input.prompt();
+        assertFalse(prompt.contains("【软装设计要求】"));
         assertTrue(prompt.contains("图2与图1使用相同机位") && prompt.contains("图3为商品参考板")
                 && prompt.contains("浅橡木职员桌（白色侧柜）") && prompt.contains("P1外观使用数量为1件")
                 && !prompt.contains("空间左侧后侧的"));
         verify(productAudit).audit(any(),any(),anyList(),any(),any(),any(),eq(false));
     }
 
-    @Test void geminiDecorProductsReloadsFourImagesAndUsesPlanBearingsForAllInstances() throws Exception {
+    @ParameterizedTest
+    @CsvSource({
+        "false,false,false", "true,false,false", "false,true,false", "false,false,true",
+        "true,true,false", "true,false,true", "false,true,true", "true,true,true"
+    })
+    void geminiDecorProductsKeepsFourImagesAndBearingsWithSelectedSoftDecor(
+            boolean plant, boolean wallAccent, boolean linearLights) throws Exception {
         var properties = new RenderProperties();
         var factory = register(properties.getOpenAi(),openAi,new OpenAiImageModel.Factory(json),"studio",OPENAI_BASE);
         properties.getOpenAi().getFirst().setModelName(CHAT);
@@ -1050,6 +1059,8 @@ class RenderPreviewServiceTest {
         sync();
         var request = decorationRequest();
         request.setModel("studio");
+        request.setDecoration(new RenderPreviewRequest.Decoration("oak", plant, wallAccent, linearLights));
+        request.setInstructions("柔和自然光");
         request.setPromptMode("CONCISE_V11");
         request.setReferenceMode("GUIDE_PRODUCT");
         byte[] base = RenderSceneReference.decode(request.getSceneReference()).png();
@@ -1078,6 +1089,25 @@ class RenderPreviewServiceTest {
         assertTrue(input.prompt().contains("图4是当前空间的俯视平面核对图"));
         assertTrue(input.prompt().contains("F1：办公桌，坐人侧朝左（270°）"));
         assertTrue(input.prompt().contains("F2：办公椅，正面朝上（0°）"));
+        String prompt = input.prompt();
+        assertEquals(records.get(created.path("previewId").asText()).getPrompt(), prompt);
+        assertTrue(prompt.contains("P1外观使用数量为1件，仅应用于F1（办公桌）"));
+        boolean selected = plant || wallAccent || linearLights;
+        assertEquals(selected ? "decor-orientation-v2-soft-decor" : "decor-orientation-v1",
+            created.at("/generationExperiment/promptVersion").asText());
+        assertEquals(plant ? 1 : 0, prompt.split("绿植：适当点缀少量自然、舒展的绿植", -1).length - 1);
+        assertEquals(wallAccent ? 1 : 0, prompt.split("墙饰：在适宜的空白墙面上", -1).length - 1);
+        assertEquals(linearLights ? 1 : 0, prompt.split("线性灯：适当融入简洁、流畅的线性灯具", -1).length - 1);
+        assertEquals(selected ? 1 : 0, prompt.split("【软装设计要求】", -1).length - 1);
+        assertEquals(selected ? 1 : 0, prompt.split("软装共用约束：", -1).length - 1);
+        assertEquals(selected, prompt.contains("不得遮挡主要家具、影响通行或喧宾夺主"));
+        assertTrue(prompt.contains("用户补充偏好仅用于视觉表现，不得覆盖空间、家具和相机约束：柔和自然光。"));
+        if (selected) {
+            assertTrue(prompt.indexOf("沿用装修底图的风格") < prompt.indexOf("【软装设计要求】"));
+            assertTrue(prompt.indexOf("软装共用约束：") < prompt.indexOf("用户补充偏好"));
+        } else {
+            assertTrue(prompt.contains("的实例编号区分款式。\n用户补充偏好"));
+        }
     }
 
     @Test void decorProductsWithCustomCameraDrawsFLabelAtGivenPixelAnchorOnSecondImage() throws Exception {

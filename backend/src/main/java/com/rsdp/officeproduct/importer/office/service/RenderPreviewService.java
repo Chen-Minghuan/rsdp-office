@@ -292,7 +292,7 @@ public class RenderPreviewService {
             var physical = layoutContext.prepare(projectId, scene);
             var products = prepareSceneImages(entry, selection, request, capture, plan, bindings, spatial, references, images);
             context = new RenderPromptContext(plan.mode(), entry.getView(), entry.getStyle(), entry.getInstructions(),
-                scene, bindings, physical, products, spatial, images.references(), protocol, plan.decorOrientationPlan());
+                scene, bindings, physical, products, spatial, images.references(), protocol, plan.decorOrientationPlan(), plan.softDecor());
             references.set("layoutContext", physical.facts());
             references.set("generationExperiment", plan.manifest(binding.settings()));
             references.withObject("/spatialControl/renderPolicy").put("lockCamera", context.lockCamera());

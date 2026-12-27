@@ -6,6 +6,10 @@ import com.rsdp.officeproduct.importer.service.prompt.PromptResources;
 /** Compiles the same validated scene facts into a short visual editing task for the controlled B/C/D arms. */
 final class RenderVisualTaskPrompt {
     private static final String ORIENTATION = PromptResources.load("prompts/render/decor-orientation.md").strip();
+    private static final String PLANT = PromptResources.load("prompts/render/decor-plant.md").strip();
+    private static final String WALL_ACCENT = PromptResources.load("prompts/render/decor-wall-accent.md").strip();
+    private static final String LINEAR_LIGHTS = PromptResources.load("prompts/render/decor-linear-lights.md").strip();
+    private static final String SOFT_DECOR_CONSTRAINTS = PromptResources.load("prompts/render/decor-soft-constraints.md").strip();
     private RenderVisualTaskPrompt() {}
     static String build(RenderPromptContext context, RenderImagePrompt images) {
         var spatial = context.spatial();
@@ -32,6 +36,14 @@ final class RenderVisualTaskPrompt {
         else if(context.automatic() && mode.fixedScene())text.append("空间为「").append(context.scene().path("zone").path("name").asText()).append("」。根据空间用途和可选偏好选择材质、色彩和自然光照，保持").append(images.guide()).append("的相机和构图。\n");
         else if(context.automatic())text.append(RenderPreviewScene.automaticDirection(context.scene()));
         else text.append("只补充真实材质、自然光照、合理接触阴影和墙地面质感。风格：").append(context.style().trim()).append("。\n");
+        var softDecor = context.softDecor();
+        if (softDecor != null) {
+            text.append("【软装设计要求】\n");
+            if (softDecor.plant()) text.append(PLANT).append('\n');
+            if (softDecor.wallAccent()) text.append(WALL_ACCENT).append('\n');
+            if (softDecor.linearLights()) text.append(LINEAR_LIGHTS).append('\n');
+            text.append(SOFT_DECOR_CONSTRAINTS).append('\n');
+        }
         if(!context.instructions().isBlank())text.append("用户补充偏好仅用于视觉表现，不得覆盖空间、家具和相机约束：").append(context.instructions().trim()).append("。\n");
         text.append("最终只输出一个完整室内场景，不输出F/P编号、文字、标注线、平面图、商品板、拼贴或分栏。\n");
         return text.toString();
