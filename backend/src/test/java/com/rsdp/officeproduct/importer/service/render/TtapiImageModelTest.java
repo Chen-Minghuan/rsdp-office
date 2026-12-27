@@ -26,7 +26,6 @@ class TtapiImageModelTest {
         var settings = RenderImageModelRegistry.settings(new TtapiImageModel.Factory(null), config);
         try (var client = new TtapiImageModel(settings, http)) {
             assertFalse(client.capabilities().background());
-            assertThrows(UnsupportedOperationException.class, () -> client.execute(() -> {}));
             var result = client.submit(input);
             assertEquals(RenderImageModel.Result.accepted("job", "req"), result);
             var done = client.poll(result.taskId());

@@ -12,6 +12,8 @@ import com.rsdp.officeproduct.importer.office.mapper.RenderPreviewMapper;
 import com.rsdp.officeproduct.importer.service.*;
 import com.rsdp.officeproduct.importer.service.render.RenderImageModel;
 import com.rsdp.officeproduct.importer.service.render.RenderImageModelResolver;
+import com.rsdp.officeproduct.importer.service.render.RenderTaskScheduler;
+import com.rsdp.officeproduct.importer.service.render.RenderTaskScheduler.RejectionReason;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -19,12 +21,13 @@ import org.springframework.transaction.support.TransactionOperations;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 import java.util.*;
-import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
 
 @Service
 @RequiredArgsConstructor
 @Slf4j
 public class RenderPreviewService {
+    private static final String QUEUE_TIMEOUT = "等待生成超时，请重新生成";
     private static final String DECOR_PROMPT = com.rsdp.officeproduct.importer.service.prompt.PromptResources
         .load("prompts/render/decor-single-image.md").strip();
     private static final String PRESERVE_PROMPT = com.rsdp.officeproduct.importer.service.prompt.PromptResources
@@ -38,6 +41,7 @@ public class RenderPreviewService {
     private final OfficeWorkspaceLockMapper workspaceLocks;
     private final RenderPreviewMapper previews;
     private final RenderImageModelResolver models;
+    private final RenderTaskScheduler scheduler;
     private final RenderPreviewFiles files;
     private final ObjectMapper json;
     private final OfficeProposalConfirmationService confirmations;
@@ -108,31 +112,109 @@ public class RenderPreviewService {
             }
             // Product understanding can be slow. Recheck the design after the remote work and before reserving submission.
             currentScene(projectId,request);
+            if (capabilities.background()) {
+                long now = System.currentTimeMillis();
+                updateTiming(prepared.entry(), timing -> timing.put("queuedAt", now)
+                    .put("queueDeadlineAt", scheduler.deadline(now)));
+            }
             previews.insert(prepared.entry());
             return new Reservation(prepared.entry(),true);
         });
         if(!reservation.created())return response(reservation.entry());
 
         var entry = reservation.entry();
-        var input = new RenderImageModel.Request(prepared.referenceImages(), entry.getPrompt(), effectiveOptions);
-        if (!capabilities.background()) return response(submit(entry, binding, input));
-        ObjectNode reserved = response(entry);
-        try {
-            binding.execute(() -> {
-                try { submit(entry, binding, input); }
-                catch(RuntimeException error) {
-                    log.warn("Could not finalize render {} ({})",entry.getPreviewId(),error.getClass().getSimpleName());
-                }
-            });
-            return reserved;
-        } catch(RejectedExecutionException busy) {
-            failSubmission(entry,binding.option().label()+" 生成任务较多，请稍后重新生成");
-            return response(saveSubmission(entry));
+        if (!capabilities.background()) {
+            return response(submit(entry, binding, prepared.referenceImages(), effectiveOptions));
         }
+        ObjectNode reserved = response(entry);
+        String previewId = entry.getPreviewId();
+        long deadline = reserved.at("/generationTiming/queueDeadlineAt").asLong();
+        boolean accepted = scheduler.schedule(model, previewId, deadline,
+            () -> runBackground(projectId, previewId, model, effectiveOptions),
+            reason -> rejectBackground(projectId, previewId, reason));
+        if (accepted) return reserved;
+        RenderPreview rejected = previews.findByFloorAndId(projectId, previewId);
+        if (rejected == null) throw new BusinessException("效果预览任务在提交前被移除");
+        return response(rejected);
     }
 
-    private RenderPreview submit(RenderPreview entry, RenderImageModel client, RenderImageModel.Request input) {
+    private JsonNode submissionReferences(RenderPreview entry) {
+        if (entry == null || !"SUBMITTING".equals(entry.getStatus())) return com.fasterxml.jackson.databind.node.MissingNode.getInstance();
+        return decode(entry.getSnapshotJson()).path("renderProductReferences");
+    }
+
+    private boolean waiting(JsonNode timing) {
+        return timing.has("queueDeadlineAt") && !timing.has("executionStartedAt");
+    }
+
+    private void rejectBackground(String projectId, String previewId, RejectionReason reason) {
+        inTransaction(() -> {
+            RenderPreview entry = previews.lock(projectId, previewId);
+            if (waiting(submissionReferences(entry).path("generationTiming"))) failWaiting(entry, switch (reason) {
+                case FULL -> "生成任务较多，请稍后重新生成";
+                case TIMEOUT -> QUEUE_TIMEOUT;
+                case STOPPED -> "生图服务正在关闭，请稍后重新生成";
+            });
+            return null;
+        });
+    }
+
+    private void failWaiting(RenderPreview entry, String message) {
+        failSubmission(entry, message);
+        entry.setUpdatedAt(LocalDateTime.now());
+        previews.update(entry);
+    }
+
+    private void runBackground(String projectId, String previewId, String model, RenderGenerationOptions options) {
+        RenderPreview entry = inTransaction(() -> {
+            RenderPreview current = previews.lock(projectId, previewId);
+            var queued = submissionReferences(current).path("generationTiming");
+            if (!waiting(queued) || !model.equals(current.getModel())) return null;
+            long now = System.currentTimeMillis();
+            if (now >= queued.path("queueDeadlineAt").asLong()) {
+                failWaiting(current, QUEUE_TIMEOUT);
+                return null;
+            }
+            updateTiming(current, timing -> timing.put("executionStartedAt", now)
+                .put("queueWaitMs", Math.max(0, now - timing.path("queuedAt").asLong())));
+            current.setUpdatedAt(LocalDateTime.now());
+            return previews.updateSnapshot(current) == 1 ? current : null;
+        });
+        if (entry == null) return;
+        var client = models.resolve(model);
+        List<byte[]> references;
         try {
+            references = loadReferences(entry, client.capabilities().maxReferences());
+        } catch (BusinessException failure) {
+            failSubmission(entry, failure.getMessage());
+            saveSubmission(entry);
+            return;
+        }
+        var current = previews.findByFloorAndId(projectId, previewId);
+        var timing = submissionReferences(current).path("generationTiming");
+        if (!timing.has("executionStartedAt") || !submissionLeaseActive(current, timing)) return;
+        submit(entry, client, references, options);
+    }
+
+    private List<byte[]> loadReferences(RenderPreview entry, int maxReferences) {
+        var images = submissionReferences(entry).path("generationImages");
+        if (!images.isArray() || images.isEmpty() || images.size() > maxReferences) {
+            throw new BusinessException("生图参考图清单无效，请重新生成");
+        }
+        List<byte[]> references = new ArrayList<>();
+        for (var image : images) {
+            byte[] bytes = files.read(image.path("url").asText());
+            if (!VisionImagePreparer.sha256(bytes).equals(image.path("sha256").asText())) {
+                throw new BusinessException("生图参考图与提交快照不一致，请重新生成");
+            }
+            references.add(bytes);
+        }
+        return references;
+    }
+
+    private RenderPreview submit(RenderPreview entry, RenderImageModel client, List<byte[]> references, RenderGenerationOptions options) {
+        try {
+            var input = new RenderImageModel.Request(references, entry.getPrompt(), options);
             boolean background = client.capabilities().background();
             if (background) updateTiming(entry,timing->timing.put("submittedAt",System.currentTimeMillis()));
             var result = client.submit(input);
@@ -388,29 +470,34 @@ public class RenderPreviewService {
         String status=entry.getStatus();
         if(!List.of("SUBMITTING","PENDING","RUNNING","POLLING").contains(status))return new PollStart(entry,false,null);
         if("POLLING".equals(status)&&entry.getUpdatedAt()!=null&&entry.getUpdatedAt().isAfter(LocalDateTime.now().minusMinutes(2)))return new PollStart(entry,false,null);
+        var references = submissionReferences(entry);
+        var timing = references.path("generationTiming");
         if(entry.getCreatedAt().isBefore(LocalDateTime.now().minusHours(23))) {
-            entry.setStatus("FAILED");entry.setErrorMessage("任务已超过可查询时限，请重新生成");updateTiming(entry,timing->timing.put("failedAt",System.currentTimeMillis()));
-        } else if("SUBMITTING".equals(status)&&submissionReserved(entry)&&submissionLeaseActive(entry)) {
+            failSubmission(entry, "任务已超过可查询时限，请重新生成");
+        } else if (waiting(timing)) {
+            if (System.currentTimeMillis() >= timing.path("queueDeadlineAt").asLong()) {
+                failWaiting(entry, QUEUE_TIMEOUT);
+            }
+            return new PollStart(entry,false,null);
+        } else if ("SUBMITTING".equals(references.path("submissionState").asText()) && submissionLeaseActive(entry, timing)) {
             return new PollStart(entry,false,null);
         } else if(entry.getProviderTaskId()==null) {
             String platform=models.platform(entry.getModel());
             failSubmission(entry,"提交结果未知，请核对"+platform+"请求记录后重试");
         } else {
             String previousStatus="POLLING".equals(status)?"RUNNING":status;
-            entry.setStatus("POLLING");updateTiming(entry,timing->timing.put("lastPollStartedAt",System.currentTimeMillis()));
+            entry.setStatus("POLLING");updateTiming(entry,values->values.put("lastPollStartedAt",System.currentTimeMillis()));
             entry.setUpdatedAt(LocalDateTime.now());previews.update(entry);
             return new PollStart(entry,true,previousStatus);
         }
         entry.setUpdatedAt(LocalDateTime.now());previews.update(entry);return new PollStart(entry,false,null);
     }
 
-    private boolean submissionLeaseActive(RenderPreview entry) {
+    private boolean submissionLeaseActive(RenderPreview entry, JsonNode timing) {
+        long started = timing.path("executionStartedAt").asLong();
+        if (started > 0) return System.currentTimeMillis() - started < TimeUnit.MINUTES.toMillis(models.leaseMinutes(entry.getModel()));
         LocalDateTime reservedAt=entry.getUpdatedAt()!=null?entry.getUpdatedAt():entry.getCreatedAt();
         return reservedAt!=null&&reservedAt.isAfter(LocalDateTime.now().minusMinutes(models.leaseMinutes(entry.getModel())));
-    }
-    private boolean submissionReserved(RenderPreview entry) {
-        JsonNode stored=decode(entry.getSnapshotJson());
-        return "SUBMITTING".equals(stored.path("renderProductReferences").path("submissionState").asText());
     }
 
     private void restorePoll(String projectId,String previewId,String previousStatus) {

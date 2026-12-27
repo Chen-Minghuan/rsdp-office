@@ -126,10 +126,16 @@ class RenderImageModelRegistryTest {
 
     @Test void bindsApplicationYamlWithOnlyTestCredentials() throws Exception {
         var environment = new MockEnvironment().withProperty("RSDP_RENDER_API_KEY", "test-qwen")
+            .withProperty("RSDP_RENDER_MAX_CONCURRENCY", "8").withProperty("RSDP_RENDER_MODEL_CONCURRENCY", "3")
+            .withProperty("RSDP_RENDER_QUEUE_CAPACITY", "0").withProperty("RSDP_RENDER_QUEUE_TIMEOUT_SECONDS", "120")
             .withProperty("RSDP_RENDER_MINIMAX_API_KEY", "test-mini").withProperty("RSDP_RENDER_TTAPI_API_KEY", "test-relay");
         new YamlPropertySourceLoader().load("config", new ClassPathResource("application.yml"))
             .forEach(environment.getPropertySources()::addLast);
         var properties = Binder.get(environment).bind("rsdp.render", RenderProperties.class).get();
+        assertEquals(8, properties.getScheduler().getMaxConcurrency());
+        assertEquals(3, properties.getScheduler().getDefaultModelConcurrency());
+        assertEquals(0, properties.getScheduler().getQueueCapacity());
+        assertEquals(120, properties.getScheduler().getQueueTimeoutSeconds());
         var registry = new RenderImageModelRegistry(properties, factories);
         try {
             assertEquals(List.of("qwen-image-3.0", "qwen-image-3.0-pro", "MiniMax-H3-Image", "MiniMax-H3-Image-Highspeed",

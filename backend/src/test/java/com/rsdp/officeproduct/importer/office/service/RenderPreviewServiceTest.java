@@ -45,6 +45,7 @@ class RenderPreviewServiceTest {
     private final RenderImageModel gemini=mock(RenderImageModel.class);
     private final RenderImageModel openAi=mock(RenderImageModel.class);
     private final RenderPreviewFiles files=mock(RenderPreviewFiles.class);
+    private final RenderTaskScheduler scheduler=mock(RenderTaskScheduler.class);
     private final Map<String,RenderPreview> records=new HashMap<>();
     private final OfficeProposalConfirmationService confirmations=mock(OfficeProposalConfirmationService.class);
     private final OfficeProjectAccessService access=mock(OfficeProjectAccessService.class);
@@ -96,7 +97,9 @@ class RenderPreviewServiceTest {
             register(properties.getOpenAi(),openAi,new OpenAiImageModel.Factory(json),CHAT,OPENAI_BASE)));
         clearInvocations(provider,miniMax,gemini,openAi);
         service=new RenderPreviewService(office,products,productAudit,geometryAudit,instanceAudit,physicalContext,projects,mapper,
-            new RenderImageModelResolver(registry),files,json,confirmations,access,transactions);
+            new RenderImageModelResolver(registry),scheduler,files,json,confirmations,access,transactions);
+        when(scheduler.deadline(anyLong())).thenAnswer(call -> call.<Long>getArgument(0) + 900_000L);
+        when(scheduler.schedule(anyString(),anyString(),anyLong(),any(),any())).thenReturn(true);
         when(transactions.execute(any())).thenAnswer(call->((TransactionCallback<Object>)call.getArgument(0)).doInTransaction(null));
         objects=(ArrayNode)json.readTree("""
             [{"id":"ROOM","kind":"zone","name":"L形办公室","reviewUnit":"mm","evidenceKind":"MANUAL",
@@ -110,9 +113,14 @@ class RenderPreviewServiceTest {
         when(provider.submit(any())).thenReturn(Result.accepted("task-1","req-1"));
         when(provider.poll(anyString())).thenReturn(Result.polled("SUCCEEDED",null,"https://result.oss-cn-beijing.aliyuncs.com/image.png"));
         when(provider.download(same(files),anyString(),anyString())).thenAnswer(call->files.download(call.getArgument(1),call.getArgument(2),host->host.endsWith(".aliyuncs.com")));
-        when(files.reference(anyString(),any())).thenReturn("/uploads/render-previews/reference.png");
+        Map<String,byte[]> assets = new HashMap<>();
+        when(files.reference(anyString(),any())).thenAnswer(call -> {
+            String url = "/uploads/render-previews/" + call.getArgument(0) + "-reference.png";
+            assets.put(url, call.getArgument(1));
+            return url;
+        });
         when(files.download(anyString(),anyString(),any())).thenReturn("/uploads/render-previews/result.png");
-        when(files.read(anyString())).thenReturn(new byte[]{1,2,3});
+        when(files.read(anyString())).thenAnswer(call -> assets.getOrDefault(call.getArgument(0), new byte[]{1,2,3}));
         when(productAudit.audit(any(),any(),anyList(),any(),any(),any(),anyBoolean())).thenReturn(json.createObjectNode().put("status","PASS"));
         when(productAudit.unavailable()).thenReturn(json.createObjectNode().put("status","UNAVAILABLE"));
         when(geometryAudit.audit(any(),any(),any(),any())).thenReturn(json.createObjectNode().put("status","PASS"));
@@ -120,9 +128,93 @@ class RenderPreviewServiceTest {
         when(mapper.insert(any())).thenAnswer(call->{ RenderPreview r=call.getArgument(0); records.put(r.getPreviewId(),r); return 1; });
         when(mapper.byChange(eq("PROJECT"),anyString())).thenAnswer(call->records.values().stream().filter(r->r.getClientChangeId().equals(call.getArgument(1))).findFirst().orElse(null));
         when(mapper.lock(eq("PROJECT"),anyString())).thenAnswer(call->records.get(call.getArgument(1)));
+        when(mapper.findByFloorAndId(eq("PROJECT"),anyString())).thenAnswer(call->records.get(call.getArgument(1)));
         when(mapper.updateSnapshot(any())).thenReturn(1);
     }
     private void sync() { canvas.setObjects(json.convertValue(objects,new com.fasterxml.jackson.core.type.TypeReference<List<Object>>(){})); }
+
+    private Runnable scheduledTask(String id) {
+        var task = ArgumentCaptor.forClass(Runnable.class);
+        verify(scheduler).schedule(anyString(), eq(id), anyLong(), task.capture(), any());
+        return task.getValue();
+    }
+
+    private void shiftQueue(RenderPreview preview, long queuedAt, long deadline) throws Exception {
+        var snapshot = json.readTree(preview.getSnapshotJson());
+        var timing = (ObjectNode) snapshot.at("/renderProductReferences/generationTiming");
+        timing.put("queuedAt", queuedAt).put("queueDeadlineAt", deadline);
+        preview.setSnapshotJson(snapshot.toString());
+        preview.setUpdatedAt(LocalDateTime.now().minusMinutes(14));
+    }
+
+    @Test void queuedTimeDoesNotConsumeExecutionLeaseAndOnlyOneWorkerCanClaim() throws Exception {
+        var created = service.create("PROJECT", request(MINI));
+        String id = created.path("previewId").asText();
+        var timing = created.path("generationTiming");
+        long now = timing.path("queuedAt").asLong();
+        assertEquals(900_000L, timing.path("queueDeadlineAt").asLong() - now);
+        shiftQueue(records.get(id), now - 840_000L, now + 60_000L);
+        assertEquals("SUBMITTING", service.get("PROJECT", id).path("status").asText());
+        Runnable job = scheduledTask(id);
+        when(miniMax.submit(any())).thenAnswer(call -> {
+            job.run();
+            var executing = service.get("PROJECT", id);
+            assertEquals("SUBMITTING", executing.path("status").asText());
+            assertTrue(executing.at("/generationTiming/executionStartedAt").asLong() >= now);
+            assertTrue(executing.at("/generationTiming/queueWaitMs").asLong() >= 840_000L);
+            throw new BusinessException("模拟供应商失败");
+        });
+        job.run();
+        assertEquals("模拟供应商失败", records.get(id).getErrorMessage());
+        verify(miniMax).submit(any());
+    }
+
+    @Test void pollAndWorkerBothPreventExpiredOrRemovedTasksFromBilling() throws Exception {
+        for (String scenario : List.of("poll", "worker", "deleted", "failed")) {
+            var input = request(MINI);
+            input.setClientChangeId("CHANGE-" + scenario);
+            String id = service.create("PROJECT", input).path("previewId").asText();
+            var job = scheduledTask(id);
+            if (scenario.equals("deleted")) records.remove(id);
+            else if (scenario.equals("failed")) records.get(id).setStatus("FAILED");
+            else {
+                shiftQueue(records.get(id), 1, 900_001L);
+                if (scenario.equals("poll")) assertEquals("FAILED", service.get("PROJECT", id).path("status").asText());
+            }
+            job.run();
+            if (scenario.equals("poll") || scenario.equals("worker")) {
+                assertEquals("FAILED", records.get(id).getStatus());
+                assertTrue(records.get(id).getErrorMessage().contains("等待生成超时"));
+            }
+        }
+        verify(files, never()).read(anyString());
+        verify(miniMax, never()).submit(any());
+    }
+
+    @Test void missingOrChangedSavedReferencePreventsBilling() {
+        when(files.read(anyString())).thenReturn(new byte[]{42}).thenThrow(new BusinessException("参考图丢失"));
+        for (String message : List.of("快照不一致", "参考图丢失")) {
+            var input = request(CHAT);
+            input.setClientChangeId("CHANGE-" + records.size());
+            String id = service.create("PROJECT", input).path("previewId").asText();
+            scheduledTask(id).run();
+            assertEquals("FAILED", records.get(id).getStatus());
+            assertTrue(records.get(id).getErrorMessage().contains(message));
+        }
+        verify(openAi, never()).submit(any());
+    }
+
+    @Test void remoteProtocolsBypassScheduler() {
+        when(gemini.submit(any())).thenReturn(Result.accepted("remote", "req"));
+        for (String model : List.of(QWEN, NATIVE)) {
+            var input = request(model);
+            input.setClientChangeId("CHANGE-" + records.size());
+            var created = service.create("PROJECT", input);
+            assertEquals("PENDING", created.path("status").asText());
+            assertFalse(created.path("generationTiming").has("queuedAt"));
+        }
+        verifyNoInteractions(scheduler);
+    }
     @Test void readsSpacingFromSavedLayoutWithoutSubmittingARender() {
         var response = service.layoutSpacing("PROJECT", "ROOM", null);
         assertEquals("F1", response.path("snapshot").path("furniture").get(0).path("id").asText());
@@ -209,7 +301,7 @@ class RenderPreviewServiceTest {
         assertEquals("automatic",created.path("generationExperiment").path("promptExtendMode").textValue());
         assertEquals(id,service.create("PROJECT",request(MINI)).path("previewId").textValue());
         assertEquals("SUBMITTING",service.get("PROJECT",id).path("status").textValue());
-        verify(miniMax).execute(task.capture());
+        verify(scheduler).schedule(eq(MINI),eq(id),anyLong(),task.capture(),any());
         verify(miniMax,never()).submit(any());
 
         task.getValue().run();
@@ -243,7 +335,7 @@ class RenderPreviewServiceTest {
         var done=service.get("PROJECT",created.path("previewId").asText());
         assertEquals("SUCCEEDED",done.path("status").asText());
         assertEquals("FAIL",done.at("/instanceAudit/status").asText());
-        assertEquals("/uploads/render-previews/reference.png",done.path("layoutSafeImageUrl").asText());
+        assertEquals(created.path("layoutGuideUrl"),done.path("layoutSafeImageUrl"));
         verify(productAudit).audit(any(),any(),anyList(),any(),any(),any(),eq(false));
         verify(instanceAudit).audit(any(),any(),eq(true));
     }
@@ -253,7 +345,11 @@ class RenderPreviewServiceTest {
         assertThrows(BusinessException.class,()->service.create("PROJECT",seeded));
         assertTrue(records.isEmpty());
 
-        doThrow(new java.util.concurrent.RejectedExecutionException()).when(miniMax).execute(any());
+        when(scheduler.schedule(eq(MINI),anyString(),anyLong(),any(),any())).thenAnswer(call -> {
+            call.<java.util.function.Consumer<RenderTaskScheduler.RejectionReason>>getArgument(4)
+                .accept(RenderTaskScheduler.RejectionReason.FULL);
+            return false;
+        });
         var failed=service.create("PROJECT",request(MINI));
         assertEquals("FAILED",failed.path("status").textValue());
         assertTrue(failed.path("errorMessage").asText().contains("稍后重新生成"));
@@ -280,7 +376,7 @@ class RenderPreviewServiceTest {
         assertEquals(created.path("previewId"),service.create("PROJECT",request).path("previewId"));
         request.setSceneReference(null);
         assertThrows(BusinessException.class,()->service.create("PROJECT",request));
-        verify(miniMax).execute(task.capture());task.getValue().run();
+        verify(scheduler).schedule(eq(MINI),anyString(),anyLong(),task.capture(),any());task.getValue().run();
         var images=submitted(miniMax,MINI).references();
         assertEquals(2,images.size());
         assertArrayEquals(png,images.getFirst());
@@ -310,7 +406,7 @@ class RenderPreviewServiceTest {
         selected.setClientChangeId("CHANGE-H3");
         var h3=service.create("PROJECT",selected);
         assertEquals("MiniMax-H3-Image",h3.path("model").textValue());
-        verify(miniMax).execute(any());
+        verify(scheduler).schedule(eq(MINI),anyString(),anyLong(),any(),any());
     }
 
     @Test void modelListOnlyOffersConfiguredClientsWithoutDefault() {
@@ -358,7 +454,7 @@ class RenderPreviewServiceTest {
         var created=service.create("PROJECT",request);
         String id=created.path("previewId").asText();
         assertEquals("SUBMITTING",created.path("status").asText());
-        verify(openAi).execute(task.capture());
+        verify(scheduler).schedule(eq(CHAT),eq(id),anyLong(),task.capture(),any());
         assertEquals("SUBMITTING",service.get("PROJECT",id).path("status").asText());
         verify(openAi,never()).submit(any());
 
@@ -386,7 +482,7 @@ class RenderPreviewServiceTest {
         when(openAi.download(same(files),anyString(),eq(url))).thenReturn("/uploads/render-previews/banana-url.png");
         var task=org.mockito.ArgumentCaptor.forClass(Runnable.class);
         var created=service.create("PROJECT",request);
-        verify(openAi).execute(task.capture());
+        verify(scheduler).schedule(eq(CHAT),anyString(),anyLong(),task.capture(),any());
         task.getValue().run();
         var ok=service.get("PROJECT",created.path("previewId").asText());
         assertEquals("SUCCEEDED",ok.path("status").asText());
@@ -397,7 +493,7 @@ class RenderPreviewServiceTest {
         var failedCreated=service.create("PROJECT",failedRequest);
         assertEquals("SUBMITTING",failedCreated.path("status").asText());
         task=org.mockito.ArgumentCaptor.forClass(Runnable.class);
-        verify(openAi,times(2)).execute(task.capture());
+        verify(scheduler,times(2)).schedule(eq(CHAT),anyString(),anyLong(),task.capture(),any());
         task.getValue().run();
         var failed=service.get("PROJECT",failedCreated.path("previewId").asText());
         assertEquals("FAILED",failed.path("status").asText());
@@ -471,7 +567,7 @@ class RenderPreviewServiceTest {
 
         var created=service.create("PROJECT",request);
         assertEquals("SUBMITTING",created.path("status").asText());
-        verify(miniMax).execute(task.capture());
+        verify(scheduler).schedule(eq(MINI),anyString(),anyLong(),task.capture(),any());
         task.getValue().run();
         var input=submitted(miniMax,request.getModel());
         assertEquals(1,input.references().size());
@@ -506,7 +602,7 @@ class RenderPreviewServiceTest {
         assertEquals("oak",created.path("decoration").path("theme").asText());
         var inputs=created.path("productReferences").path("generationImages");
         assertEquals(List.of("DECORATED_THREE_SCENE","FURNITURE_BINDING_GUIDE","PRODUCT_BOARD"),inputs.findValuesAsText("role"));
-        verify(miniMax).execute(task.capture());
+        verify(scheduler).schedule(eq(MINI),anyString(),anyLong(),task.capture(),any());
         task.getValue().run();
         var input=submitted(miniMax,request.getModel());
         var images=input.references();
@@ -550,7 +646,7 @@ class RenderPreviewServiceTest {
         assertEquals(300.0,guideLabels.get(0).path("x").asDouble(),0.001);
         assertEquals(240.0,guideLabels.get(0).path("y").asDouble(),0.001);
 
-        verify(miniMax).execute(task.capture());
+        verify(scheduler).schedule(eq(MINI),anyString(),anyLong(),task.capture(),any());
         task.getValue().run();
         var input=submitted(miniMax,request.getModel());
         var images=input.references();
@@ -604,8 +700,8 @@ class RenderPreviewServiceTest {
         verifyNoInteractions(openAi,files);
         for (var model : List.of(gemini,provider)) {
             verify(model,never()).submit(any());
-            verify(model,never()).execute(any());
         }
+        verifyNoInteractions(scheduler);
         verify(mapper,never()).insert(any());
     }
 
@@ -740,7 +836,7 @@ class RenderPreviewServiceTest {
         String saved=entry.getSnapshotJson();
         var emptyRegistry=new RenderImageModelRegistry(new RenderProperties(),List.of());
         var history=new RenderPreviewService(office,products,productAudit,geometryAudit,instanceAudit,physicalContext,projects,mapper,
-            new RenderImageModelResolver(emptyRegistry),files,json,confirmations,access,transactions);
+            new RenderImageModelResolver(emptyRegistry),scheduler,files,json,confirmations,access,transactions);
         var result=history.get("PROJECT",id);
         assertEquals("/uploads/render-previews/legacy.png",result.path("imageUrl").asText());
         assertEquals(NATIVE,result.at("/modelOption/id").asText());

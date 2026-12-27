@@ -78,7 +78,7 @@ ttapi:
 
 弃用的 `gemini` 列表仅映射到 `ttapi`，两列表同时非空会阻止启动。新快照的 `modelRoute` 写入 `format` 与 `modelName`；历史 `format` 或 `protocol` 为 `gemini`、`ttapi` 时均按 `ttapi`，`openai` 按 `openAI` 处理，缺少请求名时沿用原 ID。轮询核对提交地址、格式和请求名，不匹配时需恢复原配置，不自动重发生图。已完成记录不回写。
 
-**OpenAI 兼容模式行为**：提交后返回 `SUBMITTING`，每个实例独立后台执行同步请求（最多并行 2 个，超时 5 分钟）。使用 `chat.completions` 多模态消息、`stream=false`，文本追加横向 3:2 画幅要求，参考图按顺序传入 `image_url`。结果兼容 `message.images`、`content` 数组、Markdown 图片、Base64、HTTPS 地址以及 `data[].b64_json`。保存 PNG 后置为 `SUCCEEDED`，再异步补写审核（`auditPending`）。异常不自动重发，快照不一致保留为历史预览。
+**OpenAI 兼容模式行为**：提交后返回 `SUBMITTING`，通过[共享调度器](#后台生图调度)执行同步请求（HTTP 超时 5 分钟）。使用 `chat.completions` 多模态消息、`stream=false`，文本追加横向 3:2 画幅要求，参考图按顺序传入 `image_url`。结果兼容 `message.images`、`content` 数组、Markdown 图片、Base64、HTTPS 地址以及 `data[].b64_json`。保存 PNG 后置为 `SUCCEEDED`，再异步补写审核（`auditPending`）。异常不自动重发，快照不一致保留为历史预览。
 
 **下载和限额**：OpenAI 默认仅允许实例基地址域名，TTAPI 额外允许 `cdn.ttapi.io` 和 `cloudflarer2.ttapi.io`。如网关返回独立 CDN，可逐项添加 `allowed-image-hosts: [cdn.example.com]`，只接受精确域名。仅 HTTPS 默认端口或 443，不跟随重定向，不转发凭据。TTAPI 提交和查询各限 35 秒；两协议请求体上限 64 MiB、响应上限 2800 万字节。图片上限 2000 万字节、2000 万像素。
 
@@ -99,9 +99,26 @@ RSDP_RENDER_MINIMAX_BASE_URL=https://api.minimax.cn/v1
 
 新任务通过 `POST /v1/images/edits` 按顺序传入 45°结构图、平面图和可用的商品参考板。H3 默认使用精简提示词，请求一张 1536×1024 PNG。模型始终启用自己的提示词增强，旧的 Qwen Direct 和固定种子实验需要切回 Qwen 运行。
 
-提交后端任务后，前端轮询现有预览接口。后台最多并行处理两个 H3 请求，结果直接保存为本地 PNG。图片就绪后可下载，自动核对完成后更新同一条记录。连接结果未知时，可根据平台记录判断是否需要重新提交。旧 Qwen 任务继续使用原百炼站点和密钥查询。
+提交后端任务后，前端轮询现有预览接口。每个 H3 模型 ID 默认最多并行处理两个请求，并受共享调度器的全局限制。结果直接保存为本地 PNG。图片就绪后可下载，自动核对完成后更新同一条记录。连接结果未知时，可根据平台记录判断是否需要重新提交。旧 Qwen 任务继续使用原百炼站点和密钥查询。
 
 参考 [MiniMax 图片编辑官方接口](https://platform.minimax.cn/docs/api-reference/image-generation-h3-edits) 和 [MiniMax 国际站文档](https://platform.minimax.io/docs/api-reference/image-generation-h3-edits)。
+
+### 后台生图调度
+
+OpenAI 兼容模式和 MiniMax 在单个 Java 进程内共享工作线程，额度覆盖生成、结果保存和随后的自动审核，不含预约前素材准备、DashScope 或 TTAPI 的远程异步任务。多副本各自计数；共用同一账号的多个模型不会合并额度。
+
+| `rsdp.render.scheduler` 下的配置 | 环境变量 | 默认值 |
+| --- | --- | ---: |
+| `max-concurrency` | `RSDP_RENDER_MAX_CONCURRENCY` | 6 |
+| `default-model-concurrency` | `RSDP_RENDER_MODEL_CONCURRENCY` | 2 |
+| `queue-capacity` | `RSDP_RENDER_QUEUE_CAPACITY` | 10 |
+| `queue-timeout-seconds` | `RSDP_RENDER_QUEUE_TIMEOUT_SECONDS` | 900 |
+
+在 `open-ai` 或 `minimax` 的具体列表项添加 `max-concurrency: 4` 可单独覆盖默认模型上限。模型额度按 `model-id` 计数，未显式指定 ID 时使用 `model-name`，不自动借用其他模型额度。全局上限、模型上限和等待秒数必须为正，模型上限不能超过全局上限。容量为 0 时无空位立即失败，负值禁止启动。修改配置后重启后端。
+
+等待队列按提交顺序挑选有额度的任务；额度用完的模型不阻塞其他模型。等待和执行均显示 `SUBMITTING`，快照 `generationTiming` 记录 `queuedAt`、`queueDeadlineAt`、`executionStartedAt` 和 `queueWaitMs`（毫秒）。排队不占用执行租约，领取后 OpenAI 为 10 分钟，MiniMax 为 12 分钟。队列已满、等待超时或参考图校验失败会返回 `FAILED`，不会向供应商提交。
+
+正常停机拒绝新任务并将等待任务标为失败，最多等待运行任务 30 秒；两套 Compose 为后端预留 40 秒停机时间。异常退出不会恢复内存队列，下次成员查询时按等待截止时间或执行租约处理。提交结果未知时应先核对供应商记录，不自动重试或切换模型。
 
 ### 百炼 Qwen
 

@@ -228,6 +228,8 @@ Y 轴方向、平移、缩放、旋转使用明确可逆变换处理，不能各
 
 [RENDER-025](tasks/RENDER-025-image-protocols.md) 延续 [RENDER-024](tasks/RENDER-024-image-model-instances.md) 的独立实例。`rsdp.render` 按 `dashscope`、`minimax`、`ttapi`、`open-ai` 分组。每种协议的 Factory 按列表项创建独立 `RenderImageModel`，注册表以全局唯一的 `model-id` 索引。模型绑定上游名称、地址、凭据与能力，业务层显式选 ID，生成请求只传参考图、提示词和参数。`ttapi`、`dashscope` 提交远程任务并轮询，`open-ai`、`minimax` 在本地后台执行同步请求。统一结果经图片校验后落盘并补写审核。
 
+[RENDER-026](tasks/RENDER-026-shared-render-scheduler.md) 将本地后台执行从模型移至单 JVM 共享的 `RenderTaskScheduler`。预约与领取均持久化在原任务快照中；调度器只保留标识和生成参数，领取时锁定任务行，提交前按 `generationImages` 顺序读取并核验文件摘要。排队超时和执行租约分开计算，排队与执行均为 `SUBMITTING`。等待队列不跨进程恢复，不自动重发。详见[后台生图调度](render-configuration.md#后台生图调度)。
+
 `OpenAiImageClient` 与 `TtapiImageClient` 独立处理请求、鉴权和解析，共用 `RenderImageHttpClient` 的限长 HTTP 与 `RenderImageCodec` 的图片校验和转换。下载由实例提供域名规则，`RenderPreviewFiles` 不持有供应商凭据。默认 Nano Banana 走 OpenAI 兼容中转，不是 Google Gemini 原生协议。
 
 任务记录保存模型 ID 和提交地址，快照保存 `modelOption`、`modelRoute.format` 和 `modelRoute.modelName`，不保存密钥。轮询核对地址、格式和实际请求名；旧快照缺少请求名时按原 ID 校验，兼容 `protocol`，旧 `gemini` 实为 `ttapi`。配置变化不会触发自动重发。详见[迁移说明](render-configuration.md#后端配置)。

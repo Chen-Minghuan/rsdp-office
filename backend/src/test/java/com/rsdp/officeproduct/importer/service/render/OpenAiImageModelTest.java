@@ -29,9 +29,6 @@ class OpenAiImageModelTest {
         var settings = RenderImageModelRegistry.settings(new OpenAiImageModel.Factory(null), config);
         try (var client = new OpenAiImageModel(settings, http)) {
             assertTrue(client.capabilities().background());
-            var task = mock(Runnable.class);
-            client.execute(task);
-            verify(task, timeout(2000)).run();
             assertArrayEquals(png, client.submit(input).png());
             var remote = client.submit(input);
             assertEquals(RenderImageModel.Status.SUCCEEDED, remote.status());

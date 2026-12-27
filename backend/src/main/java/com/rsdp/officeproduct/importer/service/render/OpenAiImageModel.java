@@ -3,23 +3,15 @@ package com.rsdp.officeproduct.importer.service.render;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.rsdp.officeproduct.importer.service.RenderPreviewFiles;
 import com.rsdp.officeproduct.importer.service.OpenAiImageClient;
-import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.stereotype.Component;
 
 public final class OpenAiImageModel implements RenderImageModel {
     private final Settings settings;
     private final OpenAiImageClient client;
-    private final ThreadPoolTaskExecutor workers = new ThreadPoolTaskExecutor();
 
     OpenAiImageModel(Settings settings, OpenAiImageClient client) {
         this.settings = settings;
         this.client = client;
-        workers.setThreadNamePrefix("openai-render-");
-        workers.setCorePoolSize(2);
-        workers.setMaxPoolSize(2);
-        workers.setQueueCapacity(0);
-        workers.setDaemon(true);
-        workers.initialize();
     }
 
     @Component public record Factory(ObjectMapper json) implements RenderImageModel.Factory {
@@ -38,8 +30,7 @@ public final class OpenAiImageModel implements RenderImageModel {
     public String download(RenderPreviewFiles files, String id, String url) {
         return files.download(id, url, settings::allowsGatewayImage);
     }
-    public void execute(Runnable task) { workers.execute(task); }
-    public void close() { workers.shutdown(); client.close(); }
+    public void close() { client.close(); }
     public Result submit(Request request) {
         validate(request);
         var result = client.generate(settings.modelName(), request.references(), request.prompt());

@@ -53,7 +53,6 @@ public interface RenderImageModel extends AutoCloseable {
     }
     Result submit(Request request);
     default int leaseMinutes() { return 10; }
-    default void execute(Runnable task) { throw new UnsupportedOperationException(); }
     default Result poll(String taskId) { throw new BusinessException("此协议不支持远程任务查询"); }
     default String download(RenderPreviewFiles files, String id, String url) {
         throw new BusinessException("此协议不支持远程图片下载");

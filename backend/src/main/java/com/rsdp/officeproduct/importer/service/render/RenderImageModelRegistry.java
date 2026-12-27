@@ -56,11 +56,16 @@ public final class RenderImageModelRegistry implements DisposableBean {
         }
     }
 
+    static String modelId(ModelConfig definition) {
+        String id = Objects.requireNonNullElse(definition.getModelId(), definition.getModelName()).strip();
+        if (!id.matches("[A-Za-z0-9_.:/-]{1,64}")) throw new IllegalArgumentException("生图模型 ID 无效：" + id);
+        return id;
+    }
+
     public static Settings settings(Factory factory, ModelConfig definition) {
         String name = Objects.toString(definition.getModelName(), "").strip();
         if (name.isBlank()) throw new IllegalArgumentException("生图模型必须配置 model-name");
-        String id = Objects.requireNonNullElse(definition.getModelId(), name).strip();
-        if (!id.matches("[A-Za-z0-9_.:/-]{1,64}")) throw new IllegalArgumentException("生图模型 ID 无效：" + id);
+        String id = modelId(definition);
         String label = Objects.requireNonNullElse(definition.getModelLabel(), name).strip();
         String alternate = definition.getAlternateFormat();
         if (alternate != null) alternate = migratedFormat(alternate);

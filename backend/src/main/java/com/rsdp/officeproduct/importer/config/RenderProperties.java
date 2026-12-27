@@ -21,6 +21,15 @@ public class RenderProperties {
     private String storageDirectory = "uploads/render-previews";
     private ProductAgent productAgent = new ProductAgent();
     private GeometryAudit geometryAudit = new GeometryAudit();
+    private Scheduler scheduler = new Scheduler();
+
+    @Data
+    public static class Scheduler {
+        private int maxConcurrency = 6;
+        private int defaultModelConcurrency = 2;
+        private int queueCapacity = 10;
+        private int queueTimeoutSeconds = 900;
+    }
 
     public record Connection(String baseUrl, String apiKey) {
         public Connection {
@@ -56,6 +65,7 @@ public class RenderProperties {
         private String alternateFormat;
         private String sampleGroup;
         private Integer maxReferences;
+        private Integer maxConcurrency;
         private Boolean decoration;
         private Boolean decorProducts;
         private Boolean preserveLayout;

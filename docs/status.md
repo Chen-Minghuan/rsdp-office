@@ -1,3 +1,5 @@
+2026-12-26 [RENDER-026 后台生图共享调度器](tasks/RENDER-026-shared-render-scheduler.md) OpenAI、MiniMax 改为单 JVM 共享调度，默认总并发 6、每模型 2、等待 10、排队时限 15 分钟。按行锁领取并核验快照参考图，等待与执行租约分离。专项 66 项通过，Java 全量 1145 项（144 跳过，0 失败、0 错误），两套 Compose 配置检查通过。未做真实生图、生产压测或业务验收。
+
 2026-12-24 [RENDER-021 装修底图＋已选商品使用已保存 3D 机位](tasks/RENDER-021-decor-render.md#2026-12-24-装修底图已选商品改用已保存-3d-机位) MiniMax H3 / `gemini-nano-banana-3` 的 `decor-products` 图1 改为按 localStorage 已存 3D 机位离屏渲染的 Three.js 装修底图（保留装修风格与软装，无保存机位回退默认机位并提示）；图2 由前端传透视像素锚点 `labelPoints`、后端按权威 F 编号绘制为同机位 F 编号图；图3 商品参考板不变。标准多图、单图软装与 Qwen 保留排版不变。`mvn -f backend/pom.xml test` 1119 项（0 失败/0 错误/144 跳过）、前端 `pnpm build`、`pnpm test:furniture3d`、`pnpm e2e:render-preview`（模拟 API + Chromium WebGL，移除脚本内既有失效 `functional-category-workstation` 两行后全流程通过）均通过；真实计费生图与真实账号验收未执行。
 
 2026-12-24 [SE-020 产品画布视角确认与本地记忆](tasks/SE-020-enter-product-canvas.md#2026-12-24-视角确认与本地恢复) `/product-canvas` 右侧边栏底部新增「确认视角」，按工作区+空间键把当前 3D 相机位置与 OrbitControls 目标点写入 localStorage，刷新或离开重进自动恢复；已确认或本地有数据时右侧显示「重置」，点击清除对应缓存、隐藏重置并恢复默认取景。其他复用页面经 `persistCameraView=false` 不受影响。`pnpm test:furniture3d`、`pnpm build`、`pnpm e2e:white-model`、`pnpm e2e:proposal-3d`（均模拟 API）通过，按钮截图已目检；真实账号/后端验收未执行。

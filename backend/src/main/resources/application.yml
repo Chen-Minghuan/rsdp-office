@@ -39,6 +39,11 @@ rsdp:
     bootstrap-username: ${RSDP_BOOTSTRAP_USERNAME:}
     bootstrap-password: ${RSDP_BOOTSTRAP_PASSWORD:}
   render:
+    scheduler:
+      max-concurrency: ${RSDP_RENDER_MAX_CONCURRENCY:6}
+      default-model-concurrency: ${RSDP_RENDER_MODEL_CONCURRENCY:2}
+      queue-capacity: ${RSDP_RENDER_QUEUE_CAPACITY:10}
+      queue-timeout-seconds: ${RSDP_RENDER_QUEUE_TIMEOUT_SECONDS:900}
     dashscope:
       - model-name: qwen-image-3.0
         base-url: ${RSDP_RENDER_BASE_URL:https://dashscope.aliyuncs.com/api/v1}

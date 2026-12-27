@@ -6,7 +6,6 @@ import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.service.render.RenderImageModel;
 import org.springframework.stereotype.Component;
 import lombok.RequiredArgsConstructor;
-import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -38,13 +37,11 @@ public class MiniMaxImageModel implements RenderImageModel {
     private final ObjectMapper json;
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10))
         .followRedirects(HttpClient.Redirect.NEVER).build();
-    private final ThreadPoolTaskExecutor workers = workers();
 
     public Settings settings() { return settings; }
     public String platform() { return "MiniMax"; }
     public boolean available() { return !settings.connection().apiKey().isBlank() && BASE_URLS.contains(base()); }
     public int leaseMinutes() { return 12; }
-    public void execute(Runnable task) { workers.execute(task); }
     public Result submit(Request request) {
         validate(request);
         var result = generate(request.references(), request.prompt());
@@ -130,18 +127,7 @@ public class MiniMaxImageModel implements RenderImageModel {
         return HttpResponse.BodySubscribers.mapping(reader, ignored -> bytes.toByteArray());
     }
 
-    private static ThreadPoolTaskExecutor workers() {
-        var executor = new ThreadPoolTaskExecutor();
-        executor.setThreadNamePrefix("minimax-render-");
-        executor.setCorePoolSize(2);
-        executor.setMaxPoolSize(2);
-        executor.setQueueCapacity(0);
-        executor.setDaemon(true);
-        executor.initialize();
-        return executor;
-    }
-
-    @Override public void close() { workers.shutdown(); http.close(); }
+    @Override public void close() { http.close(); }
 
     public record GeneratedImage(String requestId, byte[] png) {}
 }
