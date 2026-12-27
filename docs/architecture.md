@@ -230,7 +230,9 @@ Y 轴方向、平移、缩放、旋转使用明确可逆变换处理，不能各
 
 [RENDER-026](tasks/RENDER-026-shared-render-scheduler.md) 将本地后台执行从模型移至单 JVM 共享的 `RenderTaskScheduler`。预约与领取均持久化在原任务快照中；调度器只保留标识和生成参数，领取时锁定任务行，提交前按 `generationImages` 顺序读取并核验文件摘要。排队超时和执行租约分开计算，排队与执行均为 `SUBMITTING`。等待队列不跨进程恢复，不自动重发。详见[后台生图调度](render-configuration.md#后台生图调度)。
 
-[RENDER-027](tasks/RENDER-027-openai-download-recovery.md) 仅对 OpenAI 返回图片 URL 的结果分离生图和下载。`RenderPreviewDownloads` 先提交 `DOWNLOAD_PENDING` 和私有结果地址，再领取 `DOWNLOADING`。成员详情查询可按退避时间重新领取，不调用供应商提交或远程任务查询。事务外下载到令牌命名的临时文件；行锁内核验令牌和租约后发布 PNG，提交 `SUCCEEDED` 后才审核。始终沿用原任务、模型路由和设计快照。详见[下载恢复规则](render-configuration.md#openai-结果补下载)。
+[RENDER-028](tasks/RENDER-028-generation-policy.md) 将协议执行方式与模型能力分开。Factory 声明 `LOCAL_SYNC` 或 `REMOTE_ASYNC`，以及是否支持延期下载；每次成功结果按实际内容区分内联 PNG 和远程 URL。目录和快照的 `capabilities.background` 由执行方式派生，兼容前端和历史审核，不用于调度。`RenderGenerationPolicy` 在幂等核对后按模型能力计算保留排版、固定机位、软装、提示词及参考图模式，生成实验清单。协议请求只接收图片、提示词和 `GenerationParameters(promptExtend, seed)`，不依赖业务实验参数。
+
+[RENDER-027](tasks/RENDER-027-openai-download-recovery.md) 的下载恢复仅用于支持延期下载的本地同步协议返回的 URL（当前为 OpenAI）。`RenderPreviewDownloads` 先提交 `DOWNLOAD_PENDING` 和私有结果地址，再领取 `DOWNLOADING`。成员详情查询可按退避时间重新领取，不调用供应商提交或远程任务查询。事务外下载到令牌命名的临时文件；行锁内核验令牌和租约后发布 PNG，提交 `SUCCEEDED` 后才审核。始终沿用原任务、模型路由和设计快照。详见[下载恢复规则](render-configuration.md#openai-结果补下载)。
 
 `OpenAiImageClient` 与 `TtapiImageClient` 独立处理请求、鉴权和解析，共用 `RenderImageHttpClient` 的限长 HTTP 与 `RenderImageCodec` 的图片校验和转换。下载由实例提供域名规则，`RenderPreviewFiles` 不持有供应商凭据。默认 Nano Banana 走 OpenAI 兼容中转，不是 Google Gemini 原生协议。
 

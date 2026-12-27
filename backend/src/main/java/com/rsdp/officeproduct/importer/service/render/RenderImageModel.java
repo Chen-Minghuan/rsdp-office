@@ -1,7 +1,6 @@
 package com.rsdp.officeproduct.importer.service.render;
 
 import com.rsdp.officeproduct.importer.common.BusinessException;
-import com.rsdp.officeproduct.importer.office.service.RenderGenerationOptions;
 import com.rsdp.officeproduct.importer.service.RenderPreviewFiles;
 import com.rsdp.officeproduct.importer.config.RenderProperties.Connection;
 import java.util.List;
@@ -10,10 +9,19 @@ import java.util.Set;
 public interface RenderImageModel extends AutoCloseable {
     interface Factory {
         String format();
+        ExecutionMode executionMode();
+        default boolean supportsDeferredDownload() { return false; }
         Capabilities supported();
         RenderImageModel create(Settings settings);
     }
-    record Option(String id, String label, String format, String alternateFormat, Capabilities capabilities) {}
+    enum ExecutionMode { LOCAL_SYNC, REMOTE_ASYNC }
+    enum DeliveryType { INLINE_PNG, REMOTE_URL, NONE }
+    record Option(String id, String label, String format, String alternateFormat, Capabilities capabilities,
+                  ExecutionMode executionMode, boolean supportsDeferredDownload) {
+        public boolean canDeferDownload() {
+            return executionMode == ExecutionMode.LOCAL_SYNC && supportsDeferredDownload;
+        }
+    }
     record Settings(Option option, String modelName, Connection connection, boolean enabled, String sampleGroup,
                     Set<String> allowedImageHosts) {
         public boolean allowsGatewayImage(String host) {
@@ -27,29 +35,13 @@ public interface RenderImageModel extends AutoCloseable {
     String platform();
     boolean available();
     void requireConfigured();
-    default RenderGenerationOptions configure(RenderGenerationOptions options, boolean preserve, boolean defaultPrompt,
-                                              Boolean promptExtend) {
-        requireConfigured();
-        var capability = capabilities();
-        if (options.seed() != null && !capability.seed()) throw new BusinessException("此模型不支持固定随机种子");
-        var extension = capability.promptExtend();
-        if (extension == Extension.AUTOMATIC && !options.promptExtend()) throw new BusinessException("此模型始终自动增强提示词");
-        if (extension == Extension.NONE && Boolean.TRUE.equals(promptExtend)) {
-            throw new BusinessException("此模型不支持 Direct 改写，请使用普通生成入口");
-        }
-        var mode = preserve || capability.fixedScene() && defaultPrompt
-            ? RenderGenerationOptions.PromptMode.CONCISE_V11 : options.promptMode();
-        var references = preserve ? RenderGenerationOptions.ReferenceMode.GUIDE_PLAN_PRODUCT : options.referenceMode();
-        boolean extend = preserve ? Boolean.TRUE.equals(promptExtend) : extension != Extension.NONE && options.promptExtend();
-        return new RenderGenerationOptions(mode, references, extend, options.seed(), options.sampleIndex());
-    }
     default void validate(Request request) {
         requireConfigured();
         if (!settings().enabled()) throw new BusinessException("所选效果图模型已停用，请重新选择");
         if (request.references().isEmpty() || request.references().size() > capabilities().maxReferences()) {
             throw new BusinessException("参考图数量不符合当前生图模型限制");
         }
-        if (request.options().seed() != null && !capabilities().seed()) throw new BusinessException("此模型不支持固定随机种子");
+        capabilities().validate(request.options());
     }
     Result submit(Request request);
     default int leaseMinutes() { return 10; }
@@ -62,12 +54,27 @@ public interface RenderImageModel extends AutoCloseable {
     enum Extension { DIRECT, AUTOMATIC, NONE }
     enum Status { PENDING, RUNNING, SUCCEEDED, FAILED, CANCELED, UNKNOWN }
     record Capabilities(boolean fixedScene, boolean decoration, boolean decorProducts, boolean preserveLayout,
-                        boolean instanceAudit, Extension promptExtend, boolean seed, boolean background,
-                        int maxReferences) {}
-    record Request(List<byte[]> references, String prompt, RenderGenerationOptions options) {
+                        boolean instanceAudit, Extension promptExtend, boolean seed, int maxReferences) {
+        public void validate(GenerationParameters parameters) {
+            if (parameters.seed() != null && !seed) throw new BusinessException("此模型不支持固定随机种子");
+            if (promptExtend == Extension.AUTOMATIC && !parameters.promptExtend()) {
+                throw new BusinessException("此模型始终自动增强提示词");
+            }
+            if (promptExtend == Extension.NONE && parameters.promptExtend()) {
+                throw new BusinessException("此模型不支持 Direct 改写，请使用普通生成入口");
+            }
+        }
+    }
+    record GenerationParameters(boolean promptExtend, Long seed) {}
+    record Request(List<byte[]> references, String prompt, GenerationParameters options) {
         public Request { references = List.copyOf(references); }
     }
     record Result(Status status, String taskId, String requestId, byte[] png, String imageUrl) {
+        public DeliveryType deliveryType() {
+            if (status != Status.SUCCEEDED) return DeliveryType.NONE;
+            if (png != null) return DeliveryType.INLINE_PNG;
+            return imageUrl == null || imageUrl.isBlank() ? DeliveryType.NONE : DeliveryType.REMOTE_URL;
+        }
         public static Result accepted(String taskId, String requestId) {
             if (taskId == null || !taskId.matches("[A-Za-z0-9_-]{1,128}"))
                 throw new BusinessException("生图服务没有返回有效任务，请核对平台请求记录后重试");

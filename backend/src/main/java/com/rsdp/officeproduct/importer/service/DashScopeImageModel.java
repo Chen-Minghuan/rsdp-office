@@ -3,7 +3,6 @@ package com.rsdp.officeproduct.importer.service;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.service.prompt.PromptResources;
-import com.rsdp.officeproduct.importer.office.service.RenderGenerationOptions;
 import com.rsdp.officeproduct.importer.service.render.RenderImageModel;
 import org.springframework.stereotype.Component;
 import org.springframework.http.*;
@@ -20,7 +19,8 @@ public record DashScopeImageModel(RestTemplate http, RenderImageModel.Settings s
     @Component
     public record Factory(RestTemplate http) implements RenderImageModel.Factory {
         public String format() { return "dashscope"; }
-        public Capabilities supported() { return new Capabilities(false, false, false, true, true, Extension.DIRECT, true, false, 3); }
+        public ExecutionMode executionMode() { return ExecutionMode.REMOTE_ASYNC; }
+        public Capabilities supported() { return new Capabilities(false, false, false, true, true, Extension.DIRECT, true, 3); }
         public DashScopeImageModel create(Settings settings) { return new DashScopeImageModel(http, settings); }
     }
     private static final String NEGATIVE = PromptResources.load("prompts/render/negative.md").strip();
@@ -53,7 +53,7 @@ public record DashScopeImageModel(RestTemplate http, RenderImageModel.Settings s
         return settings.connection().validHttps() && base().endsWith("/api/v1");
     }
 
-    private JsonNode submit(List<byte[]> references, String prompt, RenderGenerationOptions options) {
+    private JsonNode submit(List<byte[]> references, String prompt, GenerationParameters options) {
         List<Map<String, String>> content = new ArrayList<>();
         for (byte[] reference : references) content.add(Map.of("image", "data:image/png;base64," + Base64.getEncoder().encodeToString(reference)));
         content.add(Map.of("text", prompt));

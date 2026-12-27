@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
+import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright'
@@ -9,7 +10,7 @@ const reservation = createServer()
 await new Promise(resolve => reservation.listen(0, '127.0.0.1', resolve))
 const port = reservation.address().port
 await new Promise(resolve => reservation.close(resolve))
-const baseUrl = `http://127.0.0.1:${port}`
+const baseUrl = `http://localhost:${port}`
 const app = spawn(process.execPath, ['.output/server/index.mjs'], { cwd, env: { ...process.env, PORT: String(port), NITRO_PORT: String(port), HOST: '127.0.0.1', NITRO_HOST: '127.0.0.1' }, stdio: 'ignore' })
 const picture = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aV1sAAAAASUVORK5CYII=', 'base64')
 const floorId = 'OFLR-RENDER'
@@ -140,7 +141,14 @@ try {
     }
     return respond([])
   })
-  await context.route('**/uploads/render-previews/**', route => route.fulfill({ contentType: 'image/png', headers: { 'Access-Control-Allow-Origin': '*' }, body: picture }))
+  await context.route('**/uploads/render-previews/**', async route => {
+    const headers = { 'Access-Control-Allow-Origin': baseUrl, 'Access-Control-Allow-Credentials': 'true' }
+    const request = route.request()
+    if (request.resourceType() === 'fetch' && !(await request.headerValue('cookie'))?.includes('RSDP_SESSION=mock')) {
+      return route.fulfill({ status: 401, headers, json: { code: 401, message: '请先登录' } })
+    }
+    return route.fulfill({ contentType: 'image/png', headers, body: picture })
+  })
   page = await context.newPage()
   const pageErrors = []
   page.on('pageerror', error => pageErrors.push(error.message))
@@ -199,9 +207,14 @@ try {
   await page.getByText('布局已变化，需重新生成', { exact: true }).waitFor()
   assert.equal(await page.evaluate(key => JSON.parse(localStorage.getItem(key)).objects.find(item => item.id === 'F1').x, storageKey), -5300)
   assert.equal(submissions.length, 1, '恢复查询不得再次提交生图')
-  const download = page.waitForEvent('download')
-  await page.getByRole('button', { name: '下载图片', exact: true }).click()
-  assert.match((await download).suggestedFilename(), /概念效果图.*\.png$/)
+  const downloadButton = page.getByRole('button', { name: '下载图片', exact: true })
+  await downloadButton.click()
+  await page.getByRole('alert').filter({ hasText: /请重新登录/ }).waitFor({ timeout: 5000 })
+  await context.addCookies([{ name: 'RSDP_SESSION', value: 'mock', url: baseUrl, httpOnly: true, sameSite: 'Lax' }])
+  const [download] = await Promise.all([page.waitForEvent('download'), downloadButton.click()])
+  assert.match(download.suggestedFilename(), /概念效果图.*\.png$/)
+  assert.deepEqual(await readFile(await download.path()), picture)
+  assert.equal(submissions.length, 1, '下载不重新提交生图')
   await page.getByText('查看图2 · 平面布局', { exact: true }).click()
   await page.getByAltText('平面布局参考').waitFor()
 

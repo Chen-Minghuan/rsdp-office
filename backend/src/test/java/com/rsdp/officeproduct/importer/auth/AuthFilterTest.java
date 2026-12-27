@@ -1,6 +1,7 @@
 package com.rsdp.officeproduct.importer.auth;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.rsdp.officeproduct.importer.config.WebConfig;
 import com.rsdp.officeproduct.importer.entity.OfficeUser;
 import com.rsdp.officeproduct.importer.entity.OfficeUserSession;
 import jakarta.servlet.FilterChain;
@@ -54,6 +55,31 @@ class AuthFilterTest {
         assertTrue(filter.shouldNotFilter(new MockHttpServletRequest("GET", "/api/auth/login")));
         assertTrue(filter.shouldNotFilter(new MockHttpServletRequest("GET", "/assets/index.js")));
         assertTrue(filter.shouldNotFilter(new MockHttpServletRequest("OPTIONS", "/api/v1/products")));
+    }
+
+    @Test
+    void renderDownloadCorsPreservesSessionAndUnauthorizedResponse() throws Exception {
+        var cors = new WebConfig().corsFilterRegistration().getFilter();
+        String origin = "http://localhost:3001";
+        for (boolean loggedIn : new boolean[] { true, false }) {
+            var request = new MockHttpServletRequest("GET", "/uploads/render-previews/RPRE-11111111-1111-1111-1111-111111111111.png");
+            request.setServerPort(8082);
+            request.addHeader("Origin", origin);
+            var response = new MockHttpServletResponse();
+            var auth = mock(AuthService.class);
+            when(auth.isEnabled()).thenReturn(true);
+            when(auth.checkSession(request)).thenReturn(new AuthService.SessionCheck(null, null, null));
+            var filter = loggedIn ? filterForSession(request) : new AuthFilter(auth, new ObjectMapper());
+            var chain = mock(FilterChain.class);
+
+            cors.doFilter(request, response, (req, res) -> filter.doFilter(req, res, chain));
+
+            assertEquals(loggedIn ? 200 : 401, response.getStatus());
+            assertEquals(origin, response.getHeader("Access-Control-Allow-Origin"));
+            assertEquals("true", response.getHeader("Access-Control-Allow-Credentials"));
+            if (loggedIn) verify(chain).doFilter(request, response);
+            else verifyNoInteractions(chain);
+        }
     }
 
     @Test

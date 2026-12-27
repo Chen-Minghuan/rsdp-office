@@ -61,12 +61,13 @@ class RenderPreviewServiceTest {
 
     private record TestFactory(RenderImageModel.Factory factory, RenderImageModel client) implements RenderImageModel.Factory {
         public String format() { return factory.format(); }
+        public RenderImageModel.ExecutionMode executionMode() { return factory.executionMode(); }
+        public boolean supportsDeferredDownload() { return factory.supportsDeferredDownload(); }
         public RenderImageModel.Capabilities supported() { return factory.supported(); }
         public RenderImageModel create(RenderImageModel.Settings settings) {
             when(client.settings()).thenReturn(settings);
             when(client.option()).thenReturn(settings.option());
             when(client.capabilities()).thenReturn(settings.option().capabilities());
-            when(client.configure(any(),anyBoolean(),anyBoolean(),any())).thenCallRealMethod();
             try (var real = factory.create(settings)) {
                 doReturn(real.platform()).when(client).platform();
                 doReturn(real.leaseMinutes()).when(client).leaseMinutes();
@@ -428,7 +429,31 @@ class RenderPreviewServiceTest {
         assertEquals(List.of(QWEN,MINI),service.modelOptions().models());
         when(openAi.available()).thenReturn(true);
         assertEquals(List.of(QWEN,MINI,CHAT),service.modelOptions().models());
-        assertFalse(json.valueToTree(service.modelOptions()).has("defaultModel"));
+        var catalog = json.valueToTree(service.modelOptions());
+        assertFalse(catalog.has("defaultModel"));
+        assertEquals(BooleanNode.FALSE, catalog.at("/options/0/capabilities/background"));
+        assertEquals(BooleanNode.TRUE, catalog.at("/options/1/capabilities/background"));
+        assertEquals(BooleanNode.TRUE, catalog.at("/options/2/capabilities/background"));
+        assertEquals("AUTOMATIC", catalog.at("/options/1/capabilities/promptExtend").asText());
+        assertEquals(9, catalog.at("/options/1/capabilities").size());
+        assertFalse(catalog.toString().contains("executionMode"));
+        assertFalse(catalog.toString().contains("supportsDeferredDownload"));
+        var created = service.create("PROJECT", request(MINI));
+        assertEquals(RenderPreviewScene.canonical(catalog.at("/options/1")), created.path("modelOption"));
+        assertEquals(created.path("modelOption"), created.at("/productReferences/modelOption"));
+    }
+
+    @Test void auditPendingUsesSavedBackgroundFlagEvenIfModelIsNoLongerRegistered() {
+        var created = service.create("PROJECT", request(MINI));
+        String id = created.path("previewId").asText();
+        var entry = records.get(id);
+        entry.setStatus("SUCCEEDED");
+        entry.setImageUrl("saved.png");
+        entry.setUpdatedAt(LocalDateTime.now());
+        service = newService(new RenderImageModelResolver(mock(RenderImageModelRegistry.class)));
+        var historical = service.get("PROJECT", id);
+        assertEquals(created.path("modelOption"), historical.path("modelOption"));
+        assertTrue(historical.path("auditPending").asBoolean());
     }
 
     @Test void nanoBananaPollsItsOwnJobAndRetriesDownloadWithoutResubmitting() {
@@ -485,6 +510,81 @@ class RenderPreviewServiceTest {
         assertFalse(submitted(openAi,CHAT).options().promptExtend());
         verify(openAi,never()).poll(anyString());
         verifyNoInteractions(provider,miniMax,gemini);
+    }
+
+    private RenderImageModel registerStudio(boolean deferred) {
+        var studio = mock(RenderImageModel.class);
+        var factory = mock(RenderImageModel.Factory.class);
+        when(factory.format()).thenReturn("studio");
+        when(factory.executionMode()).thenReturn(RenderImageModel.ExecutionMode.LOCAL_SYNC);
+        when(factory.supportsDeferredDownload()).thenReturn(deferred);
+        when(factory.supported()).thenReturn(new RenderImageModel.Capabilities(true, false, false, false, false,
+            RenderImageModel.Extension.NONE, false, 3));
+        var config = new RenderProperties.ModelConfig();
+        config.setModelName("studio-image");
+        config.setBaseUrl("https://studio.example.test");
+        var settings = RenderImageModelRegistry.settings(factory, config);
+        when(studio.settings()).thenReturn(settings);
+        when(studio.option()).thenReturn(settings.option());
+        when(studio.capabilities()).thenReturn(settings.option().capabilities());
+        var registry = mock(RenderImageModelRegistry.class);
+        when(registry.require("studio-image")).thenReturn(studio);
+        service = newService(new RenderImageModelResolver(registry));
+        return studio;
+    }
+
+    @Test void anotherSyncProtocolCanResumeDownloadsWithoutPollingOrRegenerating() {
+        var studio = registerStudio(true);
+        String url = "https://studio.example.test/result.png";
+        when(studio.submit(any())).thenReturn(Result.generated("request", null, url));
+        when(studio.download(same(files), anyString(), eq(url)))
+            .thenThrow(new RenderPreviewFiles.DownloadFailure(true, "HTTP 429")).thenReturn("staged");
+        when(files.publishDownload(anyString(), anyString())).thenReturn("published.png");
+        var created = service.create("PROJECT", request("studio-image"));
+        assertEquals("studio", created.at("/modelOption/format").asText());
+        String id = created.path("previewId").asText();
+        scheduledTask(id).run();
+        var entry = records.get(id);
+        assertEquals("DOWNLOAD_PENDING", entry.getStatus());
+        assertEquals(url, entry.getProviderImageUrl());
+        resume(entry).run();
+        assertEquals("SUCCEEDED", entry.getStatus());
+        assertEquals("published.png", entry.getImageUrl());
+        assertNull(entry.getProviderImageUrl());
+        verify(studio).submit(any());
+        verify(studio, times(2)).download(same(files), anyString(), eq(url));
+        verify(studio, never()).poll(any());
+    }
+
+    @Test void syncUrlWithoutRecoveryDownloadsDirectlyAndCannotResume() {
+        var studio = registerStudio(false);
+        String url = "https://studio.example.test/result.png";
+        when(studio.submit(any())).thenReturn(Result.generated("request", null, url));
+        String id = service.create("PROJECT", request("studio-image")).path("previewId").asText();
+        when(studio.download(files, id, url)).thenReturn("result.png");
+        scheduledTask(id).run();
+        var entry = records.get(id);
+        assertEquals("SUCCEEDED", entry.getStatus());
+        assertEquals("result.png", entry.getImageUrl());
+        assertEquals(0, entry.getDownloadAttempts());
+        assertNull(entry.getProviderImageUrl());
+        verify(files, never()).publishDownload(any(), any());
+    }
+
+    @Test void inlineImageBeatsUrlAndMissingImageFailsWithoutDownloading() {
+        byte[] png = {1, 2, 3};
+        when(openAi.submit(any())).thenReturn(Result.generated("inline", png, SIGNED_RESULT), Result.generated("empty", null, " "));
+        when(files.savePngResult(anyString(), same(png))).thenReturn("inline.png");
+        String id = service.create("PROJECT", request(CHAT)).path("previewId").asText();
+        scheduledTask(id).run();
+        assertEquals("inline.png", records.get(id).getImageUrl());
+        var missing = request(CHAT);
+        missing.setClientChangeId("CHANGE-MISSING");
+        String missingId = service.create("PROJECT", missing).path("previewId").asText();
+        scheduledTask(missingId).run();
+        assertEquals("FAILED", records.get(missingId).getStatus());
+        assertTrue(records.get(missingId).getErrorMessage().contains("没有返回图片"));
+        verify(openAi, never()).download(any(), any(), any());
     }
 
     private RenderPreview startUrlDownload() {

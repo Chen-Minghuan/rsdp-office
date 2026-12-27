@@ -1,6 +1,6 @@
 package com.rsdp.officeproduct.importer.service.render;
 
-import com.rsdp.officeproduct.importer.office.service.RenderGenerationOptions;
+import com.rsdp.officeproduct.importer.service.render.RenderImageModel.GenerationParameters;
 import com.rsdp.officeproduct.importer.service.TtapiImageClient;
 import com.rsdp.officeproduct.importer.service.RenderPreviewFiles;
 import org.junit.jupiter.api.Test;
@@ -12,7 +12,7 @@ class TtapiImageModelTest {
     @Test void submitsTtapiJobThenPollsAndDownloadsUsingSubmittedGateway() {
         var http = mock(TtapiImageClient.class);
         var files = mock(RenderPreviewFiles.class);
-        var input = new RenderImageModel.Request(List.of(new byte[]{1}), "布局", RenderGenerationOptions.baseline());
+        var input = new RenderImageModel.Request(List.of(new byte[]{1}), "布局", new GenerationParameters(false, null));
         String base = "https://relay.example.test";
         String url = base + "/image.png";
         when(http.submit("native", input.references(), input.prompt())).thenReturn(new TtapiImageClient.Submission("job", "req"));
@@ -25,7 +25,8 @@ class TtapiImageModelTest {
         config.setBaseUrl(base);
         var settings = RenderImageModelRegistry.settings(new TtapiImageModel.Factory(null), config);
         try (var client = new TtapiImageModel(settings, http)) {
-            assertFalse(client.capabilities().background());
+            assertEquals(RenderImageModel.ExecutionMode.REMOTE_ASYNC, client.option().executionMode());
+            assertFalse(client.option().canDeferDownload());
             var result = client.submit(input);
             assertEquals(RenderImageModel.Result.accepted("job", "req"), result);
             var done = client.poll(result.taskId());

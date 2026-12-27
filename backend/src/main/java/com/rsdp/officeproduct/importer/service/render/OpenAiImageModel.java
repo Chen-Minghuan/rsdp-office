@@ -16,7 +16,9 @@ public final class OpenAiImageModel implements RenderImageModel {
 
     @Component public record Factory(ObjectMapper json) implements RenderImageModel.Factory {
         public String format() { return "openAI"; }
-        public Capabilities supported() { return new Capabilities(true, true, true, false, false, Extension.NONE, false, true, 16); }
+        public ExecutionMode executionMode() { return ExecutionMode.LOCAL_SYNC; }
+        public boolean supportsDeferredDownload() { return true; }
+        public Capabilities supported() { return new Capabilities(true, true, true, false, false, Extension.NONE, false, 16); }
         public OpenAiImageModel create(Settings settings) {
             var client = new OpenAiImageClient(settings.connection(), json);
             try { return new OpenAiImageModel(settings, client); }

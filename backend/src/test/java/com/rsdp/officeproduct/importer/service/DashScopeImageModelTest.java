@@ -3,7 +3,7 @@ package com.rsdp.officeproduct.importer.service;
 import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.config.RenderProperties.ModelConfig;
 import com.rsdp.officeproduct.importer.service.render.RenderImageModelRegistry;
-import com.rsdp.officeproduct.importer.office.service.RenderGenerationOptions;
+import com.rsdp.officeproduct.importer.service.render.RenderImageModel.GenerationParameters;
 import com.rsdp.officeproduct.importer.service.render.RenderImageModel.Request;
 import com.rsdp.officeproduct.importer.service.render.RenderImageModel.Status;
 import java.util.List;
@@ -42,7 +42,7 @@ class DashScopeImageModelTest {
             .andExpect(jsonPath("$.parameters.negative_prompt").value(org.hamcrest.Matchers.containsString("规格表")))
             .andExpect(jsonPath("$.parameters.negative_prompt").value(org.hamcrest.Matchers.containsString("多视图拼贴")))
             .andRespond(withSuccess("{\"output\":{\"task_id\":\"task-1\",\"task_status\":\"PENDING\"}}",MediaType.APPLICATION_JSON));
-        var request=new Request(List.of(new byte[]{1,2}), "布局", RenderGenerationOptions.baseline());
+        var request=new Request(List.of(new byte[]{1,2}), "布局", new GenerationParameters(true, null));
         assertEquals("task-1",client.submit(request).taskId());
         assertFalse(client.settings().toString().contains("test-secret")); server.verify();
     }
@@ -52,12 +52,12 @@ class DashScopeImageModelTest {
             .andExpect(jsonPath("$.input.messages[0].content[1].image").value("data:image/png;base64,Ag=="))
             .andExpect(jsonPath("$.input.messages[0].content[2].text").value("商品外观"))
             .andRespond(withSuccess("{\"output\":{\"task_id\":\"task-2\"}}",MediaType.APPLICATION_JSON));
-        var options=RenderGenerationOptions.baseline();
+        var options=new GenerationParameters(true, null);
         client.submit(new Request(List.of(new byte[]{1},new byte[]{2}),"商品外观",options)); server.verify();
         assertThrows(BusinessException.class,()->client.submit(new Request(List.of(new byte[0],new byte[0],new byte[0],new byte[0]),"x",options)));
     }
     @Test void directPromptExtensionAndSeedAreSentForTheExplicitExperiment() {
-        var options=RenderGenerationOptions.from("CONCISE_V11","GUIDE_PLAN_PRODUCT",true,1101L,1);
+        var options=new GenerationParameters(true, 1101L);
         server.expect(anything()).andExpect(jsonPath("$.parameters.prompt_extend").value(true)).andExpect(jsonPath("$.parameters.prompt_extend_mode").value("direct"))
             .andExpect(jsonPath("$.parameters.seed").value(1101)).andRespond(withSuccess("{\"output\":{\"task_id\":\"task-direct\"}}",MediaType.APPLICATION_JSON));
         client.submit(new Request(List.of(new byte[]{1}),"精简",options));server.verify();
@@ -69,7 +69,7 @@ class DashScopeImageModelTest {
         assertThrows(BusinessException.class,()->client.poll("../other")); server.verify();
     }
     @Test void missingKeyWrongEndpointAndProviderErrorsAreExplicitAndRedacted() {
-        var request=new Request(List.of(new byte[0]),"x",RenderGenerationOptions.baseline());
+        var request=new Request(List.of(new byte[0]),"x",new GenerationParameters(true, null));
         var missing=model(client.base(),"");
         var wrong=model("https://dashscope.aliyuncs.com/compatible-mode/v1","test-secret");
         assertThrows(BusinessException.class,()->missing.submit(request));

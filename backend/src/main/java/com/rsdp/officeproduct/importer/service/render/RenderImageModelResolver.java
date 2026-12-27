@@ -1,11 +1,10 @@
 package com.rsdp.officeproduct.importer.service.render;
 
+import com.fasterxml.jackson.annotation.JsonUnwrapped;
 import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.rsdp.officeproduct.importer.common.BusinessException;
-import com.rsdp.officeproduct.importer.office.dto.RenderPreviewRequest;
-import com.rsdp.officeproduct.importer.office.service.RenderGenerationOptions;
-import com.rsdp.officeproduct.importer.service.render.RenderImageModel.Extension;
+import com.rsdp.officeproduct.importer.service.render.RenderImageModel.Capabilities;
+import com.rsdp.officeproduct.importer.service.render.RenderImageModel.ExecutionMode;
 import com.rsdp.officeproduct.importer.service.render.RenderImageModel.Option;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
@@ -17,11 +16,18 @@ import java.util.Objects;
 public class RenderImageModelResolver {
     private final RenderImageModelRegistry registry;
 
-    public record Options(List<String> models, List<Option> options) {}
+    public record Options(List<String> models, List<ModelOption> options) {}
+    public record ModelCapabilities(@JsonUnwrapped Capabilities features, boolean background) {}
+    public record ModelOption(String id, String label, String format, String alternateFormat, ModelCapabilities capabilities) {
+        public static ModelOption from(Option option) {
+            return new ModelOption(option.id(), option.label(), option.format(), option.alternateFormat(),
+                new ModelCapabilities(option.capabilities(), option.executionMode() == ExecutionMode.LOCAL_SYNC));
+        }
+    }
 
     public Options options() {
-        var options = registry.available();
-        var ids = options.stream().map(Option::id).toList();
+        var options = registry.available().stream().map(ModelOption::from).toList();
+        var ids = options.stream().map(ModelOption::id).toList();
         return new Options(ids, options);
     }
 
@@ -36,20 +42,9 @@ public class RenderImageModelResolver {
         return binding;
     }
 
-    public RenderGenerationOptions configure(RenderImageModel model, RenderPreviewRequest request, RenderGenerationOptions options) {
-        return model.configure(options, request.isPreserveLayout(), request.getPromptMode() == null, request.getPromptExtend());
-    }
-
-    public ObjectNode manifest(RenderImageModel binding, RenderGenerationOptions options) {
-        var generation = options.manifest();
-        if (binding.settings().sampleGroup() != null) generation.put("sampleGroup", binding.settings().sampleGroup());
-        if (binding.option().capabilities().promptExtend() == Extension.AUTOMATIC) generation.put("promptExtendMode", "automatic");
-        return generation;
-    }
-
-    public Option historicalOption(String model) {
+    public ModelOption historicalOption(String model) {
         var binding = registry.find(model);
-        return binding == null ? null : binding.option();
+        return binding == null ? null : ModelOption.from(binding.option());
     }
 
     public String platform(String model) {
@@ -65,7 +60,7 @@ public class RenderImageModelResolver {
     public RenderImageModel download(String id, String submittedBaseUrl, JsonNode route) {
         var binding = registry.require(id);
         var settings = binding.settings();
-        if (!"openAI".equals(binding.option().format()) || !"openAI".equals(historicalFormat(route, ""))
+        if (!binding.option().canDeferDownload() || !binding.option().format().equals(historicalFormat(route, ""))
             || !settings.modelName().equals(route.path("modelName").asText())
             || !Objects.equals(settings.connection().baseUrl(), submittedBaseUrl)) {
             throw new BusinessException("生图模型、协议或地址已变化，请核对下载配置");
@@ -77,7 +72,7 @@ public class RenderImageModelResolver {
         var binding = registry.require(id);
         var settings = binding.settings();
         String savedFormat = historicalFormat(route, binding.option().format());
-        if (!Objects.equals(settings.connection().baseUrl(), submittedBaseUrl) || binding.option().capabilities().background()
+        if (!Objects.equals(settings.connection().baseUrl(), submittedBaseUrl) || binding.option().executionMode() != ExecutionMode.REMOTE_ASYNC
             || !settings.modelName().equals(route.path("modelName").asText(id))
             || !savedFormat.equals(binding.option().format())) {
             throw new BusinessException("生图服务配置已变化，请恢复提交时的模型、请求格式和地址后查询");

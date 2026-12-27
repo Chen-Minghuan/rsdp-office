@@ -4,7 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.config.RenderProperties;
 import com.rsdp.officeproduct.importer.config.RenderProperties.ModelConfig;
-import com.rsdp.officeproduct.importer.office.service.RenderGenerationOptions;
+import com.rsdp.officeproduct.importer.service.render.RenderImageModel.GenerationParameters;
 import com.rsdp.officeproduct.importer.service.DashScopeImageModel;
 import com.rsdp.officeproduct.importer.service.MiniMaxImageModel;
 import org.junit.jupiter.api.Test;
@@ -47,6 +47,7 @@ class RenderImageModelRegistryTest {
         var factory = mock(RenderImageModel.Factory.class);
         var first = mock(RenderImageModel.class);
         when(factory.format()).thenReturn("dashscope");
+        when(factory.executionMode()).thenReturn(RenderImageModel.ExecutionMode.REMOTE_ASYNC);
         when(factory.supported()).thenReturn(new DashScopeImageModel.Factory(http).supported());
         when(factory.create(any())).thenReturn(first);
         assertThrows(IllegalArgumentException.class, () -> new RenderImageModelRegistry(properties, List.of(factory)));
@@ -88,8 +89,9 @@ class RenderImageModelRegistryTest {
             assertThrows(BusinessException.class, () -> resolver.resolve("disabled"));
             assertThrows(BusinessException.class, () -> resolver.resolve("missing"));
             assertNotSame(registry.require("local-a"), registry.require("local-b"));
-            var seeded = RenderGenerationOptions.from(null, null, null, 42L, null);
-            assertThrows(BusinessException.class, () -> registry.require("local-a").configure(seeded, false, true, null));
+            var seeded = new GenerationParameters(true, 42L);
+            assertThrows(BusinessException.class, () -> registry.require("local-a").submit(
+                new RenderImageModel.Request(List.of(new byte[]{1}), "布局", seeded)));
             assertEquals(2, registry.require("local-a").capabilities().maxReferences());
             assertEquals(3, registry.require("local-b").capabilities().maxReferences());
             for (var config : List.of(first, second, third)) {
@@ -101,7 +103,7 @@ class RenderImageModelRegistryTest {
             }
             for (var id : resolver.options().models()) {
                 var instance = resolver.resolve(id);
-                var options = instance.configure(id.equals("local-b") ? seeded : RenderGenerationOptions.baseline(), false, true, null);
+                var options = id.equals("local-b") ? seeded : new GenerationParameters(true, null);
                 assertEquals("task", instance.submit(new RenderImageModel.Request(List.of(new byte[]{1}), "布局", options)).taskId());
             }
             server.verify();

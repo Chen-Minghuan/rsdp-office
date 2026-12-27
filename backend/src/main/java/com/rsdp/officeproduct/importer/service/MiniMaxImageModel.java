@@ -27,7 +27,8 @@ public class MiniMaxImageModel implements RenderImageModel {
     @Component
     public record Factory(ObjectMapper json) implements RenderImageModel.Factory {
         public String format() { return "minimax"; }
-        public Capabilities supported() { return new Capabilities(true, true, true, false, false, Extension.AUTOMATIC, false, true, 3); }
+        public ExecutionMode executionMode() { return ExecutionMode.LOCAL_SYNC; }
+        public Capabilities supported() { return new Capabilities(true, true, true, false, false, Extension.AUTOMATIC, false, 3); }
         public MiniMaxImageModel create(Settings settings) { return new MiniMaxImageModel(settings, json); }
     }
     private static final Set<String> BASE_URLS = Set.of("https://api.minimax.cn/v1", "https://api.minimax.io/v1");

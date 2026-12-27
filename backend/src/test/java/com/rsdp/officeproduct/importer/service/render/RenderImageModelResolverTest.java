@@ -41,6 +41,8 @@ class RenderImageModelResolverTest {
             assertThrows(BusinessException.class, () -> resolver.download("openAI-model", base, route));
             route.put("modelName", "openAI-model");
             assertInstanceOf(OpenAiImageModel.class, resolver.download("openAI-model", base, route));
+            assertThrows(BusinessException.class, () -> resolver.download("openAI-model", base, route.deepCopy().removeAll().put("modelName", "openAI-model")));
+            assertThrows(BusinessException.class, () -> resolver.download("openAI-model", base, route.deepCopy().put("modelName", "another-model")));
             assertThrows(BusinessException.class, () -> resolver.download("openAI-model", base + "/other", route));
             route.put("format", "ttapi");
             assertThrows(BusinessException.class, () -> resolver.download("openAI-model", base, route));

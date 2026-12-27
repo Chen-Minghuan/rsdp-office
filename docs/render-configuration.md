@@ -1,6 +1,6 @@
 # 单空间 AI 效果图
 
-更新日期：2026-12-26。空间效果图可选 `gemini-nano-banana-3`（默认走 OpenAI 兼容中转，可另配 TTAPI 专用协议）、MiniMax H3 和 Qwen Image。各模型使用当前空间和家具参考图，结果由后端保存为 PNG。
+更新日期：2026-12-27。空间效果图可选 `gemini-nano-banana-3`（默认走 OpenAI 兼容中转，可另配 TTAPI 专用协议）、MiniMax H3 和 Qwen Image。各模型使用当前空间和家具参考图，结果由后端保存为 PNG。
 
 ## 使用方式
 
@@ -45,6 +45,8 @@ rsdp:
 ```
 
 `GET /api/v1/office/projects/{projectId}/render-previews/models` 返回 ID、显示名、格式和能力，不返回密钥或地址。`open-ai` 对外仍用 `openAI`。停用（`enabled: false`）或连接配置无效的模型不列入目录。可逐项设置 `max-references`、`decoration`、`decor-products`、`preserve-layout`、`instance-audit`、`seed`，省略时采用协议默认能力。重复 ID、缺少请求名、超出协议能力或旧的 `providers` 配置会阻止启动。新协议需增加类型化列表、注册入口及 `RenderImageModel` 和 Factory 实现。
+
+协议 Factory 必须声明 `executionMode()`：`LOCAL_SYNC` 使用本地共享调度器，`REMOTE_ASYNC` 提交远程任务后轮询。模型目录和快照保留 `capabilities.background`，前者为 `true`，后者为 `false`。同步协议若能按原路由安全重下图片，可声明 `supportsDeferredDownload()` 并实现受限下载；默认关闭。这些声明不是 YAML 配置项。详见 [RENDER-028](tasks/RENDER-028-generation-policy.md)。
 
 **旧部署迁移**：将 `rsdp.render.providers.<format>.models` 的每个字符串改为对应协议列表下的一项 `model-name`，复制原连接、能力、采样组和备用格式到各项，原 `openAI` 改用 `open-ai`。不改原 ID 时无需显式填写 `model-id`。内置配置已迁移，沿用[原地址与密钥环境变量](../backend/src/main/resources/application.yml)。Spring 配置覆盖列表时需提供完整列表。移除旧 `RSDP_RENDER_MODEL`、`RSDP_RENDER_TTAPI_PROTOCOL`，不按域名推断协议。没有默认模型，每次新建请求都必须明确选择模型，不自动切换备用地址。
 
@@ -142,6 +144,8 @@ RSDP_RENDER_BASE_URL=https://dashscope.aliyuncs.com/api/v1
 生图配置独立于 `DASHSCOPE_BASE_URL` 和 `RSDP_VISION_URL`，修改后重启后端；不替换现有 Qwen-VL 识别模型。
 Compose 已传入生图配置并为默认图片目录配置独立持久卷。手动部署同时备份数据库和图片目录。后端在读取 `/uploads/render-previews/**` 时按预览记录所属楼层核验读取权限，再流式返回已保存的图片。
 
+「下载图片」使用登录会话读取已保存的 PNG，不会重新生图。本地开发允许 `http://localhost` 和 `http://127.0.0.1` 的不同端口携带凭据读取效果图，前后端请使用相同主机名；部署环境沿用同源 `/uploads` 代理。见 [RENDER-029](tasks/RENDER-029-preview-image-download.md)。
+
 ## 接口与状态
 
 楼层路径：`/api/v1/office/projects/{floorId}/render-previews`。
@@ -175,7 +179,7 @@ Compose 已传入生图配置并为默认图片目录配置独立持久卷。手
 
 ### OpenAI 结果补下载
 
-仅 OpenAI 返回 HTTPS 地址时，先保存 `provider_request_id`、`provider_image_url` 和供应商完成时间，状态为 `DOWNLOAD_PENDING`。首次立即在原后台线程领取并下载，领取后为 `DOWNLOADING`。`imageUrl` 只返回发布后的本地 PNG；临时签名地址不写入响应或快照。不要开启 `RenderPreviewMapper` 的 SQL 参数调试日志。内联 PNG、百炼和 TTAPI 原有处理方式不变。
+支持延期下载的同步协议（当前仅 OpenAI）成功返回 HTTPS 地址且没有内联 PNG 时，先保存 `provider_request_id`、`provider_image_url` 和供应商完成时间，状态为 `DOWNLOAD_PENDING`。首次立即在原后台线程领取并下载，领取后为 `DOWNLOADING`。`imageUrl` 只返回发布后的本地 PNG；临时签名地址不写入响应或快照。不要开启 `RenderPreviewMapper` 的 SQL 参数调试日志。内联 PNG 直接保存，未启用延期下载的 URL 直接下载，百炼和 TTAPI 仍在轮询成功后下载。
 
 HTTP 408、429、5xx、临时网络或保存失败时，最早在 5、15、30 秒后由成员查询详情触发下一次下载，共最多 4 次。补下载排队最多 30 秒，调度拒绝或排队过期后延迟 5 秒再领取，不计下载次数。执行租约 2 分钟；服务重启后按记录和租约恢复。没有定时扫描，关闭弹窗会暂停后续查询，已领取的下载继续。列表、管理员巡查和重复创建请求不会补下载。链接可能提前失效，建议尽快重新打开弹窗；任务创建满 23 小时后不再启动新下载。
 

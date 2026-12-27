@@ -378,8 +378,12 @@ function useProductDecoration(job: RenderPreview) {
 async function download(job: RenderPreview) {
   error.value = ''
   try {
-    const response = await fetch(api.imageUrl(job.layoutSafeImageUrl || job.imageUrl))
-    if (!response.ok) throw new Error('图片下载失败，请重试')
+    const imageUrl = api.imageUrl(job.layoutSafeImageUrl || job.imageUrl)
+    if (!imageUrl) throw new Error('图片地址无效，请刷新后重试')
+    const response = await fetch(imageUrl, { credentials: 'include' })
+    if (response.status === 401) throw new Error('登录已过期，请重新登录后下载图片')
+    if (response.status === 404) throw new Error('图片不存在或无权访问')
+    if (!response.ok || !response.headers.get('content-type')?.startsWith('image/png')) throw new Error('图片下载失败，请重试')
     const url = URL.createObjectURL(await response.blob())
     const anchor = document.createElement('a')
     anchor.href = url; anchor.download = `${job.zoneName}-${imageKind(job)}-${job.previewId}.png`; anchor.click()

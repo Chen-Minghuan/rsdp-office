@@ -8,7 +8,8 @@ import org.springframework.stereotype.Component;
 public record TtapiImageModel(RenderImageModel.Settings settings, TtapiImageClient client) implements RenderImageModel {
     @Component public record Factory(ObjectMapper json) implements RenderImageModel.Factory {
         public String format() { return "ttapi"; }
-        public Capabilities supported() { return new Capabilities(true, true, true, false, false, Extension.NONE, false, false, 16); }
+        public ExecutionMode executionMode() { return ExecutionMode.REMOTE_ASYNC; }
+        public Capabilities supported() { return new Capabilities(true, true, true, false, false, Extension.NONE, false, 16); }
         public TtapiImageModel create(Settings settings) {
             return new TtapiImageModel(settings, new TtapiImageClient(settings.connection(), json));
         }

@@ -70,7 +70,7 @@ public final class RenderImageModelRegistry implements DisposableBean {
         String alternate = definition.getAlternateFormat();
         if (alternate != null) alternate = migratedFormat(alternate);
         var option = new Option(id, label.isEmpty() ? name : label, canonicalFormat(factory.format()), alternate,
-            restrict(definition, factory.supported()));
+            restrict(definition, factory.supported()), Objects.requireNonNull(factory.executionMode()), factory.supportsDeferredDownload());
         var hosts = definition.getAllowedImageHosts().stream().map(RenderImageModelRegistry::exactHost)
             .collect(Collectors.toUnmodifiableSet());
         return new Settings(option, name, definition.connection(), definition.isEnabled(), definition.getSampleGroup(), hosts);
@@ -108,7 +108,7 @@ public final class RenderImageModelRegistry implements DisposableBean {
         }
         if (instanceAudit && !supported.instanceAudit()) throw new IllegalArgumentException("生图协议不支持逐件审核");
         return new Capabilities(supported.fixedScene(), decoration, products, preserve, instanceAudit,
-            supported.promptExtend(), seed, supported.background(), max);
+            supported.promptExtend(), seed, max);
     }
 
     public RenderImageModel find(String id) { return models.get(id); }

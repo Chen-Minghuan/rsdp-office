@@ -11,6 +11,9 @@ import com.rsdp.officeproduct.importer.office.mapper.OfficeWorkspaceLockMapper;
 import com.rsdp.officeproduct.importer.office.mapper.RenderPreviewMapper;
 import com.rsdp.officeproduct.importer.service.*;
 import com.rsdp.officeproduct.importer.service.render.RenderImageModel;
+import com.rsdp.officeproduct.importer.service.render.RenderImageModel.DeliveryType;
+import com.rsdp.officeproduct.importer.service.render.RenderImageModel.ExecutionMode;
+import com.rsdp.officeproduct.importer.service.render.RenderImageModel.GenerationParameters;
 import com.rsdp.officeproduct.importer.service.render.RenderImageModelResolver;
 import com.rsdp.officeproduct.importer.service.render.RenderTaskScheduler;
 import com.rsdp.officeproduct.importer.service.render.RenderTaskScheduler.RejectionReason;
@@ -58,13 +61,7 @@ public class RenderPreviewService {
         validateRequest(request);
         String model=models.requestedId(request.getModel());
         boolean preserve=request.isPreserveLayout();
-        var options=RenderGenerationOptions.from(request.getPromptMode(),request.getReferenceMode(),request.getPromptExtend(),request.getSeed(),request.getSampleIndex());
-        if(request.getSceneReference()!=null && request.getSceneReference().labelPoints()!=null) {
-            if(request.getDecoration()==null || preserve || !options.concise() || options.includePlan()) {
-                throw new BusinessException("自定义视角标签定位仅支持装修底图＋已选商品生成方式");
-            }
-            RenderSceneReference.requireValidLabelPointValues(request.getSceneReference().labelPoints());
-        }
+        var options = RenderGenerationPolicy.requested(request);
         var capture=RenderSceneReference.decode(request.getSceneReference());
         long requestStartedAt=System.currentTimeMillis();
         JsonNode expected=RenderPreviewScene.canonical(request.getExpectedSnapshot());
@@ -90,16 +87,10 @@ public class RenderPreviewService {
         if(selection.previous()!=null)return response(selection.previous());
 
         var binding = models.resolve(model);
-        var capabilities = binding.option().capabilities();
-        if(preserve && (!capabilities.preserveLayout() || !RenderPreviewScene.AUTOMATIC_VIEW.equals(request.getView())
-            || capture==null || request.getDecoration()!=null || !options.includePlan())) {
-            throw new BusinessException("保留排版需要支持此方式的模型、固定机位白模和实例平面图");
-        }
-        if(request.getDecoration()!=null) validateDecoration(request, capabilities);
-        if(capture!=null && !preserve && (!capabilities.fixedScene() || !RenderPreviewScene.AUTOMATIC_VIEW.equals(request.getView())
-            || request.getPromptMode()!=null&&!options.concise()))throw new BusinessException("当前生成方式不支持固定机位白模参考");
-        var effectiveOptions = models.configure(binding, request, options);
-        PreparedSubmission prepared=prepareSubmission(projectId,request,selection,effectiveOptions,requestStartedAt,binding,capture);
+        var capabilities = binding.capabilities();
+        boolean local = binding.option().executionMode() == ExecutionMode.LOCAL_SYNC;
+        var plan = RenderGenerationPolicy.resolve(binding, request, options);
+        PreparedSubmission prepared=prepareSubmission(projectId,request,selection,plan,requestStartedAt,binding,capture);
         if (prepared.referenceImages().size() > capabilities.maxReferences()) {
             throw new BusinessException("当前模型最多支持 " + capabilities.maxReferences() + " 张参考图，请减少商品或更换模型");
         }
@@ -113,7 +104,7 @@ public class RenderPreviewService {
             }
             // Product understanding can be slow. Recheck the design after the remote work and before reserving submission.
             currentScene(projectId,request);
-            if (capabilities.background()) {
+            if (local) {
                 long now = System.currentTimeMillis();
                 updateTiming(prepared.entry(), timing -> timing.put("queuedAt", now)
                     .put("queueDeadlineAt", scheduler.deadline(now)));
@@ -124,14 +115,15 @@ public class RenderPreviewService {
         if(!reservation.created())return response(reservation.entry());
 
         var entry = reservation.entry();
-        if (!capabilities.background()) {
-            return response(submit(entry, binding, prepared.referenceImages(), effectiveOptions));
+        var parameters = plan.parameters();
+        if (!local) {
+            return response(submit(entry, binding, prepared.referenceImages(), parameters));
         }
         ObjectNode reserved = response(entry);
         String previewId = entry.getPreviewId();
         long deadline = reserved.at("/generationTiming/queueDeadlineAt").asLong();
         boolean accepted = scheduler.schedule(model, previewId, deadline,
-            () -> runBackground(projectId, previewId, model, effectiveOptions),
+            () -> runBackground(projectId, previewId, model, parameters),
             reason -> rejectBackground(projectId, previewId, reason));
         if (accepted) return reserved;
         RenderPreview rejected = previews.findByFloorAndId(projectId, previewId);
@@ -166,7 +158,7 @@ public class RenderPreviewService {
         previews.update(entry);
     }
 
-    private void runBackground(String projectId, String previewId, String model, RenderGenerationOptions options) {
+    private void runBackground(String projectId, String previewId, String model, GenerationParameters parameters) {
         RenderPreview entry = inTransaction(() -> {
             RenderPreview current = previews.lock(projectId, previewId);
             var queued = submissionReferences(current).path("generationTiming");
@@ -194,7 +186,7 @@ public class RenderPreviewService {
         var current = previews.findByFloorAndId(projectId, previewId);
         var timing = submissionReferences(current).path("generationTiming");
         if (!timing.has("executionStartedAt") || !submissionLeaseActive(current, timing)) return;
-        submit(entry, client, references, options);
+        submit(entry, client, references, parameters);
     }
 
     private List<byte[]> loadReferences(RenderPreview entry, int maxReferences) {
@@ -213,18 +205,17 @@ public class RenderPreviewService {
         return references;
     }
 
-    private RenderPreview submit(RenderPreview entry, RenderImageModel client, List<byte[]> references, RenderGenerationOptions options) {
+    private RenderPreview submit(RenderPreview entry, RenderImageModel client, List<byte[]> references, GenerationParameters parameters) {
         String downloadUrl = null;
         try {
-            var input = new RenderImageModel.Request(references, entry.getPrompt(), options);
-            boolean background = client.capabilities().background();
-            if (background) updateTiming(entry,timing->timing.put("submittedAt",System.currentTimeMillis()));
+            var input = new RenderImageModel.Request(references, entry.getPrompt(), parameters);
+            boolean local = client.option().executionMode() == ExecutionMode.LOCAL_SYNC;
+            if (local) updateTiming(entry,timing->timing.put("submittedAt",System.currentTimeMillis()));
             var result = client.submit(input);
             entry.setProviderRequestId(result.requestId());
             entry.setProviderTaskId(result.taskId());
-            if (!background) updateTiming(entry,timing->timing.put("submittedAt",System.currentTimeMillis()));
-            if ("openAI".equals(client.option().format()) && result.status() == RenderImageModel.Status.SUCCEEDED
-                && result.png() == null && result.imageUrl() != null && !result.imageUrl().isBlank()) {
+            if (!local) updateTiming(entry,timing->timing.put("submittedAt",System.currentTimeMillis()));
+            if (client.option().canDeferDownload() && result.deliveryType() == DeliveryType.REMOTE_URL) {
                 updateTiming(entry, timing -> timing.put("providerCompletedAt", System.currentTimeMillis()));
                 downloadUrl = result.imageUrl();
             } else {
@@ -275,9 +266,10 @@ public class RenderPreviewService {
     }
 
     private PreparedSubmission prepareSubmission(String projectId,RenderPreviewRequest request,SceneSelection selection,
-                                                  RenderGenerationOptions options,long requestStartedAt,RenderImageModel binding,RenderSceneReference capture) {
+                                                  RenderGenerationPolicy.Plan plan,long requestStartedAt,RenderImageModel binding,RenderSceneReference capture) {
+        var options = plan.options();
         boolean preserve=request.isPreserveLayout();
-        boolean sceneReference=preserve||binding.option().capabilities().fixedScene()&&options.concise();
+        boolean sceneReference=plan.sceneReference();
         JsonNode scene=selection.scene();
         var bindings=RenderFurnitureBindings.from(scene);
         var spatial=RenderSpatialControl.prepare(scene,bindings,capture==null?null:capture.frame());
@@ -293,7 +285,7 @@ public class RenderPreviewService {
         ObjectNode storedScene=scene.deepCopy();
         ObjectNode references=storedScene.putObject("renderProductReferences");
         references.putObject("modelRoute").put("format", binding.option().format()).put("modelName", binding.settings().modelName());
-        references.set("modelOption", json.valueToTree(binding.option()));
+        references.set("modelOption", json.valueToTree(RenderImageModelResolver.ModelOption.from(binding.option())));
         entry.setCreatedAt(LocalDateTime.now());entry.setUpdatedAt(entry.getCreatedAt());
         boolean decorated=request.getDecoration()!=null;
         if(decorated && request.getReferenceMode()==null) return prepareDecoration(entry,selection,request,capture,requestStartedAt,storedScene);
@@ -333,9 +325,7 @@ public class RenderPreviewService {
         for(var label:bindingGuide.labels())guideLabels.addObject().put("referenceId",label.referenceId()).put("furnitureId",label.furnitureId()).put("x",label.x()).put("y",label.y());
         referenceImages.addAll(products.images());references.set("layoutContext",physicalContext.facts());
         references.put("version",options.concise()||options.promptExtend()?RenderGenerationOptions.EXPERIMENT_VERSION:RenderProductReferences.VERSION);
-        var generation=models.manifest(binding, options);
-        if(sceneReference)generation.put("promptVersion","visual-task-v2-instance-scene").put("planHasInstanceLabels",true);
-        references.set("generationExperiment",generation);
+        references.set("generationExperiment", plan.manifest(binding.settings()));
         references.putObject("generationTiming").put("requestStartedAt",requestStartedAt).put("submitStartedAt",System.currentTimeMillis());
         references.set("items",products.manifest());references.set("productUnderstanding",products.understanding());
         var urls=references.putArray("sheetUrls");
@@ -458,12 +448,14 @@ public class RenderPreviewService {
             }
             case SUCCEEDED -> {
                 updateTiming(entry, timing -> timing.put("providerCompletedAt", System.currentTimeMillis()));
-                if (result.png() == null && (result.imageUrl() == null || result.imageUrl().isBlank())) {
-                    failSubmission(entry, "生图任务已结束，但没有返回图片，请核对" + client.platform() + "请求记录");
-                    return;
+                switch (result.deliveryType()) {
+                    case INLINE_PNG -> entry.setImageUrl(files.savePngResult(entry.getPreviewId(), result.png()));
+                    case REMOTE_URL -> entry.setImageUrl(client.download(files, entry.getPreviewId(), result.imageUrl()));
+                    case NONE -> {
+                        failSubmission(entry, "生图任务已结束，但没有返回图片，请核对" + client.platform() + "请求记录");
+                        return;
+                    }
                 }
-                entry.setImageUrl(result.png() != null ? files.savePngResult(entry.getPreviewId(), result.png())
-                    : client.download(files, entry.getPreviewId(), result.imageUrl()));
                 entry.setStatus("SUCCEEDED");
                 entry.setErrorMessage(null);
                 updateTiming(entry, timing -> timing.put("readyAt", System.currentTimeMillis()));
@@ -682,17 +674,6 @@ public class RenderPreviewService {
     private void validateGenerationRequest(RenderPreviewRequest request) {
         if (!"ISOMETRIC".equals(request.getView())&&!RenderPreviewScene.AUTOMATIC_VIEW.equals(request.getView())) throw new BusinessException("效果图视角模式无效，请重新打开发起");
         if (request.getViewImage()!=null && !request.getViewImage().isBlank()) throw new BusinessException("效果图使用已保存排版的空间结构参考，请重新打开发起");
-    }
-    private void validateDecoration(RenderPreviewRequest request, RenderImageModel.Capabilities capabilities) {
-        boolean singleImage=request.getPromptMode()==null && request.getReferenceMode()==null;
-        boolean withProducts="CONCISE_V11".equals(request.getPromptMode()) && "GUIDE_PRODUCT".equals(request.getReferenceMode());
-        if(!capabilities.decoration() || !RenderPreviewScene.AUTOMATIC_VIEW.equals(request.getView()) || !(singleImage || withProducts && capabilities.decorProducts())
-            || request.getPromptExtend()!=null || request.getSeed()!=null || request.getSampleIndex()!=null) {
-            throw new BusinessException("请使用支持对应软装预览方式的模型和常规生成参数");
-        }
-        String theme = request.getDecoration().theme();
-        if(!"slate".equals(theme) && !"oak".equals(theme)) throw new BusinessException("请选择有效的装修风格");
-        if(request.getSceneReference()==null) throw new BusinessException("单图软装预览需要固定机位的装修底图");
     }
     private void requireSameRequest(RenderPreview previous,RenderPreviewRequest request,Map<String,Object> content) {
         if(!compatibleContentHashes(request,content,contentHash(content)).contains(previous.getContentHash())) {
