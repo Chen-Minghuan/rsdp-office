@@ -579,7 +579,9 @@ function confirmCameraView() {
     notice.value = '已保存当前空间视角，刷新或重新进入后将恢复到此位置'
   } catch {
     notice.value = '浏览器本地存储不可用，无法保存当前视角'
+    return
   }
+  openAiRender()
 }
 
 function resetCameraView() {

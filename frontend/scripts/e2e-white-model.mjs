@@ -572,6 +572,7 @@ try {
   await page.keyboard.press('KeyD')
   await page.keyboard.press('Shift+KeyW')
   await confirmViewButton.click()
+  await productRenderDialog.waitFor()
   assert.equal(await resetViewButton.count(), 1, '确认视角后显示重置按钮')
   const savedCamera = await readCamera()
   const savedStorage = await page.evaluate(() => Object.entries(localStorage).filter(([key]) => key.startsWith('rsdp-office:product-canvas-camera-view:')))
@@ -582,6 +583,9 @@ try {
     }
   }
   assertCameraClose(JSON.parse(savedStorage[0][1]), savedCamera, 'localStorage 保存当前相机位置与目标点')
+  await page.keyboard.press('Escape')
+  await productRenderDialog.waitFor({ state: 'hidden' })
+  await productPreview.locator('canvas').focus()
   await page.keyboard.press('KeyD')
   assert.ok(Math.hypot(...(await readCamera()).position.map((value, index) => value - savedCamera.position[index])) > 50, '保存后又移动了视角')
   await page.reload({ waitUntil: 'networkidle' })
