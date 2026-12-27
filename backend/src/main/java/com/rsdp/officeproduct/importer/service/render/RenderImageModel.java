@@ -11,10 +11,14 @@ public interface RenderImageModel extends AutoCloseable {
         String format();
         ExecutionMode executionMode();
         default boolean supportsDeferredDownload() { return false; }
+        default PromptProtocol promptProtocol() { return PromptProtocol.NATIVE; }
         Capabilities supported();
         RenderImageModel create(Settings settings);
     }
     enum ExecutionMode { LOCAL_SYNC, REMOTE_ASYNC }
+    record PromptProtocol(boolean textAspect, boolean negativePrompt, int maxCodePoints) {
+        public static final PromptProtocol NATIVE = new PromptProtocol(false, false, Integer.MAX_VALUE);
+    }
     enum DeliveryType { INLINE_PNG, REMOTE_URL, NONE }
     record Option(String id, String label, String format, String alternateFormat, Capabilities capabilities,
                   ExecutionMode executionMode, boolean supportsDeferredDownload) {
@@ -23,7 +27,7 @@ public interface RenderImageModel extends AutoCloseable {
         }
     }
     record Settings(Option option, String modelName, Connection connection, boolean enabled, String sampleGroup,
-                    Set<String> allowedImageHosts) {
+                    Set<String> allowedImageHosts, PromptProtocol promptProtocol) {
         public boolean allowsGatewayImage(String host) {
             return allowedImageHosts.contains(host) || connection.validHttps()
                 && java.net.URI.create(connection.baseUrl()).getHost().equalsIgnoreCase(host);
@@ -66,8 +70,11 @@ public interface RenderImageModel extends AutoCloseable {
         }
     }
     record GenerationParameters(boolean promptExtend, Long seed) {}
-    record Request(List<byte[]> references, String prompt, GenerationParameters options) {
+    record Request(List<byte[]> references, String prompt, String negativePrompt, GenerationParameters options) {
         public Request { references = List.copyOf(references); }
+        public Request(List<byte[]> references, String prompt, GenerationParameters options) {
+            this(references, prompt, null, options);
+        }
     }
     record Result(Status status, String taskId, String requestId, byte[] png, String imageUrl) {
         public DeliveryType deliveryType() {

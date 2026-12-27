@@ -2,7 +2,6 @@ package com.rsdp.officeproduct.importer.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.rsdp.officeproduct.importer.common.BusinessException;
-import com.rsdp.officeproduct.importer.service.prompt.PromptResources;
 import com.rsdp.officeproduct.importer.service.render.RenderImageModel;
 import org.springframework.stereotype.Component;
 import org.springframework.http.*;
@@ -19,16 +18,16 @@ public record DashScopeImageModel(RestTemplate http, RenderImageModel.Settings s
     @Component
     public record Factory(RestTemplate http) implements RenderImageModel.Factory {
         public String format() { return "dashscope"; }
+        public PromptProtocol promptProtocol() { return new PromptProtocol(false, true, Integer.MAX_VALUE); }
         public ExecutionMode executionMode() { return ExecutionMode.REMOTE_ASYNC; }
         public Capabilities supported() { return new Capabilities(false, false, false, true, true, Extension.DIRECT, true, 3); }
         public DashScopeImageModel create(Settings settings) { return new DashScopeImageModel(http, settings); }
     }
-    private static final String NEGATIVE = PromptResources.load("prompts/render/negative.md").strip();
     public String platform() { return "百炼"; }
     public boolean available() { return !settings.connection().apiKey().isBlank() && validBaseUrl(); }
     public Result submit(Request request) {
         validate(request);
-        JsonNode response = submit(request.references(), request.prompt(), request.options());
+        JsonNode response = send(request);
         return Result.accepted(response.path("output").path("task_id").asText(), response.path("request_id").asText(null));
     }
     public Result poll(String taskId) {
@@ -53,13 +52,15 @@ public record DashScopeImageModel(RestTemplate http, RenderImageModel.Settings s
         return settings.connection().validHttps() && base().endsWith("/api/v1");
     }
 
-    private JsonNode submit(List<byte[]> references, String prompt, GenerationParameters options) {
+    private JsonNode send(Request request) {
+        var options = request.options();
         List<Map<String, String>> content = new ArrayList<>();
-        for (byte[] reference : references) content.add(Map.of("image", "data:image/png;base64," + Base64.getEncoder().encodeToString(reference)));
-        content.add(Map.of("text", prompt));
+        for (byte[] reference : request.references()) content.add(Map.of("image", "data:image/png;base64," + Base64.getEncoder().encodeToString(reference)));
+        content.add(Map.of("text", request.prompt()));
         java.util.LinkedHashMap<String,Object> parameters=new java.util.LinkedHashMap<>();parameters.put("n",1);parameters.put("size","1536*1024");parameters.put("prompt_extend",options.promptExtend());
         if(options.promptExtend())parameters.put("prompt_extend_mode","direct");if(options.seed()!=null)parameters.put("seed",options.seed());
-        parameters.put("watermark",false);parameters.put("negative_prompt",NEGATIVE);
+        parameters.put("watermark",false);
+        if (request.negativePrompt() != null) parameters.put("negative_prompt", request.negativePrompt());
         var body = Map.of("model", settings.modelName(), "input", Map.of("messages", List.of(Map.of("role", "user", "content", content))),"parameters",parameters);
         HttpHeaders headers = headers();
         headers.set("X-DashScope-Async", "enable");

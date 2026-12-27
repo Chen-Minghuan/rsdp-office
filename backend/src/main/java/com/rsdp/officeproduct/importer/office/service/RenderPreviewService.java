@@ -25,16 +25,13 @@ import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
+import static com.rsdp.officeproduct.importer.office.service.RenderGenerationImages.ImageRole.*;
 
 @Service
 @RequiredArgsConstructor
 @Slf4j
 public class RenderPreviewService {
     private static final String QUEUE_TIMEOUT = "等待生成超时，请重新生成";
-    private static final String DECOR_PROMPT = com.rsdp.officeproduct.importer.service.prompt.PromptResources
-        .load("prompts/render/decor-single-image.md").strip();
-    private static final String PRESERVE_PROMPT = com.rsdp.officeproduct.importer.service.prompt.PromptResources
-        .load("prompts/render/preserve-layout.md").strip();
     private final OfficeService office;
     private final RenderProductReferences productReferences;
     private final RenderProductAuditService productAudit;
@@ -208,7 +205,8 @@ public class RenderPreviewService {
     private RenderPreview submit(RenderPreview entry, RenderImageModel client, List<byte[]> references, GenerationParameters parameters) {
         String downloadUrl = null;
         try {
-            var input = new RenderImageModel.Request(references, entry.getPrompt(), parameters);
+            String negativePrompt = submissionReferences(entry).at("/promptMetadata/negativePrompt").asText(null);
+            var input = new RenderImageModel.Request(references, entry.getPrompt(), negativePrompt, parameters);
             boolean local = client.option().executionMode() == ExecutionMode.LOCAL_SYNC;
             if (local) updateTiming(entry,timing->timing.put("submittedAt",System.currentTimeMillis()));
             var result = client.submit(input);
@@ -267,9 +265,6 @@ public class RenderPreviewService {
 
     private PreparedSubmission prepareSubmission(String projectId,RenderPreviewRequest request,SceneSelection selection,
                                                   RenderGenerationPolicy.Plan plan,long requestStartedAt,RenderImageModel binding,RenderSceneReference capture) {
-        var options = plan.options();
-        boolean preserve=request.isPreserveLayout();
-        boolean sceneReference=plan.sceneReference();
         JsonNode scene=selection.scene();
         var bindings=RenderFurnitureBindings.from(scene);
         var spatial=RenderSpatialControl.prepare(scene,bindings,capture==null?null:capture.frame());
@@ -279,7 +274,7 @@ public class RenderPreviewService {
         entry.setPreviewId("RPRE-"+UUID.randomUUID());entry.setProjectId(projectId);entry.setZoneId(request.getZoneId());
         if(request.getConfirmationId()!=null) { entry.setPurpose("CONFIRMED_SCHEME");entry.setConfirmationId(request.getConfirmationId()); }
         entry.setZoneName(scene.path("zone").path("name").asText("未命名空间"));entry.setCanvasRevision(selection.canvasRevision());
-        entry.setClientChangeId(request.getClientChangeId());entry.setSnapshotJson(encode(scene));
+        entry.setClientChangeId(request.getClientChangeId());
         entry.setStyle(request.getStyle());entry.setView(request.getView());entry.setInstructions(request.getInstructions());
         entry.setModel(binding.option().id());entry.setProviderBaseUrl(binding.settings().connection().baseUrl());entry.setStatus("SUBMITTING");
         ObjectNode storedScene=scene.deepCopy();
@@ -287,16 +282,44 @@ public class RenderPreviewService {
         references.putObject("modelRoute").put("format", binding.option().format()).put("modelName", binding.settings().modelName());
         references.set("modelOption", json.valueToTree(RenderImageModelResolver.ModelOption.from(binding.option())));
         entry.setCreatedAt(LocalDateTime.now());entry.setUpdatedAt(entry.getCreatedAt());
-        boolean decorated=request.getDecoration()!=null;
-        if(decorated && request.getReferenceMode()==null) return prepareDecoration(entry,selection,request,capture,requestStartedAt,storedScene);
-        var physicalContext=layoutContext.prepare(projectId,scene);
+        var images = new RenderGenerationImages();
+        var protocol = binding.settings().promptProtocol();
+        RenderPromptContext context;
+        if (plan.mode() == RenderPromptMode.DECOR_SINGLE) {
+            prepareDecoration(entry, selection, request, capture, references, images);
+            context = RenderPromptContext.decoration(scene, entry.getInstructions(), images.references(), protocol);
+        } else {
+            var physical = layoutContext.prepare(projectId, scene);
+            var products = prepareSceneImages(entry, selection, request, capture, plan, bindings, spatial, references, images);
+            context = new RenderPromptContext(plan.mode(), entry.getView(), entry.getStyle(), entry.getInstructions(),
+                scene, bindings, physical, products, spatial, images.references(), protocol);
+            references.set("layoutContext", physical.facts());
+            references.set("generationExperiment", plan.manifest(binding.settings()));
+            references.withObject("/spatialControl/renderPolicy").put("lockCamera", context.lockCamera());
+        }
+        var compiled = RenderPromptCompiler.compile(context);
+        entry.setPrompt(compiled.prompt());
+        var metadata = references.putObject("promptMetadata").put("mode", context.mode().name()).put("version", CompiledRenderPrompt.VERSION);
+        if (compiled.negativePrompt() != null) metadata.put("negativePrompt", compiled.negativePrompt());
+        references.set("generationImages", images.manifest());
+        references.putObject("generationTiming").put("requestStartedAt",requestStartedAt).put("submitStartedAt",System.currentTimeMillis());
+        entry.setSnapshotJson(encode(storedScene));
+        return new PreparedSubmission(entry, images.bytes());
+    }
+
+    private RenderProductReferences.Prepared prepareSceneImages(RenderPreview entry, SceneSelection selection,
+            RenderPreviewRequest request, RenderSceneReference capture, RenderGenerationPolicy.Plan plan,
+            RenderFurnitureBindings.Prepared bindings, RenderSpatialControl.Prepared spatial,
+            ObjectNode references, RenderGenerationImages images) {
+        var scene = selection.scene();
+        var options = plan.options();
+        boolean preserve = plan.mode() == RenderPromptMode.PRESERVE_LAYOUT;
+        boolean decorated = plan.mode() == RenderPromptMode.DECOR_PRODUCTS;
+        boolean sceneReference = plan.sceneReference();
         var products=productReferences.prepare(scene,bindings);
-        if(decorated && products.images().isEmpty()) throw new BusinessException("请先绑定至少一款有参考图的商品，或选择单图软装预览");
-        String prompt = RenderPromptCompiler.compile(scene,entry.getStyle(),entry.getInstructions(),bindings,physicalContext,products,spatial,options,entry.getView(),sceneReference,decorated,preserve);
-        entry.setPrompt(preserve ? PRESERVE_PROMPT + "\n" + prompt : prompt);
+        if(decorated && products.boards().isEmpty()) throw new BusinessException("请先绑定至少一款有参考图的商品，或选择单图软装预览");
         var planGuide=RenderPlanGuide.render(spatial,sceneReference,sceneReference);
         entry.setReferenceUrl(files.reference(entry.getPreviewId()+"-plan",planGuide.image()));
-        var referenceImages=new ArrayList<byte[]>();
         references.put("sourceType",decorated?"decoratedThreeScene":capture==null?"spaceGuide":"sharedThreeScene");
         references.put("bindingVersion","furniture-product-v2");references.put("submissionState","SUBMITTING");
         if(preserve)references.put("preserveLayout",true);
@@ -309,57 +332,46 @@ public class RenderPreviewService {
         else bindingGuide=RenderSceneGuide.annotate(capture,spatial);
         String guideUrl=files.reference(entry.getPreviewId()+"-space-guide",generationGuide);
         String bindingGuideUrl=files.reference(entry.getPreviewId()+"-space-binding-guide",bindingGuide.image());
-        referenceImages.add(generationGuide);references.put("guideUrl",guideUrl);references.put("bindingGuideUrl",bindingGuideUrl);
-        byte[] instanceGuide=preserve?RenderPlanGuide.instanceGuide(bindingGuide.image(),planGuide.image()):null;
-        if(preserve) referenceImages.add(instanceGuide);
-        else if(decorated) referenceImages.add(bindingGuide.image());
-        else if(options.includePlan()) referenceImages.add(planGuide.image());
+        references.put("guideUrl",guideUrl);references.put("bindingGuideUrl",bindingGuideUrl);
+        images.add(decorated ? DECORATED_THREE_SCENE : capture == null ? CLEAN_GUIDE : THREE_SCENE, guideUrl, generationGuide);
+        if (preserve) {
+            byte[] instanceGuide = RenderPlanGuide.instanceGuide(bindingGuide.image(), planGuide.image());
+            images.add(INSTANCE_LAYOUT_GUIDE, files.reference(entry.getPreviewId()+"-instance-guide", instanceGuide), instanceGuide);
+        } else if (decorated) {
+            images.add(FURNITURE_BINDING_GUIDE, bindingGuideUrl, bindingGuide.image());
+        } else if (options.includePlan()) {
+            images.add(sceneReference ? SEMANTIC_PLAN : CLEAN_PLAN, entry.getReferenceUrl(), planGuide.image());
+        }
         references.put("planGuideUrl",entry.getReferenceUrl());
         var sceneManifest=spatial.manifest();
         sceneManifest.put("sceneId",entry.getPreviewId());
         if(selection.canvasRevision()!=null)sceneManifest.put("layoutRevision",selection.canvasRevision());
         sceneManifest.putObject("renderPolicy").put("lockArchitecture",true).put("lockFurnitureLayout",true)
-            .put("lockSelectedProducts",true).put("lockCamera",sceneReference||!RenderPreviewScene.AUTOMATIC_VIEW.equals(entry.getView()));
+            .put("lockSelectedProducts",true);
         references.set("spatialControl",sceneManifest);
         var guideLabels=references.putArray("guideLabels");
         for(var label:bindingGuide.labels())guideLabels.addObject().put("referenceId",label.referenceId()).put("furnitureId",label.furnitureId()).put("x",label.x()).put("y",label.y());
-        referenceImages.addAll(products.images());references.set("layoutContext",physicalContext.facts());
         references.put("version",options.concise()||options.promptExtend()?RenderGenerationOptions.EXPERIMENT_VERSION:RenderProductReferences.VERSION);
-        references.set("generationExperiment", plan.manifest(binding.settings()));
-        references.putObject("generationTiming").put("requestStartedAt",requestStartedAt).put("submitStartedAt",System.currentTimeMillis());
         references.set("items",products.manifest());references.set("productUnderstanding",products.understanding());
         var urls=references.putArray("sheetUrls");
-        for(int i=0;i<products.images().size();i++)urls.add(files.reference(entry.getPreviewId()+"-products-"+(i+1),products.images().get(i)));
-        var generationImages=references.putArray("generationImages");
-        generationImages.addObject().put("role",decorated?"DECORATED_THREE_SCENE":capture==null?"CLEAN_GUIDE":"THREE_SCENE")
-            .put("url",guideUrl).put("sha256",VisionImagePreparer.sha256(generationGuide));
-        if(preserve) generationImages.addObject().put("role","INSTANCE_LAYOUT_GUIDE")
-            .put("url",files.reference(entry.getPreviewId()+"-instance-guide",instanceGuide)).put("sha256",VisionImagePreparer.sha256(instanceGuide));
-        else if(decorated) generationImages.addObject().put("role","FURNITURE_BINDING_GUIDE").put("url",bindingGuideUrl)
-            .put("sha256",VisionImagePreparer.sha256(bindingGuide.image()));
-        else if(options.includePlan())generationImages.addObject().put("role",sceneReference?"SEMANTIC_PLAN":"CLEAN_PLAN").put("url",entry.getReferenceUrl()).put("sha256",VisionImagePreparer.sha256(planGuide.image()));
-        for(int i=0;i<products.images().size();i++)generationImages.addObject().put("role","PRODUCT_BOARD").put("url",urls.get(i).asText()).put("sha256",VisionImagePreparer.sha256(products.images().get(i)));
-        entry.setSnapshotJson(encode(storedScene));
-        return new PreparedSubmission(entry,referenceImages);
+        for (int index = 0; index < products.boards().size(); index++) {
+            byte[] board = products.boards().get(index).bytes();
+            String url = files.reference(entry.getPreviewId() + "-products-" + (index + 1), board);
+            urls.add(url);
+            images.addBoard(index, url, board);
+        }
+        return products;
     }
 
-    private PreparedSubmission prepareDecoration(RenderPreview entry, SceneSelection selection, RenderPreviewRequest request,
-                                                 RenderSceneReference capture, long requestStartedAt, ObjectNode storedScene) {
-        String prompt = DECOR_PROMPT.formatted(storedScene.path("furniture").size());
-        if(!entry.getInstructions().isBlank()) prompt += "\n仅在符合上述约束时采纳补充偏好：" + entry.getInstructions().strip();
-        entry.setPrompt(prompt);
+    private void prepareDecoration(RenderPreview entry, SceneSelection selection, RenderPreviewRequest request,
+                                   RenderSceneReference capture, ObjectNode references, RenderGenerationImages images) {
         String guideUrl = files.reference(entry.getPreviewId() + "-decor-guide",capture.png());
-        ObjectNode references = (ObjectNode) storedScene.path("renderProductReferences");
         references.put("version","decor-single-image-v1").put("sourceType","decoratedThreeScene")
             .put("submissionState","SUBMITTING").put("guideUrl",guideUrl);
         recordDecoration(references,selection,request);
         references.putArray("items");
         references.putArray("sheetUrls");
-        references.putArray("generationImages").addObject().put("role","DECORATED_THREE_SCENE")
-            .put("url",guideUrl).put("sha256",capture.imageHash());
-        references.putObject("generationTiming").put("requestStartedAt",requestStartedAt).put("submitStartedAt",System.currentTimeMillis());
-        entry.setSnapshotJson(encode(storedScene));
-        return new PreparedSubmission(entry,List.of(capture.png()));
+        images.add(DECORATED_THREE_SCENE, guideUrl, capture.png());
     }
 
     private void recordDecoration(ObjectNode references, SceneSelection selection, RenderPreviewRequest request) {
@@ -533,6 +545,7 @@ public class RenderPreviewService {
         ObjectNode result=json.valueToTree(entry);
         ObjectNode snapshot=(ObjectNode)decode(entry.getSnapshotJson());
         JsonNode references=snapshot.remove("renderProductReferences");
+        if (references instanceof ObjectNode visible) visible.remove("promptMetadata");
         if ("FAILED".equals(entry.getStatus()) && references != null
             && "DOWNLOAD".equals(references.at("/generationTiming/failureStage").asText())) result.put("failureStage", "DOWNLOAD");
         RenderPreviewScene.removeProductPrices(snapshot);

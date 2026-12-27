@@ -27,8 +27,11 @@ public final class RenderFurnitureBindings {
             for (Binding item:items) if(item.selected()) groups.computeIfAbsent(item.productReferenceId(),key->new ArrayList<>()).add(item);
             return groups;
         }
-        public String prompt() {
-            StringBuilder text=new StringBuilder("\n家具身份与商品映射：图1和图2是无文字的固定空间结构参考，下列每个F编号通过坐标指向唯一家具块体；后续商品参考板使用P编号标识商品组。共").append(items.size()).append("件家具，不得增加、删除、合并、复制或移动。\n");
+        String prompt(RenderImagePrompt images) {
+            StringBuilder text=new StringBuilder("\n家具身份与商品映射：").append(images.guide()).append("和").append(images.plan())
+                .append("是无文字的固定空间结构参考，下列每个F编号通过坐标指向唯一家具块体");
+            if (!images.boardLabels().isEmpty()) text.append("；商品参考板使用P编号标识商品组");
+            text.append("。共").append(items.size()).append("件家具，不得增加、删除、合并、复制或移动。\n");
             selectedProducts().forEach((product,furniture)->text.append(product).append("仅提供外观，使用数量为").append(furniture.size()).append("件，对应")
                 .append(String.join("、",furniture.stream().map(Binding::referenceId).toList())).append("；商品照片数量不代表家具数量。\n"));
             for(Binding item:items) {

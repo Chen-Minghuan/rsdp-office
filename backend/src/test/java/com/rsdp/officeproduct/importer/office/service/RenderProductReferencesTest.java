@@ -58,12 +58,16 @@ class RenderProductReferencesTest {
         var bytes=new ByteArrayOutputStream(); ImageIO.write(image,"png",bytes); return bytes.toByteArray();
     }
     private String contentId(byte[] bytes) { return "IMG-"+com.rsdp.officeproduct.importer.service.VisionImagePreparer.sha256(bytes).substring(0,16); }
+    private String appearance(RenderProductReferences.Prepared prepared, ObjectNode scene) {
+        return RenderProductAppearancePrompt.technical(prepared, RenderFurnitureBindings.from(scene), RenderPromptCompilerTest.technicalImages());
+    }
     @Test void deduplicatesPhotosAndMapsThemToEveryFurnitureNumber() throws Exception {
         var p=product("SKU1"); stubProduct(p);
         doReturn(photo()).when(references).readImage(p.getImageUrl(),p.getName());
         var prepared=references.prepare(scene("SKU1","SKU1",""));
         assertEquals(1,prepared.images().size()); assertEquals(1,prepared.manifest().size());
-        assertTrue(prepared.prompt().contains("该商品组 →")); assertTrue(prepared.prompt().contains("测试家具")); assertTrue(prepared.prompt().contains("图3第1个商品组")); assertFalse(prepared.prompt().contains(p.getName())); assertFalse(prepared.prompt().contains(p.getVariant())); assertFalse(prepared.prompt().contains("实际宽深高")); assertTrue(prepared.prompt().contains("P1")); assertTrue(prepared.prompt().contains("F1")); assertTrue(prepared.prompt().contains("使用数量为2件"));
+        String prompt = appearance(prepared, scene("SKU1","SKU1",""));
+        assertTrue(prompt.contains("该商品组 →")); assertTrue(prompt.contains("测试家具")); assertTrue(prompt.contains("图3第1个商品组")); assertFalse(prompt.contains(p.getName())); assertFalse(prompt.contains(p.getVariant())); assertFalse(prompt.contains("实际宽深高")); assertTrue(prompt.contains("P1")); assertTrue(prompt.contains("F1")); assertTrue(prompt.contains("使用数量为2件"));
         assertEquals(2,prepared.manifest().get(0).path("quantity").asInt());
         assertEquals("F1",prepared.manifest().get(0).path("furnitureReferenceIds").get(0).asText()); assertEquals(p.getName(),prepared.manifest().get(0).path("name").asText()); assertEquals(p.getVariant(),prepared.manifest().get(0).path("variant").asText());
         var board=ImageIO.read(new ByteArrayInputStream(prepared.images().get(0)));
@@ -107,12 +111,13 @@ class RenderProductReferencesTest {
         var board=ImageIO.read(new ByteArrayInputStream(prepared.images().get(0)));boolean red=false,blue=false;
         for(int x=0;x<board.getWidth();x+=8)for(int y=0;y<board.getHeight();y+=8){red|=board.getRGB(x,y)==Color.RED.getRGB();blue|=board.getRGB(x,y)==Color.BLUE.getRGB();}
         assertTrue(red&&blue,"main and auxiliary image pixels must reach the supplied reference board");
-        assertTrue(prepared.prompt().contains("同一个商品"));
-        assertTrue(prepared.prompt().contains("左右位置、大小和排列顺序不表示家具的正面、背面或侧面"));
-        assertTrue(prepared.prompt().contains("只自然呈现当前可见的一侧"));
-        assertTrue(prepared.prompt().contains("不得把多张参考照片拼贴或融合成一件扭曲家具"));
-        assertTrue(prepared.prompt().contains("优先生成结构完整、稳定、可正常使用的家具"));
-        assertTrue(prepared.prompt().contains("不得出现部件重复、交叉、悬空、断裂、翻面或正反结构叠加"));
+        String prompt = appearance(prepared, scene("SKU1","SKU1"));
+        assertTrue(prompt.contains("同一个商品"));
+        assertTrue(prompt.contains("左右位置、大小和排列顺序不表示家具的正面、背面或侧面"));
+        assertTrue(prompt.contains("只自然呈现当前可见的一侧"));
+        assertTrue(prompt.contains("不得把多张参考照片拼贴或融合成一件扭曲家具"));
+        assertTrue(prompt.contains("优先生成结构完整、稳定、可正常使用的家具"));
+        assertTrue(prompt.contains("不得出现部件重复、交叉、悬空、断裂、翻面或正反结构叠加"));
     }
     @Test void agentSelectedPrimaryLeadsReferenceBoardWithoutChangingBindings() throws Exception {
         var p=product("SKU1");p.setRspuId("SPU1");p.setVariantId("V1");stubProduct(p);
@@ -139,7 +144,8 @@ class RenderProductReferencesTest {
         assertEquals(2,item.path("candidateImageCount").asInt());assertEquals(2,item.path("usedImageCount").asInt());
         assertEquals(sideId,item.path("images").get(0).path("viewId").asText());assertEquals(mainId,item.path("images").get(1).path("viewId").asText());
         assertEquals("F1",item.path("furnitureReferenceIds").get(0).asText());
-        assertTrue(prepared.prompt().contains("柜体只能位于一侧"));assertTrue(prepared.prompt().contains("附加约束4"));assertFalse(prepared.prompt().contains("附加约束5"));assertFalse(prepared.prompt().contains("附加约束6"));assertEquals("SUCCEEDED",prepared.understanding().path("status").asText());
+        String prompt = appearance(prepared, scene("SKU1","SKU1"));
+        assertTrue(prompt.contains("柜体只能位于一侧"));assertTrue(prompt.contains("附加约束4"));assertFalse(prompt.contains("附加约束5"));assertFalse(prompt.contains("附加约束6"));assertEquals("SUCCEEDED",prepared.understanding().path("status").asText());
         var board=ImageIO.read(new ByteArrayInputStream(prepared.images().get(0)));assertEquals(Color.BLUE.getRGB(),board.getRGB(board.getWidth()/2,board.getHeight()/2));
     }
     @Test void isolatesReliableTargetAndRecordsOriginalAndGenerationHashes() throws Exception {

@@ -37,9 +37,10 @@ final class RenderLayoutSemantics {
             var nearest=primaries.stream().min(Comparator.comparingDouble(primary->distance(primary,seat))).orElse(null);if(nearest==null)continue;
             result.add(text(seat.referenceId()+"位于"+nearest.referenceId()+direction(seat.centerXmm()-nearest.centerXmm(),seat.centerYmm()-nearest.centerYmm())+"，保持现有相对位置与"+seat.rotation()+"°朝向。"));
         }
-        if(result.isEmpty())result.add(text("严格保持图2所示各家具的相对位置、排列连线和实际间距，不重新组织布局。"));
+        if(result.isEmpty())result.add(text(fallback("参考图")).put("kind", "FALLBACK"));
         return result;
     }
+    static String fallback(String label) { return "严格保持" + label + "所示各家具的相对位置、排列连线和实际间距，不重新组织布局。"; }
     private static void rowFacts(ArrayNode result,RenderSpatialControl.FurnitureControl primary,List<Local> row,String fallbackSide) {
         double meanX=row.stream().mapToDouble(local->local.item().centerXmm()).average().orElse(0),meanY=row.stream().mapToDouble(local->local.item().centerYmm()).average().orElse(0);
         String side=direction(meanX-primary.centerXmm(),meanY-primary.centerYmm());if(side.equals("中部"))side=fallbackSide;

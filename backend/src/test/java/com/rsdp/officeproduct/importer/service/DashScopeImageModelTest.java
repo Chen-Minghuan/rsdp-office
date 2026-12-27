@@ -38,11 +38,9 @@ class DashScopeImageModelTest {
             .andExpect(jsonPath("$.input.messages[0].content[1].text").value("布局"))
             .andExpect(jsonPath("$.parameters.prompt_extend").value(true)).andExpect(jsonPath("$.parameters.prompt_extend_mode").value("direct"))
             .andExpect(jsonPath("$.parameters.n").value(1))
-            .andExpect(jsonPath("$.parameters.negative_prompt").value(org.hamcrest.Matchers.containsString("低清晰度")))
-            .andExpect(jsonPath("$.parameters.negative_prompt").value(org.hamcrest.Matchers.containsString("规格表")))
-            .andExpect(jsonPath("$.parameters.negative_prompt").value(org.hamcrest.Matchers.containsString("多视图拼贴")))
+            .andExpect(jsonPath("$.parameters.negative_prompt").value(" 低清晰度，规格表，多视图拼贴\n"))
             .andRespond(withSuccess("{\"output\":{\"task_id\":\"task-1\",\"task_status\":\"PENDING\"}}",MediaType.APPLICATION_JSON));
-        var request=new Request(List.of(new byte[]{1,2}), "布局", new GenerationParameters(true, null));
+        var request=new Request(List.of(new byte[]{1,2}), "布局", " 低清晰度，规格表，多视图拼贴\n", new GenerationParameters(true, null));
         assertEquals("task-1",client.submit(request).taskId());
         assertFalse(client.settings().toString().contains("test-secret")); server.verify();
     }
@@ -51,6 +49,7 @@ class DashScopeImageModelTest {
             .andExpect(jsonPath("$.input.messages[0].content[0].image").value("data:image/png;base64,AQ=="))
             .andExpect(jsonPath("$.input.messages[0].content[1].image").value("data:image/png;base64,Ag=="))
             .andExpect(jsonPath("$.input.messages[0].content[2].text").value("商品外观"))
+            .andExpect(jsonPath("$.parameters.negative_prompt").doesNotExist())
             .andRespond(withSuccess("{\"output\":{\"task_id\":\"task-2\"}}",MediaType.APPLICATION_JSON));
         var options=new GenerationParameters(true, null);
         client.submit(new Request(List.of(new byte[]{1},new byte[]{2}),"商品外观",options)); server.verify();

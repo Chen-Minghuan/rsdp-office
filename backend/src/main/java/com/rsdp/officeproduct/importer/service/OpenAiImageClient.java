@@ -4,7 +4,6 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.config.RenderProperties.Connection;
-import com.rsdp.officeproduct.importer.service.prompt.PromptResources;
 import java.io.IOException;
 import java.net.http.HttpRequest;
 import java.time.Duration;
@@ -16,7 +15,6 @@ import java.util.regex.Pattern;
 
 public final class OpenAiImageClient extends RenderImageHttpClient {
     private static final Duration TIMEOUT = Duration.ofSeconds(300);
-    private static final String ASPECT = PromptResources.load("prompts/render/openai-aspect.md").strip();
     private static final Pattern MARKDOWN_IMAGE = Pattern.compile("!\\[[^]]*]\\(([^)]+)\\)");
     private static final Pattern DATA_URI = Pattern.compile("data:image/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=\\r\\n]+");
     private static final Pattern HTTPS_URL = Pattern.compile("https://[^\\s)\"'<>]+");
@@ -42,7 +40,7 @@ public final class OpenAiImageClient extends RenderImageHttpClient {
             throw new BusinessException("生图提示词超出限制，请精简补充偏好或减少单次模块数");
         }
         var content = new ArrayList<Map<String, Object>>();
-        content.add(Map.of("type", "text", "text", prompt.strip() + "\n" + ASPECT));
+        content.add(Map.of("type", "text", "text", prompt));
         for (byte[] image : references) {
             content.add(Map.of("type", "image_url", "image_url", Map.of("url", RenderImageCodec.pngDataUri(image))));
         }

@@ -26,6 +26,7 @@ import java.util.concurrent.TimeoutException;
 public class MiniMaxImageModel implements RenderImageModel {
     @Component
     public record Factory(ObjectMapper json) implements RenderImageModel.Factory {
+        public PromptProtocol promptProtocol() { return new PromptProtocol(false, false, 32_000); }
         public String format() { return "minimax"; }
         public ExecutionMode executionMode() { return ExecutionMode.LOCAL_SYNC; }
         public Capabilities supported() { return new Capabilities(true, true, true, false, false, Extension.AUTOMATIC, false, 3); }

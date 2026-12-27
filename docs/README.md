@@ -32,6 +32,7 @@
 | [提示词 A/B/C/D 实验](tasks/RENDER-012-prompt-ab-experiment.md) | 完整/精简提示词、平面图贡献与 Prompt Extend 的对照实验 |
 | [MiniMax H3 空间效果图](tasks/RENDER-015-minimax-h3-image.md) | 多图生图、后台任务、历史记录兼容和本机验证 |
 | [TTAPI gemini-nano-banana-3 效果图](tasks/RENDER-019-ttapi-nano-banana-3.md) | 生图模型选择、参考图、异步任务与联调记录 |
+| [统一效果图提示词编译与提交](tasks/RENDER-030-unified-prompt-compiler.md) | 六种模式、图号与实际图片同源、正负向文本保存及协议透传 |
 | [生图执行、交付与生成策略解耦](tasks/RENDER-028-generation-policy.md) | 协议声明、同步 URL 补下载、生成策略与历史快照兼容 |
 | [OpenAI 结果补下载](tasks/RENDER-027-openai-download-recovery.md) | 结果地址持久化、查询时补下载、次数和计费边界 |
 | [后台生图共享调度器](tasks/RENDER-026-shared-render-scheduler.md) | 单 JVM 并发、按模型限额、有界等待和超时处理 |

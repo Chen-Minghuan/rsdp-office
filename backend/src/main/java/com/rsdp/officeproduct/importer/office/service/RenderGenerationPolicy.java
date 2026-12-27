@@ -11,7 +11,9 @@ import com.rsdp.officeproduct.importer.service.render.RenderImageModel.Generatio
 final class RenderGenerationPolicy {
     private RenderGenerationPolicy() {}
 
-    record Plan(RenderGenerationOptions options, boolean sceneReference) {
+    record Plan(RenderGenerationOptions options, RenderPromptMode mode) {
+        boolean sceneReference() { return mode.fixedScene(); }
+
         GenerationParameters parameters() {
             return new GenerationParameters(options.promptExtend(), options.seed());
         }
@@ -22,7 +24,7 @@ final class RenderGenerationPolicy {
             if (settings.option().capabilities().promptExtend() == Extension.AUTOMATIC) {
                 generation.put("promptExtendMode", "automatic");
             }
-            if (sceneReference) generation.put("promptVersion", "visual-task-v2-instance-scene").put("planHasInstanceLabels", true);
+            if (sceneReference()) generation.put("promptVersion", "visual-task-v2-instance-scene").put("planHasInstanceLabels", true);
             return generation;
         }
     }
@@ -60,9 +62,18 @@ final class RenderGenerationPolicy {
         boolean extend = preserve || capabilities.promptExtend() == Extension.NONE
             ? Boolean.TRUE.equals(request.getPromptExtend()) : requested.promptExtend();
         var effective = new RenderGenerationOptions(mode, references, extend, requested.seed(), requested.sampleIndex());
-        var plan = new Plan(effective, preserve || capabilities.fixedScene() && effective.concise());
+        var plan = new Plan(effective, promptMode(request, capabilities, effective));
         capabilities.validate(plan.parameters());
         return plan;
+    }
+
+    private static RenderPromptMode promptMode(RenderPreviewRequest request, Capabilities capabilities, RenderGenerationOptions effective) {
+        if (request.isPreserveLayout()) return RenderPromptMode.PRESERVE_LAYOUT;
+        if (request.getDecoration() != null) {
+            return request.getReferenceMode() == null ? RenderPromptMode.DECOR_SINGLE : RenderPromptMode.DECOR_PRODUCTS;
+        }
+        if (!effective.concise()) return RenderPromptMode.TECHNICAL;
+        return capabilities.fixedScene() ? RenderPromptMode.FIXED_SCENE : RenderPromptMode.CONCISE;
     }
 
     private static void validateDecoration(RenderPreviewRequest request, Capabilities capabilities) {

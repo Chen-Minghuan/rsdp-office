@@ -46,6 +46,7 @@ class RenderGenerationPolicyTest {
         var plan = resolve(direct);
         var manifest = plan.manifest(direct.settings());
         assertEquals(group, manifest.path("sampleGroup").asText());
+        assertEquals("AE".contains(group) ? RenderPromptMode.TECHNICAL : RenderPromptMode.CONCISE, plan.mode());
         assertEquals(7, manifest.path("sampleIndex").asInt());
         assertEquals(new RenderImageModel.GenerationParameters(extend == null || extend, 42L), plan.parameters());
         assertFalse(plan.sceneReference());
@@ -60,6 +61,7 @@ class RenderGenerationPolicyTest {
         var original = RenderGenerationPolicy.requested(request);
         var plan = RenderGenerationPolicy.resolve(direct, request, original);
         assertEquals(RenderGenerationOptions.baseline(), original);
+        assertEquals(RenderPromptMode.PRESERVE_LAYOUT, plan.mode());
         assertTrue(plan.sceneReference());
         assertTrue(plan.options().concise());
         assertTrue(plan.options().includePlan());
@@ -75,6 +77,7 @@ class RenderGenerationPolicyTest {
         var automatic = model(new MiniMaxImageModel.Factory(null), "custom");
         var none = model(new OpenAiImageModel.Factory(null), null);
         var plan = resolve(automatic);
+        assertEquals(RenderPromptMode.FIXED_SCENE, plan.mode());
         assertTrue(plan.options().concise());
         assertTrue(plan.parameters().promptExtend());
         var manifest = plan.manifest(automatic.settings());
@@ -98,10 +101,12 @@ class RenderGenerationPolicyTest {
         assertThrows(BusinessException.class, () -> resolve(fixed));
         request.setSceneReference(new RenderPreviewRequest.SceneReference("capture", null));
         assertTrue(resolve(fixed).sceneReference());
+        assertEquals(RenderPromptMode.DECOR_SINGLE, resolve(fixed).mode());
         request.setPromptMode("CONCISE_V11");
         assertThrows(BusinessException.class, () -> resolve(fixed));
         request.setReferenceMode("GUIDE_PRODUCT");
         assertFalse(resolve(fixed).options().includePlan());
+        assertEquals(RenderPromptMode.DECOR_PRODUCTS, resolve(fixed).mode());
         request.setSampleIndex(1);
         assertThrows(BusinessException.class, () -> resolve(fixed));
     }

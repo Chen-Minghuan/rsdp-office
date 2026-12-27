@@ -165,6 +165,14 @@ Compose 已传入生图配置并为默认图片目录配置独立持久卷。手
 重复的 `clientChangeId` 和相同内容返回原任务；不同内容不能复用同一 ID。前端在会话存储保留结果不明的请求 ID；相同参数重试复用 ID。明确失败后按当前布局重试会创建新任务。
 连接超时可能已在供应商受理，页面会提示核对百炼记录；没有任务 ID 时无法查询或保证供应商侧去重，不自动重提交。
 
+## 提示词编译与保存
+
+新任务由 `RenderGenerationPolicy` 确定完整技术、精简、固定机位、保留排版、单图软装或装修选品模式。提交给模型的图片、`generationImages` 清单和图号来自同一有序集合。只用于审核的平面图、编号图不参与生图编号；没有商品板的保留排版任务不引用商品板图号。原有 A/B/C/D/E 请求、商品数量限制和幂等规则不变。
+
+`render-prompt-v1` 在入库前编译最终文本。OpenAI 兼容协议的横向 3:2 要求由编译器追加，最终文本与 MiniMax 一样按 32,000 个 Unicode 码点校验。其他协议保持原生尺寸或画幅参数。DashScope 的 `negative_prompt` 独立编译，不混入正向文本。
+
+`office_render_preview.prompt` 只保存最终正向文本；`snapshot_json.renderProductReferences.promptMetadata` 私有保存 `mode`、`version` 和可选的 `negativePrompt`。创建、详情与列表响应不公开这些内容。同步与后台提交都使用已存文本，供应商内部增强结果不在此列。旧任务不补写画幅或负向文本，查询、审核和补下载不重新编译，无需改表或新增配置。详见 [RENDER-030](tasks/RENDER-030-unified-prompt-compiler.md)。
+
 ## 存储与失败处理
 
 启动期幂等建立 `office_render_preview` 表，保存效果图快照、参数、模型、任务状态、正式确认 ID 和本地资源地址；不存储 API Key。

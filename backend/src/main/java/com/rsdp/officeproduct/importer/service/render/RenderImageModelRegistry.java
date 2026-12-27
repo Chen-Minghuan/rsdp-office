@@ -73,7 +73,8 @@ public final class RenderImageModelRegistry implements DisposableBean {
             restrict(definition, factory.supported()), Objects.requireNonNull(factory.executionMode()), factory.supportsDeferredDownload());
         var hosts = definition.getAllowedImageHosts().stream().map(RenderImageModelRegistry::exactHost)
             .collect(Collectors.toUnmodifiableSet());
-        return new Settings(option, name, definition.connection(), definition.isEnabled(), definition.getSampleGroup(), hosts);
+        return new Settings(option, name, definition.connection(), definition.isEnabled(), definition.getSampleGroup(), hosts,
+            Objects.requireNonNull(factory.promptProtocol()));
     }
 
     private static String exactHost(String value) {

@@ -50,8 +50,13 @@ class RenderPreviewPostgresTest {
                 RenderPreview entry=new RenderPreview();entry.setPreviewId("RPRE-PERSISTENCE");entry.setProjectId("PROJECT");entry.setZoneId("ROOM");
                 entry.setZoneName("会议室");entry.setCanvasRevision(3);entry.setModel("qwen-image-3.0-pro");entry.setStyle("现代办公");entry.setView("ISOMETRIC");
                 entry.setInstructions("");entry.setStatus("PENDING");entry.setClientChangeId("CHANGE-PERSISTENCE");entry.setContentHash("a".repeat(64));
-                entry.setSnapshotJson("{\"zone\":{\"id\":\"ROOM\"},\"renderProductReferences\":{\"generationTiming\":{\"requestStartedAt\":1000}}}");
-                entry.setPrompt("test");entry.setProviderBaseUrl("https://example.com");entry.setCreatedAt(LocalDateTime.now());entry.setUpdatedAt(entry.getCreatedAt());
+                var snapshot = json.createObjectNode();
+                snapshot.putObject("zone").put("id", "ROOM");
+                var references = snapshot.putObject("renderProductReferences");
+                references.putObject("generationTiming").put("requestStartedAt", 1000);
+                references.putObject("promptMetadata").put("version", CompiledRenderPrompt.VERSION).put("negativePrompt", " 低清晰度\n");
+                entry.setSnapshotJson(snapshot.toString());
+                entry.setPrompt(" 保持机位\n图1与图2\n");entry.setProviderBaseUrl("https://example.com");entry.setCreatedAt(LocalDateTime.now());entry.setUpdatedAt(entry.getCreatedAt());
                 assertEquals(1,mapper.insert(entry));
                 RenderPreview loaded=mapper.byChange("PROJECT","CHANGE-PERSISTENCE");assertNotNull(loaded);
                 ObjectNode stored=(ObjectNode)json.readTree(loaded.getSnapshotJson());ObjectNode timing=(ObjectNode)stored.path("renderProductReferences").path("generationTiming");
@@ -60,6 +65,8 @@ class RenderPreviewPostgresTest {
                 assertEquals(1,mapper.update(loaded));
                 loaded.setSnapshotJson("{}");session.clearCache();
                 RenderPreview reread=mapper.byChange("PROJECT","CHANGE-PERSISTENCE");assertNotNull(reread);assertNotSame(loaded,reread);
+                assertEquals(entry.getPrompt(), reread.getPrompt());
+                assertEquals(references.path("promptMetadata"), json.readTree(reread.getSnapshotJson()).at("/renderProductReferences/promptMetadata"));
                 ObjectNode persisted=(ObjectNode)json.readTree(reread.getSnapshotJson()).path("renderProductReferences").path("generationTiming");
                 assertEquals(1100,persisted.path("submitStartedAt").asLong());assertEquals(1200,persisted.path("submittedAt").asLong());
                 assertEquals(1300,persisted.path("lastPolledAt").asLong());assertEquals(1400,persisted.path("failedAt").asLong());

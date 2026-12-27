@@ -43,12 +43,16 @@ class OpenAiImageClientTest {
     }
 
     @Test void buildsOpenAiChatCompletionsRequestWithBearerKeyAndNoTtapiHeader() throws Exception {
-        var request = client.openAiRequest(MODEL, List.of(new byte[]{1, 2, 3}, new byte[]{4, 5}), "保持布局");
+        String prompt = " 保持布局\n输出画面比例：横向 3:2。\n";
+        var request = client.openAiRequest(MODEL, List.of(new byte[]{1, 2, 3}, new byte[]{4, 5}), prompt);
         assertEquals("https://ai2.tokenspace.net.cn/v1/chat/completions", request.uri().toString());
         assertEquals("POST", request.method());
         assertEquals("Bearer test-relay", request.headers().firstValue("Authorization").orElseThrow());
         assertEquals(300, request.timeout().orElseThrow().toSeconds());
         var payload = RenderImageHttpClientTest.body(request);
+        assertEquals(prompt, payload.at("/messages/0/content/0/text").asText());
+        assertEquals("data:image/png;base64,AQID", payload.at("/messages/0/content/1/image_url/url").asText());
+        assertEquals("data:image/png;base64,BAU=", payload.at("/messages/0/content/2/image_url/url").asText());
         assertEquals(MODEL, payload.path("model").asText());
         assertEquals(3, payload.at("/messages/0/content").size());
         assertFalse(payload.has("refer_images") || payload.has("sync_return"));

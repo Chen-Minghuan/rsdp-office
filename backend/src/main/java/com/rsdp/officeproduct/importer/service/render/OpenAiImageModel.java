@@ -18,6 +18,7 @@ public final class OpenAiImageModel implements RenderImageModel {
         public String format() { return "openAI"; }
         public ExecutionMode executionMode() { return ExecutionMode.LOCAL_SYNC; }
         public boolean supportsDeferredDownload() { return true; }
+        public PromptProtocol promptProtocol() { return new PromptProtocol(true, false, 32_000); }
         public Capabilities supported() { return new Capabilities(true, true, true, false, false, Extension.NONE, false, 16); }
         public OpenAiImageModel create(Settings settings) {
             var client = new OpenAiImageClient(settings.connection(), json);

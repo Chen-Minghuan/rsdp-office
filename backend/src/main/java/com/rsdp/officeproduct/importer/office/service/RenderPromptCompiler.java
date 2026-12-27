@@ -1,68 +1,50 @@
 package com.rsdp.officeproduct.importer.office.service;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import com.rsdp.officeproduct.importer.common.BusinessException;
+import com.rsdp.officeproduct.importer.service.prompt.PromptResources;
+import com.rsdp.officeproduct.importer.service.render.RenderImageModel.PromptProtocol;
 
-/** The only component allowed to compile visual-profile text into the final provider prompt. */
-public final class RenderPromptCompiler {
-    private RenderPromptCompiler() { }
+final class RenderPromptCompiler {
+    private static final String DECOR = PromptResources.load("prompts/render/decor-single-image.md").strip();
+    private static final String PRESERVE = PromptResources.load("prompts/render/preserve-layout.md").strip();
+    private static final String ASPECT = PromptResources.load("prompts/render/openai-aspect.md").strip();
+    private static final String NEGATIVE = PromptResources.load("prompts/render/negative.md").strip();
 
-    public static String compile(JsonNode scene,String style,String instructions,
-                                 RenderFurnitureBindings.Prepared bindings,
-                                 RenderLayoutContext.Prepared physical,
-                                 RenderProductReferences.Prepared products,
-                                 RenderSpatialControl.Prepared spatial) {
-        return compile(scene,style,instructions,bindings,physical,products,spatial,RenderGenerationOptions.baseline());
-    }
-    public static String compile(JsonNode scene,String style,String instructions,
-                                 RenderFurnitureBindings.Prepared bindings,
-                                 RenderLayoutContext.Prepared physical,
-                                 RenderProductReferences.Prepared products,
-                                 RenderSpatialControl.Prepared spatial,RenderGenerationOptions options) {
-        return compile(scene,style,instructions,bindings,physical,products,spatial,options,"ISOMETRIC");
-    }
+    private RenderPromptCompiler() {}
 
-    public static String compile(JsonNode scene,String style,String instructions,
-                                 RenderFurnitureBindings.Prepared bindings,
-                                 RenderLayoutContext.Prepared physical,
-                                 RenderProductReferences.Prepared products,
-                                 RenderSpatialControl.Prepared spatial,RenderGenerationOptions options,String view) {
-        return compile(scene,style,instructions,bindings,physical,products,spatial,options,view,false);
+    static CompiledRenderPrompt compile(RenderPromptContext context) {
+        var images = new RenderImagePrompt(context.generationImages());
+        images.validate(context);
+        String prompt = switch (context.mode()) {
+            case TECHNICAL -> technicalPrompt(context, images);
+            case CONCISE, FIXED_SCENE, DECOR_PRODUCTS -> RenderVisualTaskPrompt.build(context, images);
+            case PRESERVE_LAYOUT -> PRESERVE.formatted(images.guide()) + "\n" + RenderVisualTaskPrompt.build(context, images);
+            case DECOR_SINGLE -> decorationPrompt(context);
+        };
+        return finalizePrompt(prompt, context.protocol());
     }
 
-    static String compile(JsonNode scene,String style,String instructions,RenderFurnitureBindings.Prepared bindings,
-                          RenderLayoutContext.Prepared physical,RenderProductReferences.Prepared products,
-                          RenderSpatialControl.Prepared spatial,RenderGenerationOptions options,String view,boolean fixedReference) {
-        return compile(scene,style,instructions,bindings,physical,products,spatial,options,view,fixedReference,false);
+    private static String technicalPrompt(RenderPromptContext context, RenderImagePrompt images) {
+        String spacing = context.spatial().spacingDescription();
+        return (spacing.isBlank() ? "" : spacing + "\n")
+            + RenderPreviewScene.prompt(context.scene(), context.style(), context.view(), context.instructions(), images)
+            + context.bindings().prompt(images)
+            + RenderLayoutContext.describe(context.physical().facts(), images.guide())
+            + context.spatial().prompt(context.automatic(), images)
+            + RenderProductAppearancePrompt.technical(context.products(), context.bindings(), images);
     }
 
-    static String compile(JsonNode scene,String style,String instructions,RenderFurnitureBindings.Prepared bindings,
-                          RenderLayoutContext.Prepared physical,RenderProductReferences.Prepared products,
-                          RenderSpatialControl.Prepared spatial,RenderGenerationOptions options,String view,
-                          boolean fixedReference,boolean decoratedReference) {
-        return compile(scene,style,instructions,bindings,physical,products,spatial,options,view,fixedReference,decoratedReference,false);
+    private static String decorationPrompt(RenderPromptContext context) {
+        String prompt = DECOR.formatted(context.scene().path("furniture").size());
+        return context.instructions().isBlank() ? prompt : prompt + "\n仅在符合上述约束时采纳补充偏好：" + context.instructions().strip();
     }
 
-    static String compile(JsonNode scene,String style,String instructions,RenderFurnitureBindings.Prepared bindings,
-                          RenderLayoutContext.Prepared physical,RenderProductReferences.Prepared products,
-                          RenderSpatialControl.Prepared spatial,RenderGenerationOptions options,String view,
-                          boolean fixedReference,boolean decoratedReference,boolean preserve) {
-        boolean automatic=RenderPreviewScene.AUTOMATIC_VIEW.equals(view);
-        if(options.concise())return RenderVisualTaskPrompt.compile(scene,style,instructions,bindings,physical,products,spatial,
-            options.includePlan(),automatic,fixedReference,decoratedReference,preserve);
-        String spacing=spatial.spacingDescription();
-        String prompt=(spacing.isBlank()?"":spacing+"\n")+RenderPreviewScene.prompt(scene,style,view,instructions,false)+bindings.prompt()+physical.prompt()+spatial.prompt(automatic)+products.prompt();
-        boolean agentUsed=products.manifest().findValuesAsText("agentStatus").stream().anyMatch(status->status.equals("GENERATED") || status.equals("CACHE_HIT"));
-        if(agentUsed) prompt+="\n商品视觉档案只描述商品外观和部件关系；若其表达与空间事实有冲突，必须忽略冲突部分，始终遵守程序给定的空间轮廓、门窗、家具数量、位置、朝向和商品绑定。\n";
-        return prompt;
-    }
-
-    static void appendVisualProfile(StringBuilder prompt,JsonNode profile) {
-        if(profile==null) return;
-        prompt.append("程序校验后的商品视觉档案（仅用于当前商品组）：");
-        String appearance=profile.path("appearancePrompt").asText("").trim();
-        if(!appearance.isBlank()) prompt.append(appearance).append('。');
-        int assemblyCount=0;for(JsonNode constraint:profile.path("assemblyConstraints")) { if(assemblyCount++>=6) break;prompt.append(constraint.asText()).append('；'); }
-        int preserveCount=0;for(JsonNode constraint:profile.path("mustPreserve")) { if(preserveCount++>=6) break;prompt.append("必须保留：").append(constraint.asText()).append('；'); }
-        prompt.append("这些描述不得用于增减或移动家具。\n");
+    private static CompiledRenderPrompt finalizePrompt(String prompt, PromptProtocol protocol) {
+        if (prompt.isBlank()) throw new BusinessException("生图提示词不能为空");
+        String text = protocol.textAspect() ? prompt.strip() + "\n" + ASPECT : prompt;
+        if (text.codePointCount(0, text.length()) > protocol.maxCodePoints()) {
+            throw new BusinessException("生图提示词超出当前模型长度限制");
+        }
+        return new CompiledRenderPrompt(text, protocol.negativePrompt() ? NEGATIVE : null);
     }
 }

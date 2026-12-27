@@ -47,6 +47,7 @@ class RenderImageModelRegistryTest {
         var factory = mock(RenderImageModel.Factory.class);
         var first = mock(RenderImageModel.class);
         when(factory.format()).thenReturn("dashscope");
+        when(factory.promptProtocol()).thenCallRealMethod();
         when(factory.executionMode()).thenReturn(RenderImageModel.ExecutionMode.REMOTE_ASYNC);
         when(factory.supported()).thenReturn(new DashScopeImageModel.Factory(http).supported());
         when(factory.create(any())).thenReturn(first);

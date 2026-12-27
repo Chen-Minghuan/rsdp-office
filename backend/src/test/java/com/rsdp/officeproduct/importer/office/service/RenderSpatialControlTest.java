@@ -50,7 +50,8 @@ class RenderSpatialControlTest {
         assertEquals("spatial-control-v1",spatial.manifest().path("version").asText());
         assertEquals(2,spatial.manifest().path("furniture").get(0).path("plan").path("groundCenter1000").size());
         assertTrue(spatial.manifest().path("furniture").get(0).path("plan").path("groundCenter1000").get(0).isNumber());
-        assertTrue(spatial.prompt().contains("SPATIAL_CONTROL_V1="));assertTrue(spatial.prompt().contains("groundPolygon"));
+        String prompt = spatial.prompt(false, RenderPromptCompilerTest.technicalImages());
+        assertTrue(prompt.contains("SPATIAL_CONTROL_V1="));assertTrue(prompt.contains("groundPolygon"));
         var guide=ImageIO.read(new ByteArrayInputStream(RenderSceneGuide.render(scene,"ISOMETRIC",RenderFurnitureBindings.from(scene),true,spatial).image()));
         var plan=ImageIO.read(new ByteArrayInputStream(RenderPlanGuide.render(spatial).image()));
         assertEquals(1536,guide.getWidth());assertEquals(1024,guide.getHeight());assertEquals(1536,plan.getWidth());assertEquals(1024,plan.getHeight());
