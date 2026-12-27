@@ -10,19 +10,51 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
-import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
-import java.io.InputStream;
 import java.net.http.HttpClient;
 import java.net.http.HttpResponse;
 import java.nio.ByteBuffer;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class RenderPreviewFilesTest {
     @TempDir Path directory;
+
+    @Test void downloadFailuresDistinguishTemporaryNetworkAndStorageFromInvalidContent() throws Exception {
+        var properties = new RenderProperties();
+        properties.setStorageDirectory(directory.toString());
+        var http = mock(HttpClient.class);
+        HttpResponse<byte[]> response = mock(HttpResponse.class);
+        when(http.<byte[]>sendAsync(any(), any())).thenReturn(CompletableFuture.completedFuture(response));
+        String url = "https://relay.test/image?sig=private-signature";
+        try (var files = new RenderPreviewFiles(properties, http)) {
+            for (int status : List.of(401, 403, 404, 410, 408, 429, 503)) {
+                when(response.statusCode()).thenReturn(status);
+                var failure = assertThrows(RenderPreviewFiles.DownloadFailure.class,
+                    () -> files.download("token", url, "relay.test"::equals));
+                assertEquals(status == 408 || status == 429 || status == 503, failure.retryable());
+                assertFalse(failure.getMessage().contains("private-signature"));
+            }
+            when(response.statusCode()).thenReturn(200);
+            when(response.body()).thenReturn(new byte[]{1, 2, 3}, image("png"));
+            assertFalse(assertThrows(RenderPreviewFiles.DownloadFailure.class,
+                () -> files.download("token", url, "relay.test"::equals)).retryable());
+            files.download("token", url, "relay.test"::equals);
+            assertFalse(Files.exists(directory.resolve("published.png")));
+            RenderImageCodec.validatePng(files.read(files.publishDownload("token", "published")));
+            assertFalse(Files.exists(directory.resolve("token.png")));
+            assertTrue(assertThrows(RenderPreviewFiles.DownloadFailure.class,
+                () -> files.publishDownload("missing", "published")).retryable());
+            when(http.<byte[]>sendAsync(any(), any())).thenReturn(CompletableFuture.failedFuture(new java.net.http.HttpTimeoutException(url)));
+            var timeout = assertThrows(RenderPreviewFiles.DownloadFailure.class, () -> files.download("token", url, "relay.test"::equals));
+            assertTrue(timeout.retryable());
+            assertFalse(timeout.getMessage().contains("private-signature"));
+        }
+    }
 
     @Test void onlyDirectModelDownloadsTtapiCdnWithoutCredentials() throws Exception {
         var properties = new RenderProperties();
@@ -35,10 +67,10 @@ class RenderPreviewFilesTest {
         var direct = new TtapiImageModel.Factory(new ObjectMapper());
         var http = mock(HttpClient.class);
         String url = "https://cdn.ttapi.io/image.jpg";
-        HttpResponse<InputStream> response = mock(HttpResponse.class);
+        HttpResponse<byte[]> response = mock(HttpResponse.class);
         when(response.statusCode()).thenReturn(200);
-        when(response.body()).thenReturn(new ByteArrayInputStream(image("jpg")));
-        when(http.<InputStream>send(any(), any())).thenReturn(response);
+        when(response.body()).thenReturn(image("jpg"));
+        when(http.<byte[]>sendAsync(any(), any())).thenReturn(CompletableFuture.completedFuture(response));
         try (var files = new RenderPreviewFiles(properties, http);
              var openAi = chat.create(RenderImageModelRegistry.settings(chat, definition));
              var ttapi = direct.create(RenderImageModelRegistry.settings(direct, definition))) {
@@ -50,7 +82,7 @@ class RenderPreviewFilesTest {
             verifyNoInteractions(http);
             var result = files.read(ttapi.download(files, "direct", url));
             RenderImageCodec.validatePng(result);
-            verify(http).send(argThat(request -> request.uri().toString().equals(url) && request.headers().map().isEmpty()), any());
+            verify(http).sendAsync(argThat(request -> request.uri().toString().equals(url) && request.headers().map().isEmpty()), any());
             byte[] png = image("png");
             assertArrayEquals(png, files.read(files.savePngResult("original", png)));
         }

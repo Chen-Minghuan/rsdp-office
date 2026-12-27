@@ -18,6 +18,8 @@ public interface RenderPreviewMapper {
     @Update("""
         UPDATE office_render_preview SET status=#{status}, image_url=#{imageUrl}, error_message=#{errorMessage},
         provider_task_id=#{providerTaskId}, provider_request_id=#{providerRequestId},
+        provider_image_url=#{providerImageUrl}, download_attempts=#{downloadAttempts}, next_download_at=#{nextDownloadAt},
+        download_lease_until=#{downloadLeaseUntil}, download_token=#{downloadToken},
         snapshot_json=CAST(#{snapshotJson} AS jsonb), updated_at=#{updatedAt}
         WHERE preview_id=#{previewId} AND project_id=#{projectId}
         """)

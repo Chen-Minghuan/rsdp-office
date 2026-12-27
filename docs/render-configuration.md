@@ -151,13 +151,13 @@ Compose 已传入生图配置并为默认图片目录配置独立持久卷。手
 | `POST` | 楼层路径 | 请求 `clientChangeId`、`zoneId`、`canvasRevision`、`expectedSnapshot`、`style`、`view`、`instructions`。可选 `model` 指定模型，正式生成另带 `confirmationId` |
 | `GET` | 楼层路径 + `/models` | 返回当前配置的可选模型与默认值，不调用生成服务 |
 | `GET` | 楼层路径 + `?zoneId=…` | 最近 30 条当前空间的任务，含不可变快照；不触发收费生成 |
-| `GET` | 楼层路径 + `/{previewId}` | 项目成员查询进行中的百炼任务时会读取供应商状态，任务成功后下载并保存 PNG。MiniMax 查询本地后台任务状态。系统管理员巡查只读取已保存的任务状态、结果和审核记录 |
+| `GET` | 楼层路径 + `/{previewId}` | 项目成员查询进行中的百炼任务时会读取供应商状态，任务成功后下载并保存 PNG。MiniMax 查询本地后台任务状态。OpenAI 已有结果地址时可触发到期补下载。系统管理员巡查只读取已保存的任务状态、结果和审核记录 |
 
 当前界面提交 `view=AUTO`，无需填写 `style`。45°结构图提供空间和家具的立体参考，平面图提供家具数量、朝向、位置和间距。成图的摄影机位由模型选择。既有客户端仍可提交 `ISOMETRIC` 和非空 `style`。历史 `INTERIOR` 和白模截图任务支持读取。快照字段见前端 `renderPreview.ts` 与后端 `RenderPreviewScene`。
 概念预览记录为 `CONCEPT_PREVIEW`，当前空间、排版或商品改变后标为历史。正式效果图记录为 `CONFIRMED_SCHEME`，保存楼层确认 ID，若确认失效即标为历史，晚到的结果仍绑定原输入。两种记录均包含实际模型、任务 ID、来源快照、参数和时间。
 
 百炼创建任务使用 `POST /api/v1/services/aigc/image-generation/generation`，带 `X-DashScope-Async: enable`；查询使用 `GET /api/v1/tasks/{task_id}`。v10 未选品时提交2张无编号布局参考图，已选品时追加1张商品参考板；三图模式单次最多12种商品。`n=1`、`size=1536*1024`，正式默认使用 `prompt_extend=true`、`prompt_extend_mode=direct`；实验回测可显式关闭自动改写。
-本地状态为 `SUBMITTING → PENDING/RUNNING → SUCCEEDED/FAILED`；服务端以工作区事务 advisory lock（按 projectId，与画布保存/选品共用）串行化同一提交，以任务行锁防止同时查询/保存结果。
+远程异步任务状态为 `SUBMITTING → PENDING/RUNNING → SUCCEEDED/FAILED`；服务端以工作区事务 advisory lock（按 projectId，与画布保存/选品共用）串行化同一提交，以任务行锁防止同时查询/保存结果。
 重复的 `clientChangeId` 和相同内容返回原任务；不同内容不能复用同一 ID。前端在会话存储保留结果不明的请求 ID；相同参数重试复用 ID。明确失败后按当前布局重试会创建新任务。
 连接超时可能已在供应商受理，页面会提示核对百炼记录；没有任务 ID 时无法查询或保证供应商侧去重，不自动重提交。
 
@@ -166,12 +166,20 @@ Compose 已传入生图配置并为默认图片目录配置独立持久卷。手
 启动期幂等建立 `office_render_preview` 表，保存效果图快照、参数、模型、任务状态、正式确认 ID 和本地资源地址；不存储 API Key。
 布局参考图与效果 PNG 保存到配置目录，保存成功才标记 `SUCCEEDED`。百炼结果只从其 HTTPS OSS 地址下载，且不会向图片地址转发密钥。MiniMax 使用接口内联的 PNG。两条路径均限制文件大小和像素数。
 项目成员打开窗口时每 3 秒查询进行中或待核对的任务，关闭后暂停查询，重新打开后恢复。系统管理员巡查只通过手动刷新读取已有数据。百炼任务及临时图片地址有效期约 24 小时，当前没有后台常驻任务回收器，运行超过 23 小时的未完成百炼任务将在项目成员下次查询时标为超时，可能需要重新生成。
-查询或图片下载暂时失败时保留原任务，可点 **重新查询任务**；不自动重新计费。未配置密钥、权限/地域错误、限流、任务失败均明确反馈，无演示结果回退。
+详情查询接口暂时失败时保留原任务，可点 **重新查询任务**；不自动重新计费。未配置密钥、权限/地域错误、限流、任务失败均明确反馈，无演示结果回退。
 项目重置不删除预览历史；被删除空间的任务继续保存在数据库，当前 UI 只提供当前空间记录入口，不提供全项目归档管理。
 
 正式方案的生成条件和验证范围见 [FLOW-007](tasks/FLOW-007-product-scheme.md)。真实供应商图片对应和百炼生成效果需继续验收。
 
 参考：[千问图像生成与编辑 3.0 官方接口](https://help.aliyun.com/zh/model-studio/qwen-image-generation-and-editing-api-reference)。
+
+### OpenAI 结果补下载
+
+仅 OpenAI 返回 HTTPS 地址时，先保存 `provider_request_id`、`provider_image_url` 和供应商完成时间，状态为 `DOWNLOAD_PENDING`。首次立即在原后台线程领取并下载，领取后为 `DOWNLOADING`。`imageUrl` 只返回发布后的本地 PNG；临时签名地址不写入响应或快照。不要开启 `RenderPreviewMapper` 的 SQL 参数调试日志。内联 PNG、百炼和 TTAPI 原有处理方式不变。
+
+HTTP 408、429、5xx、临时网络或保存失败时，最早在 5、15、30 秒后由成员查询详情触发下一次下载，共最多 4 次。补下载排队最多 30 秒，调度拒绝或排队过期后延迟 5 秒再领取，不计下载次数。执行租约 2 分钟；服务重启后按记录和租约恢复。没有定时扫描，关闭弹窗会暂停后续查询，已领取的下载继续。列表、管理员巡查和重复创建请求不会补下载。链接可能提前失效，建议尽快重新打开弹窗；任务创建满 23 小时后不再启动新下载。
+
+非法地址、链接失效、模型路由不匹配、图片不合规或次数耗尽时，返回 `FAILED` 和只读的 `failureStage: "DOWNLOAD"`。成功或最终失败清空私有结果地址。无需也不能在原任务重新提交生图；核对平台记录后，用户可确认费用风险并创建新任务。升级与回退见 [RENDER-027](tasks/RENDER-027-openai-download-recovery.md)。
 
 ## 所选商品外观参考（2026-10-20）
 

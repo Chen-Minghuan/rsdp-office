@@ -20,6 +20,9 @@ import javax.imageio.ImageIO;
 import java.io.ByteArrayInputStream;
 import java.time.LocalDateTime;
 import java.util.*;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
@@ -40,6 +43,7 @@ class RenderPreviewServiceTest {
     private static final String CHAT="gemini-nano-banana-3";
     private static final String GEMINI_BASE="https://api.ttapi.org";
     private static final String OPENAI_BASE="https://ai2.tokenspace.net.cn";
+    private static final String SIGNED_RESULT = OPENAI_BASE + "/result?sig=private-download-signature";
     private final RenderImageModel provider=mock(RenderImageModel.class);
     private final RenderImageModel miniMax=mock(RenderImageModel.class);
     private final RenderImageModel gemini=mock(RenderImageModel.class);
@@ -51,6 +55,7 @@ class RenderPreviewServiceTest {
     private final OfficeProjectAccessService access=mock(OfficeProjectAccessService.class);
     private final TransactionOperations transactions=mock(TransactionOperations.class);
     private RenderPreviewService service;
+    private RenderImageModelResolver resolver;
     private CanvasDto canvas;
     private ArrayNode objects;
 
@@ -96,8 +101,8 @@ class RenderPreviewServiceTest {
             register(properties.getTtapi(),gemini,new TtapiImageModel.Factory(json),NATIVE,GEMINI_BASE),
             register(properties.getOpenAi(),openAi,new OpenAiImageModel.Factory(json),CHAT,OPENAI_BASE)));
         clearInvocations(provider,miniMax,gemini,openAi);
-        service=new RenderPreviewService(office,products,productAudit,geometryAudit,instanceAudit,physicalContext,projects,mapper,
-            new RenderImageModelResolver(registry),scheduler,files,json,confirmations,access,transactions);
+        resolver = new RenderImageModelResolver(registry);
+        service = newService(resolver);
         when(scheduler.deadline(anyLong())).thenAnswer(call -> call.<Long>getArgument(0) + 900_000L);
         when(scheduler.schedule(anyString(),anyString(),anyLong(),any(),any())).thenReturn(true);
         when(transactions.execute(any())).thenAnswer(call->((TransactionCallback<Object>)call.getArgument(0)).doInTransaction(null));
@@ -130,6 +135,13 @@ class RenderPreviewServiceTest {
         when(mapper.lock(eq("PROJECT"),anyString())).thenAnswer(call->records.get(call.getArgument(1)));
         when(mapper.findByFloorAndId(eq("PROJECT"),anyString())).thenAnswer(call->records.get(call.getArgument(1)));
         when(mapper.updateSnapshot(any())).thenReturn(1);
+        when(mapper.update(any())).thenReturn(1);
+    }
+
+    private RenderPreviewService newService(RenderImageModelResolver models) {
+        var downloads = new RenderPreviewDownloads(mapper, models, scheduler, files, json, transactions);
+        return new RenderPreviewService(office,products,productAudit,geometryAudit,instanceAudit,physicalContext,projects,mapper,
+            models,scheduler,downloads,files,json,confirmations,access,transactions);
     }
     private void sync() { canvas.setObjects(json.convertValue(objects,new com.fasterxml.jackson.core.type.TypeReference<List<Object>>(){})); }
 
@@ -475,11 +487,226 @@ class RenderPreviewServiceTest {
         verifyNoInteractions(provider,miniMax,gemini);
     }
 
+    private RenderPreview startUrlDownload() {
+        when(openAi.submit(any())).thenReturn(Result.generated("chat-url", null, SIGNED_RESULT));
+        when(files.publishDownload(anyString(), anyString())).thenReturn("/uploads/render-previews/published.png");
+        var request = request(CHAT);
+        request.setView("AUTO");
+        String id = service.create("PROJECT", request).path("previewId").asText();
+        var work = scheduledTask(id);
+        clearInvocations(scheduler);
+        work.run();
+        return records.get(id);
+    }
+
+    private RenderPreview pendingDownload() {
+        when(openAi.download(same(files), anyString(), eq(SIGNED_RESULT)))
+            .thenThrow(new RenderPreviewFiles.DownloadFailure(true, "HTTP 429"))
+            .thenReturn("staged");
+        var entry = startUrlDownload();
+        assertEquals("DOWNLOAD_PENDING", entry.getStatus());
+        assertEquals(1, entry.getDownloadAttempts());
+        return entry;
+    }
+
+    private Runnable resume(RenderPreview entry) {
+        clearInvocations(scheduler);
+        entry.setNextDownloadAt(LocalDateTime.now().minusSeconds(1));
+        var response = service.get("PROJECT", entry.getPreviewId());
+        assertEquals("DOWNLOADING", response.path("status").asText());
+        assertFalse(response.toString().contains(entry.getDownloadToken()));
+        assertFalse(response.toString().contains("private-download-signature"));
+        return scheduledTask(entry.getPreviewId());
+    }
+
+    @Test void recoversPersistedOpenAiUrlAfterRestartWithoutResubmittingOrPollingProvider() {
+        var entry = pendingDownload();
+        String id = entry.getPreviewId();
+        assertEquals(SIGNED_RESULT, entry.getProviderImageUrl());
+        assertEquals("chat-url", entry.getProviderRequestId());
+        assertNull(entry.getImageUrl());
+        assertFalse(entry.toString().contains("private-download-signature"));
+        var request = request(CHAT);
+        request.setView("AUTO");
+        var repeated = service.create("PROJECT", request);
+        assertEquals(id, repeated.path("previewId").asText());
+        assertFalse(repeated.toString().contains("private-download-signature"));
+        long completedAt = repeated.at("/generationTiming/providerCompletedAt").asLong();
+        assertTrue(completedAt > 0);
+        assertEquals("DOWNLOAD_PENDING", service.get("PROJECT", id).path("status").asText());
+        verifyNoInteractions(scheduler);
+        service = newService(resolver);
+        var retry = resume(entry);
+        assertEquals("DOWNLOADING", service.get("PROJECT", id).path("status").asText());
+        verify(scheduler).schedule(eq(CHAT), eq(id), anyLong(), any(), any());
+        retry.run();
+        var result = service.get("PROJECT", id);
+        assertEquals("SUCCEEDED", result.path("status").asText());
+        assertEquals("/uploads/render-previews/published.png", result.path("imageUrl").asText());
+        assertEquals(completedAt, result.at("/generationTiming/providerCompletedAt").asLong());
+        assertTrue(result.at("/generationTiming/readyAt").asLong() >= completedAt);
+        assertNull(entry.getProviderImageUrl());
+        assertNull(entry.getDownloadToken());
+        assertNull(entry.getDownloadLeaseUntil());
+        verify(openAi).submit(any());
+        verify(openAi, times(2)).download(same(files), anyString(), eq(SIGNED_RESULT));
+        verify(openAi, never()).poll(anyString());
+        verify(files).publishDownload(anyString(), eq(id));
+    }
+
+    @Test void stopsAfterFourDownloadsWithBackoffAndBillingWarning() {
+        when(openAi.download(same(files), anyString(), eq(SIGNED_RESULT)))
+            .thenThrow(new RenderPreviewFiles.DownloadFailure(true, "超时"));
+        var entry = startUrlDownload();
+        for (int seconds : List.of(5, 15, 30)) {
+            assertEquals("DOWNLOAD_PENDING", entry.getStatus());
+            assertTrue(entry.getNextDownloadAt().isAfter(entry.getUpdatedAt().plusSeconds(seconds - 1)));
+            assertFalse(entry.getNextDownloadAt().isAfter(entry.getUpdatedAt().plusSeconds(seconds)));
+            resume(entry).run();
+        }
+        clearInvocations(scheduler);
+        var failed = service.get("PROJECT", entry.getPreviewId());
+        assertEquals("FAILED", failed.path("status").asText());
+        assertEquals("DOWNLOAD", failed.path("failureStage").asText());
+        assertTrue(failed.path("errorMessage").asText().contains("额外费用"));
+        assertNull(entry.getProviderImageUrl());
+        assertNull(entry.getDownloadLeaseUntil());
+        assertNull(entry.getNextDownloadAt());
+        assertEquals(4, entry.getDownloadAttempts());
+        verifyNoInteractions(scheduler);
+        verify(openAi).submit(any());
+        verify(openAi, times(4)).download(same(files), anyString(), eq(SIGNED_RESULT));
+        verify(files, never()).publishDownload(anyString(), anyString());
+    }
+
+    @Test void adminAndHistoryReadsDoNotTriggerDueDownloadAndQueueRejectionCostsNoAttempt() {
+        var entry = pendingDownload();
+        entry.setNextDownloadAt(LocalDateTime.now().minusSeconds(1));
+        when(mapper.list("PROJECT", "ROOM")).thenReturn(List.of(entry));
+        assertFalse(service.list("PROJECT", "ROOM").toString().contains("private-download-signature"));
+        when(access.isSystemAdminView()).thenReturn(true);
+        assertEquals("DOWNLOAD_PENDING", service.get("PROJECT", entry.getPreviewId()).path("status").asText());
+        verifyNoInteractions(scheduler);
+        when(access.isSystemAdminView()).thenReturn(false);
+        when(scheduler.schedule(anyString(), anyString(), anyLong(), any(), any())).thenAnswer(call -> {
+            assertTrue(call.<Long>getArgument(2) <= System.currentTimeMillis() + 30_000);
+            call.<java.util.function.Consumer<RenderTaskScheduler.RejectionReason>>getArgument(4)
+                .accept(RenderTaskScheduler.RejectionReason.FULL);
+            return false;
+        });
+        assertEquals("DOWNLOAD_PENDING", service.get("PROJECT", entry.getPreviewId()).path("status").asText());
+        assertNull(entry.getDownloadToken());
+        assertTrue(entry.getNextDownloadAt().isAfter(LocalDateTime.now()));
+        assertEquals(1, entry.getDownloadAttempts());
+        entry.setCreatedAt(LocalDateTime.now().minusHours(24));
+        assertEquals("DOWNLOAD", service.get("PROJECT", entry.getPreviewId()).path("failureStage").asText());
+        verify(openAi).download(same(files), anyString(), anyString());
+    }
+
+    @Test void staleDownloadCannotOverwriteNewOwnerOrAuditTwice() {
+        var entry = pendingDownload();
+        var retry = resume(entry);
+        String oldToken = entry.getDownloadToken();
+        doAnswer(call -> {
+            entry.setDownloadLeaseUntil(LocalDateTime.now().minusSeconds(1));
+            resume(entry).run();
+            return "staged";
+        }).when(openAi).download(files, oldToken, SIGNED_RESULT);
+        retry.run();
+        assertEquals("SUCCEEDED", entry.getStatus());
+        verify(files, never()).publishDownload(eq(oldToken), anyString());
+        verify(files).publishDownload(anyString(), eq(entry.getPreviewId()));
+        verify(files).discardDownload(oldToken);
+        verify(productAudit).audit(any(),any(),anyList(),any(),any(),any(),anyBoolean());
+        verify(openAi).submit(any());
+    }
+
+    @Test void concurrentQueriesAndDuplicateCallbackOnlyStartOneDownload() throws Exception {
+        var entry = pendingDownload();
+        entry.setNextDownloadAt(LocalDateTime.now().minusSeconds(1));
+        doAnswer(call -> {
+            synchronized (records) {
+                return call.<TransactionCallback<Object>>getArgument(0).doInTransaction(null);
+            }
+        }).when(transactions).execute(any());
+        var start = new CountDownLatch(1);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var queries = new ArrayList<java.util.concurrent.Future<String>>();
+            for (int index = 0; index < 2; index++) {
+                queries.add(pool.submit(() -> {
+                    start.await();
+                    return service.get("PROJECT", entry.getPreviewId()).path("status").asText();
+                }));
+            }
+            start.countDown();
+            for (var query : queries) assertEquals("DOWNLOADING", query.get(5, TimeUnit.SECONDS));
+        }
+        var work = scheduledTask(entry.getPreviewId());
+        doAnswer(call -> { work.run(); return "staged"; }).when(openAi).download(files, entry.getDownloadToken(), SIGNED_RESULT);
+        work.run();
+        assertEquals(2, entry.getDownloadAttempts());
+        verify(openAi, times(2)).download(same(files), anyString(), eq(SIGNED_RESULT));
+        verify(openAi).submit(any());
+    }
+
+    @Test void changedRouteTerminatesDownloadBeforeSendingNewRequest() {
+        var entry = pendingDownload();
+        entry.setProviderBaseUrl("https://another.example.test");
+        resume(entry).run();
+        assertEquals("FAILED", entry.getStatus());
+        assertTrue(entry.getErrorMessage().contains("配置"));
+        assertEquals(1, entry.getDownloadAttempts());
+        verify(openAi).download(same(files), anyString(), anyString());
+    }
+
+    @Test void failedPendingPersistenceNeverStartsDownloadOrResubmits() {
+        when(openAi.submit(any())).thenReturn(Result.generated("chat-url", null, SIGNED_RESULT));
+        var request = request(CHAT);
+        request.setView("AUTO");
+        var id = service.create("PROJECT", request).path("previewId").asText();
+        when(mapper.update(any())).thenAnswer(call -> {
+            var pending = call.<RenderPreview>getArgument(0);
+            assertEquals("DOWNLOAD_PENDING", pending.getStatus());
+            assertEquals(SIGNED_RESULT, pending.getProviderImageUrl());
+            return 0;
+        });
+        assertThrows(BusinessException.class, scheduledTask(id)::run);
+        assertEquals(id, service.create("PROJECT", request).path("previewId").asText());
+        verify(openAi, never()).download(any(), anyString(), anyString());
+        verify(openAi).submit(any());
+    }
+
+    @Test void deletedDownloadIsDiscardedWithoutPublishing() {
+        var entry = pendingDownload();
+        var retry = resume(entry);
+        String token = entry.getDownloadToken();
+        doAnswer(call -> { records.clear(); return "staged"; }).when(openAi).download(files, token, SIGNED_RESULT);
+        retry.run();
+        assertTrue(records.isEmpty());
+        verify(files, never()).publishDownload(anyString(), anyString());
+        verify(files).discardDownload(token);
+    }
+
+    @Test void expiredLinkStopsImmediatelyAndCannotBeSubmittedAgain() {
+        when(openAi.download(same(files), anyString(), eq(SIGNED_RESULT)))
+            .thenThrow(new RenderPreviewFiles.DownloadFailure(false, "链接过期"));
+        var entry = startUrlDownload();
+        var request = request(CHAT);
+        request.setView("AUTO");
+        var failed = service.create("PROJECT", request);
+        assertEquals("DOWNLOAD", failed.path("failureStage").asText());
+        assertEquals("FAILED", entry.getStatus());
+        assertNull(entry.getProviderImageUrl());
+        verifyNoInteractions(scheduler);
+        verify(openAi).submit(any());
+    }
+
     @Test void nanoBananaOpenAiModeDownloadsHttpsResultAndDoesNotRetryFailureOnPoll() {
         var request=request(CHAT);request.setView("AUTO");
         String url="https://ai2.tokenspace.net.cn/images/out.png";
         when(openAi.submit(any())).thenReturn(Result.generated("chatcmpl-url",null,url));
         when(openAi.download(same(files),anyString(),eq(url))).thenReturn("/uploads/render-previews/banana-url.png");
+        when(files.publishDownload(anyString(),anyString())).thenReturn("/uploads/render-previews/banana-url.png");
         var task=org.mockito.ArgumentCaptor.forClass(Runnable.class);
         var created=service.create("PROJECT",request);
         verify(scheduler).schedule(eq(CHAT),anyString(),anyLong(),task.capture(),any());
@@ -835,8 +1062,7 @@ class RenderPreviewServiceTest {
         assertEquals("SUCCEEDED",service.get("PROJECT",id).path("status").asText());
         String saved=entry.getSnapshotJson();
         var emptyRegistry=new RenderImageModelRegistry(new RenderProperties(),List.of());
-        var history=new RenderPreviewService(office,products,productAudit,geometryAudit,instanceAudit,physicalContext,projects,mapper,
-            new RenderImageModelResolver(emptyRegistry),scheduler,files,json,confirmations,access,transactions);
+        var history=newService(new RenderImageModelResolver(emptyRegistry));
         var result=history.get("PROJECT",id);
         assertEquals("/uploads/render-previews/legacy.png",result.path("imageUrl").asText());
         assertEquals(NATIVE,result.at("/modelOption/id").asText());

@@ -157,7 +157,8 @@ export interface RenderPreview {
   style: string
   view: 'AUTO' | 'ISOMETRIC' | 'INTERIOR'
   instructions: string
-  status: 'SUBMITTING' | 'PENDING' | 'RUNNING' | 'POLLING' | 'SUCCEEDED' | 'FAILED'
+  status: 'SUBMITTING' | 'PENDING' | 'RUNNING' | 'POLLING' | 'DOWNLOAD_PENDING' | 'DOWNLOADING' | 'SUCCEEDED' | 'FAILED'
+  failureStage?: 'DOWNLOAD'
   decoration?: RenderDecoration
   snapshot: RenderPreviewSnapshot
   stale: boolean

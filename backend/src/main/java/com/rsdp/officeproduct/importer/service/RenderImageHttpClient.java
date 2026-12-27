@@ -70,9 +70,13 @@ public abstract class RenderImageHttpClient implements AutoCloseable {
     }
 
     static HttpResponse.BodySubscriber<byte[]> boundedBody(HttpResponse.ResponseInfo response) {
+        return boundedBody(MAX_RESPONSE_BYTES);
+    }
+
+    static HttpResponse.BodySubscriber<byte[]> boundedBody(int limit) {
         var bytes = new ByteArrayOutputStream();
         var reader = HttpResponse.BodySubscribers.ofByteArrayConsumer(chunk -> chunk.ifPresent(part -> {
-            if (part.length > MAX_RESPONSE_BYTES - bytes.size()) throw new BusinessException("生图响应超过保存限制");
+            if (part.length > limit - bytes.size()) throw new BusinessException("生图响应超过保存限制");
             bytes.writeBytes(part);
         }));
         return HttpResponse.BodySubscribers.mapping(reader, ignored -> bytes.toByteArray());

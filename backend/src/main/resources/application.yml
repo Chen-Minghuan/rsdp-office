@@ -148,3 +148,4 @@ logging:
     com.rsdp.officeproduct.importer: debug
     com.rsdp.officeproduct.importer.office.mapper.OfficeRequirementAttachmentMapper: warn
     com.rsdp.officeproduct.importer.office.mapper.OfficeDesignProjectMapper: warn
+    com.rsdp.officeproduct.importer.office.mapper.RenderPreviewMapper: warn

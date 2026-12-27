@@ -10,6 +10,8 @@ import com.rsdp.officeproduct.importer.office.mapper.RenderPreviewMapper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.jdbc.datasource.init.ScriptUtils;
 
 import java.time.LocalDateTime;
 import java.util.UUID;
@@ -32,8 +34,17 @@ class RenderPreviewPostgresTest {
         try {
             var scoped=new DriverManagerDataSource(url+(url.contains("?")?"&":"?")+"currentSchema="+schema,username,password);
             new SchemaInitializer(scoped).init();
+            try (var connection = scoped.getConnection(); var statement = connection.createStatement()) {
+                statement.execute("alter table office_render_preview drop column provider_image_url, drop column download_attempts, "
+                    + "drop column download_lease_until, drop column next_download_at, drop column download_token");
+                var migration = new ClassPathResource("db/migrations/20261227_render_preview_download.sql");
+                ScriptUtils.executeSqlScript(connection, migration);
+                ScriptUtils.executeSqlScript(connection, migration);
+            }
             var configuration=new MybatisConfiguration();configuration.setMapUnderscoreToCamelCase(true);configuration.addMapper(RenderPreviewMapper.class);
-            var factory=new MybatisSqlSessionFactoryBean();factory.setDataSource(scoped);factory.setConfiguration(configuration);factory.afterPropertiesSet();
+            var factory=new MybatisSqlSessionFactoryBean();factory.setDataSource(scoped);factory.setConfiguration(configuration);
+            factory.setTransactionFactory(new org.apache.ibatis.transaction.jdbc.JdbcTransactionFactory());
+            factory.afterPropertiesSet();
             try(var session=factory.getObject().openSession(true)) {
                 RenderPreviewMapper mapper=session.getMapper(RenderPreviewMapper.class);ObjectMapper json=new ObjectMapper();
                 RenderPreview entry=new RenderPreview();entry.setPreviewId("RPRE-PERSISTENCE");entry.setProjectId("PROJECT");entry.setZoneId("ROOM");
@@ -59,6 +70,32 @@ class RenderPreviewPostgresTest {
                 reread.setSnapshotJson("{}");session.clearCache();
                 assertEquals("UNCERTAIN",json.readTree(mapper.byChange("PROJECT","CHANGE-PERSISTENCE").getSnapshotJson())
                     .path("renderProductReferences").path("qualityAudit").path("status").asText());
+            }
+            try (var owner = factory.getObject().openSession(false); var contender = factory.getObject().openSession(false)) {
+                var mapper = owner.getMapper(RenderPreviewMapper.class);
+                var locked = mapper.lock("PROJECT", "RPRE-PERSISTENCE");
+                assertEquals(0, locked.getDownloadAttempts());
+                locked.setStatus("DOWNLOADING");
+                locked.setProviderImageUrl("https://example.com/image?sig=private");
+                locked.setDownloadAttempts(2);
+                locked.setDownloadToken(UUID.randomUUID().toString());
+                locked.setDownloadLeaseUntil(LocalDateTime.now().plusMinutes(2).withNano(0));
+                assertEquals(1, mapper.update(locked));
+                try (var statement = contender.getConnection().createStatement()) {
+                    statement.execute("set local lock_timeout = '250ms'");
+                }
+                var reader = contender.getMapper(RenderPreviewMapper.class);
+                var failure = assertThrows(org.apache.ibatis.exceptions.PersistenceException.class,
+                    () -> reader.lock("PROJECT", "RPRE-PERSISTENCE"));
+                assertEquals("55P03", ((java.sql.SQLException) failure.getCause()).getSQLState());
+                contender.rollback(true);
+                owner.commit();
+                var loaded = reader.lock("PROJECT", "RPRE-PERSISTENCE");
+                assertEquals(locked.getProviderImageUrl(), loaded.getProviderImageUrl());
+                assertEquals(locked.getDownloadToken(), loaded.getDownloadToken());
+                assertEquals(locked.getDownloadLeaseUntil(), loaded.getDownloadLeaseUntil());
+                assertEquals(2, loaded.getDownloadAttempts());
+                contender.rollback(true);
             }
         } finally {
             try(var connection=database.getConnection();var statement=connection.createStatement()) {

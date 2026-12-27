@@ -38,6 +38,14 @@ class RenderImageModelResolverTest {
             route.put("protocol", "openai");
             assertEquals("openAI", RenderImageModelResolver.historicalFormat(route, "gemini"));
             assertThrows(BusinessException.class, () -> resolver.polling("openAI-model", base, route));
+            assertThrows(BusinessException.class, () -> resolver.download("openAI-model", base, route));
+            route.put("modelName", "openAI-model");
+            assertInstanceOf(OpenAiImageModel.class, resolver.download("openAI-model", base, route));
+            assertThrows(BusinessException.class, () -> resolver.download("openAI-model", base + "/other", route));
+            route.put("format", "ttapi");
+            assertThrows(BusinessException.class, () -> resolver.download("openAI-model", base, route));
+            route.put("modelName", "gemini-model");
+            assertThrows(BusinessException.class, () -> resolver.download("gemini-model", base, route));
         } finally { registry.destroy(); }
     }
 }

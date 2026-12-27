@@ -42,6 +42,7 @@ public class RenderPreviewService {
     private final RenderPreviewMapper previews;
     private final RenderImageModelResolver models;
     private final RenderTaskScheduler scheduler;
+    private final RenderPreviewDownloads downloads;
     private final RenderPreviewFiles files;
     private final ObjectMapper json;
     private final OfficeProposalConfirmationService confirmations;
@@ -213,6 +214,7 @@ public class RenderPreviewService {
     }
 
     private RenderPreview submit(RenderPreview entry, RenderImageModel client, List<byte[]> references, RenderGenerationOptions options) {
+        String downloadUrl = null;
         try {
             var input = new RenderImageModel.Request(references, entry.getPrompt(), options);
             boolean background = client.capabilities().background();
@@ -221,13 +223,20 @@ public class RenderPreviewService {
             entry.setProviderRequestId(result.requestId());
             entry.setProviderTaskId(result.taskId());
             if (!background) updateTiming(entry,timing->timing.put("submittedAt",System.currentTimeMillis()));
-            applyResult(entry, client, result, false);
+            if ("openAI".equals(client.option().format()) && result.status() == RenderImageModel.Status.SUCCEEDED
+                && result.png() == null && result.imageUrl() != null && !result.imageUrl().isBlank()) {
+                updateTiming(entry, timing -> timing.put("providerCompletedAt", System.currentTimeMillis()));
+                downloadUrl = result.imageUrl();
+            } else {
+                applyResult(entry, client, result, false);
+            }
         } catch(BusinessException error) {
             failSubmission(entry,error.getMessage());
         } catch(RuntimeException error) {
             log.warn("Render {} failed ({})",entry.getPreviewId(),error.getClass().getSimpleName());
             failSubmission(entry,"效果图处理失败，请核对平台记录后重试");
         }
+        if (downloadUrl != null) return downloads.persistDownloadPending(entry, downloadUrl, this::auditResult);
         RenderPreview saved=saveSubmission(entry);
         if("SUCCEEDED".equals(saved.getStatus()))auditResult(saved);
         return saved;
@@ -415,7 +424,7 @@ public class RenderPreviewService {
         }
         PollStart start=inTransaction(()->beginPoll(projectId,previewId));
         RenderPreview entry=start.entry();
-        if(!start.poll())return response(entry);
+        if(!start.poll())return response(downloads.resumeDownloadIfDue(entry, false, this::auditResult));
 
         try {
             var route = decode(entry.getSnapshotJson()).path("renderProductReferences").path("modelRoute");
@@ -532,6 +541,8 @@ public class RenderPreviewService {
         ObjectNode result=json.valueToTree(entry);
         ObjectNode snapshot=(ObjectNode)decode(entry.getSnapshotJson());
         JsonNode references=snapshot.remove("renderProductReferences");
+        if ("FAILED".equals(entry.getStatus()) && references != null
+            && "DOWNLOAD".equals(references.at("/generationTiming/failureStage").asText())) result.put("failureStage", "DOWNLOAD");
         RenderPreviewScene.removeProductPrices(snapshot);
         result.set("snapshot",snapshot);
         if (references!=null) { result.set("productReferences",references); if(references.has("layoutContext")) result.set("layoutContext",references.get("layoutContext")); if(references.hasNonNull("guideUrl")) result.put("layoutGuideUrl",references.path("guideUrl").asText());

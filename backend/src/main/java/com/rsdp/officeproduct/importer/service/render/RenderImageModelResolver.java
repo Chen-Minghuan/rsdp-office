@@ -62,6 +62,17 @@ public class RenderImageModelResolver {
         return binding == null ? 12 : binding.leaseMinutes();
     }
 
+    public RenderImageModel download(String id, String submittedBaseUrl, JsonNode route) {
+        var binding = registry.require(id);
+        var settings = binding.settings();
+        if (!"openAI".equals(binding.option().format()) || !"openAI".equals(historicalFormat(route, ""))
+            || !settings.modelName().equals(route.path("modelName").asText())
+            || !Objects.equals(settings.connection().baseUrl(), submittedBaseUrl)) {
+            throw new BusinessException("生图模型、协议或地址已变化，请核对下载配置");
+        }
+        return binding;
+    }
+
     public RenderImageModel polling(String id, String submittedBaseUrl, JsonNode route) {
         var binding = registry.require(id);
         var settings = binding.settings();

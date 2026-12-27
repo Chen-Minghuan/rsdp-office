@@ -1,3 +1,5 @@
+2026-12-27 [RENDER-027 OpenAI 结果补下载](tasks/RENDER-027-openai-download-recovery.md) 已实现并完成本地模拟验证。OpenAI 先保存图片地址，查询时仅补下载，最多 4 次，不重新提交生图。Java 专项 69 项（1 跳过），全量 1155 项（144 跳过），均 0 失败、0 错误。前端构建及模拟效果图 UI 回归通过。未配置 PostgreSQL 测试库，未做真实收费生图、部署或业务验收。
+
 2026-12-26 [RENDER-026 后台生图共享调度器](tasks/RENDER-026-shared-render-scheduler.md) OpenAI、MiniMax 改为单 JVM 共享调度，默认总并发 6、每模型 2、等待 10、排队时限 15 分钟。按行锁领取并核验快照参考图，等待与执行租约分离。专项 66 项通过，Java 全量 1145 项（144 跳过，0 失败、0 错误），两套 Compose 配置检查通过。未做真实生图、生产压测或业务验收。
 
 2026-12-24 [RENDER-021 装修底图＋已选商品使用已保存 3D 机位](tasks/RENDER-021-decor-render.md#2026-12-24-装修底图已选商品改用已保存-3d-机位) MiniMax H3 / `gemini-nano-banana-3` 的 `decor-products` 图1 改为按 localStorage 已存 3D 机位离屏渲染的 Three.js 装修底图（保留装修风格与软装，无保存机位回退默认机位并提示）；图2 由前端传透视像素锚点 `labelPoints`、后端按权威 F 编号绘制为同机位 F 编号图；图3 商品参考板不变。标准多图、单图软装与 Qwen 保留排版不变。`mvn -f backend/pom.xml test` 1119 项（0 失败/0 错误/144 跳过）、前端 `pnpm build`、`pnpm test:furniture3d`、`pnpm e2e:render-preview`（模拟 API + Chromium WebGL，移除脚本内既有失效 `functional-category-workstation` 两行后全流程通过）均通过；真实计费生图与真实账号验收未执行。

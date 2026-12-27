@@ -295,8 +295,17 @@ try {
 
   await renderModel.selectOption({ label: 'gemini-nano-banana-3' })
   assert.equal(await page.getByTestId('render-experiment-panel').count(), 0)
+  mode = 'DOWNLOAD_PENDING'
   await page.getByRole('button', { name: '生成效果预览', exact: true }).click()
+  await page.getByText('效果图已生成，正在等待下载，请稍候', { exact: true }).waitFor()
+  const beforeDownload = submissions.length
+  assert.ok(await page.getByRole('button', { name: '正在获取已生成的图片…' }).isDisabled())
+  assert.equal(await page.getByRole('button', { name: '按当前布局重试生成' }).count(), 0)
+  mode = 'DOWNLOADING'
+  await page.getByText('效果图已生成，正在下载并保存，请稍候', { exact: true }).waitFor()
+  mode = 'SUCCEEDED'
   await page.getByText('AI 生成 · 概念预览 · gemini-nano-banana-3', { exact: true }).waitFor()
+  assert.equal(submissions.length, beforeDownload)
   assert.equal(submissions.at(-1).model, bananaModel)
   assert.ok(submissions.at(-1).sceneReference?.png.startsWith('data:image/png;base64,'))
   assert.equal(submissions.at(-1).seed, undefined)
@@ -319,6 +328,19 @@ try {
   assert.equal(await page.getByTestId('render-product-images-used').count(), 0)
 
   jobs[0].status = 'FAILED'
+  jobs[0].failureStage = 'DOWNLOAD'
+  jobs[0].errorMessage = '请先核对平台记录，重新生成可能产生额外费用。'
+  await page.getByRole('button', { name: '刷新记录', exact: true }).click()
+  await page.getByText('效果图已生成，但未能保存', { exact: true }).waitFor()
+  const beforeConfirm = submissions.length
+  const confirmation = page.waitForEvent('dialog', { timeout: 5000 }).then(async dialog => {
+    assert.match(dialog.message(), /原任务可能已计费/)
+    await dialog.dismiss()
+  })
+  await page.getByRole('button', { name: '按当前布局重试生成', exact: true }).click()
+  await confirmation
+  assert.equal(submissions.length, beforeConfirm)
+  delete jobs[0].failureStage
   jobs[0].errorMessage = 'gemini 生图额度不足，请检查平台余额'
   await page.getByRole('button', { name: '刷新记录', exact: true }).click()
   await page.getByAltText('本次已保存的装修底图').waitFor()

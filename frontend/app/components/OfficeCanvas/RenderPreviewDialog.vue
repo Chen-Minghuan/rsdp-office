@@ -113,10 +113,16 @@ async function measureSpacing() {
     if (requestId === spacingRequestId) measuringSpacing.value = false
   }
 }
-const activeCurrent = computed(() => jobs.value.some(item => renderPreviewActive(item.status) && !stale(item)
-  && (props.formal ? item.confirmationId === props.confirmationId : item.purpose === 'CONCEPT_PREVIEW')))
 const stale = (job: RenderPreview) => job.stale || renderSnapshotKey(job.snapshot) !== currentKey.value
-const statusText = (job: RenderPreview) => ({ SUBMITTING: jobOption(job)?.capabilities.background ? '生成中' : '正在提交', PENDING: '排队中', POLLING: '正在查询', RUNNING: '生成中', SUCCEEDED: '已生成', FAILED: '生成失败' }[job.status] || job.status)
+const currentJobs = computed(() => jobs.value.filter(item => !stale(item)
+  && (props.formal ? item.confirmationId === props.confirmationId : item.purpose === 'CONCEPT_PREVIEW')))
+const activeCurrent = computed(() => currentJobs.value.find(item => renderPreviewActive(item.status)))
+const downloading = (job: RenderPreview) => job.status === 'DOWNLOAD_PENDING' || job.status === 'DOWNLOADING'
+const statusText = (job: RenderPreview) => ({
+  SUBMITTING: jobOption(job)?.capabilities.background ? '生成中' : '正在提交', PENDING: '排队中', POLLING: '正在查询', RUNNING: '生成中',
+  DOWNLOAD_PENDING: '效果图已生成，正在等待下载', DOWNLOADING: '效果图已生成，正在下载并保存',
+  SUCCEEDED: '已生成', FAILED: job.failureStage === 'DOWNLOAD' ? '图片保存失败' : '生成失败',
+}[job.status] || job.status)
 const imageKind = (job: RenderPreview) => job.layoutSafeImageUrl ? '保留排版预览' : job.decoration ? '软装概念图' : job.purpose === 'CONFIRMED_SCHEME' ? '方案效果图' : '概念效果图'
 const qualityStatus = (job: RenderPreview) => {
   const product = job.qualityAudit?.status || 'UNAVAILABLE'
@@ -266,7 +272,7 @@ async function load() {
 }
 
 async function generate() {
-  if (!props.canGenerate || submitting.value || !ready.value || activeCurrent.value
+  if (!props.canGenerate || loading.value || submitting.value || !ready.value || activeCurrent.value
     || !modelReady.value || (useDecorProducts.value && !selectedProductCount.value)) return
   const ticket = sequence, expectedKey = currentKey.value, storageKey = pendingStorageKey()
   const revision = store.canvasRevision
@@ -279,6 +285,8 @@ async function generate() {
     ...(props.formal ? { confirmationId: props.confirmationId } : {}) }
   // Reuse pre-selector requests only while the dialog is on the default model.
   const retry = pending && generationKey(pending) === generationKey(options) ? pending : null
+  if (!retry && (selected.value?.failureStage === 'DOWNLOAD' || currentJobs.value[0]?.failureStage === 'DOWNLOAD')
+    && !window.confirm('原任务可能已计费，重新生成可能产生额外费用。请先核对平台记录。确定要重新生成吗？')) return
   submitting.value = true; error.value = ''; notice.value = ''
   let usedFallbackCamera = false
   try {
@@ -465,7 +473,7 @@ onBeforeUnmount(() => { sequence++; clearTimeout(timer); window.removeEventListe
             <button class="rounded-lg border border-line px-3 py-2 text-xs disabled:opacity-50" :disabled="!ready || measuringSpacing" @click="measureSpacing">{{ measuringSpacing ? '正在测量…' : '测量已保存的家具间距' }}</button>
             <p v-if="spacingError" role="status" class="render-hint">{{ spacingError }}</p>
             <OfficeCanvasRenderFurnitureSpacing v-if="measuredSpacing" :spacing="measuredSpacing" data-testid="render-current-spacing" />
-            <button v-if="props.canGenerate" class="render-primary" :disabled="!ready || submitting || activeCurrent || !modelReady || (useDecorProducts && !selectedProductCount)" @click="generate">{{ submitting ? (useDecoration && !useDecorProducts ? '正在导出底图并提交…' : '正在理解商品并提交…') : activeCurrent ? '当前布局正在生成…' : useDecoration ? '生成软装预览' : props.formal ? '生成方案效果图' : '生成效果预览' }}</button>
+            <button v-if="props.canGenerate" class="render-primary" :disabled="loading || !ready || submitting || !!activeCurrent || !modelReady || (useDecorProducts && !selectedProductCount)" @click="generate">{{ submitting ? (useDecoration && !useDecorProducts ? '正在导出底图并提交…' : '正在理解商品并提交…') : activeCurrent ? (downloading(activeCurrent) ? '正在获取已生成的图片…' : '当前布局正在生成…') : useDecoration ? '生成软装预览' : props.formal ? '生成方案效果图' : '生成效果预览' }}</button>
             <p v-if="!props.canGenerate" class="render-hint">只读成员可查看生成记录。</p>
             <p v-else-if="!ready" class="render-hint">{{ props.formal && !props.confirmationId ? '请到全案清单确认当前楼层方案。' : '请先校准当前空间，并摆放家具。' }}</p>
             <p v-if="props.canGenerate && pending && !submitting" class="render-hint">上次提交结果可能未知。保持参数重试会查询同一生成请求；改动参数会创建新任务。</p>
@@ -524,13 +532,23 @@ onBeforeUnmount(() => { sequence++; clearTimeout(timer); window.removeEventListe
               </div>
               <p v-if="stale(selected)" class="render-outdated" role="status">此图绑定生成时的布局快照，仅作为历史预览。</p>
               <img v-if="selected.status === 'SUCCEEDED' && selected.imageUrl" class="render-image" :src="api.imageUrl(selected.layoutSafeImageUrl || selected.imageUrl)" :alt="selected.zoneName + imageKind(selected)">
-              <div v-else-if="renderPreviewActive(selected.status)" class="render-wait" role="status"><div class="render-spinner"></div><strong>{{ statusText(selected) }}，请稍候</strong><p>可关闭窗口继续排版，稍后打开查看。</p></div>
+              <div v-else-if="renderPreviewActive(selected.status)" class="render-wait" role="status">
+                <div class="render-spinner"></div><strong>{{ statusText(selected) }}，请稍候</strong>
+                <template v-if="downloading(selected)">
+                  <p v-if="auditView">仅查看已保存的状态，项目成员查询时可继续下载。</p>
+                  <template v-else>
+                    <p v-if="selected.errorMessage">{{ selected.errorMessage }}</p>
+                    <p>关闭窗口后，已开始的下载会继续。如需重试，请重新打开窗口，临时链接可能过期。</p>
+                  </template>
+                </template>
+                <p v-else>可关闭窗口继续排版，稍后打开查看。</p>
+              </div>
               <div v-else class="render-wait">
-                <strong>本次生成未完成</strong><p>{{ selected.errorMessage || '请重试生成' }}</p>
+                <strong>{{ selected.failureStage === 'DOWNLOAD' ? '效果图已生成，但未能保存' : '本次生成未完成' }}</strong><p>{{ selected.errorMessage || '请重试生成' }}</p>
                 <p v-if="props.canGenerate && retryProblem" class="render-hint">{{ retryProblem }}</p>
                 <template v-else-if="props.canGenerate">
-                  <button v-if="alternateDecorModel" class="render-primary" :disabled="submitting || !ready || activeCurrent" @click="retrySelected(alternateDecorModel.id)">改用 {{ alternateDecorModel.label }} 生成</button>
-                  <button class="render-primary" :disabled="submitting || !ready || activeCurrent || !modelReady" @click="retrySelected()">按当前布局重试生成</button>
+                  <button v-if="alternateDecorModel" class="render-primary" :disabled="loading || submitting || !ready || !!activeCurrent" @click="retrySelected(alternateDecorModel.id)">改用 {{ alternateDecorModel.label }} 生成</button>
+                  <button class="render-primary" :disabled="loading || submitting || !ready || !!activeCurrent || !modelReady" @click="retrySelected()">按当前布局重试生成</button>
                 </template>
                 <figure v-if="selected.decoration && selected.layoutGuideUrl" class="w-full max-w-2xl text-left">
                   <figcaption class="mb-2 text-xs">本次装修底图 · 3D 预览</figcaption>

@@ -410,6 +410,9 @@ function latestRender(space: ProposalSpace) {
 function renderStatus(job: RenderPreview | null) {
   if (!job) return '尚未生成'
   if (job.status === 'SUCCEEDED') return '已生成'
+  if (job.status === 'DOWNLOAD_PENDING') return '已生成，等待下载'
+  if (job.status === 'DOWNLOADING') return '已生成，正在下载'
+  if (job.failureStage === 'DOWNLOAD') return '已生成，图片保存失败'
   if (job.status === 'FAILED') return '生成失败'
   return '生成中'
 }
