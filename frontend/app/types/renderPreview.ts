@@ -70,9 +70,9 @@ export interface RenderSpatialControl {
   room: { planPolygon1000: RenderPoint1000[]; guidePolygon1000: RenderPoint1000[] }
   furniture: Array<{
     F: string; furnitureId: string; P?: string; type?: string
-    worldCenterMm: [number, number]; worldSizeMm: [number, number]
-    worldGroundPolygon: Array<[number, number]>; rotation: number; heightMm: number
-    plan: RenderSpatialImageGeometry; guide: RenderSpatialImageGeometry
+    worldCenterMm?: [number, number]; worldSizeMm?: [number, number]
+    worldGroundPolygon?: Array<[number, number]>; rotation?: number; heightMm?: number
+    plan?: RenderSpatialImageGeometry | null; guide?: RenderSpatialImageGeometry | null
   }>
   layoutSemantics?: Array<{ description: string }>
   furnitureSpacing?: RenderFurnitureSpacing

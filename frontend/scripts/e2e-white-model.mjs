@@ -161,8 +161,70 @@ try {
   await page.keyboard.press('ArrowRight')
   assert.deepEqual(await readObject('A'), unselectedA, '未选家具时方向键不修改数据')
 
+  // 点击空白取消选中后 WASD 平移视角：相机与观察点同步水平位移，高度/朝向/距离不变，不改设计数据。
+  const readCamera = () => page.evaluate(() => window.__whiteModelCamera?.() ?? null)
+  const readObjects = () => page.evaluate(() => JSON.stringify(document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').objects))
+  const horizontalForward = camera => {
+    const fx = camera.target[0] - camera.position[0], fz = camera.target[2] - camera.position[2]
+    const length = Math.hypot(fx, fz)
+    return { x: fx / length, z: fz / length }
+  }
+  const cameraUnchanged = async before => {
+    const after = await readCamera()
+    return !!after && ['position', 'target'].every(field => after[field].every((value, index) => Math.abs(value - before[field][index]) < 1e-6))
+  }
+  const sceneBeforeCameraPan = await readObjects()
+  const panByKey = async (key, axis, sign) => {
+    const before = await readCamera()
+    const forward = horizontalForward(before)
+    const base = axis === 'right'
+      ? { x: -forward.z, z: forward.x } // 相机右向量 = forward × worldUp
+      : forward
+    const direction = { x: base.x * sign, z: base.z * sign }
+    const distance = Math.hypot(...before.position.map((value, index) => value - before.target[index]))
+    const step = Math.max(30, distance * 0.03)
+    await page.keyboard.press(key)
+    const after = await readCamera()
+    const moved = { x: after.position[0] - before.position[0], z: after.position[2] - before.position[2] }
+    const targetMoved = { x: after.target[0] - before.target[0], z: after.target[2] - before.target[2] }
+    assert.ok(Math.abs(moved.x - direction.x * step) <= 0.5 && Math.abs(moved.z - direction.z * step) <= 0.5,
+      `${key} 应按视角平移 ${(direction.x * step).toFixed(1)},${(direction.z * step).toFixed(1)}，实际 ${moved.x.toFixed(1)},${moved.z.toFixed(1)}`)
+    assert.ok(Math.abs(targetMoved.x - moved.x) <= 0.05 && Math.abs(targetMoved.z - moved.z) <= 0.05, `${key} 观察点同步平移`)
+    assert.ok(Math.abs(after.position[1] - before.position[1]) < 1e-6 && Math.abs(after.target[1] - before.target[1]) < 1e-6, `${key} 保持水平面移动`)
+    return after
+  }
+  await panByKey('d', 'right', 1)
+  await panByKey('a', 'right', -1)
+  await panByKey('w', 'forward', 1)
+  await panByKey('s', 'forward', -1)
+  assert.equal(await readObjects(), sceneBeforeCameraPan, 'WASD 平移视角不改设计数据')
+  const cameraAfterPan = await readCamera()
+  await page.keyboard.press('ArrowRight')
+  assert.deepEqual(await readCamera(), cameraAfterPan, '未选家具时方向键不平移视角')
+  assert.deepEqual(await readObject('A'), unselectedA, '未选家具时方向键不移动家具')
+  assert.equal(await dialog.getByTestId('white-model-camera-help').count(), 1, '未选家具时显示 WASD 视角提示')
+
   // 列表选择 + 替换商品（真实服务端链路 mock）：布局几何不变，写回 productId + productSelection
   await page.getByTestId('white-model-select-A').click()
+  assert.equal(await dialog.getByTestId('white-model-keyboard-help').count(), 1, '选中家具后显示家具移动提示')
+  const furnitureCamera = await readCamera()
+  const keyboardStart = await readObject('A')
+  const cameraForward = horizontalForward(furnitureCamera)
+  const canvasForward = { x: cameraForward.x, y: -cameraForward.z }
+  const canvasRight = { x: -cameraForward.z, y: -cameraForward.x }
+  const expectKeyboardMove = async (key, origin, vector, step, label) => {
+    await page.keyboard.press(key)
+    const moved = await readObject('A')
+    assert.ok(Math.abs(moved.x - origin.x - vector.x * step) < 0.02 && Math.abs(moved.y - origin.y - vector.y * step) < 0.02,
+      `${label}：预期位移 ${(vector.x * step).toFixed(1)},${(vector.y * step).toFixed(1)}，实际 ${(moved.x - origin.x).toFixed(1)},${(moved.y - origin.y).toFixed(1)}`)
+    assert.ok(await cameraUnchanged(furnitureCamera), `${label} 不移动相机`)
+    await page.keyboard.press('Control+z')
+    assert.deepEqual(await readObject('A'), origin, `${label} Ctrl+Z 恢复几何`)
+  }
+  await expectKeyboardMove('w', keyboardStart, canvasForward, 10, 'W 选中家具沿视角前进 10mm')
+  await expectKeyboardMove('Shift+D', keyboardStart, canvasRight, 100, 'Shift+D 选中家具向右 100mm')
+  await expectKeyboardMove('Alt+s', keyboardStart, { x: -canvasForward.x, y: -canvasForward.y }, 1, 'Alt+S 选中家具后退 1mm')
+  assert.ok(await cameraUnchanged(furnitureCamera), '选中家具时 WASD 不移动视角')
   await page.getByTestId('white-model-product-change').click()
   const productDialog = page.getByTestId('white-model-product-dialog')
   await productDialog.waitFor()
@@ -464,6 +526,13 @@ try {
     await page.keyboard.press('ArrowRight')
     assert.equal(await page.evaluate(() => JSON.stringify(document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').objects)), originalScene,
       '装修切换、镜头切换和键盘操作不改排版、商品或空间数据')
+    const decorCameraBefore = await readCamera()
+    await page.keyboard.press('w')
+    const decorCameraAfter = await readCamera()
+    assert.ok(Math.hypot(decorCameraAfter.position[0] - decorCameraBefore.position[0], decorCameraAfter.position[2] - decorCameraBefore.position[2]) > 1,
+      '装修只读选中家具时 WASD 平移视角')
+    assert.equal(await page.evaluate(() => JSON.stringify(document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').objects)), originalScene,
+      '装修预览 WASD 只平移视角，不改排版、商品或空间数据')
     await page.mouse.move(1200, 100)
   }
   await finish.selectOption('model')

@@ -83,7 +83,17 @@ try {
   const readonlySnapshot = await page.evaluate(() => JSON.stringify(document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').objects))
   for (const key of ['ArrowRight', 'Shift+ArrowUp', 'Alt+ArrowDown', 'Control+z']) await page.keyboard.press(key)
   assert.equal(await page.evaluate(() => JSON.stringify(document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').objects)), readonlySnapshot, '只读方案不响应键盘移动或撤销')
+  // 只读下家具不可移动，WASD 仅平移视角。
+  const readonlyCameraBefore = await page.evaluate(() => window.__whiteModelCamera?.() ?? null)
+  await page.keyboard.press('w')
+  const readonlyCameraAfter = await page.evaluate(() => window.__whiteModelCamera?.() ?? null)
+  assert.ok(readonlyCameraBefore && readonlyCameraAfter
+    && Math.hypot(readonlyCameraAfter.position[0] - readonlyCameraBefore.position[0], readonlyCameraAfter.position[2] - readonlyCameraBefore.position[2]) > 1,
+  '只读方案选中家具时 WASD 平移视角')
+  assert.ok(Math.abs(readonlyCameraAfter.position[1] - readonlyCameraBefore.position[1]) < 1e-6, '只读视角平移保持相机高度')
+  assert.equal(await page.evaluate(() => JSON.stringify(document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').objects)), readonlySnapshot, '只读 WASD 只移动视角不改对象数据')
   assert.equal(await preview.getByTestId('white-model-keyboard-help').count(), 0)
+  assert.equal(await preview.getByTestId('white-model-camera-help').count(), 1, '只读方案显示 WASD 视角提示')
   assert.equal(await preview.getByTestId('white-model-rotate').count(), 0, '只读模式不得提供旋转')
   assert.equal(await preview.getByTestId('white-model-template').count(), 0, '只读模式不得提供模块替换')
   assert.equal(await preview.getByTestId('white-model-product-change').count(), 0, '只读模式不得提供商品替换')

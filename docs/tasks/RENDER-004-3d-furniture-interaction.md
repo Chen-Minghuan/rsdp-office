@@ -148,3 +148,21 @@
 用户要求 3D 白模右侧家具列表中相同家具名称和尺寸只显示一项。`WhiteModelPreview` 的列表聚合键由职员桌专用（模板/图例/高度/翼宽）改为「显示名称 + 四舍五入到毫米的宽×深」：商品绑定、排版来源、模板差异不拆行；名称或宽深不同仍分行。行内标注合并件数，标题继续分别显示列表项数与实际家具件数。聚合仅影响列表，场景实例、选中实例、属性面板和业务几何均不变。
 
 验证：前端 `pnpm build`、`pnpm e2e:product-canvas`（模拟 API）通过；产品画布 fixture 新增两把同名同尺寸但模板不同的椅子，右侧列表合并为一行并显示 2 件。`e2e:white-model` 聚合断言同步更新为按名称和尺寸合并，但脚本停在既有的 `desk-manager` 模板选项等待，未运行到该断言。真实后端与人工验收未执行。
+
+## 2026-12-25 WASD 视角平移与家具移动
+
+需求：点击空间（空白处取消家具选中）后可用 `W/A/S/D` 在当前水平面前后左右平移 3D 视角；点击家具模型选中后可用 `W/A/S/D` 在水平面移动该家具。
+
+行为：
+- 按键目标由选中状态决定：设计模式选中家具 → WASD（大小写不敏感）与方向键一致移动家具，仍走 `store.moveFurnitureGroup`（默认 10mm / Shift 100mm / Alt 1mm、撤销、确认失效、越界/重叠拒绝、上锁拦截与方向键同路径）；否则（未选中，或只读/装修下选中查看属性）→ WASD 只平移视角，`Ctrl/⌘+Z` 只在可编辑时撤销。方向键仍只移动已选家具，未选中时不移动视角。
+- 视角平移方向随当前视角：`W` 远离相机（画面前进）、`S` 朝相机、`A` 左、`D` 右。相机 `position` 与 `controls.target` 同步水平移动相同位移，保持高度、朝向与推拉距离；步长 `max(30mm, 相机到观察点距离 × 3%)`，按键连发连续移动；不改设计数据，不自动覆盖「确认视角」的已保存镜头，不写回 2D/后端。装修俯视视角移动后同步刷新前景墙隐藏。
+- 拦截条件沿用：Viewer 关闭/未就绪、拖动或指针按下、商品弹窗、`store.canvasCartBusy`、输入/下拉等编辑控件内不响应；关闭或切换空间后无残留监听。
+
+实现：`frontend/app/utils/furniture3d/keyboard.ts` 抽出共享方向换算（归一化视角右向量，避让 `-0`），`furnitureKeyboardDelta` 支持方向键与 WASD，新增 `cameraKeyboardDelta`（仅 WASD、按距离缩放、最小 30mm）；`WhiteModelPreview.vue` 拆分 `moveCameraWithKeyboard` / `moveSelectedFurniture` 与 `onKeydown` 分支，更新头部说明与面板提示（`white-model-keyboard-help`、`white-model-camera-help`）。无后端、数据或接口变更。
+
+验证：
+- `pnpm test:furniture3d` 通过：WASD 与方向键等价映射、Shift 大写字母步长、Ctrl/Meta 与无效键过滤、相机四方向/斜向归一化/距离缩放/最小步长/无效距离/方向键不参与。
+- `pnpm build` 通过（保留既有重复自动导入与包体提示）。
+- `pnpm e2e:proposal-3d` 通过（API 模拟）：只读选中家具时 WASD 平移视角、保持高度、对象数据与撤销仍不变，方向键无效果。
+- `pnpm e2e:product-canvas` 通过（API 模拟）：既有保存/恢复/重置视角回归未受影响。
+- `pnpm e2e:white-model`：新增的视角平移（相机/观察点同步、水平、距离/朝向、数据不变、方向键不移动相机）与家具 WASD（10/100/1mm、撤销、相机不动）断言及之后既有步骤通过，脚本仍停在既有 `desk-manager` 模板选项等待，未跑完后续装修/锁定段；装修只读段新增断言已写入但本轮未执行。真实服务/数据库、Java/CAD 与人工验收未执行。

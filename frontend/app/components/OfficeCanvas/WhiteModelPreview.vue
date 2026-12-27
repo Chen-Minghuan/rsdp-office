@@ -6,7 +6,7 @@ import type { FurnitureObject } from '~/types/office'
 import { buildWhiteModelScene, facilityKindLabel, obstacleKindLabel, WHITE_MODEL_WALL_HEIGHT_MM, type WhiteModelScene } from '~/utils/whiteModel'
 import { furnitureById } from '~/utils/manualFurniture'
 import { reconcileSelection, shouldStartDrag } from '~/utils/furniture3d/selection'
-import { furnitureKeyboardDelta } from '~/utils/furniture3d/keyboard'
+import { cameraKeyboardDelta, furnitureKeyboardDelta } from '~/utils/furniture3d/keyboard'
 import { computeModelScale, resolveFurnitureModel } from '~/utils/furniture3d/modelRegistry'
 import { disposeObjectTree, loadFurnitureModel, releaseFurnitureModelCache } from '~/utils/furniture3d/modelLoader'
 import { buildProceduralFurniture, furnitureSeed, setGroupEmissive } from '~/utils/furniture3d/procedural'
@@ -736,12 +736,53 @@ function commitDrag(id: string, originX: number, originZ: number) {
   notice.value = `已移动「${item.label || '家具'}」到 (${nx}, ${ny})，与 2D 排版同步，可撤销${result ? `；${result.replace(/^已移动；/, '')}` : ''}`
 }
 
+function moveCameraWithKeyboard(event: KeyboardEvent): boolean {
+  if (!camera || !controls) return false
+  const right = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0)
+  const distance = camera.position.distanceTo(controls.target)
+  const delta = cameraKeyboardDelta(event, { x: right.x, y: -right.z }, distance)
+  if (!delta) return false
+  event.preventDefault()
+  event.stopPropagation()
+  // 相机与观察点同步水平平移：保持朝向、高度与推拉距离不变。
+  camera.position.x += C.x(delta.dx)
+  camera.position.z += C.z(delta.dy)
+  controls.target.x += C.x(delta.dx)
+  controls.target.z += C.z(delta.dy)
+  controls.update()
+  syncDecorWallVisibility()
+  return true
+}
+
+function moveSelectedFurniture(event: KeyboardEvent, item: FurnitureObject) {
+  const activeZone = zone.value, activeCamera = camera
+  if (!activeZone || !activeCamera) return
+  // three 的相机右向量 → 画布地面方向；不随家具自身旋转改变按键方向。
+  const right = new THREE.Vector3().setFromMatrixColumn(activeCamera.matrixWorld, 0)
+  const delta = furnitureKeyboardDelta(event, { x: right.x, y: -right.z })
+  if (!delta) return
+  event.preventDefault()
+  event.stopPropagation()
+  const { x, y, id } = item
+  if (isFurnitureLocked(id)) {
+    notice.value = lockedMoveMessage
+    return
+  }
+  const nx = Math.round((x + delta.dx) * 100) / 100, ny = Math.round((y + delta.dy) * 100) / 100
+  // 复用带校验与撤销快照的移动动作，同空间确认和方案失效由 store 处理。
+  const result = store.moveFurnitureGroup([id], activeZone.id, nx - x, ny - y)
+  const moved = furniture.value.find(entry => entry.id === id)
+  notice.value = moved && (moved.x !== x || moved.y !== y)
+    ? `已移动「${item.label || '家具'}」，与 2D 排版同步，可撤销${result ? `；${result.replace(/^已移动；/, '')}` : ''}`
+    : `未移动「${item.label || '家具'}」：${result || '位置未改变'}`
+}
+
 async function onKeydown(event: KeyboardEvent) {
-  if (store.canvasCartBusy || event.defaultPrevented || !show.value || inspectionOnly.value || !ready3d.value || !camera || !zone.value
+  if (store.canvasCartBusy || event.defaultPrevented || !show.value || !ready3d.value || !camera || !zone.value
     || dragging || pointerDown || showProductSelector.value) return
   const target = event.target instanceof HTMLElement ? event.target : null
   if (target?.isContentEditable || target?.closest('input, textarea, select, [role="textbox"], [role="combobox"], [role="spinbutton"]')) return
-  if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'z') {
+  if (!inspectionOnly.value && (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'z') {
     event.preventDefault()
     event.stopPropagation()
     if (store.undoStack.length) {
@@ -750,28 +791,13 @@ async function onKeydown(event: KeyboardEvent) {
     }
     return
   }
-  const item = selectedItem.value
-  if (!item) return
-  // three 的相机右向量 → 画布地面方向；不随家具自身旋转改变按键方向。
-  const right = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0)
-  const delta = furnitureKeyboardDelta(event, { x: right.x, y: -right.z })
-  if (!delta) return
-  event.preventDefault()
-  event.stopPropagation()
-  const { x, y, id } = item
-  if (isFurnitureLocked(id)) {
-    event.preventDefault()
-    event.stopPropagation()
-    notice.value = lockedMoveMessage
+  const item = inspectionOnly.value ? null : selectedItem.value
+  if (item) {
+    moveSelectedFurniture(event, item)
     return
   }
-  const nx = Math.round((x + delta.dx) * 100) / 100, ny = Math.round((y + delta.dy) * 100) / 100
-  // 复用带校验与撤销快照的移动动作，同空间确认和方案失效由 store 处理。
-  const result = store.moveFurnitureGroup([id], zone.value.id, nx - x, ny - y)
-  const moved = furniture.value.find(entry => entry.id === id)
-  notice.value = moved && (moved.x !== x || moved.y !== y)
-    ? `已移动「${item.label || '家具'}」，与 2D 排版同步，可撤销${result ? `；${result.replace(/^已移动；/, '')}` : ''}`
-    : `未移动「${item.label || '家具'}」：${result || '位置未改变'}`
+  // 未选中可编辑家具（含只读/装修下选中查看属性）：WASD 只平移视角，不改设计几何。
+  moveCameraWithKeyboard(event)
 }
 
 function rotateSelected() {
@@ -1036,7 +1062,7 @@ const legend = [
       <header class="flex flex-none flex-wrap items-center justify-between gap-2 border-b border-line bg-white px-4 py-2.5">
         <div>
           <h2 class="text-sm font-bold">3D 空间预览 · {{ zone?.name || '当前空间' }}<span v-if="readonly" class="ml-2 text-[10px] font-normal text-muted">只读</span></h2>
-          <p class="text-xs text-muted">{{ decorated ? '装修预览 · 沿用当前排版。缺少商品模型时显示类别示意。' : readonly ? '自由旋转/缩放视角；点选家具查看真实业务属性；修改请前往设计模式' : '自由旋转/缩放视角；点选家具可拖动、方向键微调、旋转和替换，改动实时同步 2D 排版' }}</p>
+          <p class="text-xs text-muted">{{ decorated ? '装修预览 · 沿用当前排版。缺少商品模型时显示类别示意；WASD 平移视角。' : readonly ? '自由旋转/缩放视角；WASD 平移视角；点选家具查看真实业务属性；修改请前往设计模式' : '自由旋转/缩放视角；点击空白后 WASD 平移视角；点选家具可拖动、WASD/方向键微调、旋转和替换，改动实时同步 2D 排版' }}</p>
         </div>
         <div class="flex flex-wrap items-center gap-2">
           <label class="flex items-center gap-1.5 text-xs text-muted">
@@ -1086,7 +1112,8 @@ const legend = [
             @rotate="rotateSelected" @replace-module="replaceModule"
             @change-product="showProductSelector = true" @locate="locateSelected" />
           <p v-if="selectedWorkstationSeat" class="text-[11px] text-muted" data-testid="white-model-paired-seat">{{ selectedWorkstationSeat.existingChairId ? '桌椅配套 · 已有独立座椅' : '默认配套办公椅 · 随工位一起移动、旋转' }}</p>
-          <p v-if="selectedItem && !inspectionOnly" class="text-[11px] leading-relaxed text-muted" data-testid="white-model-keyboard-help">方向键按当前视角移动 10 mm · Shift 100 mm · Alt 1 mm · Ctrl/⌘+Z 撤销</p>
+          <p v-if="selectedItem && !inspectionOnly" class="text-[11px] leading-relaxed text-muted" data-testid="white-model-keyboard-help">WASD / 方向键按当前视角移动 10 mm · Shift 100 mm · Alt 1 mm · Ctrl/⌘+Z 撤销</p>
+          <p v-if="ready3d && (!selectedItem || inspectionOnly)" class="text-[11px] leading-relaxed text-muted" data-testid="white-model-camera-help">WASD 按当前视角平移画面</p>
           <div>
             <h3 class="mb-1 font-semibold text-ink">设施标注（{{ sceneData?.facilities.length || 0 }}）</h3>
             <ul class="space-y-1 text-muted">

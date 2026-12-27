@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { RenderDecoration, RenderFurnitureSpacing, RenderModelOptions, RenderPreview, RenderPreviewRequest } from '~/types/renderPreview'
+import type { RenderDecoration, RenderFurnitureSpacing, RenderModelOptions, RenderPreview, RenderPreviewRequest, RenderPoint1000 } from '~/types/renderPreview'
 import type { FurnitureObject, OfficeObject } from '~/types/office'
 import { renderPreviewSnapshot, renderSnapshotKey, renderPreviewActive } from '~/utils/renderPreview'
 import { createUuid } from '~/utils/uuid'
@@ -98,6 +98,8 @@ async function measureSpacing() {
 const activeCurrent = computed(() => jobs.value.some(item => renderPreviewActive(item.status) && !stale(item)
   && (props.formal ? item.confirmationId === props.confirmationId : item.purpose === 'CONCEPT_PREVIEW')))
 const stale = (job: RenderPreview) => job.stale || renderSnapshotKey(job.snapshot) !== currentKey.value
+const spatialFurniture = (job?: RenderPreview, referenceId?: string) => job?.productReferences?.spatialControl?.furniture?.find(item => item.F === referenceId)
+const formatPoint = (point?: RenderPoint1000 | number[] | null) => point?.length === 2 ? point.join(', ') : '未记录'
 const statusText = (job: RenderPreview) => ({ SUBMITTING: isMiniMax(job.model) ? '生成中' : '正在提交', PENDING: '排队中', POLLING: '正在查询', RUNNING: '生成中', SUCCEEDED: '已生成', FAILED: '生成失败' }[job.status] || job.status)
 const imageKind = (job: RenderPreview) => job.layoutSafeImageUrl ? '保留排版预览' : job.decoration ? '软装概念图' : job.purpose === 'CONFIRMED_SCHEME' ? '方案效果图' : '概念效果图'
 const qualityStatus = (job: RenderPreview) => {
@@ -515,7 +517,7 @@ onBeforeUnmount(() => { sequence++; clearTimeout(timer); window.removeEventListe
                 <p class="render-hint">上方预览使用画布家具的 3D 几何，实际款式细节可对照商品板。</p>
                 <img :src="api.imageUrl(selected.imageUrl)" alt="逐件审核有问题的 Qwen 原图">
               </details>
-              <details v-if="selected.productReferences?.furnitureBindings?.length" class="render-reference" data-testid="render-fp-bindings"><summary>查看本次 F/P 商品映射与地面坐标</summary><div class="render-hint"><template v-for="binding in selected.productReferences.furnitureBindings" :key="binding.referenceId"><p><strong>{{ binding.referenceId }} → {{ binding.productReferenceId || '未绑定商品' }}</strong>　{{ binding.type }} · {{ binding.location }}</p><p v-if="selected.productReferences.spatialControl?.furniture.find(item => item.F === binding.referenceId)" class="render-coordinate">世界中心 {{ selected.productReferences.spatialControl.furniture.find(item => item.F === binding.referenceId)?.worldCenterMm.join(', ') }} mm · 旋转 {{ binding.rotation }}° · 平面地面中心 {{ selected.productReferences.spatialControl.furniture.find(item => item.F === binding.referenceId)?.plan.groundCenter1000.join(', ') }} · 白模地面中心 {{ selected.productReferences.spatialControl.furniture.find(item => item.F === binding.referenceId)?.guide.groundCenter1000.join(', ') }}</p></template><p>坐标范围均为 0～1000；地面中心不是家具顶部或标签位置。编号不应出现在最终效果图中。</p></div></details>
+              <details v-if="selected.productReferences?.furnitureBindings?.length" class="render-reference" data-testid="render-fp-bindings"><summary>查看本次 F/P 商品映射与地面坐标</summary><div class="render-hint"><template v-for="binding in selected.productReferences.furnitureBindings" :key="binding.referenceId"><p><strong>{{ binding.referenceId }} → {{ binding.productReferenceId || '未绑定商品' }}</strong>　{{ binding.type }} · {{ binding.location }}</p><p v-if="spatialFurniture(selected, binding.referenceId)" class="render-coordinate">世界中心 {{ formatPoint(spatialFurniture(selected, binding.referenceId)?.worldCenterMm) }} mm · 旋转 {{ binding.rotation }}° · 平面地面中心 {{ formatPoint(spatialFurniture(selected, binding.referenceId)?.plan?.groundCenter1000) }} · 白模地面中心 {{ formatPoint(spatialFurniture(selected, binding.referenceId)?.guide?.groundCenter1000) }}</p></template><p>坐标范围均为 0～1000；地面中心不是家具顶部或标签位置。编号不应出现在最终效果图中。</p></div></details>
               <details v-if="selected.productReferences?.spatialControl?.layoutSemantics?.length" class="render-reference" data-testid="render-layout-semantics"><summary>查看程序识别的排列特征</summary><div class="render-hint"><p v-for="(fact, index) in selected.productReferences.spatialControl.layoutSemantics" :key="index">{{ fact.description }}</p></div></details>
               <details v-if="selected.productReferences?.spatialControl?.furnitureSpacing" class="render-reference" data-testid="render-snapshot-spacing">
                 <summary>查看本次生图使用的实测间距</summary>

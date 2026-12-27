@@ -11,7 +11,7 @@ async function moduleUrl(path, dependencies = {}) {
 
 const registry = await import(await moduleUrl('../app/utils/furniture3d/modelRegistry.ts'))
 const selection = await import(await moduleUrl('../app/utils/furniture3d/selection.ts'))
-const { furnitureKeyboardDelta } = await import(await moduleUrl('../app/utils/furniture3d/keyboard.ts'))
+const { furnitureKeyboardDelta, cameraKeyboardDelta, CAMERA_KEY_MIN_STEP_MM } = await import(await moduleUrl('../app/utils/furniture3d/keyboard.ts'))
 const threeUrl = new URL('../node_modules/three/build/three.module.js', import.meta.url).href
 const roundedBoxUrl = new URL('../node_modules/three/examples/jsm/geometries/RoundedBoxGeometry.js', import.meta.url).href
 const procedural = await import(await moduleUrl('../app/utils/furniture3d/procedural.ts', {
@@ -49,6 +49,31 @@ assert.equal(furnitureKeyboardDelta({ key: 'ArrowLeft', metaKey: true }, { x: 1,
 assert.equal(furnitureKeyboardDelta({ key: 'x' }, { x: 1, y: 0 }), null)
 assert.equal(furnitureKeyboardDelta({ key: 'ArrowRight' }, { x: 0, y: 0 }), null)
 assert.equal(furnitureKeyboardDelta({ key: 'ArrowRight' }, { x: NaN, y: 0 }), null)
+// WASD 与方向键共用同一视角换算，字母大小写不敏感（Shift+W 仍按 W 走 100mm）。
+assert.deepEqual(furnitureKeyboardDelta({ key: 'w' }, { x: 4, y: 3 }), { dx: -6, dy: 8 })
+assert.deepEqual(furnitureKeyboardDelta({ key: 'a' }, { x: 4, y: 3 }), { dx: -8, dy: -6 })
+assert.deepEqual(furnitureKeyboardDelta({ key: 's' }, { x: 4, y: 3 }), { dx: 6, dy: -8 })
+assert.deepEqual(furnitureKeyboardDelta({ key: 'd' }, { x: 4, y: 3 }), { dx: 8, dy: 6 })
+assert.deepEqual(furnitureKeyboardDelta({ key: 'W', shiftKey: true }, { x: 4, y: 3 }), { dx: -60, dy: 80 })
+assert.deepEqual(furnitureKeyboardDelta({ key: 'D', altKey: true }, { x: 0, y: 1 }), { dx: 0, dy: 1 })
+assert.equal(furnitureKeyboardDelta({ key: 'w', ctrlKey: true }, { x: 1, y: 0 }), null)
+assert.equal(furnitureKeyboardDelta({ key: 'a', metaKey: true }, { x: 1, y: 0 }), null)
+
+// WASD 平移视角：步长按相机到观察点距离 3% 缩放，最小 30mm；方向键不参与视角平移。
+const cameraDistance = 10000
+assert.deepEqual(cameraKeyboardDelta({ key: 'd' }, { x: 1, y: 0 }, cameraDistance), { dx: 300, dy: 0 })
+assert.deepEqual(cameraKeyboardDelta({ key: 'a' }, { x: 1, y: 0 }, cameraDistance), { dx: -300, dy: 0 })
+assert.deepEqual(cameraKeyboardDelta({ key: 'w' }, { x: 1, y: 0 }, cameraDistance), { dx: 0, dy: 300 })
+assert.deepEqual(cameraKeyboardDelta({ key: 's' }, { x: 1, y: 0 }, cameraDistance), { dx: 0, dy: -300 })
+assert.deepEqual(cameraKeyboardDelta({ key: 'W', shiftKey: true }, { x: 0, y: 1 }, cameraDistance), { dx: -300, dy: 0 }, 'Shift 不改变视角步长')
+assert.deepEqual(cameraKeyboardDelta({ key: 'd' }, { x: 0, y: 1 }, 100), { dx: 0, dy: CAMERA_KEY_MIN_STEP_MM }, '近距离按最小步长')
+const cameraOblique = cameraKeyboardDelta({ key: 'd' }, { x: 4, y: 3 }, 2500)
+assert.ok(Math.abs(cameraOblique.dx - 60) < 1e-9 && Math.abs(cameraOblique.dy - 45) < 1e-9, '斜向按当前视角右向量归一化')
+assert.equal(cameraKeyboardDelta({ key: 'ArrowRight' }, { x: 1, y: 0 }, cameraDistance), null, '方向键不平移视角')
+assert.equal(cameraKeyboardDelta({ key: 'w' }, { x: 0, y: 0 }, cameraDistance), null)
+assert.equal(cameraKeyboardDelta({ key: 'w' }, { x: 1, y: 0 }, 0), null)
+assert.equal(cameraKeyboardDelta({ key: 'w' }, { x: 1, y: 0 }, NaN), null)
+assert.equal(cameraKeyboardDelta({ key: 'w', ctrlKey: true }, { x: 1, y: 0 }, cameraDistance), null)
 
 // ---- 模型注册与解析回退链 ----
 clearFurnitureModelRegistry()
