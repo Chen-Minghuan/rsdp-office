@@ -90,7 +90,7 @@ function contextFor(floorId, zoneId, clientRevision, readOnly) {
   const layoutConfirmed = furniture.length > 0 && furniture.every(item => item.layoutConfirmed)
   const state = schemeFor(floorId, zoneId)
   let blocker = null
-  if (clientRevision !== null && canvas && clientRevision !== canvas.revision) blocker = { code: 'UNSAVED', message: MESSAGES.UNSAVED }
+  if (clientRevision !== null && canvas && clientRevision > canvas.revision) blocker = { code: 'UNSAVED', message: MESSAGES.UNSAVED }
   else if (!reviewConfirmed) blocker = { code: 'REVIEW_PENDING', message: MESSAGES.REVIEW_PENDING }
   else if (!layoutConfirmed) blocker = { code: 'LAYOUT_PENDING', message: MESSAGES.LAYOUT_PENDING }
   return {
@@ -111,7 +111,7 @@ async function mockApi(context, options = {}) {
   const { readOnly = false, role = 'DEALER' } = options
   const user = { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role }
   await context.route('**/api/auth/me', route => route.fulfill({ json: { code: 200, data: user } }))
-  await context.route('**/api/v1/**', route => {
+  await context.route('**/api/v1/**', async route => {
     const request = route.request()
     const url = new URL(request.url())
     const path = url.pathname
@@ -139,6 +139,7 @@ async function mockApi(context, options = {}) {
     if (productCanvasMatch) {
       const floorId = productCanvasMatch[1]
       const zoneId = url.searchParams.get('zoneId') || ''
+      if (options.roomBReady && zoneId === 'ROOM-B') await options.roomBReady
       const revision = url.searchParams.get('revision')
       const contextData = contextFor(floorId, zoneId, revision === null ? null : Number(revision), readOnly)
       if (!contextData) return route.fulfill({ json: { code: 400, message: '当前楼层不存在该空间', data: null } })
@@ -174,7 +175,9 @@ try {
   browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH || undefined })
 
   const workspaceContext = await browser.newContext({ viewport: { width: 1440, height: 960 } })
-  await mockApi(workspaceContext)
+  let releaseRoomB
+  let roomBReady = new Promise(resolve => { releaseRoomB = resolve })
+  await mockApi(workspaceContext, { roomBReady })
   const page = await workspaceContext.newPage()
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
@@ -202,6 +205,10 @@ try {
   // 切换房间：待复核与待确认排版给出明确阻断提示。
   await page.getByTestId('product-canvas-room-select').selectOption('ROOM-B')
   await page.waitForURL(url => url.pathname === '/product-canvas' && url.searchParams.get('zoneId') === 'ROOM-B')
+  await page.getByTestId('product-canvas-loading').waitFor()
+  assert.equal(await page.getByTestId('product-canvas-summary').count(), 0, '慢请求期间不展示上一房间的清单')
+  assert.equal(await page.getByTestId('product-canvas-scheme').count(), 0, '慢请求期间不展示上一房间的方案')
+  releaseRoomB()
   const reviewBlocker = page.getByTestId('product-canvas-blocker')
   await reviewBlocker.waitFor()
   assert.equal(await reviewBlocker.getAttribute('data-blocker-code'), 'REVIEW_PENDING')
@@ -235,20 +242,20 @@ try {
 
   // 整层入口：可用房间携带完整上下文进入，待复核/待排版原因与页面一致。
   await page.goto(`${baseUrl}/canvas?floorId=${floorOne}&zoneId=ROOM-A`, { waitUntil: 'networkidle' })
-  await page.locator('[data-testid="canvas-space-props"] strong').getByText('大会议室', { exact: true }).waitFor()
+  await page.locator('[data-testid="enter-product-canvas"][data-zone-id="ROOM-A"]').waitFor()
   await page.getByTestId('enter-product-canvas').click({ force: true })
   await page.waitForURL(url => url.pathname === '/product-canvas' && url.searchParams.get('projectId') === projectId
     && url.searchParams.get('floorId') === floorOne && url.searchParams.get('zoneId') === 'ROOM-A')
   await page.getByTestId('product-canvas-content').waitFor()
 
   await page.goto(`${baseUrl}/canvas?floorId=${floorOne}&zoneId=ROOM-B`, { waitUntil: 'networkidle' })
-  await page.locator('[data-testid="canvas-space-props"] strong').getByText('开放办公区', { exact: true }).waitFor()
+  await page.locator('[data-testid="enter-product-canvas"][data-zone-id="ROOM-B"]').waitFor()
   await page.getByTestId('enter-product-canvas').click({ force: true })
   await page.locator('[data-scope="space-review"]').getByText(MESSAGES.REVIEW_PENDING, { exact: true }).waitFor()
   assert.equal(new URL(page.url()).pathname, '/canvas', '待复核空间不得进入产品画布')
 
   await page.goto(`${baseUrl}/canvas?floorId=${floorOne}&zoneId=ROOM-C`, { waitUntil: 'networkidle' })
-  await page.locator('[data-testid="canvas-space-props"] strong').getByText('待排版房间', { exact: true }).waitFor()
+  await page.locator('[data-testid="enter-product-canvas"][data-zone-id="ROOM-C"]').waitFor()
   await page.getByTestId('enter-product-canvas').click({ force: true })
   await page.locator('[data-scope="space-review"]').getByText(MESSAGES.LAYOUT_PENDING, { exact: true }).waitFor()
   assert.equal(new URL(page.url()).pathname, '/canvas', '待确认排版空间不得进入产品画布')
@@ -273,7 +280,7 @@ try {
     }))
   }, { key: 'rsdp-office-v01:MOCK-USER:OFLR-PC-1', objects: canvases.get(floorOne).objects })
   await page.goto(`${baseUrl}/canvas?floorId=${floorOne}&zoneId=ROOM-A`, { waitUntil: 'networkidle' })
-  await page.locator('[data-testid="canvas-space-props"] strong').getByText('大会议室', { exact: true }).waitFor()
+  await page.locator('[data-testid="enter-product-canvas"][data-zone-id="ROOM-A"]').waitFor()
   await page.getByTestId('enter-product-canvas').click({ force: true })
   await page.locator('[data-scope="space-review"]').getByText(MESSAGES.UNSAVED, { exact: true }).waitFor()
   assert.equal(new URL(page.url()).pathname, '/canvas', '未保存画布不得进入产品画布')
@@ -291,7 +298,7 @@ try {
   const readOnlyErrors = []
   readOnlyPage.on('pageerror', error => readOnlyErrors.push(error.message))
   await readOnlyPage.goto(`${baseUrl}/canvas?floorId=${floorOne}&zoneId=ROOM-A`, { waitUntil: 'networkidle' })
-  await readOnlyPage.locator('[data-testid="canvas-space-props"] strong').getByText('大会议室', { exact: true }).waitFor()
+  await readOnlyPage.locator('[data-testid="enter-product-canvas"][data-zone-id="ROOM-A"]').waitFor()
   await readOnlyPage.getByTestId('enter-product-canvas').click({ force: true })
   await readOnlyPage.waitForURL(url => url.pathname === '/product-canvas' && url.searchParams.get('zoneId') === 'ROOM-A')
   await readOnlyPage.getByTestId('product-canvas-content').waitFor()

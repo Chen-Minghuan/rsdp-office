@@ -200,7 +200,7 @@ const retryLoading = () => { void loadContext() }
               <option v-for="item in zones" :key="item.id" :value="item.id">{{ item.name }}</option>
             </select>
           </label>
-          <span data-testid="product-canvas-scheme">{{ schemeLabel }}</span>
+          <span v-if="context" data-testid="product-canvas-scheme">{{ schemeLabel }}</span>
         </div>
       </div>
       <div class="flex flex-none items-center gap-2">
@@ -229,6 +229,8 @@ const retryLoading = () => { void loadContext() }
         </div>
       </div>
 
+      <div v-else-if="contextLoading" class="grid flex-1 place-items-center border border-line bg-white p-8 text-sm text-muted" data-testid="product-canvas-loading">正在校验产品画布上下文…</div>
+
       <div v-else-if="blocker" class="grid flex-1 place-items-center border border-line bg-white p-8 text-center" data-testid="product-canvas-blocker" :data-blocker-code="blocker.code">
         <div class="max-w-md">
           <h2 class="text-base font-semibold">当前空间暂不能进入产品画布</h2>
@@ -236,8 +238,6 @@ const retryLoading = () => { void loadContext() }
           <button type="button" class="mt-4 border border-line bg-white px-4 py-2 text-xs font-semibold" @click="goBack">返回空间处理</button>
         </div>
       </div>
-
-      <div v-else-if="contextLoading && !context" class="grid flex-1 place-items-center border border-line bg-white p-8 text-sm text-muted" data-testid="product-canvas-loading">正在校验产品画布上下文…</div>
 
       <div v-else-if="context" class="grid min-h-0 flex-1 gap-3 lg:grid-cols-[minmax(0,1.35fr)_minmax(280px,0.65fr)]" data-testid="product-canvas-content">
         <section class="flex min-h-[320px] flex-col border border-line bg-white" data-testid="product-canvas-plan">

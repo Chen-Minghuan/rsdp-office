@@ -3,6 +3,7 @@ package com.rsdp.officeproduct.importer.office.service;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.rsdp.officeproduct.importer.common.BusinessException;
+import com.rsdp.officeproduct.importer.common.AccessDeniedException;
 import com.rsdp.officeproduct.importer.office.dto.CanvasDto;
 import com.rsdp.officeproduct.importer.office.dto.OfficeProductCanvasDtos;
 import com.rsdp.officeproduct.importer.office.dto.OfficeProductDto;
@@ -76,7 +77,7 @@ public class OfficeProductCanvasService {
                 for (OfficeProductDto product : office.proposalCsvProducts(floorId, roomCart, canvas)) {
                     if (product.getPrice() != null && product.getPrice().signum() > 0) prices.put(product.getId(), product.getPrice());
                 }
-            } catch (BusinessException | org.springframework.security.access.AccessDeniedException unavailable) {
+            } catch (BusinessException | AccessDeniedException unavailable) {
                 // 目录不可用或无价格权限时保留布局和选品，价格由界面标为待核价。
             }
         }

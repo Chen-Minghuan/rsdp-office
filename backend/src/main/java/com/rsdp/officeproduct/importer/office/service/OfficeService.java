@@ -544,6 +544,7 @@ public class OfficeService {
 
     /** CSV 预览与下载共用：批量目录缺规格时，按清单引用的商品快照补查当前详情与价格。 */
     private List<OfficeProductDto> proposalCsvProducts(String projectId, List<CartItemDto> cart) {
+        if (cart.isEmpty()) return List.of();
         return proposalCsvProducts(projectId, cart, getCanvas(projectId));
     }
 
