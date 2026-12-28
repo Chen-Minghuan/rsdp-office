@@ -530,4 +530,6 @@ RenderGenerationOptions 显式定义 A/B/C/D/E；缺省使用正式 E（完整�
 
 楼层参考图两个入口共享按楼层串行保存队列，基于最新列表合入新增和删除。需求要点按原始行局部更新并区分小数点与列表编号。
 
+2026-12-21 产品画布（SE-R10）由占位页替换为真实内容页 `/product-canvas`，URL 携带 `projectId / floorId / zoneId / slot` 并与当前楼层、房间、有效方案（`room-scheme` 激活槽与确认状态）同步。新增 `GET /api/v1/office/floors/{floorId}/product-canvas?zoneId=…&revision=…`（READ 权限），由服务端权威画布独立判定客户端修订是否未保存、目标空间复核确认与家具排版确认，返回只读标记、阻断原因与正式选品可用状态；推荐/选品入口补充 `requireZoneReviewConfirmed` 复核校验。前端整层/选品步骤入口与页面共用 `productCanvas.ts` 门禁口径，只读账号可查看并显示只读提示（后端仍拒绝其正式选品写入），未复核、待确认排版与未保存均返回一致提示。见 [SE-R10](tasks/SE-R10-product-canvas-context.md)。
+
 2026-12-23 产品组合与上锁（LAYOUT-008）：画布径向菜单的产品组合与上锁仅保存在浏览器 localStorage，按 `storageScope` 与工作区隔离、按楼层 ID 保存（键前缀 `rsdp-office-furniture-product-groups:` / `rsdp-office-furniture-product-locks:`），不进入 `canvasSavePayload`，不写入服务端，不改变排版确认、方案指纹或后端 revision。读取时按当前家具 ID 过滤失效记录，写入保留原记录以便撤销恢复；产品组合成员旋转/镜像按各自包围盒中心整体刚体变换，其余选中项和未完整选中的手动组沿用原语义。见 [LAYOUT-008](tasks/LAYOUT-008-multi-furniture-selection.md#2026-12-23-测试补全与修复)。

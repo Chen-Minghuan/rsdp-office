@@ -1,4 +1,5 @@
 import { projectBenchPath, projectOverviewRoute } from '~/utils/projectBenchRoutes'
+import { productCanvasRouteQuery } from '~/utils/productCanvas'
 
 export function useWorkspaceNavigation() {
   const route = useRouter().currentRoute
@@ -6,7 +7,7 @@ export function useWorkspaceNavigation() {
   const workspace = useWorkspaceStore()
   const isProjectBench = computed(() => route.value.name === 'workspace-project-bench' || route.value.path.replace(/\/$/, '') === projectBenchPath)
   const isProjectOverview = computed(() => isProjectBench.value && route.value.query.view === 'overview')
-  const isDesignWorkflow = computed(() => ['canvas', 'proposal', 'agent'].includes(String(route.value.name)) || ['/canvas', '/proposal', '/agent'].includes(route.value.path))
+  const isDesignWorkflow = computed(() => ['canvas', 'proposal', 'agent', 'product-canvas'].includes(String(route.value.name)) || ['/canvas', '/proposal', '/agent', '/product-canvas'].includes(route.value.path))
   const isProjectWorkflow = computed(() => isProjectOverview.value || isDesignWorkflow.value)
   const floorReady = computed(() => {
     const floorId = workspace.currentFloorId
@@ -17,11 +18,16 @@ export function useWorkspaceNavigation() {
 
   const links = computed(() => {
     const floorId = workspace.currentFloorId || undefined
+    const productCanvasQuery = productCanvasRouteQuery({
+      projectId: workspace.currentProjectId || undefined,
+      floorId,
+      zoneId: store.designZoneId || store.activeZoneId || undefined,
+    })
     return [
       { id: 'products', label: '产品库', to: '/products', pending: false },
       { id: 'workbench', label: '项目工作台', to: floorId ? projectOverviewRoute(floorId) : projectBenchPath, pending: false },
       { id: 'space', label: '空间编辑', to: { path: '/canvas', query: { floorId } }, pending: false },
-      { id: 'productCanvas', label: '产品画布', to: { path: '/product-canvas', query: { floorId } }, pending: false },
+      { id: 'productCanvas', label: '产品画布', to: { path: '/product-canvas', query: productCanvasQuery }, pending: false },
       { id: 'proposalBook', label: '提案册', to: { path: '/proposal-book', query: { floorId } }, pending: false },
       { id: 'proposal', label: '全案清单', to: { path: '/proposal', query: { floorId } }, pending: false },
     ]

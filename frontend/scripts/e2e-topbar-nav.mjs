@@ -47,6 +47,14 @@ async function mockApi(context, role) {
     if (path === '/api/v1/office/projects') return ok(dataEntry ? [] : [project])
     if (path === '/api/v1/office/projects/budgets') return ok({})
     if (path === '/api/v1/office/projects/FLOOR-NAV/canvas') return ok(route.request().method() === 'GET' ? canvas : null)
+    if (path === '/api/v1/office/floors/FLOOR-NAV/product-canvas') return ok({
+      projectId: 'PROJECT-NAV', projectName: '导航测试项目', floorId: 'FLOOR-NAV', floorName: '1F',
+      zoneId: 'NAV-ROOM', zoneName: '导航测试房间', revision: 5, schemeToken: 'NAV-SCHEME',
+      scheme: { activeSlot: 'A', confirmedSlot: null, confirmed: false, slots: ['A'] },
+      readOnly: false, reviewConfirmed: true, layoutConfirmed: true, blocker: null, canFormalSelect: true,
+      furniture: [{ id: 'NAV-DESK', label: '办公桌', x: 2500, y: 2500, w: 1200, h: 600, rotation: 0,
+        layoutConfirmed: true, productId: null, productName: null, variantName: null, price: null, imageUrl: null }],
+    })
     if (path === '/api/v1/products/capabilities') return ok({ managed: true })
     if (path === '/api/v1/products/page') return ok({ rows: [], total: 0, catalogTotal: 0, activeTotal: 0, page: 1, size: 20 })
     if (path === '/api/v1/products/browse') return ok({ rows: [], total: 0, catalogTotal: 0, localTotal: 0, canManageLocal: dataEntry })
@@ -145,17 +153,22 @@ try {
   await page.waitForURL(url => url.pathname === '/product-canvas')
   await page.getByTestId('product-canvas-page').waitFor()
   await page.getByRole('heading', { name: '产品画布', exact: true }).waitFor()
-  await page.getByText('敬请期待', { exact: false }).waitFor()
+  await page.getByTestId('product-canvas-content').waitFor()
+  assert.equal(await page.getByTestId('product-canvas-room-select').inputValue(), 'NAV-ROOM', '产品画布应带入当前房间')
+  assert.equal(await page.getByText('敬请期待', { exact: false }).count(), 0, '产品画布不再显示占位文案')
   assert.equal(await productCanvas.getAttribute('aria-current'), 'page', '产品画布页应高亮产品画布入口')
 
   const expectProductCanvas = async entry => {
     await entry.click()
     await page.waitForURL(url => url.pathname === '/product-canvas' && url.searchParams.get('floorId') === 'FLOOR-NAV')
     await page.getByTestId('product-canvas-page').waitFor()
+    await page.getByTestId('product-canvas-content').waitFor()
+    assert.equal(new URL(page.url()).searchParams.get('zoneId'), 'NAV-ROOM', '进入产品画布应带入房间上下文')
   }
   await page.goto(baseUrl + '/canvas?floorId=FLOOR-NAV', { waitUntil: 'networkidle' })
   await expectProductCanvas(page.getByTestId('enter-product-canvas'))
   await page.goto(baseUrl + '/canvas?floorId=FLOOR-NAV&mode=design&zoneId=NAV-ROOM&view=products', { waitUntil: 'networkidle' })
+  await page.getByTestId('tab-product-selection').click()
   const selectStep = page.getByTestId('scheme-step-select')
   await selectStep.waitFor()
   if (await selectStep.getAttribute('aria-pressed') !== 'true') await selectStep.click()
