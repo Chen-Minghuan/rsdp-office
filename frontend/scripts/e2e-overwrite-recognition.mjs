@@ -190,7 +190,7 @@ try {
   await page.goto(baseUrl + '/workspace/project-bench?view=overview&floorId=OFFICE-PROJECT-001', { waitUntil: 'networkidle' })
   await page.getByTestId('project-bench-overview').waitFor()
   await page.getByLabel('上传一张办公图纸', { exact: true }).setInputFiles({ name: 'old.png', mimeType: 'image/png', buffer: png })
-  await page.getByTestId('floor-drawing-upload-entry').getByText('old.png', { exact: true }).waitFor()
+  await page.waitForFunction(name => document.querySelector('[data-testid="floor-drawing-upload-entry"]')?.getAttribute('data-drawing-name') === name, 'old.png')
   await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     store.importFloorPlanToZones({
@@ -212,7 +212,7 @@ try {
   })
   cartLines.set('OFFICE-PROJECT-001', [{ lineId: 'CART-OLD', productId: 'PRODUCT-1', zoneId: 'OLD-ROOM', zoneName: '旧会议室', qty: 1 }])
   await page.getByLabel('上传一张办公图纸', { exact: true }).setInputFiles({ name: 'new.png', mimeType: 'image/png', buffer: png })
-  await page.getByTestId('floor-drawing-upload-entry').getByText('new.png', { exact: true }).waitFor()
+  await page.waitForFunction(name => document.querySelector('[data-testid="floor-drawing-upload-entry"]')?.getAttribute('data-drawing-name') === name, 'new.png')
   await page.waitForTimeout(1000)
 
   // 1. 存在已锁定空间时，识别前直接提示解锁，不弹窗、不创建识别任务、不改动画布。
@@ -314,7 +314,7 @@ try {
   await page.getByTestId('project-bench-overview').waitFor()
   await waitUntil(async () => (await storeState()).workspaceId === 'OFLR-B', '未切换到楼层 B')
   await page.getByLabel('上传一张办公图纸', { exact: true }).setInputFiles({ name: 'b.png', mimeType: 'image/png', buffer: png })
-  await page.getByTestId('floor-drawing-upload-entry').getByText('b.png', { exact: true }).waitFor()
+  await page.waitForFunction(name => document.querySelector('[data-testid="floor-drawing-upload-entry"]')?.getAttribute('data-drawing-name') === name, 'b.png')
   await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     store.$patch({ files: [{ ...store.files[0], analysisId: 'OLD-B', appliedAnalysisId: 'OLD-B', analysisPageNumber: 3 }] })
@@ -425,7 +425,7 @@ try {
   await page.getByTestId('project-bench-overview').waitFor()
   await waitUntil(async () => (await storeState()).workspaceId === 'OFLR-C', '未切换到楼层 C')
   await page.getByLabel('上传一张办公图纸', { exact: true }).setInputFiles({ name: 'c.png', mimeType: 'image/png', buffer: png })
-  await page.getByTestId('floor-drawing-upload-entry').getByText('c.png', { exact: true }).waitFor()
+  await page.waitForFunction(name => document.querySelector('[data-testid="floor-drawing-upload-entry"]')?.getAttribute('data-drawing-name') === name, 'c.png')
   await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     store.importFloorPlanToZones({
@@ -505,7 +505,7 @@ try {
   await page.getByTestId('project-bench-overview').waitFor()
   await waitUntil(async () => (await storeState()).workspaceId === 'OFLR-D', '未切换到楼层 D')
   await page.getByLabel('上传一张办公图纸', { exact: true }).setInputFiles({ name: 'd.png', mimeType: 'image/png', buffer: png })
-  await page.getByTestId('floor-drawing-upload-entry').getByText('d.png', { exact: true }).waitFor()
+  await page.waitForFunction(name => document.querySelector('[data-testid="floor-drawing-upload-entry"]')?.getAttribute('data-drawing-name') === name, 'd.png')
   await page.waitForTimeout(1000)
   const dAnalyze = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/floor-plan/analyze')
   await page.getByTestId('overview-recognize-drawing').click()
@@ -562,7 +562,7 @@ try {
   await page.getByTestId('project-bench-overview').waitFor()
   await waitUntil(async () => (await storeState()).workspaceId === 'OFLR-E', '未切换到楼层 E')
   await page.getByLabel('上传一张办公图纸', { exact: true }).setInputFiles({ name: 'old-e.png', mimeType: 'image/png', buffer: png })
-  await page.getByTestId('floor-drawing-upload-entry').getByText('old-e.png', { exact: true }).waitFor()
+  await page.waitForFunction(name => document.querySelector('[data-testid="floor-drawing-upload-entry"]')?.getAttribute('data-drawing-name') === name, 'old-e.png')
   const oldEDrawingId = await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     const drawingId = store.files[0].drawingId
@@ -586,7 +586,7 @@ try {
   cartLines.set('OFLR-E', [{ lineId: 'CART-E-OLD', productId: 'PRODUCT-1', zoneId: 'OLD-E-ROOM', zoneName: '旧E会议室', qty: 1 }])
   await page.waitForTimeout(1000)
   await page.getByLabel('上传一张办公图纸', { exact: true }).setInputFiles({ name: 'new-e.png', mimeType: 'image/png', buffer: png })
-  await page.getByTestId('floor-drawing-upload-entry').getByText('new-e.png', { exact: true }).waitFor()
+  await page.waitForFunction(name => document.querySelector('[data-testid="floor-drawing-upload-entry"]')?.getAttribute('data-drawing-name') === name, 'new-e.png')
   await page.waitForTimeout(1000)
   assert.ok(!(await indexedFloorFileNames()).includes('old-e.png'), '替换上传后旧图纸从当前楼层文件表移除')
   assert.equal(canvasRecords.get('OFLR-E').files[0].previousDesignDrawing.drawingId, oldEDrawingId)
@@ -644,7 +644,7 @@ try {
   await page.goto(baseUrl + '/workspace/project-bench?view=overview&floorId=OFLR-F', { waitUntil: 'networkidle' })
   await page.getByTestId('project-bench-overview').waitFor()
   await page.getByLabel('上传一张办公图纸', { exact: true }).setInputFiles({ name: 'trace.png', mimeType: 'image/png', buffer: png })
-  await page.getByTestId('floor-drawing-upload-entry').getByText('trace.png', { exact: true }).waitFor()
+  await page.waitForFunction(name => document.querySelector('[data-testid="floor-drawing-upload-entry"]')?.getAttribute('data-drawing-name') === name, 'trace.png')
   await page.evaluate(previewUrl => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     store.files[0].trace = { id: 'TRACE-F', version: 1, previewUrl,
@@ -672,7 +672,7 @@ try {
   await page.goto(baseUrl + '/workspace/project-bench?view=overview&floorId=OFLR-G', { waitUntil: 'networkidle' })
   await page.getByTestId('project-bench-overview').waitFor()
   await page.getByLabel('上传一张办公图纸', { exact: true }).setInputFiles({ name: 'g.png', mimeType: 'image/png', buffer: png })
-  await page.getByTestId('floor-drawing-upload-entry').getByText('g.png', { exact: true }).waitFor()
+  await page.waitForFunction(name => document.querySelector('[data-testid="floor-drawing-upload-entry"]')?.getAttribute('data-drawing-name') === name, 'g.png')
   await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     store.addDrawnZone([[0, 0], [500, 0], [500, 500], [0, 500]], true)

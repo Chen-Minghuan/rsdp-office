@@ -204,8 +204,12 @@ try {
   await projectEntries.first().click()
   await page.locator('[data-testid="project-bench-overview"]').waitFor()
   await page.getByText('只读查看').first().waitFor()
-  assert.match(await page.locator('[data-testid="project-overview-drawing"]').innerText(), /1\.png/)
-  await page.getByText('空间已导入').waitFor()
+  assert.equal(await page.getByTestId('project-overview-drawing').count(), 0, '巡查总览不再显示当前楼层图纸卡片')
+  assert.equal(await page.getByTestId('floor-reference-editor').count(), 1, '巡查总览保留楼层参考图')
+  await page.waitForFunction(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return store.files[0]?.name === '1.png'
+  })
   assert.equal(await page.getByRole('button', { name: '设置汇报提案日期' }).count(), 0, '只读视图不得显示提案日期设置')
   const requirementsPanel = page.getByTestId('app-sidebar').getByTestId('project-requirements-section')
   await requirementsPanel.getByTestId('requirement-checklist-item').getByText('保留三间独立会议室').waitFor()
@@ -333,9 +337,10 @@ try {
   assert.ok(await page.getByText('旧图纸会议室', { exact: true }).first().isVisible(), '未识别上传保留原有空间编辑')
   await page.goto(`${baseUrl}/workspace/project-bench?floorId=OFLR-REUPLOAD`, { waitUntil: 'networkidle' })
   await page.getByTestId('project-bench-overview').waitFor()
-  const reuploadCard = page.getByTestId('project-overview-drawing')
-  await reuploadCard.getByText('待识别', { exact: true }).waitFor()
-  assert.equal(await reuploadCard.getByRole('button', { name: '放大1.png' }).count(), 0, '同名重传后不得显示本楼层旧图纸预览')
+  await page.waitForFunction(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    return store.files[0]?.drawingId === 'DRAW-NEW-2' && !store.files[0]?.analysisId
+  }, undefined)
   assert.equal(await page.getByTestId('floor-drawing-upload-entry').count(), 0, '巡查总览不提供图纸上传入口')
 
   await page.goto(`${baseUrl}/canvas?floorId=OFLR-RECOGNIZED`, { waitUntil: 'networkidle' })
@@ -345,20 +350,18 @@ try {
   await page.locator('[data-layer="underlay"] image').waitFor()
   assert.equal(await page.getByRole('button', { name: '去校准', exact: true }).count(), 0, '只读待校准空间不得显示校准快捷入口')
 
-  for (const [floorId, roomName, status] of [
-    ['OFLR-RECOGNIZED', '已识别新图纸房间', '空间已导入'],
-    ['OFLR-UNAPPLIED', '待应用的识别房间', '已识别'],
+  for (const [floorId, roomName, drawingId, analysisId] of [
+    ['OFLR-RECOGNIZED', '已识别新图纸房间', 'DRAW-REC-1', 'FPA-AUDIT-REC'],
+    ['OFLR-UNAPPLIED', '待应用的识别房间', 'DRAW-UNAPPLIED-1', 'FPA-AUDIT-UNAPPLIED'],
   ]) {
     await page.goto(`${baseUrl}/workspace/project-bench?view=overview&floorId=${floorId}`, { waitUntil: 'networkidle' })
-    const drawingCard = page.getByTestId('project-overview-drawing')
     await page.getByTestId('project-bench-overview').waitFor()
-    await drawingCard.getByText(status, { exact: true }).waitFor()
-    await drawingCard.getByRole('button', { name: '放大1.png' }).click()
-    const lightbox = page.getByRole('dialog', { name: '1.png放大预览' })
-    const enlarged = lightbox.getByRole('img')
-    assert.equal(new URL(await enlarged.getAttribute('src'), baseUrl).pathname, drawingPreviewUrl, '只读总览弹层读取当前楼层图纸')
-    assert.ok(await enlarged.evaluate(async image => { await image.decode(); return image.naturalWidth > 0 }), '巡查预览图实际加载成功')
-    await lightbox.getByRole('button', { name: '关闭图片预览' }).click()
+    await page.waitForFunction(expected => {
+      const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+      return store.workspaceId === expected.floorId && store.files[0]?.drawingId === expected.drawingId
+        && store.files[0]?.analysisId === expected.analysisId
+    }, { floorId, drawingId, analysisId })
+    assert.equal(await page.getByTestId('project-overview-drawing').count(), 0, '巡查总览不显示当前楼层图纸卡片')
     assert.equal(await page.getByRole('button', { name: '上传楼层图纸', exact: true }).count(), 0, '巡查总览只提供查看入口')
     assert.equal(await page.getByLabel('上传一张办公图纸', { exact: true }).count(), 0, '巡查不能上传或替换图纸')
     assert.equal(await page.getByTestId('overview-recognize-drawing').count(), 0, '巡查不能触发图纸识别')

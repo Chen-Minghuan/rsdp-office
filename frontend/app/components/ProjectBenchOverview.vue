@@ -3,8 +3,6 @@ import type { ZoneObject } from '~/types/office'
 import type { ProjectBudget, ProjectReferenceImage, WorkspaceProject } from '~/types/workspace'
 import type { RoomSchemeState } from '~/types/productScheme'
 import projectReferenceCover from '~/assets/project-reference-cover.png'
-import floorPlanPlaceholder from '~/assets/floor-plan-placeholder.svg'
-import { drawingMatchesPlan } from '~/utils/drawingContext'
 import { projectOverviewRoute } from '~/utils/projectBenchRoutes'
 import { authEnabled } from '~/composables/useAuth'
 import { projectPermissionsFor } from '~/utils/projectPermissions'
@@ -329,18 +327,51 @@ function onZoneOverwriteKeydown(event: KeyboardEvent) {
   event.preventDefault()
   upload.cancelZoneOverwrite()
 }
+function openDrawingDeleteDialog() {
+  if (!canEditProject.value || !hasFloorDrawing.value || upload.busy || store.canvasCartBusy) return
+  drawingDeleteError.value = ''
+  drawingDeleteDialogOpen.value = true
+  void nextTick(() => drawingDeleteCancelButton.value?.focus())
+}
+function closeDrawingDeleteDialog() {
+  if (upload.isDeletingDrawing || !drawingDeleteDialogOpen.value) return
+  drawingDeleteDialogOpen.value = false
+  drawingDeleteError.value = ''
+}
+async function confirmDeleteDrawing() {
+  if (!canEditProject.value || !hasFloorDrawing.value || upload.isDeletingDrawing || hasLockedDrawingSpace.value) return
+  const contextFloorId = props.floorId
+  const contextScope = storageScope.value
+  drawingDeleteError.value = ''
+  const result = await upload.deleteDrawingAndSpaces()
+  if (props.floorId !== contextFloorId || storageScope.value !== contextScope || !canEditProject.value) return
+  if (result.ok) {
+    drawingDeleteDialogOpen.value = false
+    drawingDeleteError.value = ''
+  } else {
+    drawingDeleteError.value = result.error
+  }
+}
+function onDrawingDeleteKeydown(event: KeyboardEvent) {
+  if (event.key !== 'Escape' || !drawingDeleteDialogOpen.value || upload.isDeletingDrawing) return
+  event.preventDefault()
+  event.stopPropagation()
+  closeDrawingDeleteDialog()
+}
 let todayTimer: ReturnType<typeof setInterval> | undefined
 onMounted(() => {
   todayTimer = setInterval(refreshToday, 60_000)
   document.addEventListener('visibilitychange', refreshToday)
   window.addEventListener('office:pricing-changed', refreshBudget)
   window.addEventListener('keydown', onZoneOverwriteKeydown)
+  window.addEventListener('keydown', onDrawingDeleteKeydown)
 })
 onBeforeUnmount(() => {
   clearInterval(todayTimer)
   document.removeEventListener('visibilitychange', refreshToday)
   window.removeEventListener('office:pricing-changed', refreshBudget)
   window.removeEventListener('keydown', onZoneOverwriteKeydown)
+  window.removeEventListener('keydown', onDrawingDeleteKeydown)
 })
 
 const proposalDays = computed(() => {
@@ -366,26 +397,29 @@ const budget = computed(() => {
   return money(budgetTotal)
 })
 const drawing = computed(() => store.initialized && store.workspaceId === props.floorId ? store.files[0] : undefined)
-const drawingStatus = computed(() => {
-  const file = drawing.value
-  if (!file) return ''
-  if (file.mock) return '演示图纸'
-  const result = upload.recognitionResult
-  if (result?.status === 'failed') return '识别失败'
-  if (upload.hasRunningResult) return '正在识别'
-  if (drawingMatchesPlan(file, store.floorPlan) && store.zones.length) return '空间已导入'
-  if (result?.status === 'awaiting_confirm' || result?.status === 'confirmed') return '已识别'
-  return file.analysisId ? '已提交识别' : '待识别'
+/** 仅当前楼层的画布已加载且存在图纸文件时显示删除入口；无图纸时隐藏。 */
+const hasFloorDrawing = computed(() => Boolean(drawing.value))
+const drawingDeleteDialogOpen = ref(false)
+const drawingDeleteError = ref('')
+const drawingDeleteCancelButton = ref<HTMLButtonElement | null>(null)
+const hasLockedDrawingSpace = computed(() => store.zones.some(zone => zone.locked))
+watch(hasFloorDrawing, (present) => {
+  if (!present) {
+    drawingDeleteDialogOpen.value = false
+    drawingDeleteError.value = ''
+  }
+})
+const drawingPreview = computed(() => drawing.value ? upload.recognizedPreviewImage() : null)
+
+/** 上传按钮背景：优先当前上传的图片原图，其次识别/已匹配方案预览；加载失败的地址自动回退为文字卡片。 */
+const failedButtonBackgroundUrls = ref<string[]>([])
+const buttonBackgroundImage = computed(() => {
+  const candidates = [upload.localPreviewUrl, drawingPreview.value]
+  return candidates.find((url): url is string => Boolean(url) && !failedButtonBackgroundUrls.value.includes(url!)) ?? ''
 })
 
-const drawingPreview = computed(() => drawing.value ? upload.recognizedPreviewImage() : null)
-const failedDrawingPreview = ref<string | null>(null)
-const visibleDrawingPreview = computed(() => drawingPreview.value !== failedDrawingPreview.value ? drawingPreview.value : null)
-const drawingPreviewOpen = ref(false)
-
 watch([() => props.floorId, storageScope, drawing, drawingPreview], () => {
-  failedDrawingPreview.value = null
-  drawingPreviewOpen.value = false
+  failedButtonBackgroundUrls.value = []
 })
 
 /** 当前楼层各空间的 Plan A/B/C 方案状态：与方案确认页共用同一后端状态。 */
@@ -684,7 +718,7 @@ const DECISION_PREFETCH_WAIT_MS = 10_000
 const decisionProceeding = ref(false)
 const decisionWaiting = ref(false)
 const decisionModalOpen = ref(false)
-const overviewModalOpen = computed(() => showProposalDate.value || drawingPreviewOpen.value || decisionModalOpen.value
+const overviewModalOpen = computed(() => showProposalDate.value || decisionModalOpen.value || drawingDeleteDialogOpen.value
   || upload.zoneOverwritePending || spaceEditPromptOpen.value)
 const decisionModalRevision = ref<number | null>(null)
 const decisionModalSteps = ref<DecisionCategory[]>([])
@@ -853,6 +887,8 @@ async function completeDecisionCard(payload: { answers: DecisionProfile }) {
 watch([() => props.project.projectId, () => props.floorId, storageScope, canEditProject], () => {
   decisionModalOpen.value = false
   decisionModalRevision.value = null
+  drawingDeleteDialogOpen.value = false
+  drawingDeleteError.value = ''
   resetSpaceEditGuard()
 })
 watch(spaceEditButtonHighlighted, highlighted => {
@@ -1060,27 +1096,8 @@ async function confirmRoomReview(zone: ZoneObject) {
       <div class="min-w-0 pt-4">
         <div class="grid gap-5 lg:grid-cols-[minmax(0,1fr)_24rem]">
           <div class="min-w-0 space-y-5">
-          <section class="grid gap-5 md:grid-cols-[13rem_minmax(0,1fr)]" aria-label="当前楼层图纸与楼层参考图">
-            <div class="min-w-0">
-              <h3 class="mb-2 text-sm font-semibold">当前楼层图纸</h3>
-              <ul class="media-strip flex min-w-0 gap-3 overflow-x-auto pb-1" data-testid="project-overview-drawing">
-                <li class="w-44 shrink-0 border border-neutral-200 bg-white">
-                  <button v-if="visibleDrawingPreview && drawing" type="button" class="block w-full cursor-zoom-in"
-                    :aria-label="`放大${drawing.name}`" @click="drawingPreviewOpen = true">
-                    <img :key="visibleDrawingPreview" :src="visibleDrawingPreview" :alt="drawing.name" loading="lazy"
-                      class="aspect-[4/3] w-full bg-neutral-50 object-contain" @error="failedDrawingPreview = visibleDrawingPreview">
-                  </button>
-                  <img v-else :src="floorPlanPlaceholder" :alt="drawing ? '图纸暂无预览' : '尚未上传图纸'" loading="lazy"
-                    class="aspect-[4/3] w-full bg-neutral-50 object-contain">
-                  <div v-if="drawing" class="px-2 py-1 text-xs leading-5">
-                    <p class="truncate text-neutral-900">{{ drawing.name }}</p>
-                    <p class="text-neutral-600">{{ drawingStatus }}</p>
-                  </div>
-                  <p v-else class="px-2 py-1 text-xs leading-5 text-neutral-600">尚未上传图纸</p>
-                </li>
-              </ul>
-            </div>
-            <div class="floor-reference-panel min-w-0 border-neutral-400 text-sm md:border-l-2 md:pl-5">
+          <section class="min-w-0" aria-label="楼层参考图">
+            <div class="floor-reference-panel text-sm">
               <ProjectReferenceImagesEditor :images="floorReferences" heading="楼层参考图" list-mode="cards"
                 class="floor-reference-editor" :class="{ 'floor-reference-editor-empty': !floorReferences.length }"
                 :disabled="!canEditProject || referenceSaving" data-testid="floor-reference-editor"
@@ -1230,43 +1247,59 @@ async function confirmRoomReview(zone: ZoneObject) {
               <FloorDrawingUploadPanel v-if="canEditProject && !documentManualFloor" :upload="upload" :can-edit="canEditProject" :show-recognize-button="false" bar-only>
                 <template #trigger="{ openFilePicker, busy, editable, recognizing, progressPercent, progressStage }">
                   <button type="button" aria-label="上传楼层图纸" data-testid="floor-drawing-upload-entry"
+                    :data-drawing-name="currentDrawingName || undefined"
                     :disabled="!editable || busy"
                     class="drawing-upload-panel group relative flex min-h-[11rem] w-full cursor-pointer flex-col justify-center overflow-hidden rounded-xl border border-neutral-300 bg-white text-center text-neutral-900 transition-colors active:border-[#693299] disabled:cursor-not-allowed disabled:opacity-60"
                     @click="openFilePicker">
+                    <img v-if="buttonBackgroundImage" :key="buttonBackgroundImage" :src="buttonBackgroundImage" alt="" aria-hidden="true"
+                      data-testid="floor-drawing-upload-background"
+                      class="pointer-events-none absolute inset-0 size-full object-cover"
+                      @error="failedButtonBackgroundUrls.push(buttonBackgroundImage)">
+                    <span v-if="buttonBackgroundImage && recognizing" aria-hidden="true"
+                      class="pointer-events-none absolute inset-0 bg-white/65" />
                     <span v-if="editable && !busy" aria-hidden="true"
                       class="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/35 opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100">
                       <span class="drawing-upload-icon grid size-12 place-items-center bg-white/90 text-neutral-900 shadow">
                         <AppIcon name="upload" size="6" />
                       </span>
                     </span>
-                    <span v-if="recognizing" class="flex flex-col items-center px-4 pb-5 pt-5">
+                    <span v-if="recognizing" class="relative flex flex-col items-center px-4 pb-5 pt-5">
                       <span class="text-2xl font-bold leading-tight tracking-wide">正在识别</span>
                       <span class="mt-2 text-sm font-bold leading-5">
                         <span data-testid="overview-recognition-stage">{{ progressStage }}</span>
                         <span data-testid="overview-recognition-percent" class="ml-1 tabular-nums">{{ progressPercent }}%</span>
                       </span>
                     </span>
-                    <span v-else-if="currentDrawingName" class="flex flex-col items-center px-4 pb-5 pt-5">
-                      <span class="text-2xl font-bold leading-tight tracking-wide">当前图纸</span>
-                      <span :title="currentDrawingName" data-testid="overview-current-drawing-name"
-                        class="mx-auto mt-2 block w-full max-w-[12rem] truncate text-sm font-bold leading-5">{{ currentDrawingName }}</span>
-                    </span>
-                    <span v-else class="flex flex-col items-center px-4 pb-5 pt-5">
-                      <span class="text-2xl font-bold leading-tight tracking-wide">平面图</span>
-                      <span class="mt-2 text-sm font-bold leading-5">点击或拖放以更换图纸</span>
-                      <span class="text-xs leading-5">一次只能上传一张图纸（&lt;10mb）</span>
-                      <span class="text-xs leading-5">支持PDF、PNG、JPG、DWG、DXF</span>
-                    </span>
+                    <template v-else-if="!buttonBackgroundImage">
+                      <span v-if="currentDrawingName" class="flex flex-col items-center px-4 pb-5 pt-5">
+                        <span class="text-2xl font-bold leading-tight tracking-wide">当前图纸</span>
+                        <span :title="currentDrawingName" data-testid="overview-current-drawing-name"
+                          class="mx-auto mt-2 block w-full max-w-[12rem] truncate text-sm font-bold leading-5">{{ currentDrawingName }}</span>
+                      </span>
+                      <span v-else class="flex flex-col items-center px-4 pb-5 pt-5">
+                        <span class="text-2xl font-bold leading-tight tracking-wide">平面图</span>
+                        <span class="mt-2 text-sm font-bold leading-5">点击或拖放以更换图纸</span>
+                        <span class="text-xs leading-5">一次只能上传一张图纸（&lt;10mb）</span>
+                        <span class="text-xs leading-5">支持PDF、PNG、JPG、DWG、DXF</span>
+                      </span>
+                    </template>
                   </button>
                 </template>
                 <template #result-actions>
-                  <button type="button" data-testid="overview-recognize-drawing"
+                  <button v-if="hasFloorDrawing" type="button" data-testid="overview-recognize-drawing"
                     :disabled="upload.recognizeDisabled"
                     :title="upload.currentFile?.mock ? '演示文件无法识别，请重新上传真实文件' : ''"
                     class="recognize-drawing-button flex w-full cursor-pointer items-center justify-center gap-2 bg-accent px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-accent-ink disabled:cursor-not-allowed disabled:opacity-50"
                     @click="upload.currentFile && upload.requestRecognition(upload.currentFile)">
                     <AppIcon name="fitScreen" size="4" />
                     <span>{{ recognizeDrawingLabel }}</span>
+                  </button>
+                  <button v-if="hasFloorDrawing" type="button" data-testid="overview-delete-drawing"
+                    :disabled="upload.busy || store.canvasCartBusy"
+                    class="delete-drawing-button flex w-full cursor-pointer items-center justify-center gap-2 border border-red-200 bg-red-50 px-4 py-2.5 text-sm font-semibold text-red-700 transition hover:bg-red-100 disabled:cursor-not-allowed disabled:opacity-50"
+                    @click="openDrawingDeleteDialog">
+                    <AppIcon name="trash" size="4" />
+                    <span>删除楼层平面图</span>
                   </button>
                 </template>
               </FloorDrawingUploadPanel>
@@ -1302,8 +1335,6 @@ async function confirmRoomReview(zone: ZoneObject) {
     </section>
     <ProposalTargetDateDialog v-if="showProposalDate" :date="proposalTargetDate"
       @save="onProposalDateSave" @close="showProposalDate = false" />
-    <ImageLightbox v-if="drawingPreviewOpen && visibleDrawingPreview && drawing" :src="visibleDrawingPreview" :alt="drawing.name"
-      @close="drawingPreviewOpen = false" />
     <Teleport to="body">
       <div v-if="floorDrawingDragActive" aria-hidden="true" data-testid="floor-drawing-page-drop-overlay"
         class="pointer-events-none fixed inset-0 z-[90] grid place-items-center bg-[#693299]/10 p-6">
@@ -1336,6 +1367,37 @@ async function confirmRoomReview(zone: ZoneObject) {
             </button>
           </li>
         </ul>
+      </div>
+    </Teleport>
+    <Teleport to="body">
+      <div v-if="drawingDeleteDialogOpen" data-testid="delete-drawing-dialog"
+        class="fixed inset-0 z-[95] grid place-items-center bg-black/35 p-4"
+        role="dialog" aria-modal="true" aria-labelledby="delete-drawing-title" @click.self="closeDrawingDeleteDialog">
+        <div class="w-full max-w-md rounded-2xl bg-white p-6 text-neutral-900 shadow-2xl">
+          <div class="flex items-start justify-between gap-3">
+            <div>
+              <h2 id="delete-drawing-title" class="text-lg font-bold">删除楼层平面图</h2>
+              <p class="mt-2 text-sm leading-6 text-neutral-600">
+                确定删除当前楼层的平面图「{{ drawing?.name }}」吗？同时会清空当前楼层的全部 {{ store.zones.length }} 个空间及其中家具、泡泡图、设施和对应购物车商品。
+              </p>
+            </div>
+            <button type="button" aria-label="关闭" :disabled="upload.isDeletingDrawing"
+              class="rounded-lg p-2 text-neutral-500 hover:bg-neutral-100 disabled:cursor-not-allowed disabled:opacity-50"
+              @click="closeDrawingDeleteDialog"><AppIcon name="close" /></button>
+          </div>
+          <p class="mt-3 text-xs leading-5 text-neutral-600">项目参考图与楼层参考图不会被删除；可通过画布撤销恢复删除前的空间、选品与图纸记录。</p>
+          <p v-if="hasLockedDrawingSpace" data-testid="delete-drawing-locked-hint"
+            class="mt-3 rounded-xl bg-amber-50 px-4 py-3 text-xs leading-5 text-amber-800">存在已锁定空间，请先解锁后再删除平面图。</p>
+          <p v-if="drawingDeleteError" role="alert" data-testid="delete-drawing-error" class="mt-3 text-xs text-red-700">{{ drawingDeleteError }}</p>
+          <div class="mt-5 flex justify-end gap-3">
+            <button ref="drawingDeleteCancelButton" type="button" data-testid="delete-drawing-cancel" :disabled="upload.isDeletingDrawing"
+              class="rounded-xl border border-line px-4 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50"
+              @click="closeDrawingDeleteDialog">取消</button>
+            <button type="button" data-testid="delete-drawing-confirm" :disabled="upload.isDeletingDrawing || hasLockedDrawingSpace"
+              class="rounded-xl bg-red-600 px-4 py-2 text-sm font-semibold text-white hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-50"
+              @click="confirmDeleteDrawing">{{ upload.isDeletingDrawing ? '正在删除…' : '删除并清空' }}</button>
+          </div>
+        </div>
       </div>
     </Teleport>
     <DecisionCardDialog
@@ -1405,7 +1467,8 @@ async function confirmRoomReview(zone: ZoneObject) {
 .canvas-edit-button,
 .canvas-edit-button > span:last-child { border-radius: 9999px !important; }
 /* 识别图纸按钮保持直角，显式覆盖全局圆角重置。 */
-.recognize-drawing-button { border-radius: 0 !important; }
+.recognize-drawing-button,
+.delete-drawing-button { border-radius: 0 !important; }
 
 .canvas-edit-button.canvas-edit-button-guided {
   outline: 3px solid var(--color-accent) !important;
@@ -1471,9 +1534,7 @@ th, td { padding: 0.65rem 0.5rem; }
 .room-name-cell:hover .room-name-link,
 .room-name-cell:hover .room-name-demo { color: white; }
 .room-name-filter-input { font-size: inherit; line-height: 1.25; box-sizing: border-box; }
-.media-strip { scrollbar-width: none; -ms-overflow-style: none; }
-.media-strip::-webkit-scrollbar { display: none; width: 0; height: 0; }
-/* 参考图列表为空时，让上传按钮所在的列表区域撑满右侧栏剩余高度并纵向居中。 */
+/* 参考图列表为空时，让上传按钮所在的列表区域撑满面板的剩余高度并纵向居中。 */
 .floor-reference-panel { display: flex; flex-direction: column; }
 .floor-reference-panel :deep(.floor-reference-editor) { flex: 1 1 auto; }
 .floor-reference-panel :deep(.floor-reference-editor-empty) { grid-template-rows: auto minmax(0, 1fr); }
