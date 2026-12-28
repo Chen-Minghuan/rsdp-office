@@ -516,6 +516,10 @@ v9 曾将带F的图1/图2送入生图；真实样本出现编号和椅子复制�
 
 ## Gemini 装修选品商品框（RENDER-035 / RENDER-036）
 
+自 [RENDER-037](tasks/RENDER-037-gemini-product-location.md) 起，整图、区域补查与手动重定位由独立的 `GeminiVisionClient` 调用 `gemini-4-hydrogen`。客户端仅读取 [OpenAI 连接配置](render-configuration.md)，不调用生图客户端或注册生图选项。质量审核仍由 Qwen 执行。
+
+定位客户端对整图、局部分别设输出预算，仅接收正常结束且正文可解析为带 `items` 数组的 JSON 对象。每次调用在 `requests` 保存来源、目标数、预算、请求推理强度、耗时和可用的模型、请求 ID、HTTP 状态、结束原因与 Token 统计，失败附 `reason`。整图失败经 `locationError` 返回，已有有效框时诊断写入 `failedLocation`；补查失败只在对应补查记录报告。诊断不保存请求正文、原始响应或推理文本，不增加数据库列。
+
 仅 Gemini nano-banana-3 的 `DECOR_PRODUCTS` 新任务在现有装修底图 Three.js 导出中，采用与生图一致的透视相机额外离屏绘制家具 instance ID mask，输出完整家具清单的 `VISIBLE / NOT_VISIBLE` 及 0～1000 归一化预估矩形。家具实例 ID 由权威已保存场景验证，框不作为设计几何或商品绑定事实。后台快照在 `productHotspots` 保存商品绑定和预计矩形。
 
 生成 PNG 后，有投影清单的新任务在有界 `VisionTaskExecutors` 分别执行质量审核和定位。审核看结果图、F 图与商品板；定位仅看结果图、F 图及实例类型清单。`product-hotspots-v2` 中的 `VISION_FULL / VISION_REGION` 均来自实际成图，`identityStatus` 只表示 F 实例对应关系，不代表款式通过。IoU、中心偏移和面积比用于区分 `LOCATED` 与 `CANDIDATE`，不能用投影替代观察。密集场景按未解决目标所在象限补查，按裁切实际像素边界回映到 `IMAGE_1000`。无框、非法框与最终冲突只进清单。原始观察、请求统计和未展示原因见 [RENDER-036](tasks/RENDER-036-product-location.md)。

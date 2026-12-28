@@ -12,6 +12,7 @@ import java.util.*;
 
 @Service
 final class RenderProductHotspotService {
+    private static final Set<String> VISIBILITY = Set.of("VISIBLE", "OCCLUDED", "OUTSIDE", "MISSING", "UNCERTAIN");
     private final RenderProperties.ProductHotspots limits;
 
     RenderProductHotspotService(RenderProperties properties) {
@@ -98,6 +99,7 @@ final class RenderProductHotspotService {
 
     private void apply(ObjectNode result, JsonNode targets, JsonNode raw, ObjectNode report, RenderLocationCrop crop) {
         String source = crop == null ? "VISION_FULL" : "VISION_REGION";
+        if (raw.get("diagnostics") instanceof ObjectNode diagnostics) report.setAll(diagnostics);
         report.put("source", source).put("model", raw.path("model").asText("")).put("providerRequestId", raw.path("providerRequestId").asText(""));
         var observations = report.putArray("observations");
         var expected = new HashSet<String>();
@@ -107,14 +109,15 @@ final class RenderProductHotspotService {
         int returned = 0;
         if (raw.path("items").isArray()) for (var item : raw.path("items")) {
             String id = reference(item);
-            var observation = observations.addObject().put("furnitureReferenceId", id)
-                .put("visibility", item.path("visibility").asText("UNCERTAIN"))
+            String visibility = item.path("visibility").asText("");
+            var observation = observations.addObject().put("furnitureReferenceId", expected.contains(id) || id.matches("F[0-9]{1,9}") ? id : "")
+                .put("visibility", VISIBILITY.contains(visibility) ? visibility : "UNCERTAIN")
                 .put("identityStatus", "CONFIRMED".equals(item.path("identityStatus").asText()) ? "CONFIRMED" : "UNCERTAIN");
             if (item.hasNonNull("resultBbox1000")) {
                 returned++;
                 var coordinates = item.get("resultBbox1000");
-                if (coordinates.isArray() && coordinates.size() <= 4) observation.set("resultBbox1000", coordinates);
                 if (Box.read(coordinates) == null) observation.put("reason", "INVALID_BOX");
+                else observation.set("resultBbox1000", coordinates);
             }
             if (!expected.contains(id)) observation.put("reason", "UNKNOWN_F");
             else if (byId.put(id, observation) != null) duplicates.add(id);

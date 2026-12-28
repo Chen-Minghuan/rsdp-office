@@ -136,7 +136,7 @@ onBeforeUnmount(() => observer?.disconnect())
       <summary>查看定位详情</summary>
       <p v-if="legacy">旧版本未记录模型原始返回统计</p>
       <p v-else-if="hotspots.rawBoxCount !== undefined">整图返回 {{ hotspots.rawBoxCount }} 个框 · 有效 {{ hotspots.validBoxCount }} 个 · 局部补查新增 {{ hotspots.recoveredCount }} 件</p>
-      <p v-for="(request, index) in hotspots.requests?.slice(1)" :key="index">补查 {{ index + 1 }}：{{ request.reason ? '不可用' : `返回 ${request.rawBoxCount} 个框，有效 ${request.validBoxCount} 个` }}</p>
+      <p v-for="(request, index) in hotspots.requests?.slice(1)" :key="index">补查 {{ index + 1 }}：{{ request.reason ? locationReason(request.reason) : `返回 ${request.rawBoxCount} 个框，有效 ${request.validBoxCount} 个` }}</p>
       <span v-for="(count, reason) in hotspots.reasonCounts" :key="reason">{{ locationReason(reason) }} {{ count }} 件　</span>
     </details>
   </section>

@@ -4,7 +4,10 @@ const reasons: Record<string, string> = {
   NOT_RETURNED: '模型未返回', DUPLICATE_F: '实例编号重复', INVALID_BOX: '矩形无效', CONFLICT: '重复框冲突',
   POSITION_MISMATCH: '与预计位置偏差较大', NO_PROJECTION: '无可见投影', IDENTITY_UNCERTAIN: '实例对应不确定',
   OCCLUDED: '完全遮挡', OUTSIDE: '画面外', MISSING: '未生成', UNCERTAIN: '可见范围不确定', NOT_VISIBLE: '不可见',
-  UNVERIFIED: '未通过旧版核验', TIMEOUT: '定位超时', QUEUE_FULL: '定位队列已满', UNAVAILABLE: '定位服务不可用', NO_BOXES: '没有可展示的框',
+  UNVERIFIED: '未通过旧版核验', TIMEOUT: '商品定位超时', QUEUE_FULL: '定位队列已满', UNAVAILABLE: '定位服务暂时不可用', NO_BOXES: '没有可展示的框',
+  TOKEN_LIMIT: '模型输出达到上限，定位结果不完整', EMPTY_RESPONSE: '识别模型未返回定位内容',
+  INVALID_RESPONSE: '识别模型返回的数据格式异常', AUTH_FAILED: '商品定位模型鉴权失败',
+  RATE_LIMITED: '商品定位请求受限，请稍后重试', REQUEST_REJECTED: '识别服务不支持当前请求参数或请求内容',
 }
 
 export const locationReason = (reason: string) => reasons[reason] ?? '未能确认位置'

@@ -85,6 +85,7 @@ public class RenderProperties {
 
     @Data
     public static class ProductHotspots {
+        private String reasoningEffort = "medium";
         private double minIou = .35;
         private double maxCenterOffset = .35;
         private double minAreaRatio = .4;

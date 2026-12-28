@@ -615,7 +615,7 @@ public class RenderPreviewService {
         return json.valueToTree(models.historicalOption(entry.getModel()));
     }
 
-    private record VisionRun(String projectId, String previewId, String imageUrl, String contentHash,
+    private record VisionRun(String projectId, String previewId, String imageUrl, String contentHash, String locationGatewayId,
                              String id, long deadline, ObjectNode stored, ObjectNode references, ObjectNode pending) {}
 
     private static boolean active(JsonNode run) {
@@ -685,7 +685,12 @@ public class RenderPreviewService {
             current.setSnapshotJson(encode(stored));
             current.setUpdatedAt(LocalDateTime.now());
             previews.updateSnapshot(current);
-            return new VisionRun(projectId, previewId, current.getImageUrl(), current.getContentHash(), batch, deadline, stored, references, pending);
+            var route = references.path("modelRoute");
+            String format = route.path("format").asText(route.path("protocol").asText());
+            String gatewayId = "ttapi".equalsIgnoreCase(format) || "gemini".equalsIgnoreCase(format)
+                ? route.path("modelName").asText() : current.getModel();
+            return new VisionRun(projectId, previewId, current.getImageUrl(), current.getContentHash(), gatewayId,
+                batch, deadline, stored, references, pending);
         });
         if (task == null) return;
         enqueueVision(task, true);
@@ -701,7 +706,7 @@ public class RenderPreviewService {
                     var references = task.references();
                     var image = files.read(task.imageUrl());
                     var guide = files.read(references.path("bindingGuideUrl").asText());
-                    if (location) result = productLocation.locate(task.pending(), image, guide, task.deadline());
+                    if (location) result = productLocation.locate(task.pending(), image, guide, task.deadline(), task.locationGatewayId());
                     else {
                         List<byte[]> boards = new ArrayList<>();
                         for (var url : references.path("sheetUrls")) boards.add(files.read(url.asText()));

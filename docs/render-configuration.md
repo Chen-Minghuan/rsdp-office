@@ -17,7 +17,13 @@
 
 实际模型名为 `gemini-nano-banana-3`、选择「装修底图＋已选商品」且上传实例投影的新任务，在结果区支持平移、缩放、分别开关实线（已定位）与虚线（待核对）及逐件点选。商品信息来自当时快照，不查实时价格。无可用框和最终冲突只进清单。下载仍为无框 PNG。
 
-新任务分别发起一次 Qwen 质量审核、一次整图定位；密集场景最多追加两次局部定位，可能增加视觉调用费用。`auditPending` 和 `locationPending` 独立轮询，截止时间为入队起 11 分钟，超时后不自动重试。队列满或识别不可用仍保留图片。历史任务不自动补算；在保有原始素材与绑定的任务上，由有编辑权限的用户点击「重新定位商品」确认后，只触发定位调用，不生图、不审核。旧图缺投影时仅展示候选。成功可切换本次/上次结果，失败或无框保留已有有效结果。
+新任务分别发起一次 Qwen 质量审核、一次 Gemini 4 Hydrogen 整图定位；密集场景最多追加两次局部定位，可能增加视觉调用费用。`auditPending` 和 `locationPending` 独立轮询，截止时间为入队起 11 分钟，超时后不自动重试。队列满或识别不可用仍保留图片。历史任务不自动补算；在保有原始素材与绑定的任务上，由有编辑权限的用户点击「重新定位商品」确认后，只触发定位调用，不生图、不审核。旧图缺投影时仅展示候选。成功可切换本次/上次结果，失败或无框保留已有有效结果。
+
+整图、局部和历史重定位均使用 `gemini-4-hydrogen`，仅作为图片识别模型，不加入生图列表。`GeminiVisionClient` 通过 OpenAI `POST /v1/chat/completions` 发送定位提示词、成图和 F 编号图；基地址已有 `/v1` 时不重复追加。按生图任务的实例 ID 复用 `open-ai` 下 `gemini-nano-banana-3` 的有效地址及 Bearer 密钥，沿用下文的旧变量兼容规则，无需另配密钥。TTAPI 专用协议任务使用 ID 为 `gemini-nano-banana-3` 的 OpenAI 实例，不使用 TTAPI 直连密钥。对应实例缺失、停用、配置无效或不支持 Hydrogen 时，定位不可用，不改用其他实例或 Qwen。见 [RENDER-037](tasks/RENDER-037-gemini-product-location.md)。
+
+`RSDP_RENDER_LOCATION_REASONING_EFFORT` 仅控制商品定位，默认 `medium`，可设 `low`、`medium`、`high` 或 `off`。`off` 代表不发送 `reasoning_effort`，并不保证关闭上游模型推理。如果网关拒绝此参数，设置 `off` 并重启后端后可手动重定位，不自动重发。是否支持及实际推理强度以网关为准。
+
+每次按本次目标数 N 计算 `max_tokens`：整图 `8192 + 200 × N`，限制为 16384～32768；局部 `4096 + 200 × N`，限制为 8192～16384。25 件整图上限为 16384，不代表实际消耗。推理可能计入输出，增加上限可能增加费用和耗时。`finish_reason=length` 返回 `TOKEN_LIMIT`，不解析残缺结果；空正文、格式异常、鉴权失败、限流、请求被拒、超时、服务不可用分别对应 `EMPTY_RESPONSE`、`INVALID_RESPONSE`、`AUTH_FAILED`、`RATE_LIMITED`、`REQUEST_REJECTED`、`TIMEOUT`、`UNAVAILABLE`。针对失败原因核对配置后再手动重试。
 
 可选配置前缀 `rsdp.render.product-hotspots`：`min-iou=0.35`、`max-center-offset=0.35`（相对预计框对角线）、`min-area-ratio=0.4`、`max-area-ratio=2.5` 用于分级；`duplicate-iou=0.90` 判重复框。`dense-threshold=12` 按已选实例数触发按需补查；`max-region-requests=2`（0 禁用，上限 2）；`region-padding=0.15` 为四边扩展比例。配置不是实测准确率。验收见 [RENDER-036](tasks/RENDER-036-product-location.md)。
 

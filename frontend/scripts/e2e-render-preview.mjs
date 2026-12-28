@@ -144,6 +144,7 @@ try {
       assert.equal(route.request().method(), 'POST')
       assert.deepEqual(route.request().postDataJSON(), {})
       locationAttempts++
+      delete job.locationError
       job.locationPending = true
       return respond(job)
     }
@@ -159,14 +160,26 @@ try {
         if (locationAttempts === 1) {
           job.productReferences.previousProductHotspots = structuredClone(locations)
           Object.assign(locations, { version: 'product-hotspots-v2', batchId: 'new', totalCount: 3, candidateCount: 1, unlocatedCount: 1,
-            rawBoxCount: 3, validBoxCount: 2, recoveredCount: 1, reasonCounts: { CONFLICT: 1 } })
+            rawBoxCount: 3, validBoxCount: 2, recoveredCount: 1, reasonCounts: { CONFLICT: 1 },
+            requests: [{ source: 'VISION_FULL' }, { source: 'VISION_REGION', rawBoxCount: 1, validBoxCount: 1 },
+              { source: 'VISION_REGION', reason: 'RATE_LIMITED' }] })
           const first = locations.items[0]
           first.source = 'VISION_FULL'
           locations.items.push({ ...first, furnitureId: 'F2', furnitureReferenceId: 'F2', status: 'CANDIDATE', source: 'VISION_REGION',
             reason: 'IDENTITY_UNCERTAIN', resultBbox1000: [650, 250, 880, 500] },
             { ...first, furnitureId: 'F3', furnitureReferenceId: 'F3', status: 'UNLOCATED', reason: 'CONFLICT', resultBbox1000: undefined })
           job.qualityAudit = { status: 'FAIL', items: [{ furnitureReferenceId: 'F1', status: 'FAIL' }] }
-        } else job.locationError = 'UNAVAILABLE'
+        } else if (locationAttempts === 2) job.locationError = 'TOKEN_LIMIT'
+        else {
+          const items = Array.from({ length: 25 }, (_, index) => {
+            const left = (index % 5) * 200, top = Math.floor(index / 5) * 200
+            return { ...locations.items[0], furnitureId: `F${index + 1}`, furnitureReferenceId: `F${index + 1}`,
+              resultBbox1000: [left, top, left + 150, top + 150] }
+          })
+          Object.assign(locations, { batchId: 'full-25', status: 'READY', items, totalCount: 25, locatedCount: 25,
+            candidateCount: 0, unlocatedCount: 0, rawBoxCount: 25, validBoxCount: 25, recoveredCount: 0,
+            reasonCounts: {}, requests: [{ source: 'VISION_FULL' }] })
+        }
       }
       if (locations && mode === 'SUCCEEDED') job.imageUrl = '/uploads/render-previews/hotspots.png'
       if (locations?.status === 'PENDING' && mode === 'SUCCEEDED') {
@@ -572,15 +585,19 @@ try {
   await panel.getByLabel('关闭商品面板').click()
   await canvas.getByText('查看定位详情').click()
   await canvas.getByText(/整图返回 3 个框.*有效 2 个.*新增 1 件/).waitFor()
+  await canvas.getByText('补查 2：商品定位请求受限，请稍后重试').waitFor()
   await canvas.getByLabel('定位版本').selectOption({ label: '上次定位' })
   await canvas.getByText(/旧版本未记录/).waitFor()
   assert.equal(await candidate.count(), 0)
   await canvas.getByLabel('定位版本').selectOption({ label: '本次定位' })
   await candidate.waitFor()
   await retryLocation()
-  await page.getByText(/定位服务不可用，已保留原定位结果/).waitFor()
+  await page.getByText(/模型输出达到上限，定位结果不完整，已保留原定位结果/).waitFor()
   await candidate.waitFor()
-  assert.equal(locationAttempts, 2)
+  await retryLocation()
+  await canvas.getByText(/已定位 25 件/).waitFor()
+  assert.equal(await canvas.locator('rect[data-instance]').count(), 25)
+  assert.equal(locationAttempts, 3)
 
   jobs.push({ ...jobs[0], previewId: 'RPRE-FIXED-LEGACY', view: 'ISOMETRIC', style: '历史固定视角', createdAt: '2025-01-01T00:00:00Z',
     geometryAudit: {version:'geometry-audit-v1',status:'PASS',items:[{referenceId:'F1',productReferenceId:'P1',detectionId:'D1',status:'PASS',centerErrorRatio:.01,groundPolygonIou:.9,confidence:.95}]} })

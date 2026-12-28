@@ -157,6 +157,9 @@ class RenderImageModelRegistryTest {
         new YamlPropertySourceLoader().load("config", new ClassPathResource("application.yml"))
             .forEach(environment.getPropertySources()::addLast);
         var binder = Binder.get(environment);
+        assertEquals("medium", binder.bind("rsdp.render", RenderProperties.class).get().getProductHotspots().getReasoningEffort());
+        environment.setProperty("RSDP_RENDER_LOCATION_REASONING_EFFORT", "off");
+        assertEquals("off", binder.bind("rsdp.render", RenderProperties.class).get().getProductHotspots().getReasoningEffort());
         java.util.function.Supplier<RenderProperties.Connection> connection = () -> binder.bind("rsdp.render", RenderProperties.class)
             .get().getOpenAi().getFirst().connection();
         assertEquals(new RenderProperties.Connection("https://old.test", "old-key"), connection.get());
