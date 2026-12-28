@@ -19,11 +19,19 @@ export type RenderInstanceProjection = { furnitureId: string } & (
 )
 
 export interface RenderProductHotspots {
-  version: 'product-hotspots-v1'
+  version: 'product-hotspots-v1' | 'product-hotspots-v2'
+  batchId?: string
   coordinateSystem: 'IMAGE_1000'
   status: 'PENDING' | 'READY' | 'PARTIAL' | 'UNAVAILABLE'
   totalCount: number
   locatedCount: number
+  candidateCount?: number
+  unlocatedCount?: number
+  rawBoxCount?: number
+  validBoxCount?: number
+  recoveredCount?: number
+  reasonCounts?: Record<string, number>
+  requests?: Array<{ source: 'VISION_FULL' | 'VISION_REGION'; model?: string; providerRequestId?: string; rawBoxCount?: number; validBoxCount?: number; reason?: string }>
   items: Array<{
     furnitureId: string
     furnitureReferenceId: string
@@ -31,8 +39,13 @@ export interface RenderProductHotspots {
     productId: string
     projectedBbox1000?: RenderImageBox
     resultBbox1000?: RenderImageBox
-    status: 'PENDING' | 'LOCATED' | 'UNLOCATED'
-    source?: 'VISION_VERIFIED'
+    status: 'PENDING' | 'LOCATED' | 'CANDIDATE' | 'UNLOCATED'
+    source?: 'VISION_VERIFIED' | 'VISION_FULL' | 'VISION_REGION'
+    identityStatus?: 'CONFIRMED' | 'UNCERTAIN'
+    projectionStatus?: 'MATCH' | 'DEVIATION' | 'UNAVAILABLE'
+    iou?: number
+    centerOffset?: number
+    areaRatio?: number
     reason?: string
   }>
 }
@@ -210,9 +223,13 @@ export interface RenderPreview {
   generationTiming?: { requestStartedAt: number; submitStartedAt?: number; submittedAt?: number; firstRunningAt?: number; lastPolledAt?: number; providerCompletedAt?: number; readyAt?: number; failedAt?: number; totalMs: number; preparationMs?: number; submitMs?: number; providerMs?: number; downloadMs?: number }
   generationExperiment?: { promptMode: string; promptVersion: string; referenceMode: string; promptExtend: boolean; promptExtendMode?: string; seed?: number; sampleGroup: string; sampleIndex?: number; planHasInstanceLabels?: boolean }
   auditPending?: boolean
+  locationPending?: boolean
+  locationError?: string
+  canRetryLocation?: boolean
   productReferences?: {
     version: string
     productHotspots?: RenderProductHotspots
+    previousProductHotspots?: RenderProductHotspots
     furnitureBindings?: Array<{ referenceId: string; furnitureId: string; type: string; location: string; centerX: number; centerY: number; rotation: number; productId: string; productReferenceId: string }>
     items: Array<{
       referenceId: string

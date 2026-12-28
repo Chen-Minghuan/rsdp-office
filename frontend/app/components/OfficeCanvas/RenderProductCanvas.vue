@@ -1,14 +1,21 @@
 <script setup lang="ts">
 import type { RenderPreview } from '~/types/renderPreview'
-import { fitRenderImage, locatedProducts, snapshotProducts } from '~/utils/renderProductHotspots'
+import { fitRenderImage, locatedProducts, locationReason, snapshotProducts } from '~/utils/renderProductHotspots'
 
 const props = defineProps<{ job: RenderPreview; src: string; alt: string }>()
-const products = computed(() => snapshotProducts(props.job))
-const located = computed(() => locatedProducts(products.value))
-const pending = computed(() => props.job.productReferences?.productHotspots?.status === 'PENDING')
+const previous = ref(false)
+const last = computed(() => props.job.productReferences?.previousProductHotspots)
+const current = computed(() => props.job.productReferences?.productHotspots)
+const hotspots = computed(() => previous.value && last.value ? last.value : current.value)
+const legacy = computed(() => hotspots.value?.version === 'product-hotspots-v1')
+const products = computed(() => snapshotProducts(props.job, hotspots.value))
+const pending = computed(() => hotspots.value?.status === 'PENDING')
 const selectedId = ref<string | null>(null)
 const selected = computed(() => products.value.find(item => item.id === selectedId.value))
 const showBoxes = ref(true)
+const showCandidates = ref(true)
+const located = computed(() => locatedProducts(products.value).filter(item => item.candidate ? showCandidates.value : showBoxes.value))
+watch(() => current.value?.batchId, () => { previous.value = false })
 const viewport = ref<HTMLDivElement>()
 const width = ref(0)
 const height = ref(0)
@@ -90,23 +97,27 @@ onBeforeUnmount(() => observer?.disconnect())
       <span>{{ Math.round(zoom * 100) }}%</span>
       <button type="button" aria-label="放大效果图" :disabled="zoom >= 6" @click="scale(1.25)">＋</button>
       <button type="button" @click="reset">适应画布</button>
-      <label><input v-model="showBoxes" type="checkbox">显示商品框</label>
+      <select v-if="last" v-model="previous" aria-label="定位版本">
+        <option :value="false">本次定位</option><option :value="true">上次定位</option>
+      </select>
+      <label><input v-model="showBoxes" type="checkbox">{{ legacy ? '显示商品框' : '已定位（实线）' }}</label>
+      <label v-if="!legacy" class="candidate-text"><input v-model="showCandidates" type="checkbox">待核对（虚线）</label>
     </div>
     <div class="stage">
       <div ref="viewport" class="viewport" :class="{ moving }" @pointerdown="start" @pointermove="move" @pointerup="end"
         @pointercancel="end" @lostpointercapture="end" @wheel.prevent="wheel">
         <div class="layer" :style="layerStyle">
           <img :src="src" :alt="alt" draggable="false" @load="imageLoaded" @error="failed = true">
-          <svg v-if="showBoxes && aspect" viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-label="已定位的商品">
-            <rect v-for="product in located" :key="product.id" :data-instance="product.id" :class="{ active: selectedId === product.id }"
+          <svg v-if="aspect" viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-label="商品位置">
+            <rect v-for="product in located" :key="product.id" :data-instance="product.id" :class="{ active: selectedId === product.id, candidate: product.candidate }"
               :x="product.box[0]" :y="product.box[1]" :width="product.box[2] - product.box[0]" :height="product.box[3] - product.box[1]"
               role="button" tabindex="0" :aria-label="`${product.instance} ${product.name}`" vector-effect="non-scaling-stroke"
               @keydown.enter.prevent="selectedId = product.id" @keydown.space.prevent="selectedId = product.id">
               <title>{{ product.instance }} · {{ product.name }}</title>
             </rect>
           </svg>
-          <template v-if="showBoxes && aspect">
-            <span v-for="product in located" :key="product.id" class="tag" :class="{ active: selectedId === product.id }"
+          <template v-if="aspect">
+            <span v-for="product in located" :key="product.id" class="tag" :class="{ active: selectedId === product.id, candidate: product.candidate }"
               :style="{ left: `${product.box[0] / 10}%`, top: `${product.box[1] / 10}%` }">{{ product.instance }}</span>
           </template>
         </div>
@@ -116,9 +127,18 @@ onBeforeUnmount(() => observer?.disconnect())
         @select="selectedId = $event" @close="selectedId = null" />
     </div>
     <div class="summary">
-      <span role="status">{{ pending ? '正在定位商品…' : `已定位 ${located.length}/${products.length} 件商品` }}<template v-if="!pending && located.length < products.length"> · 未可靠定位的商品仅列在清单中</template></span>
+      <span v-if="pending" role="status">正在定位商品…</span>
+      <span v-else-if="legacy" role="status">已定位 {{ hotspots?.locatedCount }}/{{ products.length }} 件商品</span>
+      <span v-else role="status">已定位 {{ hotspots?.locatedCount }} 件 · <span class="candidate-text">待核对 {{ hotspots?.candidateCount }} 件</span> · 未定位 {{ hotspots?.unlocatedCount }} 件 · 共 {{ products.length }} 件</span>
       <button type="button" @click="selectedId = ''">查看商品清单</button>
     </div>
+    <details v-if="!pending && hotspots">
+      <summary>查看定位详情</summary>
+      <p v-if="legacy">旧版本未记录模型原始返回统计</p>
+      <p v-else-if="hotspots.rawBoxCount !== undefined">整图返回 {{ hotspots.rawBoxCount }} 个框 · 有效 {{ hotspots.validBoxCount }} 个 · 局部补查新增 {{ hotspots.recoveredCount }} 件</p>
+      <p v-for="(request, index) in hotspots.requests?.slice(1)" :key="index">补查 {{ index + 1 }}：{{ request.reason ? '不可用' : `返回 ${request.rawBoxCount} 个框，有效 ${request.validBoxCount} 个` }}</p>
+      <span v-for="(count, reason) in hotspots.reasonCounts" :key="reason">{{ locationReason(reason) }} {{ count }} 件　</span>
+    </details>
   </section>
 </template>
 
@@ -128,6 +148,9 @@ onBeforeUnmount(() => observer?.disconnect())
 .tools,.summary{padding:9px 12px}
 .tools span{min-width:42px;text-align:center;font-variant-numeric:tabular-nums}
 .tools label,.summary button{margin-left:auto;cursor:pointer;accent-color:#976332}
+.tools .candidate-text,.candidate-text{color:#a94706;accent-color:#d76911;margin-left:4px}
+details{padding:0 12px 10px;line-height:1.9;color:var(--color-muted)}
+summary{cursor:pointer;color:#8b5d30}
 button{padding:5px 9px;border:1px solid var(--color-line);border-radius:6px;white-space:nowrap}
 button:hover{background:#faf6f1}
 button:disabled{opacity:.4}
@@ -139,6 +162,8 @@ button:disabled{opacity:.4}
 img{pointer-events:none}
 rect{cursor:pointer;stroke:#ffe2b5;stroke-width:1.5;fill:transparent;filter:drop-shadow(0 0 1px #301e0f)}
 rect:hover,rect:focus-visible,rect.active{stroke:#ffb34b;stroke-width:3;fill:#ffb34b1a}
+rect.candidate{stroke:#ff881a;stroke-dasharray:6 4}
+.tag.candidate{background:#a94706;color:white}
 .tag{position:absolute;pointer-events:none;background:#423221d9;color:white;padding:1px 5px;font-size:11px;font-weight:600;border-bottom-right-radius:5px}
 .tag.active{background:#ffb34b;color:#352615}
 .summary{color:var(--color-muted)}

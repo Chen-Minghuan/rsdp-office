@@ -19,6 +19,9 @@ watch(() => props.selected?.imageUrl, () => { failedImage.value = false })
       <div v-else class="placeholder">暂无商品图片</div>
       <h3>{{ selected.name }}</h3>
       <p>{{ selected.instance }} · {{ selected.code }}　方案同款 {{ selected.quantity }} 件</p>
+      <p>位置：{{ selected.location }}　商品外观审核：{{ selected.appearance }}</p>
+      <p v-if="selected.candidate" class="warning">位置或实例对应关系待核对</p>
+      <p v-if="selected.reason">{{ selected.reason }}</p>
       <dl>
         <dt>规格型号</dt><dd>{{ selected.variant }}</dd>
         <template v-for="(label, index) in ['宽度', '深度', '高度']" :key="label">
@@ -31,7 +34,7 @@ watch(() => props.selected?.imageUrl, () => { failedImage.value = false })
     <template v-else>
       <button v-for="product in products" :key="product.id" type="button" class="list-row" @click="$emit('select', product.id)">
         <b>{{ product.instance }}</b><span>{{ product.name }}</span>
-        <small>{{ product.box ? '已定位' : product.pending ? '定位中' : '未定位' }}</small>
+        <small :class="{ warning: product.candidate }">{{ product.location }}<template v-if="product.reason"><br>{{ product.reason }}</template></small>
       </button>
     </template>
   </aside>
@@ -48,5 +51,6 @@ dl{display:grid;grid-template-columns:65px 1fr;gap:7px;margin:14px 0;padding:12p
 .list-link,.list-row{width:100%;padding:10px 0;text-align:left}
 .list-row{border-bottom:1px solid var(--color-line)}
 .list-row span{flex:1}
+.warning{color:#ac540d}
 .list-link,.list-row b,button:hover{color:#946537}
 </style>

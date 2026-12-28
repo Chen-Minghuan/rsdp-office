@@ -31,6 +31,7 @@ const furniture = { id: 'F1', kind: 'furniture', zoneId: zone.id, x: -5500, y: -
 let saved = { revision: 3, mode: 'design', designZoneId: zone.id, objects: [zone, furniture], files: [], blank: false }
 let boundProduct = false
 let jobs = [], submissions = [], polls = 0, mode = 'RUNNING', failedSubmission = false, loseFirstResponse = true
+let locationAttempts = 0
 let spacingReads = 0
 const byChange = new Map(), attemptedIds = []
 let browser, page
@@ -138,6 +139,14 @@ try {
       job.instanceAudit = {status:'FAIL', expectedDesks:1, completeDesks:0, reason:'桌面缺失'}
       return respond(job)
     }
+    if (path.endsWith('/product-hotspots/retry')) {
+      const job = jobs.find(item => path.endsWith(`/${item.previewId}/product-hotspots/retry`))
+      assert.equal(route.request().method(), 'POST')
+      assert.deepEqual(route.request().postDataJSON(), {})
+      locationAttempts++
+      job.locationPending = true
+      return respond(job)
+    }
     if (path.includes('/render-previews/RPRE-')) {
       polls++
       if (mode === 'ERROR') return respond(null, 400, '暂时无法查询，请稍后重试')
@@ -145,11 +154,26 @@ try {
       job.status = mode
       if (mode === 'SUCCEEDED') job.imageUrl = '/uploads/render-previews/result.png'
       const locations = job.productReferences?.productHotspots
+      if (job.locationPending) {
+        delete job.locationPending
+        if (locationAttempts === 1) {
+          job.productReferences.previousProductHotspots = structuredClone(locations)
+          Object.assign(locations, { version: 'product-hotspots-v2', batchId: 'new', totalCount: 3, candidateCount: 1, unlocatedCount: 1,
+            rawBoxCount: 3, validBoxCount: 2, recoveredCount: 1, reasonCounts: { CONFLICT: 1 } })
+          const first = locations.items[0]
+          first.source = 'VISION_FULL'
+          locations.items.push({ ...first, furnitureId: 'F2', furnitureReferenceId: 'F2', status: 'CANDIDATE', source: 'VISION_REGION',
+            reason: 'IDENTITY_UNCERTAIN', resultBbox1000: [650, 250, 880, 500] },
+            { ...first, furnitureId: 'F3', furnitureReferenceId: 'F3', status: 'UNLOCATED', reason: 'CONFLICT', resultBbox1000: undefined })
+          job.qualityAudit = { status: 'FAIL', items: [{ furnitureReferenceId: 'F1', status: 'FAIL' }] }
+        } else job.locationError = 'UNAVAILABLE'
+      }
       if (locations && mode === 'SUCCEEDED') job.imageUrl = '/uploads/render-previews/hotspots.png'
       if (locations?.status === 'PENDING' && mode === 'SUCCEEDED') {
         if (!job.auditPending) job.auditPending = true
         else {
           delete job.auditPending
+          job.canRetryLocation = true
           Object.assign(locations, { status: 'READY', locatedCount: 1 })
           Object.assign(locations.items[0], { status: 'LOCATED', source: 'VISION_VERIFIED', resultBbox1000: [210, 300, 590, 680] })
         }
@@ -515,6 +539,48 @@ try {
   await hotspot.waitFor()
   assert.equal(await panel.count(), 0)
   await checkPlacement()
+
+  const retryLocation = async () => {
+    const confirmLocation = page.waitForEvent('dialog', { timeout: 5000 }).then(async dialog => {
+      assert.match(dialog.message(), /可能产生费用.*最多两次局部识别/)
+      await dialog.accept()
+    })
+    await page.getByRole('button', { name: '重新定位商品' }).click()
+    await confirmLocation
+    const waiting = page.getByRole('button', { name: '定位进行中…' })
+    await waiting.waitFor()
+    assert.ok(await waiting.isDisabled())
+    await hotspot.waitFor()
+  }
+  await retryLocation()
+  const candidate = canvas.locator('rect.candidate')
+  await candidate.waitFor()
+  await canvas.getByText(/待核对 1 件/).waitFor()
+  await canvas.getByLabel('待核对（虚线）').uncheck()
+  assert.equal(await candidate.count(), 0)
+  await canvas.getByLabel('待核对（虚线）').check()
+  await canvas.getByLabel('已定位（实线）').uncheck()
+  assert.equal(await hotspot.count(), 0)
+  await candidate.click()
+  await panel.getByText('位置或实例对应关系待核对').waitFor()
+  await panel.getByLabel('关闭商品面板').click()
+  await canvas.getByLabel('已定位（实线）').check()
+  await hotspot.click()
+  await panel.getByText(/已定位.*商品外观审核：未通过/).waitFor()
+  await panel.getByText('查看全部商品').click()
+  await panel.getByText(/重复框冲突/).waitFor()
+  await panel.getByLabel('关闭商品面板').click()
+  await canvas.getByText('查看定位详情').click()
+  await canvas.getByText(/整图返回 3 个框.*有效 2 个.*新增 1 件/).waitFor()
+  await canvas.getByLabel('定位版本').selectOption({ label: '上次定位' })
+  await canvas.getByText(/旧版本未记录/).waitFor()
+  assert.equal(await candidate.count(), 0)
+  await canvas.getByLabel('定位版本').selectOption({ label: '本次定位' })
+  await candidate.waitFor()
+  await retryLocation()
+  await page.getByText(/定位服务不可用，已保留原定位结果/).waitFor()
+  await candidate.waitFor()
+  assert.equal(locationAttempts, 2)
 
   jobs.push({ ...jobs[0], previewId: 'RPRE-FIXED-LEGACY', view: 'ISOMETRIC', style: '历史固定视角', createdAt: '2025-01-01T00:00:00Z',
     geometryAudit: {version:'geometry-audit-v1',status:'PASS',items:[{referenceId:'F1',productReferenceId:'P1',detectionId:'D1',status:'PASS',centerErrorRatio:.01,groundPolygonIou:.9,confidence:.95}]} })

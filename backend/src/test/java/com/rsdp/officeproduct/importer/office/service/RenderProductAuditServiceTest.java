@@ -71,7 +71,7 @@ class RenderProductAuditServiceTest {
         count.put("observed",3);
         assertEquals("FAIL",service.normalize(raw,bindings(),null,true).path("furnitureCount").path("status").asText());
     }
-    @Test void onlyUniqueVerifiedObservationsCreateHotspots() throws Exception {
+    @Test void locationDoesNotRequireQualityPassOrProductIdentity() throws Exception {
         var projections = List.of(
             new InstanceProjection("A", "VISIBLE", json.readTree("[50,100,250,500]")),
             new InstanceProjection("B", "NOT_VISIBLE", null));
@@ -79,22 +79,28 @@ class RenderProductAuditServiceTest {
         assertEquals(1, pending.path("totalCount").asInt());
         var raw = passRaw();
         var observation = (ObjectNode) raw.at("/items/0");
-        observation.put("visibility", "VISIBLE").set("resultBbox1000", json.readTree("[51,110,248,501]"));
+        observation.put("identityStatus", "CONFIRMED").put("visibility", "VISIBLE").set("resultBbox1000", json.readTree("[51,110,248,501]"));
         when(vision.auditRender(anyString(),anyList(),anyInt())).thenReturn(raw);
-        java.util.function.Supplier<ObjectNode> resolve = () -> hotspots.resolve(pending,
-            service.audit(new byte[]{1},new byte[]{2},List.of(),bindings(),json.createArrayNode(),null,false,true));
+        var locator = new RenderProductLocationService(vision, hotspots, new RenderProperties());
+        java.util.function.Supplier<ObjectNode> resolve = () -> locator.locate(pending, new byte[]{1}, new byte[]{2}, Long.MAX_VALUE);
         var verified = resolve.get();
         verify(vision).auditRender(contains("resultBbox1000"),anyList(),eq(4096));
         assertEquals("READY",verified.path("status").asText());
         assertEquals(51, verified.at("/items/0/resultBbox1000/0").asInt());
         assertEquals("PENDING",pending.path("status").asText());
-        for (var box : List.of("[0,0,0,0]", "[50,100,250,1001]", "[600,100,800,500]", "[50,100,\"250\",500]")) {
+        for (var box : List.of("[0,0,0,0]", "[50,100,250,1001]", "[600,100,100,500]", "[50,100,\"250\",500]")) {
             observation.set("resultBbox1000", json.readTree(box));
             assertEquals("UNAVAILABLE",resolve.get().path("status").asText());
         }
+        observation.set("resultBbox1000", json.readTree("[600,100,800,500]"));
+        assertEquals("DEVIATION", resolve.get().at("/items/0/projectionStatus").asText());
+        assertEquals(1, resolve.get().path("candidateCount").asInt());
         observation.set("resultBbox1000", projections.getFirst().bbox1000());
-        observation.put("productReferenceId", "P2");
-        assertFalse(resolve.get().at("/items/0").has("resultBbox1000"));
+        observation.put("productReferenceId", "P2").put("status", "FAIL");
+        raw.withObject("/composition").put("status", "FAIL");
+        assertEquals("LOCATED", resolve.get().at("/items/0/status").asText());
+        observation.put("identityStatus", "UNCERTAIN");
+        assertEquals("CANDIDATE", resolve.get().at("/items/0/status").asText());
         observation.put("productReferenceId", "P1").put("visibility", "OCCLUDED");
         assertEquals("UNAVAILABLE", resolve.get().path("status").asText());
         observation.put("visibility", "VISIBLE");
@@ -113,7 +119,7 @@ class RenderProductAuditServiceTest {
         var pending = RenderProductHotspotService.prepare(bindings,List.of(second,first));
         var audit = passRaw();
         var item = (ObjectNode) audit.at("/items/0");
-        item.put("observedProductReferenceId","P1").put("visibility","VISIBLE").set("resultBbox1000",first.bbox1000());
+        item.put("identityStatus","CONFIRMED").put("visibility","VISIBLE").set("resultBbox1000",first.bbox1000());
         assertEquals("PARTIAL",hotspots.resolve(pending,audit).path("status").asText());
         var other = item.deepCopy().put("furnitureReferenceId","F2");
         audit.withArray("items").add(other);

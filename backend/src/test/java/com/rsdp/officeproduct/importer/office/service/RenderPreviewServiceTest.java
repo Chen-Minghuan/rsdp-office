@@ -61,6 +61,7 @@ class RenderPreviewServiceTest {
     private final OfficeProjectAccessService access=mock(OfficeProjectAccessService.class);
     private final TransactionOperations transactions=mock(TransactionOperations.class);
     private final VisionTaskExecutors visionTasks=mock(VisionTaskExecutors.class);
+    private final RenderProductLocationService location=mock(RenderProductLocationService.class);
     private RenderPreviewService service;
     private RenderImageModelResolver resolver;
     private CanvasDto canvas;
@@ -164,7 +165,7 @@ class RenderPreviewServiceTest {
     private RenderPreviewService newService(RenderImageModelResolver models) {
         var downloads = new RenderPreviewDownloads(mapper, models, scheduler, files, json, transactions);
         return new RenderPreviewService(office,products,productAudit,geometryAudit,instanceAudit,physicalContext,projects,mapper,
-            models,scheduler,downloads,files,json,confirmations,access,transactions,visionTasks,new RenderProductHotspotService(new RenderProperties()));
+            models,scheduler,downloads,files,json,confirmations,access,transactions,visionTasks,location);
     }
     private void sync() { canvas.setObjects(json.convertValue(objects,new com.fasterxml.jackson.core.type.TypeReference<List<Object>>(){})); }
 
@@ -1155,7 +1156,7 @@ class RenderPreviewServiceTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"ready", "unavailable", "replaced"})
+    @CsvSource({"ready", "unavailable", "replaced", "auditFailed", "rejected"})
     void geminiHotspotsUsePostDownloadSnapshotAndNeverReplaceNewerResults(String scenario) throws Exception {
         var properties = new RenderProperties();
         var factory = register(properties.getOpenAi(),openAi,new OpenAiImageModel.Factory(json),"studio",OPENAI_BASE);
@@ -1179,34 +1180,103 @@ class RenderPreviewServiceTest {
         when(files.savePngResult(anyString(),same(base))).thenReturn("/uploads/render-previews/decor-products.png");
         var created = service.create("PROJECT", json.readValue(json.writeValueAsBytes(request), RenderPreviewRequest.class));
         String id = created.path("previewId").asText();
+        if (scenario.equals("rejected")) doThrow(new java.util.concurrent.RejectedExecutionException()).when(visionTasks).executeJob(any());
         scheduledTask(id).run();
         var saved = service.get("PROJECT",id);
         assertEquals("SUCCEEDED",saved.path("status").asText());
+        if (scenario.equals("rejected")) {
+            assertEquals("QUEUE_FULL", saved.path("locationError").asText());
+            assertEquals("UNAVAILABLE", saved.at("/qualityAudit/status").asText());
+            return;
+        }
+        assertTrue(saved.path("locationPending").asBoolean());
         assertTrue(saved.path("auditPending").asBoolean());
         assertEquals("PENDING",saved.at("/productReferences/productHotspots/status").asText());
         var task = ArgumentCaptor.forClass(Runnable.class);
-        verify(visionTasks).executeJob(task.capture());
+        verify(visionTasks,times(2)).executeJob(task.capture());
         var audit = json.createObjectNode().put("status","PASS");
         audit.putObject("composition").put("status","PASS");
         audit.putArray("items").addObject().put("furnitureReferenceId","F1").put("observedProductReferenceId","P1")
-            .put("status","PASS").put("visibility","VISIBLE").set("resultBbox1000",json.readTree("[110,210,405,705]"));
-        var call = when(productAudit.audit(any(),any(),anyList(),any(),any(),any(),eq(false),eq(true)));
+            .put("identityStatus","CONFIRMED").put("visibility","VISIBLE").set("resultBbox1000",json.readTree("[110,210,405,705]"));
+        var call = when(location.locate(any(),any(),any(),anyLong()));
         if (scenario.equals("unavailable")) call.thenThrow(new BusinessException("视觉服务不可用"));
-        else call.thenReturn(audit);
+        else call.thenAnswer(invocation -> new RenderProductHotspotService(properties).resolve(invocation.getArgument(0), audit));
+        if (scenario.equals("auditFailed")) when(productAudit.audit(any(),any(),anyList(),any(),any(),any(),eq(false))).thenThrow(new BusinessException("商品板缺失"));
         var latest = json.readTree(records.get(id).getSnapshotJson());
         ((ObjectNode)latest.path("renderProductReferences")).put("otherReview","kept");
         records.get(id).setSnapshotJson(latest.toString());
         if (scenario.equals("replaced")) records.get(id).setContentHash("newer");
-        task.getValue().run();
+        var tasks = task.getAllValues();
+        int first = scenario.equals("ready") ? 0 : 1;
+        tasks.get(first).run();
+        if (!scenario.equals("replaced")) {
+            var partial = service.get("PROJECT", id);
+            assertEquals(first == 0, partial.path("auditPending").asBoolean());
+            assertEquals(first == 1, partial.path("locationPending").asBoolean());
+        }
+        tasks.get(1-first).run();
         var completed = service.get("PROJECT",id);
         assertEquals("kept",completed.at("/productReferences/otherReview").asText());
         assertEquals("SUCCEEDED",completed.path("status").asText());
         var locations = completed.at("/productReferences/productHotspots");
-        assertEquals(switch (scenario) { case "ready" -> "READY"; case "replaced" -> "PENDING"; default -> "UNAVAILABLE"; },locations.path("status").asText());
-        if (scenario.equals("ready")) assertEquals(110, locations.at("/items/0/resultBbox1000/0").asInt());
+        assertEquals(switch (scenario) { case "ready", "auditFailed" -> "READY"; case "replaced" -> "PENDING"; default -> "UNAVAILABLE"; },locations.path("status").asText());
+        if (scenario.equals("ready") || scenario.equals("auditFailed")) assertEquals(110, locations.at("/items/0/resultBbox1000/0").asInt());
         else assertFalse(locations.at("/items/0").has("resultBbox1000"));
+        if (scenario.equals("auditFailed")) assertEquals("UNAVAILABLE", completed.at("/qualityAudit/status").asText());
+        if (scenario.equals("ready")) {
+            clearInvocations(visionTasks, productAudit);
+            var previous = (ObjectNode)json.readTree(records.get(id).getSnapshotJson());
+            ((ObjectNode)previous.at("/renderProductReferences/productHotspots")).put("version", "product-hotspots-v1");
+            records.get(id).setSnapshotJson(previous.toString());
+            var waiting = service.retryLocation("PROJECT", id);
+            assertTrue(waiting.path("locationPending").asBoolean());
+            assertThrows(BusinessException.class, () -> service.retryLocation("PROJECT", id));
+            verify(visionTasks).executeJob(task.capture());
+            task.getValue().run();
+            var retry = service.get("PROJECT", id);
+            assertEquals("product-hotspots-v1", retry.at("/productReferences/previousProductHotspots/version").asText());
+            assertEquals("product-hotspots-v2", retry.at("/productReferences/productHotspots/version").asText());
+            doThrow(new BusinessException("unavailable")).when(location).locate(any(),any(),any(),anyLong());
+            service.retryLocation("PROJECT", id);
+            verify(visionTasks, times(2)).executeJob(task.capture());
+            task.getValue().run();
+            var failure = service.get("PROJECT", id);
+            assertEquals("UNAVAILABLE", failure.path("locationError").asText());
+            assertEquals(retry.at("/productReferences/productHotspots"), failure.at("/productReferences/productHotspots"));
+            verifyNoInteractions(productAudit);
+            var historical = (ObjectNode)json.readTree(records.get(id).getSnapshotJson());
+            var references = (ObjectNode)historical.path("renderProductReferences");
+            references.remove(List.of("productHotspots", "previousProductHotspots", "failedLocation", "qualityAudit"));
+            records.get(id).setSnapshotJson(historical.toString());
+            clearInvocations(visionTasks);
+            doAnswer(invocation -> new RenderProductHotspotService(properties).resolve(invocation.getArgument(0), audit))
+                .when(location).locate(any(),any(),any(),anyLong());
+            service.retryLocation("PROJECT", id);
+            verify(visionTasks).executeJob(task.capture());
+            var late = task.getValue();
+            var expired = (ObjectNode)json.readTree(records.get(id).getSnapshotJson());
+            ((ObjectNode)expired.at("/renderProductReferences/locationRun")).put("deadline", 0);
+            records.get(id).setSnapshotJson(expired.toString());
+            assertEquals("TIMEOUT", service.get("PROJECT",id).path("locationError").asText());
+            service.retryLocation("PROJECT", id);
+            late.run();
+            assertTrue(service.get("PROJECT",id).path("locationPending").asBoolean());
+            verify(visionTasks, times(2)).executeJob(task.capture());
+            task.getValue().run();
+            var noProjection = service.get("PROJECT",id);
+            assertEquals("CANDIDATE", noProjection.at("/productReferences/productHotspots/items/0/status").asText());
+            assertFalse(noProjection.path("auditPending").asBoolean());
+            verifyNoInteractions(productAudit);
+        }
         request.setSceneReference(new RenderPreviewRequest.SceneReference(scene.png(),scene.frame(),labels,List.of()));
         assertThrows(BusinessException.class, () -> service.create("PROJECT",request));
+    }
+
+    @Test void retryLocationRequiresEditBeforeLockingOrSubmitting() {
+        doThrow(new BusinessException("只读")).when(access).requireFloorPermission("PROJECT", OfficeProjectPermission.EDIT);
+        assertThrows(BusinessException.class, () -> service.retryLocation("PROJECT", "RPRE-1"));
+        verify(mapper, never()).lock(anyString(),anyString());
+        verifyNoInteractions(visionTasks, location);
     }
 
     static java.util.stream.Stream<org.junit.jupiter.params.provider.Arguments> keepFinishesCases() {

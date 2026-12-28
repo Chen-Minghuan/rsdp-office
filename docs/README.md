@@ -38,6 +38,7 @@
 | [Gemini 装修选品固定风格](tasks/RENDER-033-gemini-decor-style.md) | 浅灰商务、暖木自然的材质、色彩、光照及商品还原边界 |
 | [六模式结构化生图提示词](tasks/RENDER-034-structured-render-prompts.md) | 机位和前墙、饰面与软装策略、座椅逐件回退及真实配对初筛门槛 |
 | [Gemini 装修选品效果图商品框](tasks/RENDER-035-product-hotspots.md) | 同机位家具投影、成图定位审核、交互画布与商品快照 |
+| [商品定位与外观审核解耦](tasks/RENDER-036-product-location.md) | 独立定位、密集场景补查、分级展示与历史成图重新定位 |
 | [生图执行、交付与生成策略解耦](tasks/RENDER-028-generation-policy.md) | 协议声明、同步 URL 补下载、生成策略与历史快照兼容 |
 | [OpenAI 结果补下载](tasks/RENDER-027-openai-download-recovery.md) | 结果地址持久化、查询时补下载、次数和计费边界 |
 | [后台生图共享调度器](tasks/RENDER-026-shared-render-scheduler.md) | 单 JVM 并发、按模型限额、有界等待和超时处理 |

@@ -49,7 +49,7 @@ public class RenderPreviewService {
     private final OfficeProjectAccessService access;
     private final TransactionOperations transactions;
     private final VisionTaskExecutors visionTasks;
-    private final RenderProductHotspotService productHotspots;
+    private final RenderProductLocationService productLocation;
     private final Set<String> reviewingInstances=java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     public RenderImageModelResolver.Options modelOptions() { return models.options(); }
@@ -555,7 +555,10 @@ public class RenderPreviewService {
         ObjectNode result=json.valueToTree(entry);
         ObjectNode snapshot=(ObjectNode)decode(entry.getSnapshotJson());
         JsonNode references=snapshot.remove("renderProductReferences");
-        if (references instanceof ObjectNode visible) visible.remove("promptMetadata");
+        if (references instanceof ObjectNode visible) {
+            if (supportsLocation(entry, references)) result.put("canRetryLocation", true);
+            visible.remove("promptMetadata");
+        }
         if ("FAILED".equals(entry.getStatus()) && references != null
             && "DOWNLOAD".equals(references.at("/generationTiming/failureStage").asText())) result.put("failureStage", "DOWNLOAD");
         RenderPreviewScene.removeProductPrices(snapshot);
@@ -574,12 +577,23 @@ public class RenderPreviewService {
         if(references!=null&&references.has("decoration")) result.set("decoration",references.path("decoration"));
         JsonNode option = historicalOption(entry, references);
         if (!option.isNull()) result.set("modelOption", option);
-        if((option.path("capabilities").path("background").asBoolean()||result.path("preserveLayout").asBoolean()||references!=null&&references.has("productHotspots"))&&"SUCCEEDED".equals(entry.getStatus())
-            &&references!=null&&needsAudit(entry,references)&&entry.getUpdatedAt()!=null
-            &&entry.getUpdatedAt().isAfter(LocalDateTime.now().minusMinutes(11))) result.put("auditPending",true);
-        if ("SUCCEEDED".equals(entry.getStatus()) && !result.has("auditPending") && references instanceof ObjectNode visible
-            && visible.get("productHotspots") instanceof ObjectNode pending && "PENDING".equals(pending.path("status").asText())) {
-            visible.set("productHotspots", productHotspots.resolve(pending, productAudit.unavailable()));
+        if ("SUCCEEDED".equals(entry.getStatus()) && references instanceof ObjectNode visible) {
+            boolean recent = entry.getUpdatedAt() != null && entry.getUpdatedAt().isAfter(LocalDateTime.now().minusMinutes(11));
+            if (visible.has("qualityRun")) {
+                if (active(visible.path("qualityRun"))) result.put("auditPending", true);
+                else result.set("qualityAudit", productAudit.unavailable());
+            } else if (!"product-hotspots-v2".equals(visible.at("/productHotspots/version").asText())
+                && (option.at("/capabilities/background").asBoolean() || result.path("preserveLayout").asBoolean() || visible.has("productHotspots"))
+                && recent && !visible.has("locationRun") && !visible.has("locationError") && needsAudit(entry, visible)) result.put("auditPending", true);
+            boolean pending = "PENDING".equals(visible.at("/productHotspots/status").asText());
+            if (active(visible.path("locationRun")) || !visible.has("locationRun") && pending && recent) {
+                result.put("locationPending", true);
+                if (!visible.has("locationRun") && pending && !visible.has("qualityAudit") && !visible.has("qualityRun")) result.put("auditPending", true);
+            }
+            else if (pending || visible.has("locationRun")) {
+                if (pending) visible.set("productHotspots", RenderProductHotspotService.unavailable((ObjectNode)visible.get("productHotspots"), "TIMEOUT"));
+                result.put("locationError", "TIMEOUT");
+            } else if (visible.has("locationError")) result.set("locationError", visible.get("locationError"));
         }
         boolean stale=true;
         try {
@@ -601,33 +615,134 @@ public class RenderPreviewService {
         return json.valueToTree(models.historicalOption(entry.getModel()));
     }
 
-    private record HotspotAudit(String projectId, String previewId, String imageUrl, String contentHash,
-                                ObjectNode stored, ObjectNode references, ObjectNode pending) {}
+    private record VisionRun(String projectId, String previewId, String imageUrl, String contentHash,
+                             String id, long deadline, ObjectNode stored, ObjectNode references, ObjectNode pending) {}
 
-    private ObjectNode locateProducts(HotspotAudit task) {
-        var references = task.references();
+    private static boolean active(JsonNode run) {
+        return run.path("deadline").asLong() > System.currentTimeMillis();
+    }
+
+    private static boolean supportsLocation(RenderPreview entry, JsonNode references) {
+        return "SUCCEEDED".equals(entry.getStatus()) && entry.getImageUrl() != null && !entry.getImageUrl().isBlank()
+            && "gemini-nano-banana-3".equals(references.at("/modelRoute/modelName").asText())
+            && "DECOR_PRODUCTS".equals(references.at("/promptMetadata/mode").asText())
+            && !references.path("bindingGuideUrl").asText("").isBlank() && references.path("furnitureBindings").isArray()
+            && !references.path("furnitureBindings").isEmpty() && !references.hasNonNull("layoutSafeImageUrl");
+    }
+
+    public ObjectNode retryLocation(String projectId, String previewId) {
+        project(projectId); id(previewId, "预览 ID");
+        access.requireFloorPermission(projectId, OfficeProjectPermission.EDIT);
+        startVision(projectId, previewId, null);
+        return response(previews.findByFloorAndId(projectId, previewId));
+    }
+
+    private ObjectNode retryTargets(ObjectNode stored, ObjectNode references) {
+        var bindings = RenderFurnitureBindings.from(stored);
+        var saved = references.path("furnitureBindings");
+        var invalid = new BusinessException("原家具绑定不完整，无法重新定位");
+        if (bindings.items().size() != saved.size() || bindings.selectedProducts().isEmpty()) throw invalid;
+        var projections = new HashMap<String,JsonNode>();
+        for (var item : references.at("/productHotspots/items")) {
+            if (item.hasNonNull("projectedBbox1000")) projections.put(item.path("furnitureId").asText(), item.get("projectedBbox1000"));
+        }
+        var inputs = new ArrayList<RenderPreviewRequest.SceneReference.InstanceProjection>();
+        for (int index = 0; index < saved.size(); index++) {
+            var binding = bindings.items().get(index);
+            var original = saved.get(index);
+            if (!binding.furnitureId().equals(original.path("furnitureId").asText()) || !binding.referenceId().equals(original.path("referenceId").asText())
+                || !binding.productId().equals(original.path("productId").asText()) || !binding.productReferenceId().equals(original.path("productReferenceId").asText())) throw invalid;
+            var box = projections.get(binding.furnitureId());
+            inputs.add(new RenderPreviewRequest.SceneReference.InstanceProjection(binding.furnitureId(), box == null ? "NOT_VISIBLE" : "VISIBLE", box));
+        }
+        return RenderProductHotspotService.prepare(bindings, inputs);
+    }
+
+    private void startVision(String projectId, String previewId, RenderPreview initial) {
+        var task = inTransaction(() -> {
+            var current = previews.lock(projectId, previewId);
+            if (current == null) throw new BusinessException("效果预览不存在或不属于当前项目");
+            var stored = (ObjectNode)decode(current.getSnapshotJson());
+            if (!(stored.get("renderProductReferences") instanceof ObjectNode references) || !supportsLocation(current, references))
+                throw new BusinessException("该效果图缺少原始资料或不支持重新定位");
+            ObjectNode pending;
+            if (initial != null) {
+                if (!Objects.equals(current.getImageUrl(), initial.getImageUrl()) || !Objects.equals(current.getContentHash(), initial.getContentHash())
+                    || references.has("locationRun") || !"PENDING".equals(references.at("/productHotspots/status").asText())) return null;
+                pending = (ObjectNode)references.get("productHotspots");
+            } else {
+                if (active(references.path("locationRun")) || !references.has("locationRun") && "PENDING".equals(references.at("/productHotspots/status").asText())
+                    && current.getUpdatedAt() != null && current.getUpdatedAt().isAfter(LocalDateTime.now().minusMinutes(11)))
+                    throw new BusinessException(409, "商品正在定位，请稍后刷新记录");
+                pending = retryTargets(stored, references);
+                if (!references.has("productHotspots") || "PENDING".equals(references.at("/productHotspots/status").asText())) references.set("productHotspots", pending);
+            }
+            String batch = UUID.randomUUID().toString();
+            long deadline = System.currentTimeMillis() + TimeUnit.MINUTES.toMillis(11);
+            var run = references.putObject("locationRun").put("id", batch).put("deadline", deadline);
+            if (initial != null && !references.has("qualityAudit")) references.set("qualityRun", run.deepCopy());
+            references.remove("locationError");
+            current.setSnapshotJson(encode(stored));
+            current.setUpdatedAt(LocalDateTime.now());
+            previews.updateSnapshot(current);
+            return new VisionRun(projectId, previewId, current.getImageUrl(), current.getContentHash(), batch, deadline, stored, references, pending);
+        });
+        if (task == null) return;
+        enqueueVision(task, true);
+        if (initial != null && task.references().has("qualityRun")) enqueueVision(task, false);
+    }
+
+    private void enqueueVision(VisionRun task, boolean location) {
         try {
-            List<byte[]> boards = new ArrayList<>();
-            for (var url : references.path("sheetUrls")) boards.add(files.read(url.asText()));
-            return productAudit.audit(files.read(task.imageUrl()), files.read(references.path("bindingGuideUrl").asText()),
-                boards, RenderFurnitureBindings.from(task.stored()), (ArrayNode) references.path("items"), references.path("layoutContext"), false, true);
-        } catch (RuntimeException failure) {
-            log.warn("Product location unavailable for {} ({})", task.previewId(), failure.getClass().getSimpleName());
-            return productAudit.unavailable();
+            visionTasks.executeJob(() -> {
+                if (System.currentTimeMillis() >= task.deadline()) return;
+                ObjectNode result;
+                try {
+                    var references = task.references();
+                    var image = files.read(task.imageUrl());
+                    var guide = files.read(references.path("bindingGuideUrl").asText());
+                    if (location) result = productLocation.locate(task.pending(), image, guide, task.deadline());
+                    else {
+                        List<byte[]> boards = new ArrayList<>();
+                        for (var url : references.path("sheetUrls")) boards.add(files.read(url.asText()));
+                        result = productAudit.audit(image, guide, boards, RenderFurnitureBindings.from(task.stored()),
+                            (ArrayNode)references.path("items"), references.path("layoutContext"), false);
+                    }
+                } catch (RuntimeException failure) {
+                    log.warn("{} unavailable for {} ({})", location ? "Location" : "Audit", task.previewId(), failure.getClass().getSimpleName());
+                    result = location ? RenderProductHotspotService.unavailable(task.pending(), "UNAVAILABLE") : productAudit.unavailable();
+                }
+                saveVision(task, location, result);
+            });
+        } catch (java.util.concurrent.RejectedExecutionException rejected) {
+            saveVision(task, location, location ? RenderProductHotspotService.unavailable(task.pending(), "QUEUE_FULL") : productAudit.unavailable());
         }
     }
 
-    private void saveHotspots(HotspotAudit task, ObjectNode quality) {
-        var hotspots = productHotspots.resolve(task.pending(), quality);
+    private void saveVision(VisionRun task, boolean location, ObjectNode outcome) {
         inTransaction(() -> {
             var current = previews.lock(task.projectId(), task.previewId());
             if (current == null || !"SUCCEEDED".equals(current.getStatus()) || !Objects.equals(current.getImageUrl(), task.imageUrl())
                 || !Objects.equals(current.getContentHash(), task.contentHash())) return null;
             var latest = (ObjectNode)decode(current.getSnapshotJson());
-            if (!(latest.get("renderProductReferences") instanceof ObjectNode target) || !task.pending().equals(target.get("productHotspots"))
-                || target.has("qualityAudit")) return null;
-            target.set("qualityAudit", quality);
-            target.set("productHotspots", hotspots);
+            String key = location ? "locationRun" : "qualityRun";
+            if (!(latest.get("renderProductReferences") instanceof ObjectNode target) || !task.id().equals(target.path(key).path("id").asText())
+                || !active(target.path(key))) return null;
+            target.remove(key);
+            if (!location) target.set("qualityAudit", outcome);
+            else {
+                var old = target.path("productHotspots");
+                boolean retain = old.path("locatedCount").asInt() + old.path("candidateCount").asInt() > 0;
+                outcome.put("batchId", task.id());
+                if ("UNAVAILABLE".equals(outcome.path("status").asText())) {
+                    target.put("locationError", outcome.path("reason").asText("NO_BOXES"));
+                    target.set(retain ? "failedLocation" : "productHotspots", outcome);
+                } else {
+                    if (retain) target.set("previousProductHotspots", old);
+                    target.set("productHotspots", outcome);
+                    target.remove("failedLocation");
+                }
+            }
             current.setSnapshotJson(encode(latest));
             current.setUpdatedAt(LocalDateTime.now());
             previews.updateSnapshot(current);
@@ -641,12 +756,7 @@ public class RenderPreviewService {
         if(!(referencesNode instanceof ObjectNode references))return;
         if(!needsAudit(entry,references)) return;
         if (references.get("productHotspots") instanceof ObjectNode pending && "PENDING".equals(pending.path("status").asText())) {
-            var task = new HotspotAudit(entry.getProjectId(), entry.getPreviewId(), entry.getImageUrl(), entry.getContentHash(), stored, references, pending);
-            try {
-                visionTasks.executeJob(() -> saveHotspots(task, locateProducts(task)));
-            } catch (java.util.concurrent.RejectedExecutionException rejected) {
-                saveHotspots(task, productAudit.unavailable());
-            }
+            if ("product-hotspots-v2".equals(pending.path("version").asText())) startVision(entry.getProjectId(), entry.getPreviewId(), entry);
             return;
         }
         boolean automatic=RenderPreviewScene.AUTOMATIC_VIEW.equals(entry.getView());

@@ -90,6 +90,9 @@ public class RenderProperties {
         private double minAreaRatio = .4;
         private double maxAreaRatio = 2.5;
         private double duplicateIou = .90;
+        private int denseThreshold = 12;
+        private int maxRegionRequests = 2;
+        private double regionPadding = .15;
     }
 
     @Data

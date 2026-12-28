@@ -47,4 +47,9 @@ public class RenderPreviewController {
         access.requireFloorPermission(projectId, OfficeProjectPermission.EDIT);
         return Result.ok(service.reviewInstances(projectId,previewId));
     }
+    @PostMapping("/{previewId}/product-hotspots/retry")
+    public Result<ObjectNode> retryLocation(@PathVariable String projectId, @PathVariable String previewId) {
+        access.requireFloorPermission(projectId, OfficeProjectPermission.EDIT);
+        return Result.ok(service.retryLocation(projectId, previewId));
+    }
 }

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { locationReason } from '~/utils/renderProductHotspots'
 import type { RenderDecoration, RenderFurnitureSpacing, RenderModelOptions, RenderPreview, RenderPreviewRequest } from '~/types/renderPreview'
 import type { FurnitureObject, OfficeObject } from '~/types/office'
 import { renderPreviewSnapshot, renderSnapshotKey, renderPreviewActive } from '~/utils/renderPreview'
@@ -212,7 +213,24 @@ function merge(job: RenderPreview) {
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.previewId.localeCompare(a.previewId)).slice(0, 30)
 }
 
-const needsPolling = (job: RenderPreview) => renderPreviewActive(job.status) || !!job.auditPending
+const needsPolling = (job: RenderPreview) => renderPreviewActive(job.status) || !!job.auditPending || !!job.locationPending
+const retryingLocation = ref(false)
+
+async function retryLocation(job: RenderPreview) {
+  if (!props.canGenerate || auditView.value || !job.canRetryLocation || job.locationPending || retryingLocation.value) return
+  if (!window.confirm('将调用视觉模型重新定位商品，可能产生费用（一次整图、最多两次局部识别）。不会重新生图或重新审核商品。继续吗？')) return
+  const ticket = sequence
+  retryingLocation.value = true
+  error.value = ''
+  try {
+    const updated = await api.retryLocation(job.previewId)
+    if (ticket === sequence) {
+      merge(updated)
+      schedule(ticket)
+    }
+  } catch (failure) { if (ticket === sequence) error.value = message(failure) }
+  finally { retryingLocation.value = false }
+}
 
 function schedule(ticket: number) {
   clearTimeout(timer)
@@ -225,8 +243,11 @@ async function poll(ticket = sequence) {
   const results = await Promise.allSettled(active.map(item => api.get(item.previewId)))
   if (ticket !== sequence || auditView.value) return
   let failure = ''
-  results.forEach(result => {
-    if (result.status === 'fulfilled') { try { merge(result.value) } catch (problem) { failure = message(problem) } }
+  results.forEach((result, index) => {
+    if (result.status === 'fulfilled') {
+      if (!jobs.value.includes(active[index]!)) return
+      try { merge(result.value) } catch (problem) { failure = message(problem) }
+    }
     else failure = message(result.reason)
   })
   error.value = failure
@@ -504,7 +525,7 @@ onBeforeUnmount(() => {
             <p v-if="notice" role="status" class="render-hint">{{ notice }}</p>
             <template v-if="selected">
               <OfficeCanvasRenderProductCanvas
-                v-if="selected.status === 'SUCCEEDED' && selected.imageUrl && !selected.layoutSafeImageUrl && selected.productReferences?.productHotspots?.version === 'product-hotspots-v1'"
+                v-if="selected.status === 'SUCCEEDED' && selected.imageUrl && !selected.layoutSafeImageUrl && selected.productReferences?.productHotspots && ['product-hotspots-v1', 'product-hotspots-v2'].includes(selected.productReferences.productHotspots.version)"
                 :key="selected.previewId" :job="selected" :src="api.imageUrl(selected.imageUrl)" :alt="selected.zoneName + imageKind(selected)"
               />
               <img v-else-if="selected.status === 'SUCCEEDED' && selected.imageUrl" class="render-image" :src="api.imageUrl(selected.layoutSafeImageUrl || selected.imageUrl)" :alt="selected.zoneName + imageKind(selected)">
@@ -530,6 +551,12 @@ onBeforeUnmount(() => {
                   <figcaption class="mb-2 text-xs">本次装修底图 · 3D 预览</figcaption>
                   <img class="render-image" :src="api.imageUrl(selected.layoutGuideUrl)" alt="本次已保存的装修底图">
                 </figure>
+              </div>
+              <div v-if="selected.canRetryLocation || selected.locationError" class="render-hint flex flex-wrap items-center gap-2">
+                <button v-if="props.canGenerate && !auditView && selected.canRetryLocation" type="button" class="underline" :disabled="retryingLocation || selected.locationPending" @click="retryLocation(selected)">
+                  {{ selected.locationPending || retryingLocation ? '定位进行中…' : '重新定位商品' }}
+                </button>
+                <span v-if="selected.locationError" role="status">{{ locationReason(selected.locationError) }}<template v-if="selected.productReferences?.productHotspots?.locatedCount || selected.productReferences?.productHotspots?.candidateCount">，已保留原定位结果</template></span>
               </div>
               <details class="render-result-info" data-testid="render-result-info">
                 <summary>查看生成信息与审核详情</summary>
