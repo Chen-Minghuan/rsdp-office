@@ -90,7 +90,7 @@ ttapi:
 
 **下载和限额**：OpenAI 默认仅允许实例基地址域名，TTAPI 额外允许 `cdn.ttapi.io` 和 `cloudflarer2.ttapi.io`。如网关返回独立 CDN，可逐项添加 `allowed-image-hosts: [cdn.example.com]`，只接受精确域名。仅 HTTPS 默认端口或 443，不跟随重定向，不转发凭据。TTAPI 提交和查询各限 35 秒；两协议请求体上限 64 MiB、响应上限 2800 万字节。图片上限 2000 万字节、2000 万像素。
 
-密钥生效后，概念预览和正式方案的「生成模型」列表会显示 **gemini-nano-banana-3**。首次进入预览页不会预选模型，须明确选择后才能生成。Qwen 的 Direct 改写和固定种子实验仍需选择 Qwen，`gemini-nano-banana-3` 不支持这两项参数。
+密钥生效后，概念预览和正式方案的「生成模型」列表会显示 **gemini-nano-banana-3**，并排在列表第一位。首次进入预览页默认选中列表第一个模型（当前为 **gemini-nano-banana-3**），生成前仍可改选其他模型。Qwen 的 Direct 改写和固定种子实验仍需选择 Qwen，`gemini-nano-banana-3` 不支持这两项参数。
 
 参考 [TTAPI 生图](https://docs.ttapi.io/api/en/gemini/generate.md)和[任务查询](https://docs.ttapi.io/api/en/gemini/fetch.md)（仅 `ttapi` 适用）。
 

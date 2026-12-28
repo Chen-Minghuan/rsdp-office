@@ -22,7 +22,13 @@ const modelOptions = ref<RenderModelOptions | null>(null)
 const selectedModel = ref('')
 const loadingModels = ref(false)
 const modelError = ref('')
+const PREFERRED_MODEL = 'gemini-nano-banana-3'
 const modelOption = (id?: string) => modelOptions.value?.options?.find(option => option.id === id)
+const orderedModels = (models: string[]) => {
+  const preferred = models.find(id => id === PREFERRED_MODEL || modelOption(id)?.label === PREFERRED_MODEL)
+  return preferred ? [preferred, ...models.filter(model => model !== preferred)] : models
+}
+const modelIds = computed(() => orderedModels(modelOptions.value?.models || []))
 const jobOption = (job: RenderPreview) => job.modelOption ?? modelOption(job.model)
 const capabilities = computed(() => modelOption(selectedModel.value)?.capabilities)
 const renderMode = ref<'standard' | 'decor' | 'decor-products'>('standard')
@@ -237,9 +243,10 @@ async function loadModels(ticket = sequence) {
     if (ticket !== sequence) return
     if (!Array.isArray(response?.models)) throw new Error('暂时无法读取可用模型')
     modelOptions.value = response
+    const models = orderedModels(response.models)
     const restored = [pending?.model, selectedModel.value]
-      .find((model): model is string => !!model && response.models.includes(model))
-    selectedModel.value = restored ?? ''
+      .find((model): model is string => !!model && models.includes(model))
+    selectedModel.value = restored ?? models[0] ?? ''
   } catch (failure) {
     if (ticket === sequence) modelError.value = message(failure)
   } finally {
@@ -431,7 +438,7 @@ onBeforeUnmount(() => {
             <label v-if="props.canGenerate">生成模型
               <select v-model="selectedModel" aria-label="生成模型" :disabled="submitting || !modelOptions?.models.length">
                 <option value="" disabled>{{ loadingModels ? '正在读取模型…' : modelOptions?.models.length ? '请选择模型' : '暂无可用模型' }}</option>
-                <option v-for="model in modelOptions?.models" :key="model" :value="model">{{ modelLabel(model) }}</option>
+                <option v-for="model in modelIds" :key="model" :value="model">{{ modelLabel(model) }}</option>
               </select>
             </label>
             <p v-if="modelError" role="status" class="render-hint">{{ modelError }} <button type="button" class="underline" @click="loadModels()">重新读取模型</button></p>
@@ -495,6 +502,33 @@ onBeforeUnmount(() => {
             <p v-if="error" role="alert" class="render-error">{{ error }} <button v-if="!auditView && jobs.some(needsPolling)" @click="poll()">重新查询任务</button></p>
             <p v-if="notice" role="status" class="render-hint">{{ notice }}</p>
             <template v-if="selected">
+              <img v-if="selected.status === 'SUCCEEDED' && selected.imageUrl" class="render-image" :src="api.imageUrl(selected.layoutSafeImageUrl || selected.imageUrl)" :alt="selected.zoneName + imageKind(selected)">
+              <div v-else-if="renderPreviewActive(selected.status)" class="render-wait" role="status">
+                <div class="render-spinner"></div><strong>{{ statusText(selected) }}，请稍候</strong>
+                <template v-if="downloading(selected)">
+                  <p v-if="auditView">仅查看已保存的状态，项目成员查询时可继续下载。</p>
+                  <template v-else>
+                    <p v-if="selected.errorMessage">{{ selected.errorMessage }}</p>
+                    <p>离开预览后，已开始的下载会继续。如需重试，请尽快返回生成记录，临时链接可能过期。</p>
+                  </template>
+                </template>
+                <p v-else>可返回继续排版，稍后在生成记录中查看。</p>
+              </div>
+              <div v-else class="render-wait">
+                <strong>{{ selected.failureStage === 'DOWNLOAD' ? '效果图已生成，但未能保存' : '本次生成未完成' }}</strong><p>{{ selected.errorMessage || '请重试生成' }}</p>
+                <p v-if="props.canGenerate && retryProblem" class="render-hint">{{ retryProblem }}</p>
+                <template v-else-if="props.canGenerate">
+                  <button v-if="alternateDecorModel" class="render-primary" :disabled="loading || submitting || !ready || !!activeCurrent" @click="retrySelected(alternateDecorModel.id)">改用 {{ alternateDecorModel.label }} 生成</button>
+                  <button class="render-primary" :disabled="loading || submitting || !ready || !!activeCurrent || !modelReady" @click="retrySelected()">按当前布局重试生成</button>
+                </template>
+                <figure v-if="selected.decoration && selected.layoutGuideUrl" class="w-full max-w-2xl text-left">
+                  <figcaption class="mb-2 text-xs">本次装修底图 · 3D 预览</figcaption>
+                  <img class="render-image" :src="api.imageUrl(selected.layoutGuideUrl)" alt="本次已保存的装修底图">
+                </figure>
+              </div>
+              <details class="render-result-info" data-testid="render-result-info">
+                <summary>查看生成信息与审核详情</summary>
+                <div class="render-result-info-body">
               <div class="render-result-heading"><strong>{{ selected.zoneName }} · {{ statusText(selected) }}</strong><span>{{ stale(selected) ? '布局已变化，需重新生成' : '对应当前布局' }}</span></div>
               <p v-if="selected.generationExperiment && !jobOption(selected)?.capabilities.fixedScene" class="render-hint" data-testid="render-generation-experiment">实验 {{ selected.generationExperiment.sampleGroup }}<template v-if="selected.generationExperiment.sampleIndex">-{{ selected.generationExperiment.sampleIndex }}</template> · {{ selected.generationExperiment.promptMode }} · {{ selected.generationExperiment.referenceMode }} · Prompt Extend {{ selected.generationExperiment.promptExtend ? selected.generationExperiment.promptExtendMode : 'false' }} · Seed {{ selected.generationExperiment.seed ?? '默认' }}</p>
               <div v-if="selected.generationTiming" class="render-timing" data-testid="render-generation-timing"><strong>{{ timingTitle(selected) }}</strong><p v-if="timingDetail(selected)">{{ timingDetail(selected) }}</p><small v-if="selected.generationExperiment?.promptExtendMode === 'direct'">Direct改写包含在本次任务耗时中，当前无法从服务商单独拆出改写耗时。</small></div>
@@ -538,30 +572,6 @@ onBeforeUnmount(() => {
                 <p v-if="selected.geometryAudit.reason">{{ selected.geometryAudit.reason }}</p>
               </div>
               <p v-if="stale(selected)" class="render-outdated" role="status">此图绑定生成时的布局快照，仅作为历史预览。</p>
-              <img v-if="selected.status === 'SUCCEEDED' && selected.imageUrl" class="render-image" :src="api.imageUrl(selected.layoutSafeImageUrl || selected.imageUrl)" :alt="selected.zoneName + imageKind(selected)">
-              <div v-else-if="renderPreviewActive(selected.status)" class="render-wait" role="status">
-                <div class="render-spinner"></div><strong>{{ statusText(selected) }}，请稍候</strong>
-                <template v-if="downloading(selected)">
-                  <p v-if="auditView">仅查看已保存的状态，项目成员查询时可继续下载。</p>
-                  <template v-else>
-                    <p v-if="selected.errorMessage">{{ selected.errorMessage }}</p>
-                    <p>离开预览后，已开始的下载会继续。如需重试，请尽快返回生成记录，临时链接可能过期。</p>
-                  </template>
-                </template>
-                <p v-else>可返回继续排版，稍后在生成记录中查看。</p>
-              </div>
-              <div v-else class="render-wait">
-                <strong>{{ selected.failureStage === 'DOWNLOAD' ? '效果图已生成，但未能保存' : '本次生成未完成' }}</strong><p>{{ selected.errorMessage || '请重试生成' }}</p>
-                <p v-if="props.canGenerate && retryProblem" class="render-hint">{{ retryProblem }}</p>
-                <template v-else-if="props.canGenerate">
-                  <button v-if="alternateDecorModel" class="render-primary" :disabled="loading || submitting || !ready || !!activeCurrent" @click="retrySelected(alternateDecorModel.id)">改用 {{ alternateDecorModel.label }} 生成</button>
-                  <button class="render-primary" :disabled="loading || submitting || !ready || !!activeCurrent || !modelReady" @click="retrySelected()">按当前布局重试生成</button>
-                </template>
-                <figure v-if="selected.decoration && selected.layoutGuideUrl" class="w-full max-w-2xl text-left">
-                  <figcaption class="mb-2 text-xs">本次装修底图 · 3D 预览</figcaption>
-                  <img class="render-image" :src="api.imageUrl(selected.layoutGuideUrl)" alt="本次已保存的装修底图">
-                </figure>
-              </div>
               <div v-if="selected.status === 'SUCCEEDED'" class="render-actions"><span v-if="selected.layoutSafeImageUrl">保留排版预览 · {{ selected.layoutSafeTone ? '3D 家具与 AI 色调' : '3D 家具底图' }}</span><span v-else>AI 生成 · {{ selected.decoration ? '软装概念图' : '概念预览' }} · {{ jobOption(selected)?.label ?? selected.model }}</span><button @click="download(selected)">下载图片</button></div>
               <details v-if="selected.layoutSafeImageUrl && selected.imageUrl" class="render-reference">
                 <summary>查看逐件审核有问题的原图</summary>
@@ -600,6 +610,8 @@ onBeforeUnmount(() => {
               </details>
               <details v-if="selected.viewImageUrl" class="render-reference" data-testid="render-view-source-detail"><summary>查看生成时的视角截图</summary><img :src="api.imageUrl(selected.viewImageUrl)" alt="生成时使用的 3D 白模视角截图"><p>本图以该白模截图的视角、透视与家具布局为结构参考生成。</p></details>
               <details v-if="selected.referenceUrl && !selected.planGuideUrl" class="render-reference"><summary>查看历史任务的布局参考 · {{ selected.snapshot.furniture.length }} 个模块</summary><img :src="api.imageUrl(selected.referenceUrl)" alt="历史任务的空间与家具布局参考图"><p>旧版平面图仅供人工核对，未参与生图。</p></details>
+                </div>
+              </details>
             </template>
             <div v-else class="render-empty"><span>空间排版 → 效果预览</span><h3>看看这个空间的立体效果</h3><p>{{ capabilities?.fixedScene ? '机位沿用立体场景图，模型根据空间选择材质和光照。' : '模型会根据空间和家具自行选择风格与取景。' }}</p></div>
           </div>
@@ -634,6 +646,8 @@ onBeforeUnmount(() => {
 .render-history-item small{display:block;color:#8a8073;margin-top:5px}
 .render-history-item b{font-size:10px;color:#b17529;margin-left:4px}
 .render-result{order:-1;flex:1;min-width:0;overflow:auto;background:#faf8f5;padding:22px;display:flex;flex-direction:column;gap:14px}
+.render-result-info>summary{cursor:pointer;padding:8px 0;font-size:12px;font-weight:600;color:#82786b}
+.render-result-info-body{display:flex;flex-direction:column;gap:14px;padding-top:6px}
 .render-result-heading{display:flex;justify-content:space-between;gap:10px;font-size:13px}
 .render-result-heading span{font-size:11px;color:#8a8073}
 .render-outdated{background:#fff0d9;color:#986f2d;padding:10px;border-radius:8px;font-size:12px}
