@@ -72,7 +72,7 @@ function seedBundle(bundleId, name) {
   return row
 }
 let browser
-try {
+productScheme: try {
   for (let attempt = 0; ; attempt++) {
     try { if ((await fetch(baseUrl)).ok) break } catch {}
     if (attempt >= 75 || app?.exitCode !== null) throw new Error(externalBaseUrl ? 'BASE_URL 服务不可用' : '请先执行 pnpm build')
@@ -378,17 +378,21 @@ try {
   const pageErrors = []
   page.on('pageerror', error => pageErrors.push(error.message))
   const backgroundOf = locator => locator.evaluate(element => getComputedStyle(element).backgroundColor)
-  await page.goto(baseUrl + '/canvas?floorId=' + floorId)
-  const spaceActive = page.locator('.review-toolbar button.active').first()
-  await spaceActive.waitFor()
-  const spaceAccent = await backgroundOf(spaceActive)
-  const reviewZoom = page.getByTestId('canvas-zoom-control')
-  await reviewZoom.getByRole('button', { name: '适屏', exact: true }).click()
-  const reviewZoomOut = reviewZoom.getByRole('button', { name: '缩小画布' })
-  for (let index = 0; index < 30; index++) await reviewZoomOut.click()
-  assert.equal((await reviewZoom.getByRole('status').textContent())?.trim(), '10%', '空间设计连续缩小不应低于适屏的 10%')
-  await reviewZoom.getByRole('button', { name: '适屏', exact: true }).click()
-  if (process.env.SCHEME_SCREENSHOT_DIR) await page.screenshot({ path: process.env.SCHEME_SCREENSHOT_DIR + '/space-design.png' })
+  const groupsOnly = process.env.SCHEME_GROUPS_ONLY === '1'
+  let spaceAccent
+  if (!groupsOnly) {
+    await page.goto(baseUrl + '/canvas?floorId=' + floorId)
+    const spaceActive = page.getByRole('button', { name: '选择', exact: true })
+    await spaceActive.waitFor()
+    spaceAccent = await backgroundOf(spaceActive)
+    const reviewZoom = page.getByTestId('canvas-zoom-control')
+    await reviewZoom.getByRole('button', { name: '适屏', exact: true }).click()
+    const reviewZoomOut = reviewZoom.getByRole('button', { name: '缩小画布' })
+    for (let index = 0; index < 30; index++) await reviewZoomOut.click()
+    assert.equal((await reviewZoom.getByRole('status').textContent())?.trim(), '10%', '空间设计连续缩小不应低于适屏的 10%')
+    await reviewZoom.getByRole('button', { name: '适屏', exact: true }).click()
+    if (process.env.SCHEME_SCREENSHOT_DIR) await page.screenshot({ path: process.env.SCHEME_SCREENSHOT_DIR + '/space-design.png' })
+  }
   const schemeUrl = baseUrl + '/canvas?mode=design&view=products&zoneId=ROOM&floorId=' + floorId
   const initialCanvas = canvas
   const savesBeforeLoad = canvasSaves
@@ -890,6 +894,10 @@ try {
     for (const [key, value] of Object.entries(snapshot)) localStorage.setItem(key, value)
   }, localStorageBeforeGroups)
   console.log('Furniture product groups: combine, group move/rotate, add member, reload persistence and ungroup passed')
+  if (groupsOnly) {
+    assert.deepEqual(pageErrors, [])
+    break productScheme
+  }
   canvas = initialCanvas
 
   let releaseCatalog

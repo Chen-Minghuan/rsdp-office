@@ -58,6 +58,14 @@ assert.match(furnitureArrayOptionsProblem({ columns: 2, rows: 2, gapXMm: -1, gap
   assert.equal(rotated[0].x, 1000 + 500 + 100, '旋转后按实际占地宽度偏移')
 }
 
+{
+  const originals = [item('FIRST', 500, 500), item('SECOND', 1600, 500)]
+  const { sourceUpdates, copies } = planFurnitureArrayCopies(originals, { columns: 2, rows: 1, gapXMm: 10, gapYMm: 0 }, (source, cell) => `${source.id}-${cell}`)
+  assert.deepEqual(sourceUpdates.map(change => change.patch.manualDeskRole), ['main', 'continuation'])
+  assert.equal(sourceUpdates[1].patch.manualParentId, originals[0].id)
+  assert.equal(copies[0].manualParentId, originals[1].id)
+}
+
 // 4. 主续规则：职员桌系列（含独立普通职员桌）阵列按每排重建主续；其他家具不参与。
 {
   const plan = planFurnitureArrayCopies([item('D', 1000, 1000)], { columns: 3, rows: 3, gapXMm: 0, gapYMm: 800 }, (_, cell) => `F${cell}`)

@@ -88,6 +88,9 @@ try {
   await page.getByTestId('help-dialog').waitFor()
   assert.match(await page.getByTestId('help-shortcuts-content').innerText(), /Ctrl \+ Z/)
   assert.match(await page.getByTestId('help-shortcuts-content').innerText(), /空格 \+ 左键拖动/)
+  await page.keyboard.press('Tab')
+  await page.keyboard.press('Shift+Tab')
+  assert.equal(await page.getByTestId('help-dialog-close').evaluate(button => button === document.activeElement), true)
   await page.keyboard.press('Escape')
   await page.getByTestId('help-dialog').waitFor({ state: 'detached' })
 

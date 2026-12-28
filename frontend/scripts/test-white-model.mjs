@@ -172,6 +172,10 @@ const doubleDoorScene = buildWhiteModelScene({ ...doorZone, obstacles: [doubleDo
 assert.equal(doubleDoorScene.doors.length, 1, '双开门生成 3D 门模型条目')
 assert.equal(doubleDoorScene.doors[0].doorType, 'double')
 assert.ok(Math.abs(doubleDoorScene.doors[0].leftLeafRatio - 900 / 1400) < 0.01, '双开门保留子母门左右扇比例')
+const narrowLeafDoor = structuredClone(doubleDoorObstacle)
+narrowLeafDoor.geometry.outer = [[1000, 0], [1000, -100], [1100, -100], [1100, -1], [2400, -1300], [2400, 0]]
+const narrowLeafScene = buildWhiteModelScene({ ...doorZone, obstacles: [narrowLeafDoor] }, [])
+assert.ok(Math.abs(narrowLeafScene.doors[0].leftLeafRatio - 100 / 1400) < 1e-6, '小扇低于 10% 时保留原始比例')
 assert.equal(doubleDoorScene.volumes.some(v => v.id === 'DD-1'), false, '双开门已建模后不再在地面显示扁平阴影块')
 
 const slidingDoorObstacle = {

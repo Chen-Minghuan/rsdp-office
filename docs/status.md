@@ -1,6 +1,7 @@
+2026-12-28 [PR #128–#142 本地主线整合](tasks/INTEGRATION-128-142.md)。核对并纳入 15 个 PR 的当前 HEAD，修复产品画布价格与并发上下文、清空范围、结构树同步、家具分组与阵列、排版容量和门墙几何。独立集成分支通过生产构建、定向浏览器模拟回归及隔离 PostgreSQL 的 Java 全量 1,128 项。
+
 2026-12-22 [SE-R11 家具阵列与帮助菜单](tasks/SE-R11-furniture-array-and-help.md) 保留房间内家具行列阵列：选中家具后由选中操作条「阵列」设置列数/行数/横纵间距（默认横向 0 mm、纵向 800 mm=自动布局紧凑档排间距），打开面板及改参数即时虚线预览，面板仅保留「应用阵列」；预览与提交共用同一纯函数偏移公式，职员桌系列（直线桌/L桌/弧形L桌/Y桌/四人桌/对桌）阵列时每排独立成组且首件主桌、同排其余续桌（第一排续在原主桌组），椅子、柜子、会议桌、主管/高管桌等其他家具不增加主续，提交进入既有撤销历史；本轮按用户要求撤销通用独立图元（矩形/圆形/L 形折线）与家具六向对齐（含入口、Store、纯函数与测试）。帮助菜单「快捷键 / 帮助中心 / 新手教程 / 提交反馈」保留并打开真实弹窗内容，工具表含阵列说明且不再含已撤销入口。验证：`test:furniture-array`、`pnpm build`、`e2e:canvas-help`、`e2e:furniture-array`（Chrome + 独立预览 + 模拟 API）与 `git diff --check` 通过；已合并 `upstream/main`（`7270b2a0`）并提交 [PR #136](https://github.com/Chen-Minghuan/rsdp-office/pull/136)（mergeable clean）；真实后端/PostgreSQL、Java/CAD 与人工验收未执行。
 
-2026-12-22 合并 PR #129 并修复功能分区保存。旧项目改名保留原分区绑定，项目级改名拒绝过期画布提交，重建同名分区后同步当前代次，同名空间重新识别时只继承唯一匹配的手动分区，AI 预览取消后无分区写入。前端构建、定向模拟 UI 和隔离 PostgreSQL 测试通过，三个全流程脚本在合并基线复现的失败已记录。[SPACE-002 验证记录](tasks/SPACE-002-functional-zone-unification.md#pr-129-合并评审修复)。
 
 2026-12-22 [SE-R09 组长评审修复](tasks/SE-R09-furniture-lock-style.md#2026-12-22-组长评审修复后通过) 按 PR #131 评审修复三点：自动成组/合并前检查所有会被改写的现有家具，涉及锁定桌则跳过合并与成组，目录放置与拖动贴边均保持两桌独立；批量粘贴样式先构造整批候选后的最终占地图，再统一校验重叠/边界/禁放区/通道，互撞时整批拒绝并保留原对象；保存期间禁用工具栏锁定与粘贴样式按钮，两个写入口明确返回「正在保存，请稍后重试」且不改变状态。`pnpm test:furniture-style`、`pnpm e2e:furniture-lock-style`、`pnpm test:manual-furniture-growth`、`pnpm e2e:manual-desk-groups`、`pnpm test:room-layout-paste`、`pnpm build` 与 `git diff --check` 通过（模拟 API / 纯函数）；真实后端、真实账号与人工验收未执行。
 
