@@ -8,6 +8,7 @@ import { money } from '~/utils/helpers'
 import { furnitureCatalogSeatlessTemplates, furnitureCatalogTemplates, furnitureCategories } from '~/utils/manualFurniture'
 import { canvasMirrorAxisForView } from '~/utils/officeCanvasView'
 import { deleteReferenceSelection, duplicateReferenceSelection, mirrorReferenceSelection, replaceReferenceSelection, resizeReferenceSelection, rotateReferenceSelection, REFERENCE_TEMPLATES } from '~/utils/mixedLayout'
+import { furnitureLockedProblem } from '~/utils/furnitureLock'
 
 const props = defineProps<{
   item: FurnitureObject | null
@@ -200,6 +201,35 @@ function duplicateCurrent() {
   reportOperation(result, isReference.value ? '已复制草稿家具' : '已复制当前模块', '已复制')
 }
 
+function toggleCurrentLock() {
+  const item = currentItem()
+  if (!item || isReference.value) return
+  error.value = ''
+  const next = !item.locked
+  const result = store.setFurnitureLocked([item.id], next)
+  if (result) { error.value = result; return }
+  emit('applied', next ? '已锁定当前模块，可撤销' : '已解锁当前模块，可撤销')
+}
+
+function copyCurrentStyle() {
+  const item = currentItem()
+  if (!item || isReference.value) return
+  error.value = ''
+  const result = store.copyFurnitureStyle(item.id)
+  if (result) { error.value = result; return }
+  emit('applied', '已复制当前模块样式，可选中目标家具后按 Ctrl+Alt+V 粘贴')
+}
+
+function pasteCurrentStyle() {
+  const item = currentItem()
+  if (!item || isReference.value) return
+  error.value = ''
+  const result = store.pasteFurnitureStyle(requestedIds(), item.zoneId)
+  if (result === '样式相同，无需更新') { emit('applied', result); return }
+  if (result) { error.value = result; return }
+  emit('applied', '已粘贴样式，可撤销；仅更新款式/尺寸等样式字段')
+}
+
 function rotateCurrent() {
   const item = currentItem()
   if (!item) return
@@ -273,6 +303,12 @@ function deleteCurrent() {
     return
   }
   const first = store.objects.find((object): object is FurnitureObject => object.kind === 'furniture' && object.id === ids[0])
+  const targets = ids.map(id => store.objects.find((object): object is FurnitureObject => object.kind === 'furniture' && object.id === id)).filter((item): item is FurnitureObject => !!item)
+  const lockProblem = furnitureLockedProblem(targets, '删除家具')
+  if (lockProblem) {
+    error.value = lockProblem
+    return
+  }
   const deleted = ids.length === 1
     ? store.deleteObject(ids[0]!)
     : !!first?.zoneId && store.deleteFurnitureGroup(ids, first.zoneId)
@@ -385,6 +421,15 @@ function onWindowKeydown(event: KeyboardEvent) {
   if (!show.value || props.shortcutsBlocked || event.defaultPrevented || event.isComposing) return
   if (anotherModalIsOpen()) return
   if (event.key === 'Enter') { handleEnterKey(event); return }
+  if (!isReference.value && !replacing.value && (event.ctrlKey || event.metaKey) && event.altKey && currentItem()) {
+    if (['KeyL', 'KeyC', 'KeyV'].includes(event.code)) {
+      event.preventDefault()
+      if (event.code === 'KeyL') toggleCurrentLock()
+      else if (event.code === 'KeyC') copyCurrentStyle()
+      else pasteCurrentStyle()
+      return
+    }
+  }
   if (replacing.value || isTypingTarget(event.target)) return
   if (event.key === 'Delete' || event.key === 'Backspace') {
     if (event.ctrlKey || event.metaKey || event.altKey || event.repeat) return
@@ -435,7 +480,7 @@ onBeforeUnmount(() => {
         :style="position ? { left: `${position.left}px`, top: `${position.top}px`, width: `${position.width}px` } : undefined"
       >
         <header class="flex items-center justify-between border-b border-line px-3 py-2">
-          <h2 class="text-[11px] font-bold">修改尺寸 · {{ displayItem?.label || '家具' }}</h2>
+          <h2 class="text-[11px] font-bold">修改尺寸 · {{ displayItem?.label || '家具' }}{{ displayItem?.locked ? '（已锁定）' : '' }}</h2>
           <button aria-label="关闭" class="px-1 py-0.5 text-muted" @click="show = false">✕</button>
         </header>
         <form v-if="replacing" class="space-y-2 p-3" @submit.prevent="replaceCurrent" @keydown.esc.prevent.stop="cancelReplacement">
