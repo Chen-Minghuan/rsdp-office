@@ -4,6 +4,8 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.office.dto.CanvasDto;
+import com.rsdp.officeproduct.importer.office.dto.CartItemDto;
+import com.rsdp.officeproduct.importer.office.dto.OfficeProductDto;
 import com.rsdp.officeproduct.importer.office.dto.OfficeProductCanvasDtos;
 import com.rsdp.officeproduct.importer.office.dto.OfficeSchemeDtos;
 import com.rsdp.officeproduct.importer.office.entity.OfficeDesignFloor;
@@ -59,6 +61,13 @@ class OfficeProductCanvasServiceTest {
     }
 
     @Test void returnsProjectFloorRoomSchemeAndProductContent() {
+        var line = new CartItemDto();
+        line.setZoneId("Z1");
+        var priced = new OfficeProductDto();
+        priced.setId("SKU-1");
+        priced.setPrice(new BigDecimal("2888"));
+        when(office.listCart("FLOOR-1")).thenReturn(List.of(line));
+        when(office.proposalCsvProducts("FLOOR-1", List.of(line), canvas)).thenReturn(List.of(priced));
         OfficeProductCanvasDtos.Context context = service.context("FLOOR-1", "Z1", 5);
         assertEquals("PROJECT-1", context.projectId());
         assertEquals("办公总部项目", context.projectName());
@@ -82,7 +91,7 @@ class OfficeProductCanvasServiceTest {
         assertEquals("会议桌", item.label());
         assertEquals("胡桃木会议桌", item.productName());
         assertEquals("1800×900", item.variantName());
-        assertEquals(0, item.price().compareTo(new BigDecimal("2600")));
+        assertEquals(new BigDecimal("2888"), item.price());
         assertEquals("/uploads/t.png", item.imageUrl());
         assertEquals(100.0, item.x());
         assertEquals(90.0, item.rotation());
@@ -90,12 +99,19 @@ class OfficeProductCanvasServiceTest {
         verify(access).requireFloorPermission("FLOOR-1", OfficeProjectPermission.READ);
     }
 
-    @Test void reportsUnsavedWhenClientRevisionDiffersFromAuthoritativeCanvas() {
-        OfficeProductCanvasDtos.Context context = service.context("FLOOR-1", "Z1", 4);
+    @Test void reportsUnsavedWhenClientIsAheadOfAuthoritativeCanvas() {
+        OfficeProductCanvasDtos.Context context = service.context("FLOOR-1", "Z1", 6);
         assertNotNull(context.blocker());
         assertEquals("UNSAVED", context.blocker().code());
         assertEquals("画布尚未保存，请先保存当前编辑后再进入产品画布", context.blocker().message());
         assertFalse(context.canFormalSelect());
+    }
+
+    @Test void readsNewerRemoteCanvasWithoutTrustingSnapshotPrices() {
+        var context = service.context("FLOOR-1", "Z1", 4);
+        assertEquals(5, context.revision());
+        assertNull(context.blocker());
+        assertNull(context.furniture().getFirst().price());
     }
 
     @Test void reportsReviewPendingWhenZoneConfirmationMissing() throws Exception {

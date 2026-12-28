@@ -63,6 +63,8 @@ async function loadContext() {
     return
   }
   const requestId = ++contextRequest
+  context.value = null
+  contextError.value = ''
   contextLoading.value = true
   try {
     const data = await useOfficeApi().loadProductCanvas(floorId, zoneId, store.canvasRevision)
@@ -97,6 +99,9 @@ watch(
 )
 
 const blocker = computed<ProductCanvasBlocker | null>(() => {
+  if (zone.value && isCanvasSyncUnsaved(store)) {
+    return productCanvasEntryBlocker({ zone: zone.value, furniture: localFurniture.value, unsaved: true })
+  }
   const remote: ProductCanvasBlockerDto | null | undefined = context.value?.blocker
   if (remote) return { code: remote.code as ProductCanvasBlockerCode, message: remote.message }
   if (!zone.value) return null
@@ -248,7 +253,7 @@ const retryLoading = () => { void loadContext() }
           <div class="flex flex-none flex-wrap items-center justify-between gap-2 border-b border-line px-3 py-2 text-xs">
             <strong>方案内容</strong>
             <span class="text-muted" data-testid="product-canvas-summary">
-              共 {{ summary.totalCount }} 件家具 · 已选品 {{ summary.selectedCount }} 件 · 待选品 {{ summary.pendingCount }} 件 · 合计 {{ money(summary.totalPrice) }}
+              共 {{ summary.totalCount }} 件家具 · 已选品 {{ summary.selectedCount }} 件 · 待选品 {{ summary.pendingCount }} 件 · 合计 {{ displayItems.some(item => item.hasProduct && item.price == null) ? '待核价' : money(summary.totalPrice) }}
             </span>
           </div>
           <ul class="min-h-0 flex-1 divide-y divide-line overflow-y-auto">

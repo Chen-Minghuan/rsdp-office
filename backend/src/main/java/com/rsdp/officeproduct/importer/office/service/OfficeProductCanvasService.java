@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.office.dto.CanvasDto;
 import com.rsdp.officeproduct.importer.office.dto.OfficeProductCanvasDtos;
+import com.rsdp.officeproduct.importer.office.dto.OfficeProductDto;
 import com.rsdp.officeproduct.importer.office.dto.OfficeSchemeDtos;
 import com.rsdp.officeproduct.importer.office.entity.OfficeDesignFloor;
 import com.rsdp.officeproduct.importer.office.entity.OfficeDesignProject;
@@ -17,7 +18,8 @@ import org.springframework.util.StringUtils;
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Objects;
+import java.util.Map;
+import java.util.HashMap;
 
 @Service
 @RequiredArgsConstructor
@@ -52,7 +54,7 @@ public class OfficeProductCanvasService {
         boolean layoutConfirmed = !furniture.isEmpty()
             && furniture.stream().allMatch(item -> item.path("layoutConfirmed").asBoolean());
         OfficeProductCanvasDtos.Blocker blocker = null;
-        if (clientRevision != null && !Objects.equals(clientRevision, canvas.getRevision())) {
+        if (clientRevision != null && canvas.getRevision() != null && clientRevision > canvas.getRevision()) {
             blocker = new OfficeProductCanvasDtos.Blocker("UNSAVED", "画布尚未保存，请先保存当前编辑后再进入产品画布");
         } else if (!reviewConfirmed) {
             blocker = new OfficeProductCanvasDtos.Blocker("REVIEW_PENDING", "当前空间待复核确认，请先完成空间复核");
@@ -67,23 +69,35 @@ public class OfficeProductCanvasService {
         String floorName = floor == null || floor.getName() == null ? "" : floor.getName();
         String projectName = project == null || project.getName() == null ? "" : project.getName();
         String projectId = floor == null || floor.getProjectId() == null ? "" : floor.getProjectId();
-        List<OfficeProductCanvasDtos.Furniture> furnitureItems = furniture.stream().map(this::furniture).toList();
+        var prices = new HashMap<String, BigDecimal>();
+        var roomCart = office.listCart(floorId).stream().filter(line -> zoneId.equals(line.getZoneId())).toList();
+        if (!roomCart.isEmpty()) {
+            try {
+                for (OfficeProductDto product : office.proposalCsvProducts(floorId, roomCart, canvas)) {
+                    if (product.getPrice() != null && product.getPrice().signum() > 0) prices.put(product.getId(), product.getPrice());
+                }
+            } catch (BusinessException | org.springframework.security.access.AccessDeniedException unavailable) {
+                // 目录不可用或无价格权限时保留布局和选品，价格由界面标为待核价。
+            }
+        }
+        List<OfficeProductCanvasDtos.Furniture> furnitureItems = furniture.stream().map(item -> furniture(item, prices)).toList();
         return new OfficeProductCanvasDtos.Context(
             projectId, projectName, floorId, floorName, zoneId, zone.path("name").asText(""),
             canvas.getRevision(), canvas.getSchemeToken(), scheme, readOnly, reviewConfirmed, layoutConfirmed,
             blocker, blocker == null && !readOnly, furnitureItems);
     }
 
-    private OfficeProductCanvasDtos.Furniture furniture(JsonNode item) {
+    private OfficeProductCanvasDtos.Furniture furniture(JsonNode item, Map<String, BigDecimal> prices) {
         JsonNode product = item.path("productSelection").path("product");
         String label = item.path("label").asText("");
         if (label.isBlank()) label = "未命名家具";
-        BigDecimal price = product.path("price").isNumber() ? product.path("price").decimalValue() : null;
+        String productId = textOrNull(item.path("productId"));
+        BigDecimal price = prices.get(productId);
         return new OfficeProductCanvasDtos.Furniture(
             item.path("id").asText(""), label,
             item.path("x").asDouble(0), item.path("y").asDouble(0),
             item.path("w").asDouble(0), item.path("h").asDouble(0), item.path("rotation").asDouble(0),
-            item.path("layoutConfirmed").asBoolean(false), textOrNull(item.path("productId")),
+            item.path("layoutConfirmed").asBoolean(false), productId,
             textOrNull(product.path("name")), textOrNull(product.path("variant")), price,
             textOrNull(product.path("imageUrl")));
     }
