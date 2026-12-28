@@ -382,7 +382,7 @@ class SpaceStructurePostgresTest {
     }
 
     @Test
-    void reRecognitionReusesStructureSpacesAndRemovesLegacyDuplicates() {
+    void reRecognitionReusesStructureSpacesAndPreservesUndrawnNumberedRooms() {
         Fixture fixture = fixture("重识别同步");
         SaveCanvasRequest first = drawing(fixture.floorId(), 1, null, "总经办一");
         first.setObjects(List.of(
@@ -396,7 +396,7 @@ class SpaceStructurePostgresTest {
         jdbc.update("""
             insert into office_project_space(space_id, project_id, floor_id, name, sort_order, functional_zone, created_at, updated_at)
             values (?, ?, ?, ?, ?, ?, now(), now())
-            """, "OSP-GHOST", fixture.projectId(), fixture.floorId(), "总经办一 (2)", 9, "FUNC:OFFICE");
+            """, "OSP-UNDRAWN", fixture.projectId(), fixture.floorId(), "总经办一 (2)", 9, "FUNC:OFFICE");
 
         SaveCanvasRequest second = drawing(fixture.floorId(), savedFirst.getRevision() + 1, savedFirst.getSchemeToken(), "总经办一");
         second.setObjects(List.of(
@@ -404,8 +404,9 @@ class SpaceStructurePostgresTest {
             zoneMap("CZ-NEW-2", "会议室", "FUNC:MEETING", "FPA-2")));
         CanvasDto savedSecond = canvas.saveCanvas(second);
         var synced = allSpaces(structure.get(fixture.projectId()).floors().getFirst());
-        assertEquals(2, synced.size(), "重识别复用同名空间并清理残留副本");
-        assertTrue(synced.stream().noneMatch(space -> space.name().contains("(")));
+        assertEquals(3, synced.size(), "重识别保留没有画布绑定的编号空间");
+        var undrawn = synced.stream().filter(space -> "OSP-UNDRAWN".equals(space.spaceId())).findFirst().orElseThrow();
+        assertNull(undrawn.canvasZoneId());
         var office = synced.stream().filter(space -> space.name().equals("总经办一")).findFirst().orElseThrow();
         var meeting = synced.stream().filter(space -> space.name().equals("会议室")).findFirst().orElseThrow();
         assertEquals(originalByName.get("总经办一").spaceId(), office.spaceId(), "重识别保留原结构空间 ID");
@@ -422,8 +423,8 @@ class SpaceStructurePostgresTest {
         third.setObjects(List.of(zoneMap("CZ-NEW-2", "会议室", "FUNC:MEETING", "FPA-2")));
         canvas.saveCanvas(third);
         var after = allSpaces(structure.get(fixture.projectId()).floors().getFirst());
-        assertEquals(2, after.size());
-        assertEquals(Set.of("会议室", "待画空间"), Set.copyOf(after.stream().map(SpaceStructureDto.Space::name).toList()));
+        assertEquals(3, after.size());
+        assertEquals(Set.of("会议室", "待画空间", "总经办一 (2)"), Set.copyOf(after.stream().map(SpaceStructureDto.Space::name).toList()));
         assertTrue(after.stream().anyMatch(space -> space.name().equals("待画空间") && space.canvasZoneId() == null), "树内新增待画空间不被清理");
         assertTrue(after.stream().noneMatch(space -> space.name().equals("总经办一")), "画布删除空间后结构树同步删除");
     }
@@ -463,6 +464,24 @@ class SpaceStructurePostgresTest {
         Map<?, ?> furnitureB = (Map<?, ?>) latest.getObjects().stream()
             .filter(object -> "F-B".equals(((Map<?, ?>) object).get("id"))).findFirst().orElseThrow();
         assertEquals("LINE-SHARED", ((Map<?, ?>) furnitureB.get("productSelection")).get("cartLineId"));
+        var remaining = allSpaces(savedTree.floors().getFirst()).getFirst();
+        structure.save(fixture.projectId(), draft(savedTree, List.of(), List.of(remaining.spaceId())));
+        assertEquals(Boolean.TRUE, canvas.getCanvas(fixture.floorId()).getBlank(), "删掉最后一间空间后持久化明确空白");
+    }
+
+    @Test
+    void startupStructureSyncDoesNotRestoreAnArchivedCategory() {
+        var project = fixture("启动同步保留停用分区");
+        String name = "临时指挥区";
+        canvas.saveCanvas(categorizedRoom(project.floorId(), 1, name, null));
+        projects.setSpaceCategoryAvailable(project.projectId(), name, false);
+        jdbc.execute((org.springframework.jdbc.core.ConnectionCallback<Void>) connection -> {
+            ScriptUtils.executeSqlScript(connection, new ClassPathResource("db/migrations/20261222_space_structure_dedupe.sql"));
+            return null;
+        });
+        var saved = structure.get(project.projectId());
+        assertEquals("FUNC:OTHER", onlySpace(saved).functionalZone());
+        assertDoesNotThrow(() -> structure.save(project.projectId(), saved));
     }
 
     @Test

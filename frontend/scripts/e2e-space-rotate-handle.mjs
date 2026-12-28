@@ -87,7 +87,7 @@ try {
   }
   assert.ok(await roomButton('B').evaluate(button => button === document.activeElement), 'Tab 能聚焦另一间房')
   await page.keyboard.press('Enter')
-  await page.getByTestId('canvas-space-props').getByText('房间 B', { exact: true }).waitFor()
+  await page.locator('.review-rooms [aria-label="选择空间 房间 B"][aria-pressed="true"]').waitFor()
   await hint.waitFor({ state: 'detached' })
   await page.mouse.up()
   assert.deepEqual(await snapshot(), saved, '切换选中后，两间房的轮廓和撤销记录均保留')
@@ -185,14 +185,15 @@ try {
   await dimLabel.click()
   const dimInput = page.getByTestId('dimension-length-input')
   await dimInput.waitFor()
-  await dimInput.fill('3500')
+  const fractionalLength = edgeLength(beforeDim.polygons.A, 1, 2) + 0.4
+  await dimInput.fill(String(fractionalLength))
   await dimInput.press('Enter')
   await page.waitForFunction(expected => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     return store.undoStack.length === expected
   }, beforeDim.undo + 1)
   const afterDim = await snapshot()
-  assert.ok(Math.abs(edgeLength(afterDim.polygons.A, 1, 2) - 3500) < 0.5, '输入边长后相邻边长度精确更新为 3500')
+  assert.ok(Math.abs(edgeLength(afterDim.polygons.A, 1, 2) - fractionalLength) < 0.001, '输入不足 0.5 mm 的变化也应精确保存')
   assert.deepEqual(afterDim.polygons.A[0], beforeDim.polygons.A[0], '对边保持固定')
   assert.deepEqual(afterDim.polygons.A[1], beforeDim.polygons.A[1], '边另一端保持固定')
   await page.getByRole('button', { name: '撤销', exact: true }).click()

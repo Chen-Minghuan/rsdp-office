@@ -665,7 +665,7 @@ try {
   const originalRemoteFiles = structuredClone(canvases.get(secondFloorId).files)
   const originalRemoteObjects = structuredClone(canvases.get(secondFloorId).objects)
   const txBeforeGuards = cartTransactions.length
-  canvases.get(secondFloorId).files = [{ ...originalRemoteFiles[0], name: 'replaced-remote.png', drawingId: 'DRAW-REPLACED' }]
+  canvases.get(secondFloorId).files = [{ ...originalRemoteFiles[0], drawingId: 'DRAW-REPLACED' }]
   await page.getByTestId('overview-delete-drawing').click()
   await page.getByTestId('delete-drawing-dialog').waitFor()
   await page.getByTestId('delete-drawing-confirm').click()
@@ -674,6 +674,16 @@ try {
   await page.getByTestId('delete-drawing-cancel').click()
   await page.getByTestId('delete-drawing-dialog').waitFor({ state: 'hidden' })
   canvases.get(secondFloorId).files = originalRemoteFiles
+
+  await page.getByTestId('overview-delete-drawing').click()
+  await page.getByTestId('delete-drawing-dialog').waitFor()
+  const existingRoom = originalRemoteObjects.find(object => object.kind === 'zone')
+  canvases.get(secondFloorId).objects = [...originalRemoteObjects, { ...existingRoom, id: 'NEW-REMOTE-ZONE', name: '同事刚保存的房间' }]
+  await page.getByTestId('delete-drawing-confirm').click()
+  await page.getByTestId('delete-drawing-error').filter({ hasText: '画布已被其他成员修改' }).waitFor()
+  assert.equal(cartTransactions.length, txBeforeGuards, '弹窗未授权删除同事新增空间')
+  await page.getByTestId('delete-drawing-cancel').click()
+  await page.getByTestId('delete-drawing-dialog').waitFor({ state: 'hidden' })
 
   canvases.set(secondFloorId, {
     ...canvases.get(secondFloorId),

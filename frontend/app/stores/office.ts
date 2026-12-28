@@ -1353,13 +1353,28 @@ export const useOfficeStore = defineStore('office', {
       return deleted
     },
 
-    /** 总览删除楼层平面图并清空全部空间及其内容/对应购物车，提交一次画布与选品原子事务。 */
-    async clearFloorDrawingAndSpaces(targetDrawing: { name: string; drawingId?: string }): Promise<{ ok: true } | { ok: false; error: string }> {
+    floorDrawingRemovalSnapshot() {
+      return {
+        workspaceId: this.workspaceId,
+        storageScope: useAuth().storageScope.value,
+        drawing: cloneProjectFiles(this.files)[0] ?? null,
+        zoneIds: this.zones.map(zone => zone.id).sort(),
+        fingerprint: canvasSnapshotFingerprint(this),
+      }
+    },
+
+    /** 总览删除已确认的楼层平面图与空间，提交一次画布与选品原子事务。 */
+    async clearFloorDrawingAndSpaces(expected: { workspaceId: string; storageScope: string; drawing: ProjectFile | null; zoneIds: string[]; fingerprint: string }): Promise<{ ok: true } | { ok: false; error: string }> {
       if (!canEditFloor(this.workspaceId)) return { ok: false, error: '当前为只读查看模式，无法删除楼层平面图' }
       const context = canvasSyncContext(this)
       const floorId = context.workspaceId
+      if (floorId !== expected.workspaceId || context.storageScope !== expected.storageScope) {
+        return { ok: false, error: '当前楼层或登录账号已变化，请重试' }
+      }
       if (!floorId || !canWriteCanvas(this, context)) return { ok: false, error: '当前无法连接画布服务，请连接后重试' }
       if (this.canvasCartBusy) return { ok: false, error: '画布正在保存，请稍后重试' }
+      const localMatches = () => expected.fingerprint === canvasSnapshotFingerprint(this)
+      if (!localMatches()) return { ok: false, error: '当前图纸或空间已变化，请重新打开确认窗口核对' }
       await this.waitForFloorSync(floorId)
       if (!sameCanvasSyncContext(this, context) || this.canvasCartBusy) return { ok: false, error: '当前楼层已变化，请重试' }
       if (persistTimer) {
@@ -1383,13 +1398,19 @@ export const useOfficeStore = defineStore('office', {
       const remoteCart = loaded[1]
       if (!sameCanvasSyncContext(this, context)) return { ok: false, error: '当前楼层或登录账号已变化，请重试' }
       const remoteDrawing = remote?.files[0]
-      const drawingMatches = !!remoteDrawing && remoteDrawing.name === targetDrawing.name
-        && (!targetDrawing.drawingId || remoteDrawing.drawingId === targetDrawing.drawingId)
+      const drawingMatches = !!remoteDrawing && !!expected.drawing
+        && canvasSnapshotFingerprint({ objects: [], cart: [], files: [remoteDrawing] })
+          === canvasSnapshotFingerprint({ objects: [], cart: [], files: [expected.drawing] })
       if (!remote || !remoteDrawing || !drawingMatches) {
         return { ok: false, error: '当前图纸已变更或已被删除，请刷新后核对' }
       }
       if (remote.objects.some(object => object.kind === 'zone' && object.locked)) {
         return { ok: false, error: '存在已锁定空间，请先解锁后再删除平面图' }
+      }
+      const currentZones = remote.objects.filter(object => object.kind === 'zone').map(object => object.id).sort()
+      if (!localMatches() || remote.revision !== this.savedCanvasRevision || remote.schemeToken !== this.schemeToken
+        || currentZones.length !== expected.zoneIds.length || currentZones.some((id, index) => id !== expected.zoneIds[index])) {
+        return { ok: false, error: '画布已被其他成员修改，请刷新核对后再删除' }
       }
 
       const localRevisionAtPrepare = this.canvasRevision
@@ -1403,7 +1424,7 @@ export const useOfficeStore = defineStore('office', {
       let localChanged = false
       let commitError: unknown
       const applied = await this.commitCanvasCart(() => {
-        if (this.canvasRevision !== localRevisionAtPrepare) {
+        if (this.canvasRevision !== localRevisionAtPrepare || !localMatches()) {
           localChanged = true
           return null
         }

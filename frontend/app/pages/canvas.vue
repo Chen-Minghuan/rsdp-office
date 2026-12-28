@@ -523,8 +523,8 @@ watch([
       }
       if (!snapshot.rooms?.length) throw new Error('当前图纸未识别出可用空间，请返回项目总览重新识别')
       if (canvasReadOnly.value) throw new Error('当前图纸尚未应用到空间，可返回项目总览查看识别结果')
-      // Preserve intentionally empty legacy drafts; a newly selected drawing is an explicit new import.
-      if (!store.blank || store.zones.length || effectiveDrawing.value?.analysisId === id && effectiveDrawing.value.appliedAnalysisId !== id) {
+      // A saved empty design must remain empty. New recognition uses the guarded task path above.
+      if (!store.blank || store.zones.length) {
         store.importFloorPlanToZones({ ...snapshot, sourceDrawingId: effectiveDrawing.value?.analysisId === id ? effectiveDrawing.value.drawingId : undefined })
       } else {
         store.setFloorPlan({ ...snapshot, sourceDrawingId: effectiveDrawing.value?.drawingId })

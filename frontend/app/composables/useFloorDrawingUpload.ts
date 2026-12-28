@@ -255,8 +255,8 @@ export function useFloorDrawingUpload(options: {
       resumeRecognition()
     }, { immediate: true })
 
-    watch([options.canEdit, () => store.initialized, () => store.files[0]], async ([editable, ready, drawing], _, onCleanup) => {
-      if (!editable || !ready || !drawing || drawing.mock || drawingFileKind(drawing.name) !== 'IMAGE') {
+    watch([() => store.initialized, () => store.files[0], auth.storageScope], async ([ready, drawing], _, onCleanup) => {
+      if (!ready || !drawing || drawing.mock || drawingFileKind(drawing.name) !== 'IMAGE') {
         revokeLocalPreview()
         return
       }
@@ -357,8 +357,8 @@ export function useFloorDrawingUpload(options: {
   }
 
   /** 删除当前楼层平面图并清空全部空间及其内容/对应购物车；成功后清理本地识别与原图缓存。 */
-  async function deleteDrawingAndSpaces(): Promise<{ ok: true } | { ok: false; error: string }> {
-    const drawing = currentFile.value
+  async function deleteDrawingAndSpaces(expected: ReturnType<typeof store.floorDrawingRemovalSnapshot>): Promise<{ ok: true } | { ok: false; error: string }> {
+    const drawing = expected.drawing
     const floorId = api.projectId
     const scope = auth.storageScope.value
     if (!options.canEdit.value || !drawing || busy.value || !floorId || store.workspaceId !== floorId) {
@@ -373,7 +373,12 @@ export function useFloorDrawingUpload(options: {
     state.uploadError = null
     state.parseError = null
     try {
-      const result = await store.clearFloorDrawingAndSpaces({ name: drawing.name, drawingId: drawing.drawingId })
+      const raw = fileMap.get(fileKey(drawing)) ?? (drawing.mock ? null : await loadFloorFile(drawing.name, scope, floorId, drawing.drawingId))
+      if (disposed || api.projectId !== floorId || store.workspaceId !== floorId || auth.storageScope.value !== scope) {
+        return { ok: false, error: '当前楼层或登录账号已变化，请重试' }
+      }
+      if (raw) await backupFloorFile(raw, scope, floorId, drawing.drawingId)
+      const result = await store.clearFloorDrawingAndSpaces(expected)
       if (!result.ok) {
         if (!disposed && api.projectId === floorId && auth.storageScope.value === scope) state.uploadError = result.error
         return result
@@ -384,16 +389,12 @@ export function useFloorDrawingUpload(options: {
       forgetRecognitionTask()
       resetRecognitionView()
       for (const name of Object.keys(state.pdfPages)) delete state.pdfPages[name]
-      const raw = fileMap.get(fileKey(drawing)) ?? (drawing.mock ? null : await loadFloorFile(drawing.name, scope, floorId, drawing.drawingId))
       // 读取 IndexedDB 期间可能切层或切账号，只清理仍属于当前上下文的内存映射与预览。
       if (!disposed && api.projectId === floorId && auth.storageScope.value === scope) {
         fileMap.clear()
         revokeLocalPreview()
       }
       // 原图移入覆盖撤销备份表，当前文件表立即清空；撤销恢复 files 后仍可回读原图。
-      if (raw && drawing.drawingId) {
-        try { await backupFloorFile(raw, scope, floorId, drawing.drawingId) } catch { /* 备份失败不影响已提交的删除 */ }
-      }
       await deleteFloorFile(drawing.name, scope, floorId, drawing.drawingId)
       return { ok: true }
     } catch (error) {

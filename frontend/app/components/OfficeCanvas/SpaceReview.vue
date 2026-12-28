@@ -147,7 +147,7 @@ let measureErrorTimer: ReturnType<typeof setTimeout> | null = null
 const calibrationLength = ref(1200), calibrationInput = ref<HTMLInputElement | null>(null)
 const drag = ref<{ zoneId: string; index: number; polygon: Array<[number, number]>; initial?: Array<[number, number]>; start?: ContourPoint; operation?: ContourOperation; inserted?: boolean; cornerScale?: boolean; uniformScale?: boolean; scaleInvalid?: boolean; rotation?: { center: ContourPoint; startAngle: number; angle: number } } | null>(null)
 const selectedVertex = ref<{ zoneId: string; index: number } | null>(null)
-const dimensionEditing = ref<{ zoneId: string; edgeVertexIds: [string, string]; vertexId: string; initialLength: number; screen: { x: number; y: number } } | null>(null)
+const dimensionEditing = ref<{ zoneId: string; edgeVertexIds: [string, string]; vertexId: string; initialLength: number; screen: { x: number; y: number }; polygonRevision: string } | null>(null)
 const dimensionInputValue = ref('')
 const dimensionInputRef = ref<HTMLInputElement | null>(null)
 const axisGuides = ref<AxisGuides | null>(null)
@@ -570,10 +570,9 @@ function canDeleteLabelCategory(option: { value: string; label: string }) {
 async function removeLabelCategory(option: { value: string; label: string }) {
   if (!canBatchEdit.value || archivingCategory.value || !canDeleteLabelCategory(option)) return
   const name = option.label
-  const isCurrent = labelCategory.value === option.value
   if (pendingCategoryName.value === name) {
     pendingCategoryName.value = ''
-    if (isCurrent) {
+    if (labelCategory.value === option.value) {
       labelCategory.value = DEFAULT_FUNCTIONAL_ZONE
       labelCategoryColor.value = null
     }
@@ -587,7 +586,7 @@ async function removeLabelCategory(option: { value: string; label: string }) {
     const rule = await categoryApi.archiveSpaceCategory(projectId, name)
     if (context !== categoryContext.value) return
     applyProjectCategoryRule(rule)
-    if (isCurrent) {
+    if (labelCategory.value === option.value) {
       labelCategory.value = DEFAULT_FUNCTIONAL_ZONE
       labelCategoryColor.value = null
     }
@@ -829,7 +828,10 @@ function closeOverlapEnterDialog() {
   overlapEnterDialog.value = null
   store.cancelRoomLayoutPaste()
 }
-const productCanvasTargetZoneId = computed(() => selectedId.value || store.activeZoneId || store.zones[0]?.id || '')
+const productCanvasTargetZoneId = computed(() => {
+  const routeZone = typeof route.query.zoneId === 'string' ? route.query.zoneId : ''
+  return selectedId.value || store.zones.find(zone => zone.id === routeZone)?.id || store.activeZoneId || store.zones[0]?.id || ''
+})
 const productCanvasTargetBlocker = computed(() => {
   const zoneId = productCanvasTargetZoneId.value
   if (!zoneId) return null
@@ -1506,11 +1508,15 @@ const clearAllSpacesItems = computed(() => zones.value.map(zone => ({
   locked: Boolean(zone.locked),
   furnitureCount: store.furnitureForZone(zone.id).length,
 })))
+const clearAllSpacesConfirmedIds = ref<string[]>([])
+const clearAllSpacesScopeChanged = computed(() => clearAllSpacesConfirmedIds.value.length !== zones.value.length
+  || clearAllSpacesConfirmedIds.value.some(id => !zones.value.some(zone => zone.id === id)))
 const canConfirmClearAllSpaces = computed(() => clearAllSpacesOpen.value && !clearAllSpacesBusy.value
   && !lockedClearZones.value.length && !clearSpacesButtonDisabled.value)
 function openClearAllSpacesDialog() {
   if (clearSpacesButtonDisabled.value) return
   clearAllSpacesError.value = ''
+  clearAllSpacesConfirmedIds.value = zones.value.map(zone => zone.id)
   clearAllSpacesOpen.value = true
   void nextTick(() => clearAllSpacesCancelButton.value?.focus())
 }
@@ -1527,8 +1533,12 @@ function onClearAllSpacesKeydown(event: KeyboardEvent) {
 }
 async function confirmClearAllSpaces() {
   if (!canConfirmClearAllSpaces.value) return
+  if (clearAllSpacesScopeChanged.value) {
+    clearAllSpacesError.value = '当前楼层的空间已变化，请关闭窗口并重新核对清除范围'
+    return
+  }
   const context = reviewContextVersion
-  const zoneIds = zones.value.map(zone => zone.id)
+  const zoneIds = clearAllSpacesConfirmedIds.value
   clearAllSpacesBusy.value = true
   clearAllSpacesError.value = ''
   try {
@@ -2136,8 +2146,8 @@ function openDimensionEdit(zoneId: string, edgeVertexIds: [string, string], scre
   const a = zone.polygon[aIndex]!, b = zone.polygon[bIndex]!
   const len = Math.hypot(b[0] - a[0], b[1] - a[1])
   if (!(len > 0)) return
-  dimensionEditing.value = { zoneId, edgeVertexIds, vertexId, initialLength: len, screen }
-  dimensionInputValue.value = String(Math.round(len))
+  dimensionEditing.value = { zoneId, edgeVertexIds, vertexId, initialLength: len, screen, polygonRevision: JSON.stringify([zone.polygon, geometry.outerVertexIds]) }
+  dimensionInputValue.value = String(Number(len.toFixed(6)))
   nextTick(() => {
     dimensionInputRef.value?.focus()
     dimensionInputRef.value?.select()
@@ -2154,11 +2164,14 @@ async function applyDimensionEdit() {
   }
   const zone = store.zones.find(item => item.id === editing.zoneId)
   if (!zone?.polygon || zone.locked) { closeDimensionEdit(); return }
-  if (Math.abs(val - editing.initialLength) < 0.5) {
+  const geometry = geometryForZone(zone)
+  const polygonRevision = JSON.stringify([zone.polygon, geometry.outerVertexIds])
+  if (polygonRevision !== editing.polygonRevision) {
     closeDimensionEdit()
+    notify('轮廓已变化，请重新选择要修改的边', { type: 'warning' })
     return
   }
-  const geometry = geometryForZone(zone)
+  if (Math.abs(val - editing.initialLength) < 0.000001) { closeDimensionEdit(); return }
   const space = scene.value.spaces.find(item => item.spaceId === zone.id)
   const nextPolygon = resizeEdgeFromVertex(
     zone.polygon,
@@ -2183,12 +2196,17 @@ async function applyDimensionEdit() {
   if (decisions === null) { notify('已取消本次边长修改，空间与对象保持不变'); return }
   const decision = decisions[zone.id]
   if (decision === 'undo') { notify('已撤销本次边长修改，空间与对象保持不变'); return }
+  const current = store.zones.find(item => item.id === editing.zoneId)
+  if (!current?.polygon || JSON.stringify([current.polygon, geometryForZone(current).outerVertexIds]) !== editing.polygonRevision) {
+    notify('轮廓已变化，请重新选择要修改的边', { type: 'warning' })
+    return
+  }
   const saveProblem = await store.updateZonePolygon(zone.id, nextPolygon, decision === 'clear' ? [zone.id] : [])
   if (saveProblem) { notify('边长未保存：' + saveProblem, { type: 'error' }); return }
   const updatedZone = store.zones.find(item => item.id === editing.zoneId)
   const nextVertexIndex = updatedZone ? geometryForZone(updatedZone).outerVertexIds.indexOf(editing.vertexId) : -1
   selectedVertex.value = nextVertexIndex >= 0 ? { zoneId: editing.zoneId, index: nextVertexIndex } : null
-  notify(`边长已更新为 ${Math.round(val).toLocaleString()} mm${decision === 'clear' ? '；已清空该空间的结构类对象' : ''}`, { type: 'success' })
+  notify(`边长已更新为 ${val.toLocaleString(undefined, { maximumFractionDigits: 6 })} mm${decision === 'clear' ? '；已清空该空间的结构类对象' : ''}`, { type: 'success' })
 }
 function traceKey(event: KeyboardEvent) {
   if (store.canvasCartBusy) return
@@ -2990,6 +3008,7 @@ onBeforeUnmount(() => {
             :aria-disabled="productCanvasTargetBlocker ? 'true' : undefined"
             :title="!zones.length ? '请先识别或新建空间' : productCanvasTargetBlocker?.message || '进入产品画布'"
             data-testid="enter-product-canvas"
+            :data-zone-id="productCanvasTargetZoneId"
             @click="onEnterProductCanvas"
           >
             <span class="enter-product-canvas-label">进入产品画布</span>

@@ -329,6 +329,7 @@ function onZoneOverwriteKeydown(event: KeyboardEvent) {
 }
 function openDrawingDeleteDialog() {
   if (!canEditProject.value || !hasFloorDrawing.value || upload.busy || store.canvasCartBusy) return
+  drawingDeleteSnapshot.value = store.floorDrawingRemovalSnapshot()
   drawingDeleteError.value = ''
   drawingDeleteDialogOpen.value = true
   void nextTick(() => drawingDeleteCancelButton.value?.focus())
@@ -336,6 +337,7 @@ function openDrawingDeleteDialog() {
 function closeDrawingDeleteDialog() {
   if (upload.isDeletingDrawing || !drawingDeleteDialogOpen.value) return
   drawingDeleteDialogOpen.value = false
+  drawingDeleteSnapshot.value = null
   drawingDeleteError.value = ''
 }
 async function confirmDeleteDrawing() {
@@ -343,7 +345,9 @@ async function confirmDeleteDrawing() {
   const contextFloorId = props.floorId
   const contextScope = storageScope.value
   drawingDeleteError.value = ''
-  const result = await upload.deleteDrawingAndSpaces()
+  const expected = drawingDeleteSnapshot.value
+  if (!expected) return
+  const result = await upload.deleteDrawingAndSpaces(expected)
   if (props.floorId !== contextFloorId || storageScope.value !== contextScope || !canEditProject.value) return
   if (result.ok) {
     drawingDeleteDialogOpen.value = false
@@ -400,6 +404,7 @@ const drawing = computed(() => store.initialized && store.workspaceId === props.
 /** 仅当前楼层的画布已加载且存在图纸文件时显示删除入口；无图纸时隐藏。 */
 const hasFloorDrawing = computed(() => Boolean(drawing.value))
 const drawingDeleteDialogOpen = ref(false)
+const drawingDeleteSnapshot = shallowRef<ReturnType<typeof store.floorDrawingRemovalSnapshot> | null>(null)
 const drawingDeleteError = ref('')
 const drawingDeleteCancelButton = ref<HTMLButtonElement | null>(null)
 const hasLockedDrawingSpace = computed(() => store.zones.some(zone => zone.locked))
@@ -410,6 +415,7 @@ watch(hasFloorDrawing, (present) => {
   }
 })
 const drawingPreview = computed(() => drawing.value ? upload.recognizedPreviewImage() : null)
+const readOnlyDrawingPreview = ref<HTMLDialogElement | null>(null)
 
 /** 上传按钮背景：优先当前上传的图片原图，其次识别/已匹配方案预览；加载失败的地址自动回退为文字卡片。 */
 const failedButtonBackgroundUrls = ref<string[]>([])
@@ -1303,6 +1309,18 @@ async function confirmRoomReview(zone: ZoneObject) {
                   </button>
                 </template>
               </FloorDrawingUploadPanel>
+              <div v-else-if="currentDrawingName" class="rounded-xl border border-neutral-300 bg-white p-3">
+                <p class="break-all text-sm font-semibold" data-testid="overview-current-drawing-name">{{ currentDrawingName }}</p>
+                <button v-if="buttonBackgroundImage" type="button" class="mt-2 block w-full" aria-label="放大图纸预览"
+                  @click="readOnlyDrawingPreview?.showModal()">
+                  <img :src="buttonBackgroundImage" :alt="currentDrawingName" class="max-h-48 w-full object-contain"
+                    @error="failedButtonBackgroundUrls.push(buttonBackgroundImage)">
+                </button>
+                <dialog ref="readOnlyDrawingPreview" aria-label="图纸预览" class="m-auto max-h-[90vh] max-w-[90vw] rounded bg-white p-4 backdrop:bg-black/50">
+                  <button type="button" class="mb-3" @click="readOnlyDrawingPreview?.close()">关闭预览</button>
+                  <img v-if="buttonBackgroundImage" :src="buttonBackgroundImage" :alt="currentDrawingName" class="max-h-[75vh] object-contain">
+                </dialog>
+              </div>
               <OfficeCanvasReviewRoomList
                 class="mt-3 border-t border-line pt-1"
                 :zones="store.zones"

@@ -37,15 +37,12 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 @Slf4j
 @Service
 public class SpaceStructureCanvasSynchronizer {
     private static final int MAX_SPACE_NAME_LENGTH = 200;
-    private static final Pattern LEGACY_SUFFIX_NAME = Pattern.compile("^(.*?)\\s*\\(\\d+\\)$");
 
     private final OfficeDesignFloorMapper floorMapper;
     private final OfficeProjectSpaceMapper spaceMapper;
@@ -145,8 +142,6 @@ public class SpaceStructureCanvasSynchronizer {
             }
         }
 
-        Set<String> canvasNameKeys = new HashSet<>();
-        for (CanvasZone zone : canvasById.values()) canvasNameKeys.add(nameKey(zone.name()));
         List<OfficeProjectSpace> removed = new ArrayList<>();
         for (OfficeProjectSpace space : treeSpaces) {
             if (matchedIds.contains(space.getSpaceId())) continue;
@@ -161,10 +156,6 @@ public class SpaceStructureCanvasSynchronizer {
                     removed.add(space);
                     changed = true;
                 }
-            } else if (!documentManual && isLegacyDuplicateName(space.getName(), canvasNameKeys)) {
-                spaceMapper.deleteById(space.getSpaceId());
-                removed.add(space);
-                changed = true;
             }
         }
         treeSpaces.removeAll(removed);
@@ -256,15 +247,6 @@ public class SpaceStructureCanvasSynchronizer {
         if (bumpRevision && changed) projectMapper.bumpSpaceStructureRevision(projectId, now);
     }
 
-    private static boolean isLegacyDuplicateName(String name, Set<String> canvasNameKeys) {
-        String trimmed = name == null ? "" : name.trim();
-        if (canvasNameKeys.contains(nameKey(trimmed))) return true;
-        Matcher matcher = LEGACY_SUFFIX_NAME.matcher(trimmed);
-        if (!matcher.matches()) return false;
-        String base = matcher.group(1).trim();
-        return !base.isEmpty() && canvasNameKeys.contains(nameKey(base));
-    }
-
     private String desiredFunctionalZone(CanvasZone zone) {
         return zone.functionalZone() != null ? zone.functionalZone() : SpaceFunctionalZones.OTHER;
     }
@@ -343,7 +325,9 @@ public class SpaceStructureCanvasSynchronizer {
         CartDeletionPlan plan = planZoneDeletion(objects, persistedCart, canvasZoneIds, now);
         applyCartPlan(floorId, persistedCart, plan.nextCart(), now);
         try {
-            appendCanvasRevision(canvasMapper, objectMapper, latest, plan.objects(), now);
+            boolean noZones = java.util.stream.StreamSupport.stream(plan.objects().spliterator(), false)
+                .noneMatch(node -> "zone".equals(node.path("kind").asText()));
+            appendCanvasRevision(canvasMapper, objectMapper, latest, plan.objects(), now, noZones || Boolean.TRUE.equals(latest.getBlank()));
         } catch (JsonProcessingException error) {
             throw new BusinessException("空间删除同步到画布失败", error);
         }
@@ -510,15 +494,20 @@ public class SpaceStructureCanvasSynchronizer {
 
     static void appendCanvasRevision(OfficeCanvasMapper canvasMapper, ObjectMapper objectMapper,
                                      OfficeCanvas latest, JsonNode objects, LocalDateTime now) throws JsonProcessingException {
+        appendCanvasRevision(canvasMapper, objectMapper, latest, objects, now, latest.getBlank());
+    }
+
+    private static void appendCanvasRevision(OfficeCanvasMapper canvasMapper, ObjectMapper objectMapper,
+                                             OfficeCanvas latest, JsonNode objects, LocalDateTime now, Boolean blank) throws JsonProcessingException {
         OfficeCanvas clone = new OfficeCanvas();
         clone.setProjectId(latest.getProjectId());
         clone.setRevision((latest.getRevision() == null ? 1 : latest.getRevision()) + 1);
         clone.setSchemeToken(UUID.randomUUID().toString());
-        clone.setMode(latest.getMode());
-        clone.setDesignZoneId(latest.getDesignZoneId());
+        clone.setMode(Boolean.TRUE.equals(blank) ? "overview" : latest.getMode());
+        clone.setDesignZoneId(Boolean.TRUE.equals(blank) ? null : latest.getDesignZoneId());
         clone.setObjectsJson(objectMapper.writeValueAsString(objects));
         clone.setFilesJson(latest.getFilesJson());
-        clone.setBlank(latest.getBlank());
+        clone.setBlank(blank);
         clone.setCreatedAt(now);
         if (canvasMapper.insert(clone) != 1) throw new BusinessException("空间结构变更未保存到画布");
         canvasMapper.retireProposalConfirmations(latest.getProjectId());
