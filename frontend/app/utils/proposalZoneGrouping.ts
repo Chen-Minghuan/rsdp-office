@@ -97,7 +97,7 @@ function functionalZoneForGrouping(zone: ProposalFunctionalZoneRef): string {
 }
 
 /** 全案清单按空间自身功能分区分组：内置四类在前、自定义居中、其他区最后，空分组不显示。 */
-export function buildFunctionalZoneGrouping(canvasZones: ReadonlyArray<ProposalFunctionalZoneRef>): ProposalZoneGrouping {
+export function buildFunctionalZoneGrouping(canvasZones: ReadonlyArray<ProposalFunctionalZoneRef>, options: { customFirst?: boolean } = {}): ProposalZoneGrouping {
   const order: string[] = []
   const byCategory = new Map<string, string[]>()
   for (const zone of canvasZones) {
@@ -108,7 +108,7 @@ export function buildFunctionalZoneGrouping(canvasZones: ReadonlyArray<ProposalF
     }
     byCategory.get(category)!.push(zone.id)
   }
-  order.sort((left, right) => functionalZoneOrder(left) - functionalZoneOrder(right)
+  order.sort((left, right) => functionalZoneOrder(left, options) - functionalZoneOrder(right, options)
     || displayCategoryLabel(left).localeCompare(displayCategoryLabel(right), 'zh-CN'))
   const groups: ProposalZoneGroupInfo[] = []
   const groupIdByCanvasZoneId = new Map<string, string>()

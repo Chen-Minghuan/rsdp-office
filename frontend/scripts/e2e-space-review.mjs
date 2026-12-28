@@ -621,11 +621,21 @@ try {
     assert.equal(calibratedRoom.reviewConfirmation?.confirmSource, 'SYSTEM_AUTO', '尺寸校准自动复核标记为 SYSTEM_AUTO')
     assert.equal(calibratedRoom.reviewConfirmation?.confirmedByUserId ?? null, null, '系统自动复核不记录人工确认账号')
   }
-  // 画布左上角功能分区下拉：直接保存到当前选中空间，不改标准用途
-  await page.getByTestId('review-display-category').selectOption('FUNC:OFFICE')
-  assert.equal((await stored()).objects.find(o => o.id === 'TEST-ROOM').displayCategory, 'FUNC:OFFICE', '画布左上角功能分区下拉直接保存')
+  // 房间设置功能分区下拉：保存到当前选中空间，不改标准用途；左上角空间属性块已移除
+  assert.equal(await page.getByTestId('canvas-space-props').count(), 0, '已移除画布左上角空间属性与功能分区块')
+  assert.equal(await page.getByRole('button', { name: '管理分类', exact: true }).count(), 0, '已移除管理分类入口')
+  const categoryForm = await openLabelEditor()
+  await categoryForm.getByTestId('label-category-trigger').click()
+  await categoryForm.getByTestId('label-category-option-FUNC:OFFICE').click()
+  await categoryForm.getByRole('button', { name: '保存', exact: true }).click()
+  await categoryForm.waitFor({ state: 'detached' })
+  assert.equal((await stored()).objects.find(o => o.id === 'TEST-ROOM').displayCategory, 'FUNC:OFFICE', '房间设置功能分区下拉直接保存')
   assert.equal((await stored()).objects.find(o => o.id === 'TEST-ROOM').zoneType, 'MEETING_ROOM', '功能分区不写回标准用途')
-  await page.getByTestId('review-display-category').selectOption('FUNC:MEETING')
+  const categoryFormBack = await openLabelEditor()
+  await categoryFormBack.getByTestId('label-category-trigger').click()
+  await categoryFormBack.getByTestId('label-category-option-FUNC:MEETING').click()
+  await categoryFormBack.getByRole('button', { name: '保存', exact: true }).click()
+  await categoryFormBack.waitFor({ state: 'detached' })
   const originalPolygon = (await stored()).objects.find(object => object.id === 'TEST-ROOM').sourcePolygon
   const beforeResize = (await stored()).objects
   await labelResize(5000)

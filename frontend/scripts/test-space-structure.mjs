@@ -124,6 +124,16 @@ assert.deepEqual(groupSpacesByFunctionalZone(parsedByDocZones.floors[0].spaces).
   ['CUSTOM:专项功能区（按行业选配）', ['实验室 / 测试区']],
   ['FUNC:OTHER', ['储物间']],
 ], '解析空间按 AI 功能分区归组，其他区保持最后')
+assert.equal(parsedByDocZones.floors[0].spaceMode, 'DOCUMENT_MANUAL', '文档解析楼层标记为文档手画模式')
+assert.deepEqual(groupSpacesByFunctionalZone(parsedByDocZones.floors[0].spaces, [], { customFirst: true })
+  .map(group => [group.functionalZone, group.spaces.map(space => space.name)]), [
+  ['CUSTOM:办公区（核心工作区）', ['开放办公区（员工工位 / 卡位）', '财务室']],
+  ['CUSTOM:会议与协作区', ['大会议室（20–40 人）']],
+  ['CUSTOM:接待与展示区', ['前台 / 接待台']],
+  ['CUSTOM:专项功能区（按行业选配）', ['实验室 / 测试区']],
+  ['FUNC:LOGISTICS', ['档案室 / 资料室']],
+  ['FUNC:OTHER', ['储物间']],
+], '文档解析楼层自定义功能分区排在默认五类前面，其他区保持最后')
 assert.deepEqual(customFunctionalZoneNamesFromParsed({
   floors: [{
     floorName: '1F',
@@ -237,6 +247,12 @@ const manualDrawnFloor = {
   zones: [{ ...manualFloor.zones[0], spaces: [{ ...manualFloor.zones[0].spaces[0], canvasZoneId: 'CZ-M' }] }],
 }
 assert.equal(sidebarSpacesForFloor(manualDrawnFloor, [])[0].pendingManual, false, '手画绑定后不再标记为未画')
+const recognizedPlannedFloor = {
+  floorId: 'OFLR-RP', floorName: '1F', spaceMode: 'DRAWING_RECOGNITION',
+  zones: [],
+  ungroupedSpaces: [{ spaceId: 'OSP-RP', name: '待画空间', canvasZoneId: null, functionalZone: 'FUNC:OFFICE' }],
+}
+assert.equal(sidebarSpacesForFloor(recognizedPlannedFloor, [])[0].pendingManual, true, '图纸识别楼层新增的待画空间也标记为未画')
 
 const unboundManualFloor = {
   floorId: 'OFLR-U', floorName: '1F', spaceMode: 'DOCUMENT_MANUAL',

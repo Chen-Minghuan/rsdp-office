@@ -53,8 +53,10 @@ const activeCustomCategories = computed(() => {
   return [...categories.values()]
 })
 const categoryOptions = computed(() => displayCategoryOptions(activeCustomCategories.value))
-const categoryOptionsFor = (space: DraftSpace) => {
-  const options = categoryOptions.value
+const categoryOptionsFor = (floor: DraftFloor, space: DraftSpace) => {
+  const options = floor.spaceMode === 'DOCUMENT_MANUAL'
+    ? displayCategoryOptions(activeCustomCategories.value, undefined, { customFirst: true })
+    : categoryOptions.value
   if (options.some(option => option.value === space.functionalZone)) return options
   return [...options, { value: space.functionalZone, label: displayCategoryLabel(space.functionalZone) }]
 }
@@ -173,6 +175,7 @@ function groupsForFloor(floor: DraftFloor) {
   return groupSpacesByFunctionalZone(
     floor.spaces,
     activeCustomCategories.value.map(rule => customDisplayCategory(rule.name)),
+    { customFirst: floor.spaceMode === 'DOCUMENT_MANUAL' },
   )
 }
 
@@ -293,7 +296,7 @@ function addSpace(floor: DraftFloor, functionalZone = DEFAULT_FUNCTIONAL_ZONE) {
 }
 
 function removeSpace(floor: DraftFloor, space: DraftSpace) {
-  if (!props.canEdit || props.saving || space.canvasZoneId) return
+  if (!props.canEdit || props.saving) return
   const index = floor.spaces.findIndex(item => item.key === space.key)
   if (index >= 0) floor.spaces.splice(index, 1)
 }
@@ -468,10 +471,10 @@ function functionalZoneColor(value: string) {
                 <span class="row-label">空间</span>
                 <input v-model="space.name" :disabled="!canEdit || saving" maxlength="200" class="row-input" :data-draft-key="space.key" :aria-label="`编辑空间名称 ${displayCategoryLabel(group.functionalZone)} ${spaceIndex + 1}`">
                 <select class="zone-select" :value="space.functionalZone" :disabled="!canEdit || saving || categoryLoading" :aria-label="`所属功能分区 ${space.name}`" @change="changeSpaceFunctionalZone(floor, space, $event)">
-                  <option v-for="option in categoryOptionsFor(space)" :key="option.value" :value="option.value">{{ option.label }}</option>
+                  <option v-for="option in categoryOptionsFor(floor, space)" :key="option.value" :value="option.value">{{ option.label }}</option>
                 </select>
                 <span class="dot" :style="{ backgroundColor: functionalZoneColor(space.functionalZone) }" data-testid="draft-space-dot"></span>
-                <button type="button" class="icon-btn" :disabled="!canEdit || saving || !!space.canvasZoneId" :title="space.canvasZoneId ? '请先在画布中删除该空间' : undefined" :aria-label="`删除空间 ${space.name}`" @click="removeSpace(floor, space)">
+                <button type="button" class="icon-btn" :disabled="!canEdit || saving" :title="space.canvasZoneId ? '删除空间（画布上的空间会一起删除）' : undefined" :aria-label="`删除空间 ${space.name}`" @click="removeSpace(floor, space)">
                   <AppIcon name="trash" size="4" />
                 </button>
               </div>

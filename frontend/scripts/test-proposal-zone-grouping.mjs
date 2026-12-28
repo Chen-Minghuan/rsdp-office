@@ -104,4 +104,17 @@ assert.equal(functional.groups[0].id, PROPOSAL_FUNCTIONAL_GROUP_PREFIX + 'FUNC:O
 assert.equal(functional.groupIdByCanvasZoneId.get('CZ2'), PROPOSAL_FUNCTIONAL_GROUP_PREFIX + 'FUNC:OTHER')
 assert.deepEqual(functional.unzonedCanvasZoneIds, [])
 
+const functionalCustomFirst = buildFunctionalZoneGrouping([
+  { id: 'CZ1', displayCategory: 'FUNC:OTHER' },
+  { id: 'CZ2', displayCategory: 'FUNC:OFFICE' },
+  { id: 'CZ3', displayCategory: 'CUSTOM:业务支持区' },
+  { id: 'CZ4', displayCategory: 'CUSTOM:公共配套区' },
+], { customFirst: true })
+assert.deepEqual(functionalCustomFirst.groups.map(group => [group.name, group.canvasZoneIds]), [
+  ['公共配套区', ['CZ4']],
+  ['业务支持区', ['CZ3']],
+  ['办公区', ['CZ2']],
+  ['其他区', ['CZ1']],
+], '文档解析楼层全案清单自定义功能分区排在默认五类前面')
+
 console.log('Proposal zone grouping tests passed')
