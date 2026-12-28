@@ -40,6 +40,15 @@ public interface OfficeProjectSpaceMapper extends BaseMapper<OfficeProjectSpace>
                              @Param("functionalZone") String functionalZone,
                              @Param("updatedAt") LocalDateTime updatedAt);
 
+    @Update("""
+        UPDATE office_project_space
+        SET sort_order = #{sortOrder}, updated_at = #{updatedAt}
+        WHERE space_id = #{spaceId} AND project_id = #{projectId} AND floor_id = #{floorId}
+        """)
+    int updateSortOrder(@Param("spaceId") String spaceId, @Param("projectId") String projectId,
+                        @Param("floorId") String floorId, @Param("sortOrder") int sortOrder,
+                        @Param("updatedAt") LocalDateTime updatedAt);
+
     @Update("UPDATE office_project_space SET name = #{name} WHERE space_id = #{spaceId}")
     int updateName(@Param("spaceId") String spaceId, @Param("name") String name);
 

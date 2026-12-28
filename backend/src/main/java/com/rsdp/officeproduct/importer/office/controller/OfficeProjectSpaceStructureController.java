@@ -36,6 +36,16 @@ public class OfficeProjectSpaceStructureController {
         return Result.ok(structureService.save(projectId, request));
     }
 
+    public record ReorderSpacesRequest(Integer revision, java.util.List<String> spaceIds) {}
+
+    @PutMapping("/floors/{floorId}/order")
+    public Result<SpaceStructureDto> reorderSpaces(@PathVariable String projectId, @PathVariable String floorId,
+                                                  @RequestBody ReorderSpacesRequest request) {
+        structureService.reorderFloorSpaces(projectId, floorId,
+            request == null ? null : request.revision(), request == null ? null : request.spaceIds());
+        return Result.ok(structureService.get(projectId));
+    }
+
     @PostMapping(value = "/inspect", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public Result<SpaceDocumentInspectDto> inspect(@PathVariable String projectId,
                                                    @RequestPart("file") MultipartFile file) {

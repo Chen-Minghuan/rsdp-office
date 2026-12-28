@@ -265,6 +265,7 @@ export function useOfficeApi() {
     schemeToken?: string | null
     blank: boolean
     clearCart?: boolean
+    replaceStructureSpaces?: boolean
     expectedCanvasRevision?: number
     expectedCanvasVersion?: string
   }, workspaceId?: string): Promise<CanvasDto | null> {

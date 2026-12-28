@@ -1556,6 +1556,7 @@ export const useOfficeStore = defineStore('office', {
         } }
       }, {
         forceOverview: true,
+        replaceStructureSpaces: true,
         remote: { revision: remote.revision, version: remote.canvasVersion, schemeToken: remote.schemeToken, cart },
         onError: error => { commitError = error },
       })
@@ -1575,6 +1576,7 @@ export const useOfficeStore = defineStore('office', {
     async commitCanvasCart(prepare: () => { target: CanvasHistorySnapshot; recordHistory: () => void } | null,
       options: {
         forceOverview?: boolean
+        replaceStructureSpaces?: boolean
         remote?: { revision: number; version: string; schemeToken: string | null; cart: CartItem[] }
         onError?: (error: unknown) => void
       } = {}) {
@@ -1608,6 +1610,7 @@ export const useOfficeStore = defineStore('office', {
         syncDrawingAnalysisId(files, target.floorPlan || tracePlanForFile(files[0]), target.objects.filter(item => item.kind === 'zone'))
         const result = await useOfficeApi().saveCanvasAndCart(context.workspaceId, {
           objects: target.objects, files, blank: target.blank, mode, designZoneId,
+          ...(options.replaceStructureSpaces ? { replaceStructureSpaces: true } : {}),
           revision, expectedCanvasRevision,
           expectedCanvasVersion: options.remote?.version,
           schemeToken: options.remote ? options.remote.schemeToken : context.schemeToken,

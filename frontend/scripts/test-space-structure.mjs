@@ -306,4 +306,42 @@ assert.deepEqual(groupSpacesByFunctionalZone(
   ['CUSTOM:展陈区', []],
 ], '新增的自定义功能分区即使还没有空间也要展示，且不重复')
 
+const orderUtils = await import('../app/utils/spaceStructureDraft.ts')
+assert.equal(typeof orderUtils.moveSpaceId, 'function', '应提供空间 ID 移动纯函数')
+assert.equal(typeof orderUtils.withFloorSpaceOrder, 'function', '应提供结构空间 sortOrder 重排纯函数')
+assert.equal(typeof orderUtils.orderZonesByStructureFloor, 'function', '应提供表格 zone 按结构顺序排列纯函数')
+
+const interleavedFloor = {
+  floorId: 'OFLR-ORDER', floorName: '1F', spaceMode: 'DRAWING_RECOGNITION',
+  zones: [{ zoneId: 'G1', name: '旧分组', color: '#fff', sortOrder: 0,
+    spaces: [{ spaceId: 'S-B', name: '茶水间', sortOrder: 1, canvasZoneId: 'Z-B' }] }],
+  ungroupedSpaces: [
+    { spaceId: 'S-A', name: '大厅', sortOrder: 0, canvasZoneId: 'Z-A' },
+    { spaceId: 'S-C', name: '会议室', sortOrder: 2, canvasZoneId: 'Z-C' },
+  ],
+}
+assert.deepEqual(sidebarSpacesForFloor(interleavedFloor).map(space => space.name), ['大厅', '茶水间', '会议室'],
+  '侧栏顺序按全局 sortOrder，不受旧 zone 分组拼接影响')
+
+const sourceIds = ['S-A', 'S-B', 'S-C', 'S-D']
+assert.deepEqual(orderUtils.moveSpaceId(sourceIds, 'S-A', 'S-C', 'after'), ['S-B', 'S-C', 'S-A', 'S-D'], '向下拖到目标行之后')
+assert.deepEqual(orderUtils.moveSpaceId(sourceIds, 'S-D', 'S-A', 'before'), ['S-D', 'S-A', 'S-B', 'S-C'], '向上拖到目标行之前')
+assert.deepEqual(orderUtils.moveSpaceId(sourceIds, 'S-B', 'S-B', 'before'), sourceIds, '拖到自身位置不变')
+assert.deepEqual(orderUtils.moveSpaceId(sourceIds, 'S-X', 'S-A', 'before'), sourceIds, '未知 ID 不改动顺序')
+assert.deepEqual(sourceIds, ['S-A', 'S-B', 'S-C', 'S-D'], '移动纯函数不修改入参数组')
+
+const baseTree = { projectId: 'OPRJ-1', revision: 5, floors: [interleavedFloor, { floorId: 'OFLR-2', floorName: '2F', zones: [], ungroupedSpaces: [] }] }
+const reorderedTree = orderUtils.withFloorSpaceOrder(baseTree, 'OFLR-ORDER', ['S-C', 'S-A', 'S-B'])
+assert.equal(reorderedTree.revision, 5)
+assert.deepEqual(sidebarSpacesForFloor(reorderedTree.floors[0]).map(space => space.spaceId), ['S-C', 'S-A', 'S-B'])
+assert.deepEqual(sidebarSpacesForFloor(interleavedFloor).map(space => space.spaceId), ['S-A', 'S-B', 'S-C'], '乐观更新不修改旧结构引用')
+
+const canvasLikeZones = [{ id: 'Z-A' }, { id: 'Z-C' }, { id: 'Z-B' }, { id: 'Z-NEW' }]
+assert.deepEqual(orderUtils.orderZonesByStructureFloor(canvasLikeZones, interleavedFloor).map(zone => zone.id),
+  ['Z-A', 'Z-B', 'Z-C', 'Z-NEW'], '表格 zone 按原绑定结构顺序排列，未同步到结构的新 zone 稳定排后且不修改输入')
+assert.deepEqual(orderUtils.orderZonesByStructureFloor(canvasLikeZones, reorderedTree.floors[0]).map(zone => zone.id),
+  ['Z-C', 'Z-A', 'Z-B', 'Z-NEW'], '结构重排后表格 zone 同步为新顺序')
+assert.deepEqual(canvasLikeZones.map(zone => zone.id), ['Z-A', 'Z-C', 'Z-B', 'Z-NEW'])
+assert.deepEqual(orderUtils.orderZonesByStructureFloor(canvasLikeZones, null), canvasLikeZones)
+
 console.log('space structure draft tests passed')

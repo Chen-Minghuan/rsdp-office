@@ -540,6 +540,75 @@ class SpaceStructurePostgresTest {
         return furniture;
     }
 
+    @Test
+    void reorderFloorSpacesPersistsOrderWithoutTouchingCanvasOrOtherFloors() throws Exception {
+        Fixture fixture = fixture("楼层空间拖拽排序");
+        String floorId = fixture.floorId();
+        var initial = drawing(floorId, 1, null, "大厅");
+        List<Object> objects = new java.util.ArrayList<>();
+        for (String[] item : List.of(new String[]{"CZ-A", "大厅"}, new String[]{"CZ-B", "茶水间"}, new String[]{"CZ-C", "会议室"})) {
+            Map<String, Object> zone = new HashMap<>();
+            zone.put("id", item[0]);
+            zone.put("kind", "zone");
+            zone.put("name", item[1]);
+            zone.put("source", "recognition");
+            zone.put("sourceAnalysisId", "ANALYSIS-ORDER");
+            zone.put("x", objects.size() * 5000);
+            zone.put("y", 0);
+            zone.put("w", 4000);
+            zone.put("h", 3000);
+            objects.add(zone);
+        }
+        initial.setObjects(objects);
+        CanvasDto baseCanvas = canvas.saveCanvas(initial);
+
+        var secondFloorRequest = new CreateOfficeFloorRequest();
+        secondFloorRequest.setName("2F");
+        String secondFloorId = projects.addFloor(fixture.projectId(), secondFloorRequest).getFloorId();
+        canvas.saveCanvas(drawing(secondFloorId, 1, null, "二层会议室"));
+
+        List<String> ids = jdbc.query("select space_id from office_project_space where floor_id = ? order by sort_order, space_id",
+            (rs, index) -> rs.getString(1), floorId);
+        String secondFloorSpaceId = jdbc.queryForObject(
+            "select space_id from office_project_space where floor_id = ?", String.class, secondFloorId);
+        assertEquals(3, ids.size());
+        Integer beforeRevision = structure.get(fixture.projectId()).revision();
+        List<String> newIds = List.of(ids.get(2), ids.get(0), ids.get(1));
+
+        assertDoesNotThrow(() -> invokeReorder(structure, fixture.projectId(), floorId, beforeRevision, newIds));
+
+        var rows = jdbc.queryForList("select name, sort_order, canvas_zone_id from office_project_space where floor_id = ? order by sort_order, space_id", floorId);
+        assertEquals(List.of("会议室", "大厅", "茶水间"), rows.stream().map(row -> row.get("name")).toList());
+        assertEquals(List.of(0, 1, 2), rows.stream().map(row -> ((Number) row.get("sort_order")).intValue()).toList());
+        assertEquals(List.of("CZ-C", "CZ-A", "CZ-B"), rows.stream().map(row -> row.get("canvas_zone_id")).toList());
+        Integer afterRevision = structure.get(fixture.projectId()).revision();
+        assertEquals(beforeRevision + 1, afterRevision);
+        assertEquals(List.of("二层会议室"), jdbc.query("select name from office_project_space where floor_id = ? order by sort_order",
+            (rs, index) -> rs.getString(1), secondFloorId));
+
+        CanvasDto afterCanvas = canvas.getCanvas(floorId);
+        assertEquals(baseCanvas.getRevision(), afterCanvas.getRevision());
+        assertEquals(baseCanvas.getSchemeToken(), afterCanvas.getSchemeToken());
+        assertEquals(baseCanvas.getObjects(), afterCanvas.getObjects());
+
+        assertThrows(BusinessException.class, () -> invokeReorder(structure, fixture.projectId(), floorId, beforeRevision,
+            List.of(newIds.get(0), newIds.get(2), newIds.get(1))));
+        assertThrows(BusinessException.class, () -> invokeReorder(structure, fixture.projectId(), floorId, afterRevision,
+            List.of(secondFloorSpaceId, newIds.get(1), newIds.get(2))));
+        assertThrows(BusinessException.class, () -> invokeReorder(structure, fixture.projectId(), floorId, afterRevision,
+            List.of(newIds.get(0), newIds.get(1))));
+        assertThrows(BusinessException.class, () -> invokeReorder(structure, fixture.projectId(), floorId, afterRevision,
+            List.of(newIds.get(0), newIds.get(0), newIds.get(2))));
+        assertEquals(afterRevision, structure.get(fixture.projectId()).revision());
+        assertEquals(List.of("会议室", "大厅", "茶水间"), jdbc.query("select name from office_project_space where floor_id = ? order by sort_order",
+            (rs, index) -> rs.getString(1), floorId));
+    }
+
+    private static void invokeReorder(SpaceStructureService service, String projectId, String floorId,
+                                      Integer revision, List<String> spaceIds) {
+        service.reorderFloorSpaces(projectId, floorId, revision, spaceIds);
+    }
+
     private void awaitTreeWaitingForFloor() {
         var observer = new JdbcTemplate(new DriverManagerDataSource(URL, USER, PASSWORD));
         for (int attempt = 0; attempt < 100; attempt++) {

@@ -459,10 +459,13 @@ export function useFloorDrawingUpload(options: {
     }
     forgetRecognitionTask()
     const ticket = recognitionSequence
+    // 切楼层/离开页面后界面轮询停止，但已发起的识别仍属于原楼层，拿到任务编号后必须落盘供回来恢复。
     const isCurrent = () => !disposed && options.canEdit.value && ticket === recognitionSequence
       && api.projectId === floorId && store.workspaceId === floorId && auth.storageScope.value === scope
       && auth.sessionGeneration.value === generation && !auth.sessionChangePending.value
       && recognitionTaskMatchesDrawing(file, store.files[0])
+    const canSubmitForFloor = () => options.canEdit.value && auth.storageScope.value === scope
+      && auth.sessionGeneration.value === generation && !auth.sessionChangePending.value
     state.activeFile = file.name
     state.isParsing = true
     state.parseError = null
@@ -470,8 +473,13 @@ export function useFloorDrawingUpload(options: {
     state.recognitionSource = null
     state.analysisId = null
     resetZoneOverwriteDialog()
+    const kind = drawingFileKind(file.name)
+    const isCad = kind === 'CAD'
+    const pageNumber = kind === 'PDF' ? (state.pdfPages[file.name] ?? 1) : 1
     try {
-      if (!await store.flushPendingCanvasSave() || !isCurrent()) {
+      const saved = await store.flushPendingCanvasSave()
+      if (!canSubmitForFloor()) return
+      if (!saved) {
         if (isCurrent()) state.parseError = '当前图纸尚未保存成功，请稍后重试'
         return
       }
@@ -479,20 +487,17 @@ export function useFloorDrawingUpload(options: {
       let rawFile = fileMap.get(fileKey(file))
       if (!rawFile && !file.mock) {
         rawFile = await loadFloorFile(file.name, scope, floorId, file.drawingId)
-        if (!isCurrent()) return
+        if (!canSubmitForFloor()) return
         if (rawFile) {
           fileMap.set(fileKey(file), rawFile)
-          syncLocalPreview()
+          if (isCurrent()) syncLocalPreview()
         }
       }
       if (!rawFile) {
-        state.parseError = '找不到对应的文件，请重新上传'
+        if (isCurrent()) state.parseError = '找不到对应的文件，请重新上传'
         return
       }
 
-      const kind = drawingFileKind(file.name)
-      const isCad = kind === 'CAD'
-      const pageNumber = kind === 'PDF' ? (state.pdfPages[file.name] ?? 1) : 1
       if (!Number.isInteger(pageNumber) || pageNumber < 1) {
         throw new Error('请输入从 1 开始的整数 PDF 页码')
       }
@@ -503,16 +508,18 @@ export function useFloorDrawingUpload(options: {
         sourceName: file.name,
         pageNumber,
       })
-      if (!isCurrent()) return
-      state.recognitionSource = isCad ? 'cad' : 'vision'
-      state.analysisId = result.analysisId
-      state.task = {
+      if (!canSubmitForFloor()) return
+      const task: StoredRecognitionTask = {
         analysisId: result.analysisId, name: file.name, size: file.size,
-        drawingId: file.drawingId, projectId: floorId, pageNumber, source: state.recognitionSource,
+        drawingId: file.drawingId, projectId: floorId, pageNumber, source: isCad ? 'cad' : 'vision',
         autoApply: options.autoApplyRecognition, overwriteBaseline,
         ...(recognizeOptions.overwriteZones ? { overwriteZones: true } : {}),
       }
-      persistTask()
+      writeRecognitionTask(scope, task)
+      if (!isCurrent()) return
+      state.recognitionSource = task.source
+      state.analysisId = result.analysisId
+      state.task = task
       await pollRecognition(result.analysisId, ticket)
     } catch (e: any) {
       if (!isCurrent()) return

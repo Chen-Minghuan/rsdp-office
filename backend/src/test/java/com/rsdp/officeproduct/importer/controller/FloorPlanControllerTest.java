@@ -40,4 +40,29 @@ class FloorPlanControllerTest {
         verify(floorPlanService, never()).analyze(any(), any(), any(), any(), any(), any(), anyInt());
         verify(jobService, never()).start(any(), any(), any(), any(), anyInt());
     }
+
+    @Test
+    void cadWithBackgroundFlagStartsBackgroundJobInsteadOfSynchronousAnalyze() throws Exception {
+        FloorPlanService floorPlanService = mock(FloorPlanService.class);
+        FloorPlanDimensionService dimensionService = mock(FloorPlanDimensionService.class);
+        FloorPlanJobService jobService = mock(FloorPlanJobService.class);
+        SpaceFloorModeService modeService = mock(SpaceFloorModeService.class);
+        when(jobService.startCad(any(), eq("OFLR-1"), eq("1F.dwg"), anyString()))
+            .thenReturn(java.util.Map.of("analysisId", "FPA-CAD1", "taskId", "TASK-FPA-CAD1"));
+        MockMvc mvc = MockMvcBuilders.standaloneSetup(new FloorPlanController(
+            floorPlanService, dimensionService, jobService, new VisionProperties(), modeService))
+            .setControllerAdvice(new GlobalExceptionHandler()).build();
+
+        mvc.perform(multipart("/api/v1/floor-plan/analyze")
+                .file(new MockMultipartFile("cad", "1F.dwg", "application/octet-stream", new byte[100]))
+                .param("projectId", "OFLR-1")
+                .param("sourceName", "1F.dwg")
+                .param("background", "true"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.analysisId").value("FPA-CAD1"));
+
+        verify(jobService).startCad(any(), eq("OFLR-1"), eq("1F.dwg"), anyString());
+        verify(floorPlanService, never()).analyze(any(), any(), any(), any(), any(), any(), anyInt());
+        verify(jobService, never()).start(any(), any(), any(), any(), anyInt());
+    }
 }

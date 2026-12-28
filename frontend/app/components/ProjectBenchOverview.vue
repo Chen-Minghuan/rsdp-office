@@ -11,6 +11,7 @@ import { isSchemeSlot, schemeStateSlots } from '~/utils/schemeSlots'
 import { ZONE_TYPES } from '~/utils/sample'
 import type { DecisionCategory, DecisionExtractResponse, DecisionProfile, DecisionProjectStats } from '~/utils/decisionCard'
 import { orderedQuestionIds } from '~/utils/decisionCard'
+import { orderZonesByStructureFloor } from '~/utils/spaceStructureDraft'
 
 const props = defineProps<{ project: WorkspaceProject; floorId: string }>()
 const store = useOfficeStore()
@@ -515,9 +516,12 @@ function zoneUsageLabel(type: string | undefined) {
   return ZONE_TYPES.find(([value]) => value === type)?.[1] || type || '未设置用途'
 }
 
+const tableStructureFloor = computed(() => workspace.spaceStructure && workspace.spaceStructureProjectId === props.project.projectId
+  ? workspace.spaceStructure.floors.find(floor => floor.floorId === props.floorId) || null : null)
+
 const zoneRows = computed(() => {
   const mismatches = new Map(store.proposalFurnitureCartMismatches.map(item => [item.zoneId, item]))
-  return store.zones.map(zone => {
+  return orderZonesByStructureFloor(store.zones, tableStructureFloor.value).map(zone => {
     const modules = store.furnitureForZone(zone.id)
     const missing = mismatches.get(zone.id)?.missing.reduce((total, item) => total + item.quantity, 0) ?? 0
     const area = zone.polygon && !ringProblem(zone.polygon) ? zoneMeasurements(zone).area : null

@@ -181,6 +181,10 @@ public class OfficeService {
                 }
             }
         }
+        boolean replaceStructureSpaces = Boolean.TRUE.equals(request.getReplaceStructureSpaces());
+        if (replaceStructureSpaces && (transaction == null || clearCart || !"overview".equals(request.getMode()))) {
+            throw new BusinessException("结构空间整体替换只能在识别覆盖事务中进行");
+        }
         if ("design".equals(request.getMode())) {
             OfficeCanvasReviewPolicy.requireZoneLayoutReady(objects, request.getDesignZoneId());
         }
@@ -246,7 +250,11 @@ public class OfficeService {
         canvas.setBlank(request.getBlank() != null ? request.getBlank() : false);
         canvas.setCreatedAt(LocalDateTime.now());
         if (canvasMapper.insert(canvas) != 1 && transaction != null) throw new BusinessException("画布保存失败");
-        spaceStructureSynchronizer.syncFloorFromCanvas(projectId, renamedZones);
+        if (replaceStructureSpaces) {
+            spaceStructureSynchronizer.replaceFloorFromRecognition(projectId, renamedZones);
+        } else {
+            spaceStructureSynchronizer.syncFloorFromCanvas(projectId, renamedZones);
+        }
         if (clearCart) cartMapper.delete(new QueryWrapper<OfficeCart>().eq("project_id", projectId));
         if (cartChange != null) applyCanvasCartChange(projectId, cartChange);
         if (clearCart || cartChange != null || latest != null && revision > latest.getRevision()) canvasMapper.retireProposalConfirmations(projectId);
