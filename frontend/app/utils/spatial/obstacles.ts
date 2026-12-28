@@ -6,13 +6,16 @@ import { polygonBounds } from './geometry'
 
 // 与 Java OfficeOpeningGeometry 的门洞长度契约一致，容差只吸收坐标投影尾差。
 export const MIN_DOOR_OPENING_LENGTH_MM = 10
+export const DEFAULT_SLIDING_DOOR_CLEARANCE_MM = 600
+export const MIN_SLIDING_DOOR_CLEARANCE_MM = 100
+export const MIN_DOUBLE_DOOR_LEAF_MM = 100
 
 export function validDoorOpeningLength(lengthMm: number) {
   return Number.isFinite(lengthMm) && lengthMm >= MIN_DOOR_OPENING_LENGTH_MM - 1e-6
 }
 
 export function obstacleLabel(kind: SpatialObstacleKind) {
-  return ({ COLUMN: '柱', SHAFT: '井道', NO_PLACEMENT: '禁放区', DOOR_OPENING: '门洞', DOOR_CLEARANCE: '门洞净空', WINDOW: '窗', OTHER: '固定障碍' } as const)[kind]
+  return ({ COLUMN: '柱', SHAFT: '井道', NO_PLACEMENT: '禁放区', DOOR_OPENING: '门洞', DOOR_CLEARANCE: '门洞净空', DOUBLE_DOOR: '双开门', SLIDING_DOOR: '推拉门', WINDOW: '窗', OTHER: '固定障碍' } as const)[kind]
 }
 
 /** 窗的语义是中心线；1mm 标注带仅兼容既有 POLYGON 存储/校验，不代表实际窗厚。 */
@@ -330,9 +333,23 @@ function pointOnFiniteWall(point: RingPoint, a: RingPoint, b: RingPoint) {
 /** 两条径向边都可成为真实墙边：凸/直角墙角不得把另一条贴墙边误判为穿越。 */
 function doorAttachedWallEdges(zone: ZoneObject, obstacle: SpatialObstacle, hostEdgeIndex: number) {
   const attached = new Set<number>([hostEdgeIndex])
+  const room = (zone.polygon || []).map(([x, y]): RingPoint => [x, -y])
+  if (obstacle.kind === 'DOUBLE_DOOR') {
+    const parts = doubleDoorParts(obstacle)
+    if (!parts) return attached
+    const pairs: Array<[RingPoint, RingPoint]> = [
+      [parts.wallStart, parts.wallEnd],
+      [parts.wallStart, parts.leftTip],
+      [parts.wallEnd, parts.rightTip],
+    ]
+    room.forEach((a, index) => {
+      const b = room[(index + 1) % room.length]!
+      if (pairs.some(([p, q]) => pointOnFiniteWall(p, a, b) && pointOnFiniteWall(q, a, b))) attached.add(index)
+    })
+    return attached
+  }
   const parts = doorParts(obstacle)
   if (!parts) return attached
-  const room = (zone.polygon || []).map(([x, y]): RingPoint => [x, -y])
   const ends = [parts.leaf, parts.opening].map(vector => [parts.hinge.x + vector.x, parts.hinge.y + vector.y] as RingPoint)
   const hinge: RingPoint = [parts.hinge.x, parts.hinge.y]
   room.forEach((a, index) => {
@@ -460,6 +477,8 @@ export function moveObstacle(obstacle: SpatialObstacle, dx: number, dy: number):
 export function snapObstacleToZone(zone: ZoneObject, obstacle: SpatialObstacle, toleranceMm: number, { preserveDoorRadius = false } = {}) {
   if (obstacle.kind === 'WINDOW' || obstacle.kind === 'DOOR_OPENING') return snapWindowToZone(zone, obstacle, toleranceMm)
   if (obstacle.kind === 'DOOR_CLEARANCE') return snapDoorToZone(zone, obstacle, toleranceMm, preserveDoorRadius)
+  if (obstacle.kind === 'DOUBLE_DOOR') return snapDoubleDoorToZone(zone, obstacle, toleranceMm)
+  if (obstacle.kind === 'SLIDING_DOOR') return snapSlidingDoorToZone(zone, obstacle, toleranceMm)
   const unchanged = { obstacle, snapped: false, edgeIndex: null as number | null }
   if (!['COLUMN', 'SHAFT', 'WINDOW'].includes(obstacle.kind) || obstacle.geometry.outer.length !== 4 || zone.reviewUnit !== 'mm' || !Number.isFinite(toleranceMm) || toleranceMm <= 0) return unchanged
   const bounds = polygonBounds(obstacle.geometry), ring = zone.polygon?.map(([x, y]): [number, number] => [x, -y])
@@ -492,6 +511,12 @@ export function reshapeObstacle(obstacle: SpatialObstacle, handle: string, point
     const parts = doorParts(obstacle)
     if (!parts) return null
     next = resizeDoorClearance(obstacle, Math.hypot(point.x - parts.hinge.x, point.y - parts.hinge.y))
+  } else if (obstacle.kind === 'SLIDING_DOOR' && handle === 'depth') {
+    const parts = slidingDoorParts(obstacle)
+    if (!parts) return null
+    const rawDepth = (point.x - parts.wallStart[0]) * parts.nx + (point.y - parts.wallStart[1]) * parts.ny
+    const nextDepth = Math.max(MIN_SLIDING_DOOR_CLEARANCE_MM, Math.round(rawDepth))
+    next = buildSlidingDoorObstacle(obstacle.spaceId!, parts.wallStart, parts.wallEnd, { x: parts.nx, y: parts.ny }, nextDepth, obstacle.obstacleId)
   } else {
     if (obstacle.geometry.outer.length !== 4) return null
     const index = Number(handle), anchor = obstacle.geometry.outer[(index + 2) % 4]
@@ -502,4 +527,528 @@ export function reshapeObstacle(obstacle: SpatialObstacle, handle: string, point
   next.source = obstacle.source
   next.excludesFloorArea = obstacle.excludesFloorArea
   return next
+}
+
+export interface DoubleDoorParts {
+  wallStart: [number, number]
+  wallEnd: [number, number]
+  leftTip: [number, number]
+  rightTip: [number, number]
+  leftWidthMm: number
+  rightWidthMm: number
+  totalWidthMm: number
+  ux: number
+  uy: number
+  nx: number
+  ny: number
+}
+
+export function doubleDoorParts(obstacle: SpatialObstacle): DoubleDoorParts | null {
+  if (obstacle.kind !== 'DOUBLE_DOOR') return null
+  const outer = obstacle.geometry.outer
+  if (outer.length < 6) return null
+  const wallStart = outer[0]! as [number, number]
+  const leftTip = outer[1]! as [number, number]
+  const rightTip = outer[outer.length - 2]! as [number, number]
+  const wallEnd = outer[outer.length - 1]! as [number, number]
+  const dx = wallEnd[0] - wallStart[0], dy = wallEnd[1] - wallStart[1]
+  const totalWidthMm = Math.hypot(dx, dy)
+  const leftWidthMm = Math.hypot(leftTip[0] - wallStart[0], leftTip[1] - wallStart[1])
+  const rightWidthMm = Math.hypot(rightTip[0] - wallEnd[0], rightTip[1] - wallEnd[1])
+  if (!Number.isFinite(totalWidthMm) || totalWidthMm < MIN_DOUBLE_DOOR_LEAF_MM * 2 - 1e-6) return null
+  if (!Number.isFinite(leftWidthMm) || leftWidthMm < 1 || !Number.isFinite(rightWidthMm) || rightWidthMm < 1) return null
+  return {
+    wallStart, wallEnd, leftTip, rightTip,
+    leftWidthMm, rightWidthMm, totalWidthMm,
+    ux: dx / totalWidthMm, uy: dy / totalWidthMm,
+    nx: (leftTip[0] - wallStart[0]) / leftWidthMm,
+    ny: (leftTip[1] - wallStart[1]) / leftWidthMm,
+  }
+}
+
+function buildDoubleDoorObstacle(
+  spaceId: string,
+  wallStart: [number, number],
+  wallEnd: [number, number],
+  normal: { x: number; y: number },
+  leftWidthMm: number,
+  rightWidthMm: number,
+  obstacleId = createUuid(),
+): SpatialObstacle | null {
+  const dx = wallEnd[0] - wallStart[0], dy = wallEnd[1] - wallStart[1]
+  const total = Math.hypot(dx, dy)
+  if (!Number.isFinite(leftWidthMm) || !Number.isFinite(rightWidthMm)
+    || leftWidthMm < MIN_DOUBLE_DOOR_LEAF_MM - 1e-6 || rightWidthMm < MIN_DOUBLE_DOOR_LEAF_MM - 1e-6
+    || total < 1) return null
+  const ux = dx / total, uy = dy / total
+  const segments = 16
+  // Bridge vertex stays slightly off the wall segment so the 35-point ring is strictly non-self-intersecting.
+  const bridgeOffset = Math.min(1, Math.min(leftWidthMm, rightWidthMm) * 0.05)
+  const outer: Array<[number, number]> = [[wallStart[0], wallStart[1]]]
+  for (let i = 0; i < segments; i++) {
+    const theta = (Math.PI / 2) * (i / segments)
+    const c = Math.cos(theta), s = Math.sin(theta)
+    outer.push([
+      wallStart[0] + ux * (leftWidthMm * s) + normal.x * (leftWidthMm * c),
+      wallStart[1] + uy * (leftWidthMm * s) + normal.y * (leftWidthMm * c),
+    ])
+  }
+  outer.push([
+    wallStart[0] + ux * leftWidthMm + normal.x * bridgeOffset,
+    wallStart[1] + uy * leftWidthMm + normal.y * bridgeOffset,
+  ])
+  for (let i = segments - 1; i >= 0; i--) {
+    const theta = (Math.PI / 2) * (i / segments)
+    const c = Math.cos(theta), s = Math.sin(theta)
+    outer.push([
+      wallEnd[0] - ux * (rightWidthMm * s) + normal.x * (rightWidthMm * c),
+      wallEnd[1] - uy * (rightWidthMm * s) + normal.y * (rightWidthMm * c),
+    ])
+  }
+  outer.push([wallEnd[0], wallEnd[1]])
+  return {
+    obstacleId,
+    kind: 'DOUBLE_DOOR',
+    spaceId,
+    geometry: {
+      type: 'POLYGON',
+      coordinateSystem: 'WORLD_MM',
+      outer,
+      outerVertexIds: outer.map((_, index) => obstacleId + '-V-' + index),
+      holes: [],
+      holeVertexIds: [],
+    },
+    excludesFloorArea: false,
+    source: 'MANUAL',
+  }
+}
+
+/** 双开门贴墙生成：沿墙线段生成两个四分之一圆扇形（默认等宽，可通过 ratio 设为子母门）。 */
+export function doubleDoorOnWall(
+  zone: ZoneObject,
+  start: { x: number; y: number },
+  end: { x: number; y: number },
+  ratio = 0.5,
+  obstacleId = createUuid(),
+): SpatialObstacle | null {
+  if (zone.reviewUnit !== 'mm') return null
+  const line = lineOnZoneWall(zone, start, end)
+  if (!line) return null
+  const total = Math.hypot(line[1][0] - line[0][0], line[1][1] - line[0][1])
+  const clampedRatio = Math.max(0.1, Math.min(0.9, ratio))
+  const leftWidthMm = total * clampedRatio
+  const rightWidthMm = total - leftWidthMm
+  if (leftWidthMm < MIN_DOUBLE_DOOR_LEAF_MM - 1e-6 || rightWidthMm < MIN_DOUBLE_DOOR_LEAF_MM - 1e-6) return null
+  const mid = { x: (line[0][0] + line[1][0]) / 2, y: (line[0][1] + line[1][1]) / 2 }
+  const wall = nearestWindowWall(zone, mid)
+  if (!wall) return null
+  const normal = inwardNormalForWall(zone, wall)
+  const candidate = buildDoubleDoorObstacle(zone.id, line[0], line[1], normal, leftWidthMm, rightWidthMm, obstacleId)
+  if (!candidate || !doorFitsZone(zone, candidate, wall.edgeIndex)) return null
+  return candidate
+}
+
+function snapDoubleDoorToZone(zone: ZoneObject, obstacle: SpatialObstacle, toleranceMm: number) {
+  const unchanged = { obstacle, snapped: false, edgeIndex: null as number | null }
+  const parts = doubleDoorParts(obstacle)
+  if (!parts || zone.reviewUnit !== 'mm' || toleranceMm <= 0 || Number.isNaN(toleranceMm)) return unchanged
+  const mid = { x: (parts.wallStart[0] + parts.wallEnd[0]) / 2, y: (parts.wallStart[1] + parts.wallEnd[1]) / 2 }
+  const wall = nearestWindowWall(zone, mid, parts.totalWidthMm)
+  if (!wall || wall.distance > toleranceMm) return unchanged
+  const offset = Math.max(parts.totalWidthMm / 2, Math.min(wall.length - parts.totalWidthMm / 2, (mid.x - wall.a[0]) * wall.ux + (mid.y - wall.a[1]) * wall.uy))
+  const startPt = pointOnWallWorld(wall, offset - parts.totalWidthMm / 2)
+  const endPt = pointOnWallWorld(wall, offset + parts.totalWidthMm / 2)
+  const n = { x: -wall.uy, y: wall.ux }
+  const sideSign = parts.nx * n.x + parts.ny * n.y >= 0 ? 1 : -1
+  const next = buildDoubleDoorObstacle(zone.id, startPt, endPt, { x: n.x * sideSign, y: n.y * sideSign }, parts.leftWidthMm, parts.rightWidthMm, obstacle.obstacleId)
+  if (!next || !doorFitsZone(zone, next, wall.edgeIndex)) return unchanged
+  return { obstacle: { ...obstacle, geometry: next.geometry, excludesFloorArea: false }, snapped: true, edgeIndex: wall.edgeIndex }
+}
+
+/** 沿墙拖动双开门：保持左右扇宽（含子母门比例）与内外开向。 */
+export function moveDoubleDoorOnWall(zone: ZoneObject, obstacle: SpatialObstacle, dx: number, dy: number): SpatialObstacle | null {
+  const parts = doubleDoorParts(obstacle)
+  if (!parts || zone.reviewUnit !== 'mm') return null
+  const oldMid = { x: (parts.wallStart[0] + parts.wallEnd[0]) / 2, y: (parts.wallStart[1] + parts.wallEnd[1]) / 2 }
+  const sourceWall = nearestWindowWall(zone, oldMid)
+  const targetMid = { x: oldMid.x + dx, y: oldMid.y + dy }
+  const targetWall = nearestWindowWall(zone, targetMid, parts.totalWidthMm)
+  if (!sourceWall || !targetWall) return null
+  const sourceInward = inwardNormalForWall(zone, sourceWall)
+  const isInward = parts.nx * sourceInward.x + parts.ny * sourceInward.y >= 0
+  const targetInward = inwardNormalForWall(zone, targetWall)
+  const normal = isInward ? targetInward : { x: -targetInward.x, y: -targetInward.y }
+  const offset = Math.max(parts.totalWidthMm / 2, Math.min(targetWall.length - parts.totalWidthMm / 2, (targetMid.x - targetWall.a[0]) * targetWall.ux + (targetMid.y - targetWall.a[1]) * targetWall.uy))
+  const startPt = pointOnWallWorld(targetWall, offset - parts.totalWidthMm / 2)
+  const endPt = pointOnWallWorld(targetWall, offset + parts.totalWidthMm / 2)
+  const next = buildDoubleDoorObstacle(zone.id, startPt, endPt, normal, parts.leftWidthMm, parts.rightWidthMm, obstacle.obstacleId)
+  if (!next || !doorFitsZone(zone, next, targetWall.edgeIndex)) return null
+  return { ...obstacle, geometry: next.geometry, excludesFloorArea: false }
+}
+
+/** 独立调整双开门左扇宽与右扇宽（支持子母门），保持中心在当前墙段内。 */
+export function resizeDoubleDoor(zone: ZoneObject, obstacle: SpatialObstacle, leftWidthMm: number, rightWidthMm: number): SpatialObstacle | null {
+  const parts = doubleDoorParts(obstacle)
+  if (!parts || zone.reviewUnit !== 'mm') return null
+  if (!Number.isFinite(leftWidthMm) || !Number.isFinite(rightWidthMm)
+    || leftWidthMm < MIN_DOUBLE_DOOR_LEAF_MM - 1e-6 || rightWidthMm < MIN_DOUBLE_DOOR_LEAF_MM - 1e-6) return null
+  const total = leftWidthMm + rightWidthMm
+  const mid = { x: (parts.wallStart[0] + parts.wallEnd[0]) / 2, y: (parts.wallStart[1] + parts.wallEnd[1]) / 2 }
+  const wall = nearestWindowWall(zone, mid)
+  if (!wall || total > wall.length + 0.001) return null
+  const offset = Math.max(total / 2, Math.min(wall.length - total / 2, (mid.x - wall.a[0]) * wall.ux + (mid.y - wall.a[1]) * wall.uy))
+  const startPt = pointOnWallWorld(wall, offset - total / 2)
+  const endPt = pointOnWallWorld(wall, offset + total / 2)
+  const next = buildDoubleDoorObstacle(zone.id, startPt, endPt, { x: parts.nx, y: parts.ny }, leftWidthMm, rightWidthMm, obstacle.obstacleId)
+  if (!next || !doorFitsZone(zone, next, wall.edgeIndex)) return null
+  return { ...obstacle, geometry: next.geometry, excludesFloorArea: false }
+}
+
+/** 切换双开门内外开向。 */
+export function flipDoubleDoorSide(zone: ZoneObject, obstacle: SpatialObstacle): SpatialObstacle | null {
+  const parts = doubleDoorParts(obstacle)
+  if (!parts || zone.reviewUnit !== 'mm') return null
+  const mid = { x: (parts.wallStart[0] + parts.wallEnd[0]) / 2, y: (parts.wallStart[1] + parts.wallEnd[1]) / 2 }
+  const wall = nearestWindowWall(zone, mid)
+  if (!wall) return null
+  const next = buildDoubleDoorObstacle(zone.id, parts.wallStart, parts.wallEnd, { x: -parts.nx, y: -parts.ny }, parts.leftWidthMm, parts.rightWidthMm, obstacle.obstacleId)
+  if (!next || !doorFitsZone(zone, next, wall.edgeIndex)) return null
+  return { ...obstacle, geometry: next.geometry, excludesFloorArea: false }
+}
+
+/** 互换双开门左右扇宽（子母门快速切换主副扇方向）。 */
+export function swapDoubleDoorLeaves(zone: ZoneObject, obstacle: SpatialObstacle): SpatialObstacle | null {
+  const parts = doubleDoorParts(obstacle)
+  if (!parts || zone.reviewUnit !== 'mm') return null
+  return resizeDoubleDoor(zone, obstacle, parts.rightWidthMm, parts.leftWidthMm)
+}
+
+export interface SlidingDoorParts {
+  wallStart: [number, number]
+  wallEnd: [number, number]
+  clearEnd: [number, number]
+  clearStart: [number, number]
+  widthMm: number
+  depthMm: number
+  ux: number
+  uy: number
+  nx: number
+  ny: number
+}
+
+export function slidingDoorParts(obstacle: SpatialObstacle): SlidingDoorParts | null {
+  if (obstacle.kind !== 'SLIDING_DOOR') return null
+  const outer = obstacle.geometry.outer
+  if (outer.length !== 4) return null
+  const [wallStart, wallEnd, clearEnd, clearStart] = outer as [[number, number], [number, number], [number, number], [number, number]]
+  const dx = wallEnd[0] - wallStart[0], dy = wallEnd[1] - wallStart[1]
+  const widthMm = Math.hypot(dx, dy)
+  const ndx = clearStart[0] - wallStart[0], ndy = clearStart[1] - wallStart[1]
+  const depthMm = Math.hypot(ndx, ndy)
+  if (!Number.isFinite(widthMm) || widthMm < 1 || !Number.isFinite(depthMm) || depthMm < 1) return null
+  return {
+    wallStart, wallEnd, clearEnd, clearStart,
+    widthMm, depthMm,
+    ux: dx / widthMm, uy: dy / widthMm,
+    nx: ndx / depthMm, ny: ndy / depthMm,
+  }
+}
+
+function buildSlidingDoorObstacle(
+  spaceId: string,
+  wallStart: [number, number],
+  wallEnd: [number, number],
+  normal: { x: number; y: number },
+  depthMm: number,
+  obstacleId = createUuid(),
+): SpatialObstacle | null {
+  const widthMm = Math.hypot(wallEnd[0] - wallStart[0], wallEnd[1] - wallStart[1])
+  if (!validDoorOpeningLength(widthMm) || !Number.isFinite(depthMm) || depthMm < MIN_SLIDING_DOOR_CLEARANCE_MM - 1e-6) return null
+  const outer: Array<[number, number]> = [
+    [wallStart[0], wallStart[1]],
+    [wallEnd[0], wallEnd[1]],
+    [wallEnd[0] + normal.x * depthMm, wallEnd[1] + normal.y * depthMm],
+    [wallStart[0] + normal.x * depthMm, wallStart[1] + normal.y * depthMm],
+  ]
+  return {
+    obstacleId,
+    kind: 'SLIDING_DOOR',
+    spaceId,
+    geometry: {
+      type: 'POLYGON',
+      coordinateSystem: 'WORLD_MM',
+      outer,
+      outerVertexIds: outer.map((_, index) => obstacleId + '-V-' + index),
+      holes: [],
+      holeVertexIds: [],
+    },
+    excludesFloorArea: false,
+    source: 'MANUAL',
+  }
+}
+
+function inwardNormalForWall(zone: ZoneObject, wall: NonNullable<ReturnType<typeof nearestWindowWall>>) {
+  const room = (zone.polygon || []).map(([x, y]): RingPoint => [x, -y])
+  const n = { x: -wall.uy, y: wall.ux }
+  const mid: RingPoint = [wall.a[0] + wall.ux * wall.length / 2 + n.x, wall.a[1] + wall.uy * wall.length / 2 + n.y]
+  const sign = room.length >= 3 && pointInRing(mid, room) ? 1 : -1
+  return { x: n.x * sign, y: n.y * sign }
+}
+
+/** 推拉门贴墙生成：沿墙线段 `[start, end]` 向室内（或指定法线）展开固定深度的门前净空禁放区。 */
+export function slidingDoorOnWall(
+  zone: ZoneObject,
+  start: { x: number; y: number },
+  end: { x: number; y: number },
+  depthMm = DEFAULT_SLIDING_DOOR_CLEARANCE_MM,
+  obstacleId = createUuid(),
+): SpatialObstacle | null {
+  if (zone.reviewUnit !== 'mm') return null
+  const line = lineOnZoneWall(zone, start, end)
+  if (!line) return null
+  const mid = { x: (line[0][0] + line[1][0]) / 2, y: (line[0][1] + line[1][1]) / 2 }
+  const wall = nearestWindowWall(zone, mid)
+  if (!wall) return null
+  const normal = inwardNormalForWall(zone, wall)
+  const candidate = buildSlidingDoorObstacle(zone.id, line[0], line[1], normal, depthMm, obstacleId)
+  if (!candidate || !doorFitsZone(zone, candidate, wall.edgeIndex)) return null
+  return candidate
+}
+
+function snapSlidingDoorToZone(zone: ZoneObject, obstacle: SpatialObstacle, toleranceMm: number) {
+  const unchanged = { obstacle, snapped: false, edgeIndex: null as number | null }
+  const parts = slidingDoorParts(obstacle)
+  if (!parts || zone.reviewUnit !== 'mm' || toleranceMm <= 0 || Number.isNaN(toleranceMm)) return unchanged
+  const mid = { x: (parts.wallStart[0] + parts.wallEnd[0]) / 2, y: (parts.wallStart[1] + parts.wallEnd[1]) / 2 }
+  const wall = nearestWindowWall(zone, mid, parts.widthMm)
+  if (!wall || wall.distance > toleranceMm) return unchanged
+  const offset = Math.max(parts.widthMm / 2, Math.min(wall.length - parts.widthMm / 2, (mid.x - wall.a[0]) * wall.ux + (mid.y - wall.a[1]) * wall.uy))
+  const startPt = pointOnWallWorld(wall, offset - parts.widthMm / 2)
+  const endPt = pointOnWallWorld(wall, offset + parts.widthMm / 2)
+  const n = { x: -wall.uy, y: wall.ux }
+  const sideSign = parts.nx * n.x + parts.ny * n.y >= 0 ? 1 : -1
+  const next = buildSlidingDoorObstacle(zone.id, startPt, endPt, { x: n.x * sideSign, y: n.y * sideSign }, parts.depthMm, obstacle.obstacleId)
+  if (!next || !doorFitsZone(zone, next, wall.edgeIndex)) return unchanged
+  return { obstacle: { ...obstacle, geometry: next.geometry, excludesFloorArea: false }, snapped: true, edgeIndex: wall.edgeIndex }
+}
+
+/** 沿墙拖动推拉门：保持门宽、净空深度及内外侧语义不变。 */
+export function moveSlidingDoorOnWall(zone: ZoneObject, obstacle: SpatialObstacle, dx: number, dy: number): SpatialObstacle | null {
+  const parts = slidingDoorParts(obstacle)
+  if (!parts || zone.reviewUnit !== 'mm') return null
+  const oldMid = { x: (parts.wallStart[0] + parts.wallEnd[0]) / 2, y: (parts.wallStart[1] + parts.wallEnd[1]) / 2 }
+  const sourceWall = nearestWindowWall(zone, oldMid)
+  const targetMid = { x: oldMid.x + dx, y: oldMid.y + dy }
+  const targetWall = nearestWindowWall(zone, targetMid, parts.widthMm)
+  if (!sourceWall || !targetWall) return null
+  const sourceInward = inwardNormalForWall(zone, sourceWall)
+  const isInward = parts.nx * sourceInward.x + parts.ny * sourceInward.y >= 0
+  const targetInward = inwardNormalForWall(zone, targetWall)
+  const normal = isInward ? targetInward : { x: -targetInward.x, y: -targetInward.y }
+  const offset = Math.max(parts.widthMm / 2, Math.min(targetWall.length - parts.widthMm / 2, (targetMid.x - targetWall.a[0]) * targetWall.ux + (targetMid.y - targetWall.a[1]) * targetWall.uy))
+  const startPt = pointOnWallWorld(targetWall, offset - parts.widthMm / 2)
+  const endPt = pointOnWallWorld(targetWall, offset + parts.widthMm / 2)
+  const next = buildSlidingDoorObstacle(zone.id, startPt, endPt, normal, parts.depthMm, obstacle.obstacleId)
+  if (!next || !doorFitsZone(zone, next, targetWall.edgeIndex)) return null
+  return { ...obstacle, geometry: next.geometry, excludesFloorArea: false }
+}
+
+/** 调整推拉门门宽与/或门前净空深度（保持中心点在所在墙段内）。 */
+export function resizeSlidingDoor(zone: ZoneObject, obstacle: SpatialObstacle, widthMm: number, depthMm?: number): SpatialObstacle | null {
+  const parts = slidingDoorParts(obstacle)
+  if (!parts || zone.reviewUnit !== 'mm') return null
+  const nextDepth = depthMm === undefined ? parts.depthMm : depthMm
+  if (!validDoorOpeningLength(widthMm) || !Number.isFinite(nextDepth) || nextDepth < MIN_SLIDING_DOOR_CLEARANCE_MM - 1e-6) return null
+  const mid = { x: (parts.wallStart[0] + parts.wallEnd[0]) / 2, y: (parts.wallStart[1] + parts.wallEnd[1]) / 2 }
+  const wall = nearestWindowWall(zone, mid)
+  if (!wall || widthMm > wall.length + 0.001) return null
+  const offset = Math.max(widthMm / 2, Math.min(wall.length - widthMm / 2, (mid.x - wall.a[0]) * wall.ux + (mid.y - wall.a[1]) * wall.uy))
+  const startPt = pointOnWallWorld(wall, offset - widthMm / 2)
+  const endPt = pointOnWallWorld(wall, offset + widthMm / 2)
+  const next = buildSlidingDoorObstacle(zone.id, startPt, endPt, { x: parts.nx, y: parts.ny }, nextDepth, obstacle.obstacleId)
+  if (!next || !doorFitsZone(zone, next, wall.edgeIndex)) return null
+  return { ...obstacle, geometry: next.geometry, excludesFloorArea: false }
+}
+
+/** 切换推拉门前净空禁放区所在侧（室内/室外）。 */
+export function flipSlidingDoorSide(zone: ZoneObject, obstacle: SpatialObstacle): SpatialObstacle | null {
+  const parts = slidingDoorParts(obstacle)
+  if (!parts || zone.reviewUnit !== 'mm') return null
+  const mid = { x: (parts.wallStart[0] + parts.wallEnd[0]) / 2, y: (parts.wallStart[1] + parts.wallEnd[1]) / 2 }
+  const wall = nearestWindowWall(zone, mid)
+  if (!wall) return null
+  const next = buildSlidingDoorObstacle(zone.id, parts.wallStart, parts.wallEnd, { x: -parts.nx, y: -parts.ny }, parts.depthMm, obstacle.obstacleId)
+  if (!next || !doorFitsZone(zone, next, wall.edgeIndex)) return null
+  return { ...obstacle, geometry: next.geometry, excludesFloorArea: false }
+}
+
+export interface WallObstacleDistances {
+  edgeIndex: number
+  wallLengthMm: number
+  startDistanceMm: number
+  widthMm: number
+  endDistanceMm: number
+  wallStartCanvas: [number, number]
+  segStartCanvas: [number, number]
+  segEndCanvas: [number, number]
+  wallEndCanvas: [number, number]
+  wallNormalCanvas: [number, number]
+}
+
+function pointOnWallWorld(wall: ReturnType<typeof windowWallEdges>[number], t: number): [number, number] {
+  return [wall.a[0] + wall.ux * t, wall.a[1] + wall.uy * t]
+}
+
+function worldToCanvasPoint([x, y]: [number, number]): [number, number] {
+  return [x, -y]
+}
+
+/**
+ * Computes the host wall segment distances for wall-mounted obstacles
+ * (`DOOR_CLEARANCE`, `DOOR_OPENING`, `WINDOW`) in millimeters, returning
+ * endpoints in canvas Y-down coordinates for screen-space dimension overlays.
+ */
+export function wallObstacleDistances(zone: ZoneObject, obstacle: SpatialObstacle): WallObstacleDistances | null {
+  if (zone.reviewUnit !== 'mm') return null
+  if (obstacle.kind !== 'DOOR_CLEARANCE' && obstacle.kind !== 'DOUBLE_DOOR' && obstacle.kind !== 'SLIDING_DOOR' && obstacle.kind !== 'DOOR_OPENING' && obstacle.kind !== 'WINDOW') return null
+
+  let wall: ReturnType<typeof nearestWindowWall> | undefined
+  let segStart = 0
+  let segEnd = 0
+
+  if (obstacle.kind === 'DOOR_CLEARANCE') {
+    const parts = doorParts(obstacle)
+    if (!parts) return null
+    wall = nearestWindowWall(zone, parts.hinge)
+    if (!wall) return null
+    const tHinge = (parts.hinge.x - wall.a[0]) * wall.ux + (parts.hinge.y - wall.a[1]) * wall.uy
+    const leafProj = Math.abs(parts.leaf.x * wall.ux + parts.leaf.y * wall.uy)
+    const openingProj = Math.abs(parts.opening.x * wall.ux + parts.opening.y * wall.uy)
+    const along = openingProj > leafProj ? parts.opening : parts.leaf
+    const alongProj = along.x * wall.ux + along.y * wall.uy
+    const tOther = tHinge + alongProj
+    segStart = Math.max(0, Math.min(tHinge, tOther))
+    segEnd = Math.min(wall.length, Math.max(tHinge, tOther))
+  } else if (obstacle.kind === 'DOUBLE_DOOR') {
+    const parts = doubleDoorParts(obstacle)
+    if (!parts) return null
+    const mid = { x: (parts.wallStart[0] + parts.wallEnd[0]) / 2, y: (parts.wallStart[1] + parts.wallEnd[1]) / 2 }
+    wall = nearestWindowWall(zone, mid)
+    if (!wall) return null
+    const t0 = (parts.wallStart[0] - wall.a[0]) * wall.ux + (parts.wallStart[1] - wall.a[1]) * wall.uy
+    const t1 = (parts.wallEnd[0] - wall.a[0]) * wall.ux + (parts.wallEnd[1] - wall.a[1]) * wall.uy
+    segStart = Math.max(0, Math.min(t0, t1))
+    segEnd = Math.min(wall.length, Math.max(t0, t1))
+  } else if (obstacle.kind === 'SLIDING_DOOR') {
+    const parts = slidingDoorParts(obstacle)
+    if (!parts) return null
+    const mid = { x: (parts.wallStart[0] + parts.wallEnd[0]) / 2, y: (parts.wallStart[1] + parts.wallEnd[1]) / 2 }
+    wall = nearestWindowWall(zone, mid)
+    if (!wall) return null
+    const t0 = (parts.wallStart[0] - wall.a[0]) * wall.ux + (parts.wallStart[1] - wall.a[1]) * wall.uy
+    const t1 = (parts.wallEnd[0] - wall.a[0]) * wall.ux + (parts.wallEnd[1] - wall.a[1]) * wall.uy
+    segStart = Math.max(0, Math.min(t0, t1))
+    segEnd = Math.min(wall.length, Math.max(t0, t1))
+  } else {
+    const line = windowLinePoints(obstacle)
+    if (line.length !== 2) return null
+    const mid = { x: (line[0]![0] + line[1]![0]) / 2, y: (line[0]![1] + line[1]![1]) / 2 }
+    wall = nearestWindowWall(zone, mid)
+    if (!wall) return null
+    const t0 = (line[0]![0] - wall.a[0]) * wall.ux + (line[0]![1] - wall.a[1]) * wall.uy
+    const t1 = (line[1]![0] - wall.a[0]) * wall.ux + (line[1]![1] - wall.a[1]) * wall.uy
+    segStart = Math.max(0, Math.min(t0, t1))
+    segEnd = Math.min(wall.length, Math.max(t0, t1))
+  }
+
+  const widthMm = Math.max(0, segEnd - segStart)
+  const room = (zone.polygon || []).map(([x, y]): RingPoint => [x, -y])
+  const nWorld = { x: -wall.uy, y: wall.ux }
+  const midWorld: RingPoint = [wall.a[0] + wall.ux * wall.length / 2 + nWorld.x, wall.a[1] + wall.uy * wall.length / 2 + nWorld.y]
+  const inwardSign = room.length >= 3 && pointInRing(midWorld, room) ? 1 : -1
+  // In canvas Y-down coordinates, invert Y component of the inward unit normal.
+  const wallNormalCanvas: [number, number] = [nWorld.x * inwardSign, -nWorld.y * inwardSign]
+
+  return {
+    edgeIndex: wall.edgeIndex,
+    wallLengthMm: wall.length,
+    startDistanceMm: segStart,
+    widthMm,
+    endDistanceMm: Math.max(0, wall.length - segEnd),
+    wallStartCanvas: worldToCanvasPoint(pointOnWallWorld(wall, 0)),
+    segStartCanvas: worldToCanvasPoint(pointOnWallWorld(wall, segStart)),
+    segEndCanvas: worldToCanvasPoint(pointOnWallWorld(wall, segEnd)),
+    wallEndCanvas: worldToCanvasPoint(pointOnWallWorld(wall, wall.length)),
+    wallNormalCanvas,
+  }
+}
+
+/**
+ * Slides a wall-mounted obstacle along its host wall segment so that the
+ * specified wall-corner distance equals `distanceMm`, preserving component width
+ * and door swing orientation while enforcing wall/window fit checks.
+ */
+export function moveWallObstacleByDistance(
+  zone: ZoneObject,
+  obstacle: SpatialObstacle,
+  side: 'start' | 'end',
+  distanceMm: number,
+): SpatialObstacle | null {
+  if (!Number.isFinite(distanceMm) || distanceMm < 0) return null
+  const info = wallObstacleDistances(zone, obstacle)
+  if (!info) return null
+  const wall = windowWallEdges(zone).find(edge => edge.edgeIndex === info.edgeIndex)
+  if (!wall) return null
+  const maxDist = Math.max(0, info.wallLengthMm - info.widthMm)
+  if (distanceMm > maxDist + 0.001) return null
+  const clamped = Math.max(0, Math.min(maxDist, distanceMm))
+  const targetStart = side === 'start' ? clamped : info.wallLengthMm - info.widthMm - clamped
+
+  if (obstacle.kind === 'DOOR_CLEARANCE') {
+    const parts = doorParts(obstacle)
+    if (!parts) return null
+    const tHinge = (parts.hinge.x - wall.a[0]) * wall.ux + (parts.hinge.y - wall.a[1]) * wall.uy
+    const shift = targetStart - info.startDistanceMm
+    const newT = Math.max(0, Math.min(wall.length, tHinge + shift))
+    const newHinge = { x: wall.a[0] + wall.ux * newT, y: wall.a[1] + wall.uy * newT }
+    const leafProj = Math.abs(parts.leaf.x * wall.ux + parts.leaf.y * wall.uy)
+    const openingProj = Math.abs(parts.opening.x * wall.ux + parts.opening.y * wall.uy)
+    const along = openingProj > leafProj ? parts.opening : parts.leaf
+    const across = openingProj > leafProj ? parts.leaf : parts.opening
+    const leafDirection = along.x * wall.ux + along.y * wall.uy >= 0 ? 1 : -1
+    const normal = { x: -wall.uy, y: wall.ux }
+    const openingDirection = across.x * normal.x + across.y * normal.y >= 0 ? 1 : -1
+    const next = fitWallDoor(zone, wall, newHinge, newT, leafDirection, openingDirection, parts.radius, obstacle.obstacleId, true)
+    return next ? { ...obstacle, geometry: next.geometry } : null
+  }
+
+  if (obstacle.kind === 'DOUBLE_DOOR') {
+    const parts = doubleDoorParts(obstacle)
+    if (!parts) return null
+    const startPt = pointOnWallWorld(wall, targetStart)
+    const endPt = pointOnWallWorld(wall, targetStart + info.widthMm)
+    const next = buildDoubleDoorObstacle(zone.id, startPt, endPt, { x: parts.nx, y: parts.ny }, parts.leftWidthMm, parts.rightWidthMm, obstacle.obstacleId)
+    if (!next || !doorFitsZone(zone, next, wall.edgeIndex)) return null
+    return { ...obstacle, geometry: next.geometry, excludesFloorArea: false }
+  }
+
+  if (obstacle.kind === 'SLIDING_DOOR') {
+    const parts = slidingDoorParts(obstacle)
+    if (!parts) return null
+    const startPt = pointOnWallWorld(wall, targetStart)
+    const endPt = pointOnWallWorld(wall, targetStart + info.widthMm)
+    const next = buildSlidingDoorObstacle(zone.id, startPt, endPt, { x: parts.nx, y: parts.ny }, parts.depthMm, obstacle.obstacleId)
+    if (!next || !doorFitsZone(zone, next, wall.edgeIndex)) return null
+    return { ...obstacle, geometry: next.geometry, excludesFloorArea: false }
+  }
+
+  if (obstacle.kind === 'DOOR_OPENING' || obstacle.kind === 'WINDOW') {
+    const startPt = pointOnWallWorld(wall, targetStart)
+    const endPt = pointOnWallWorld(wall, targetStart + info.widthMm)
+    const next = windowLineObstacle(zone.id, { x: startPt[0], y: startPt[1] }, { x: endPt[0], y: endPt[1] }, obstacle.obstacleId)
+    if (!next) return null
+    return { ...obstacle, kind: obstacle.kind, geometry: next.geometry, excludesFloorArea: false }
+  }
+
+  return null
 }

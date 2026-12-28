@@ -260,4 +260,50 @@ for (const opensTo of [-1, 1]) {
     assert.ok(bounds.min.y >= -0.01 && bounds.max.y <= heightMm + 0.01, '缩短后门套与五金均位于墙顶以下')
   }
 }
-console.log('PASS: 家具 3D 模型注册/解析回退/缩放 + 选中/拖动 + 示意模型占地/朝向/提亮 + 窗洞贯通/墙垛/窗楣/立体窗斜墙对齐')
+
+// 双开门（含子母门比例）：3 门框、2 门扇、6 合页、双扇把手、左宽右窄
+for (const opensTo of [-1, 1]) {
+  const doubleDoor = {
+    id: 'DD', label: '双开门', wallIndex: 0, a: [0, 0], b: [1600, 0],
+    widthMm: 1600, heightMm: 2100, wallThicknessMm: 120, wallHeightMm: 2800,
+    opensTo, doorType: 'double', leftLeafRatio: 0.65,
+  }
+  const model = buildDoorModel(doubleDoor)
+  model.updateMatrixWorld(true)
+  assert.equal(model.children.filter(c => c.userData.doorPart === 'frame').length, 3, '双开门两边框与顶框')
+  const leaves = model.children.filter(c => c.userData.doorPart === 'leaf')
+  assert.equal(leaves.length, 2, '双开门两扇门叶')
+  assert.equal(model.children.filter(c => c.userData.doorPart === 'hinge').length, 6, '双开门每扇 3 合页共 6 合页')
+  for (const leaf of leaves) assert.ok(leaf.children.some(c => c.userData.doorPart === 'handle'), '双开门每扇带把手')
+  const leftSlab = leaves[0].children.find(c => c.userData.doorPart === 'slab')
+  const rightSlab = leaves[1].children.find(c => c.userData.doorPart === 'slab')
+  assert.ok(leftSlab.geometry.parameters.width > rightSlab.geometry.parameters.width, '子母门左扇宽度大于右扇宽度')
+  const bounds = new THREE.Box3().setFromObject(model)
+  assert.ok(bounds.min.y >= -0.01 && bounds.max.y <= 2115, '双开门落地且不超出门套高度')
+}
+
+// 推拉门：3 门框、2 滑轨、2 错位透明玻璃门扇、双侧拉手
+{
+  const slidingDoor = {
+    id: 'SD', label: '推拉门', wallIndex: 0, a: [0, 0], b: [1600, 0],
+    widthMm: 1600, heightMm: 2100, wallThicknessMm: 120, wallHeightMm: 2800,
+    opensTo: 1, doorType: 'sliding',
+  }
+  const model = buildDoorModel(slidingDoor)
+  model.updateMatrixWorld(true)
+  assert.equal(model.children.filter(c => c.userData.doorPart === 'frame').length, 3, '推拉门两边框与顶框')
+  assert.equal(model.children.filter(c => c.userData.doorPart === 'track').length, 2, '推拉门上下双滑轨')
+  const leaves = model.children.filter(c => c.userData.doorPart === 'sliding-leaf')
+  assert.equal(leaves.length, 2, '推拉门两扇滑动门叶')
+  assert.ok(leaves[0].position.z !== 0 && leaves[1].position.z !== 0 && Math.sign(leaves[0].position.z) === -Math.sign(leaves[1].position.z), '两扇推拉门在前后滑轨错位')
+  for (const leaf of leaves) {
+    const glass = leaf.children.find(c => c.userData.doorPart === 'glass')
+    assert.ok(glass && glass.material.transparent, '推拉门含透明玻璃')
+    assert.ok(leaf.children.some(c => c.userData.doorPart === 'stile'), '推拉门含竖框')
+    assert.ok(leaf.children.some(c => c.userData.doorPart === 'rail'), '推拉门含横框')
+    assert.equal(leaf.children.filter(c => c.userData.doorPart === 'handle').length, 2, '推拉门含双侧拉手')
+  }
+  const bounds = new THREE.Box3().setFromObject(model)
+  assert.ok(bounds.min.y >= -0.01 && bounds.max.y <= 2115, '推拉门落地且不超出门套高度')
+}
+console.log('PASS: 家具 3D 模型注册/解析回退/缩放 + 选中/拖动 + 示意模型占地/朝向/提亮 + 窗洞贯通/墙垛/窗楣/立体窗斜墙对齐 + 双开门/推拉门 3D 建模')

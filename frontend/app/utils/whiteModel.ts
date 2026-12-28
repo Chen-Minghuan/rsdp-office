@@ -49,6 +49,8 @@ export interface WhiteModelDoor {
   wallThicknessMm: number
   wallHeightMm: number
   opensTo: 1 | -1
+  doorType?: 'single' | 'double' | 'sliding'
+  leftLeafRatio?: number
 }
 
 export interface WhiteModelVolume {
@@ -114,7 +116,7 @@ export function obstacleVolumeStyle(kind: SpatialObstacle['kind']): { heightMm: 
   switch (kind) {
     case 'COLUMN': case 'SHAFT': return { heightMm: WHITE_MODEL_OBSTACLE_FULL_HEIGHT_MM, baseMm: 0, tone: 'column' }
     case 'NO_PLACEMENT': return { heightMm: 2000, baseMm: 0, tone: 'noPlacement' }
-    case 'DOOR_CLEARANCE': return { heightMm: 20, baseMm: 0, tone: 'doorClearance' }
+    case 'DOOR_CLEARANCE': case 'DOUBLE_DOOR': case 'SLIDING_DOOR': return { heightMm: 20, baseMm: 0, tone: 'doorClearance' }
     case 'DOOR_OPENING': return { heightMm: 2100, baseMm: 0, tone: 'obstacle' }
     case 'WINDOW': return { heightMm: 1200, baseMm: 900, tone: 'window' }
     default: return { heightMm: 2000, baseMm: 0, tone: 'obstacle' }
@@ -133,7 +135,7 @@ export const facilityKindLabel: Record<SpatialFacility['kind'], string> = {
 }
 
 export const obstacleKindLabel: Record<SpatialObstacle['kind'], string> = {
-  COLUMN: '柱子', SHAFT: '井道', NO_PLACEMENT: '禁放区', DOOR_OPENING: '门洞', DOOR_CLEARANCE: '门洞净空', WINDOW: '窗', OTHER: '障碍',
+  COLUMN: '柱子', SHAFT: '井道', NO_PLACEMENT: '禁放区', DOOR_OPENING: '门洞', DOOR_CLEARANCE: '门洞净空', DOUBLE_DOOR: '双开门', SLIDING_DOOR: '推拉门', WINDOW: '窗', OTHER: '障碍',
 }
 
 function facilityToCanvas(zone: ZoneObject, facility: SpatialFacility): WhiteModelFacility {
@@ -214,6 +216,40 @@ export function buildWhiteModelScene(zone: ZoneObject, furniture: FurnitureObjec
   }
   const doors: WhiteModelDoor[] = []
   for (const obstacle of zone.obstacles || []) {
+    if (obstacle.kind === 'DOUBLE_DOOR' || obstacle.kind === 'SLIDING_DOOR') {
+      const ring = obstacleRing(zone, obstacle)
+      const isDouble = obstacle.kind === 'DOUBLE_DOOR'
+      if (isDouble ? ring.length < 6 : ring.length < 4) continue
+      const p0 = ring[0]!
+      const p1 = isDouble ? ring.at(-1)! : ring[1]!
+      const match = walls
+        .map((wall, wallIndex) => projectWallLine(wall, wallIndex, [p0, p1]))
+        .filter((choice): choice is NonNullable<typeof choice> => !!choice && validDoorOpeningLength(choice.end - choice.start) && choice.maxDistance <= choice.wall.thicknessMm)
+        .sort((a, b) => a.distance - b.distance)[0]
+      if (!match) continue
+      const { wall, wallIndex, ux, uy, ts, start, end } = match
+      const a: [number, number] = [wall.a[0] + ts[0]! * ux, wall.a[1] + ts[0]! * uy]
+      const b: [number, number] = [wall.a[0] + ts[1]! * ux, wall.a[1] + ts[1]! * uy]
+      const dx = b[0] - a[0], dy = b[1] - a[1], width = Math.hypot(dx, dy)
+      if (width < 10) continue
+      const dirPt = isDouble ? ring[1]! : ring[3]!
+      const opensTo: 1 | -1 = (dirPt[0] - p0[0]) * dy / width - (dirPt[1] - p0[1]) * dx / width >= 0 ? 1 : -1
+      const height = clippedOpeningTop(wall.heightMm, 0, obstacleVolumeStyle('DOOR_OPENING').heightMm)
+      if (height === null) continue
+      const leftLeafRatio = isDouble ? Math.max(0.1, Math.min(0.9, Math.hypot(dirPt[0] - p0[0], dirPt[1] - p0[1]) / width)) : undefined
+      wall.openings ||= []
+      wall.openings.push({ startMm: start, endMm: end, bottomMm: 0, topMm: height })
+      doors.push({
+        id: obstacle.obstacleId,
+        label: obstacle.label || (isDouble ? '双开门' : '推拉门'),
+        wallIndex, a, b, widthMm: width,
+        heightMm: height, wallThicknessMm: wall.thicknessMm, wallHeightMm: wall.heightMm,
+        opensTo,
+        doorType: isDouble ? 'double' : 'sliding',
+        ...(leftLeafRatio !== undefined ? { leftLeafRatio } : {}),
+      })
+      continue
+    }
     if (obstacle.kind !== 'DOOR_CLEARANCE') continue
     const ring = obstacleRing(zone, obstacle)
     // 现有门标注为 铰链 + 弧起点 ... 弧终点；旧矩形/自由净空不猜测实体门。
@@ -262,7 +298,7 @@ export function buildWhiteModelScene(zone: ZoneObject, furniture: FurnitureObjec
   }
   for (const obstacle of zone.obstacles || []) {
     if (obstacle.kind === 'WINDOW' || obstacle.kind === 'DOOR_OPENING') continue
-    if (obstacle.kind === 'DOOR_CLEARANCE' && doors.some(door => door.id === obstacle.obstacleId)) continue
+    if ((obstacle.kind === 'DOOR_CLEARANCE' || obstacle.kind === 'DOUBLE_DOOR' || obstacle.kind === 'SLIDING_DOOR') && doors.some(door => door.id === obstacle.obstacleId)) continue
     const ring = obstacleRing(zone, obstacle)
     if (!ring.length) continue
     const xs = ring.map(p => p[0]), ys = ring.map(p => p[1])
