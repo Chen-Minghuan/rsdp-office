@@ -21,6 +21,7 @@ public class RenderProperties {
     private String storageDirectory = "uploads/render-previews";
     private ProductAgent productAgent = new ProductAgent();
     private GeometryAudit geometryAudit = new GeometryAudit();
+    private ProductHotspots productHotspots = new ProductHotspots();
     private Scheduler scheduler = new Scheduler();
 
     @Data
@@ -80,6 +81,15 @@ public class RenderProperties {
             return selected.baseUrl().isEmpty() && defaultBaseUrl != null
                 ? new Connection(defaultBaseUrl, selected.apiKey()) : selected;
         }
+    }
+
+    @Data
+    public static class ProductHotspots {
+        private double minIou = .35;
+        private double maxCenterOffset = .35;
+        private double minAreaRatio = .4;
+        private double maxAreaRatio = 2.5;
+        private double duplicateIou = .90;
     }
 
     @Data

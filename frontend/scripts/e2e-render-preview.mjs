@@ -122,6 +122,10 @@ try {
             { role: 'PRODUCT_BOARD', url: job.productReferences.sheetUrls[0], sha256: 'mock-board' },
           ]
           if (body.model === bananaModel) job.productReferences.generationImages.push({ role: 'SEMANTIC_PLAN', url: job.planGuideUrl, sha256: 'mock-plan' })
+          if (body.sceneReference.instanceProjections) {
+            job.productReferences.productHotspots = { version: 'product-hotspots-v1', coordinateSystem: 'IMAGE_1000', status: 'PENDING', totalCount: 1, locatedCount: 0,
+              items: [{ furnitureId: 'F1', furnitureReferenceId: 'F1', productReferenceId: 'P1', productId: 'SKU-SELECTED', status: 'PENDING' }] }
+          }
         }
       }
       jobs.unshift(job); byChange.set(body.clientChangeId, job)
@@ -140,6 +144,16 @@ try {
       const job = jobs.find(item => path.endsWith('/' + item.previewId))
       job.status = mode
       if (mode === 'SUCCEEDED') job.imageUrl = '/uploads/render-previews/result.png'
+      const locations = job.productReferences?.productHotspots
+      if (locations && mode === 'SUCCEEDED') job.imageUrl = '/uploads/render-previews/hotspots.png'
+      if (locations?.status === 'PENDING' && mode === 'SUCCEEDED') {
+        if (!job.auditPending) job.auditPending = true
+        else {
+          delete job.auditPending
+          Object.assign(locations, { status: 'READY', locatedCount: 1 })
+          Object.assign(locations.items[0], { status: 'LOCATED', source: 'VISION_VERIFIED', resultBbox1000: [210, 300, 590, 680] })
+        }
+      }
       return respond(job)
     }
     return respond([])
@@ -150,7 +164,10 @@ try {
     if (request.resourceType() === 'fetch' && !(await request.headerValue('cookie'))?.includes('RSDP_SESSION=mock')) {
       return route.fulfill({ status: 401, headers, json: { code: 401, message: '请先登录' } })
     }
-    return route.fulfill({ contentType: 'image/png', headers, body: picture })
+    const reference = submissions.at(-1)?.sceneReference
+    const result = reference?.instanceProjections && request.url().endsWith('/hotspots.png')
+      ? Buffer.from(reference.png.split(',')[1], 'base64') : picture
+    return route.fulfill({ contentType: 'image/png', headers, body: result })
   })
   page = await context.newPage()
   const pageErrors = []
@@ -259,7 +276,7 @@ try {
     store.objectUpdate(() => {
       const item=store.objects.find(item=>item.id==='F1')
       item.productId='SKU-SELECTED'
-      item.productSelection={product:{id:'SKU-SELECTED',name:'所选红色桌',imageUrl:'/uploads/images/product.png'},rotationDeg:0}
+      item.productSelection={product:{id:'SKU-SELECTED',name:'所选红色桌',widthMm:1180,depthMm:590,imageUrl:'/uploads/images/product.png'},rotationDeg:0}
     })
   })
   await open()
@@ -401,6 +418,7 @@ try {
   await page.getByTestId('render-product-images-used').waitFor()
   const withProducts = submissions.at(-1)
   assert.equal(withProducts.model, 'MiniMax-H3-Image')
+  assert.equal(withProducts.sceneReference.instanceProjections, undefined)
   assert.equal(withProducts.referenceMode, 'GUIDE_PRODUCT')
   assert.deepEqual(withProducts.decoration, decorated.decoration)
   assert.ok(withProducts.sceneReference?.png.startsWith('data:image/png;base64,'))
@@ -434,6 +452,69 @@ try {
   assert.equal(fallbackCapture.referenceMode, 'GUIDE_PRODUCT')
   assert.ok(Array.isArray(fallbackCapture.sceneReference?.labelPoints) && fallbackCapture.sceneReference.labelPoints.length === 1)
   assert.notEqual(fallbackCapture.sceneReference.png, withProducts.sceneReference.png, '无保存视角时回退默认机位')
+  const [projection] = fallbackCapture.sceneReference.instanceProjections
+  assert.equal(projection.furnitureId, 'F1')
+  assert.equal(projection.visibility, 'VISIBLE')
+  assert.ok(projection.bbox1000.every(value => Number.isInteger(value) && value >= 0 && value <= 1000))
+  assert.ok(projection.bbox1000[0] < projection.bbox1000[2] && projection.bbox1000[1] < projection.bbox1000[3])
+  const canvas = page.getByTestId('render-product-canvas')
+  await canvas.getByText('正在定位商品…').waitFor()
+  assert.equal(await canvas.locator('rect').count(), 0)
+  await canvas.getByText('已定位 1/1 件商品').waitFor()
+  const hotspot = canvas.locator('rect[data-instance="F1"]')
+  const checkPlacement = async () => {
+    const [photo, box] = await canvas.evaluate(element => ['.layer img', 'rect'].map(selector => element.querySelector(selector).getBoundingClientRect().toJSON()))
+    assert.ok(Math.abs(photo.width / photo.height - 1.5) < .01, JSON.stringify(photo))
+    assert.ok(Math.abs(box.x - photo.x - photo.width * .21) < 1 && Math.abs(box.y - photo.y - photo.height * .3) < 1, JSON.stringify({ photo, box }))
+    assert.ok(Math.abs(box.width - photo.width * .38) < 1 && Math.abs(box.height - photo.height * .38) < 1, JSON.stringify({ photo, box }))
+  }
+  await checkPlacement()
+  await canvas.getByLabel('放大效果图').click()
+  await checkPlacement()
+  await hotspot.click()
+  const panel = canvas.getByTestId('render-product-panel')
+  await panel.getByText('所选红色桌').waitFor()
+  await panel.getByText('1180 mm').waitFor()
+  await panel.getByText('未记录').waitFor()
+  await panel.getByLabel('关闭商品面板').click()
+  const start = await hotspot.boundingBox()
+  await page.mouse.move(start.x + 10, start.y + 10)
+  await page.mouse.down()
+  await page.mouse.move(start.x + 65, start.y + 30, { steps: 5 })
+  await page.mouse.up()
+  assert.ok(Math.abs((await hotspot.boundingBox()).x - start.x - 55) < 1)
+  assert.equal(await panel.count(), 0)
+  await checkPlacement()
+  await canvas.getByLabel('显示商品框').uncheck()
+  assert.equal(await hotspot.count(), 0)
+  await canvas.getByRole('button', { name: '查看商品清单' }).click()
+  await panel.getByText('所选红色桌').click()
+  await panel.getByText('1180 mm').waitFor()
+  await canvas.getByLabel('显示商品框').check()
+  await canvas.getByRole('button', { name: '适应画布' }).click()
+  await checkPlacement()
+
+  const noLocation = structuredClone(jobs[0])
+  noLocation.previewId = 'RPRE-NO-LOCATION'
+  noLocation.createdAt = '2024-01-01T00:00:00Z'
+  noLocation.stale = true
+  noLocation.productReferences.items[0].name = '历史快照商品'
+  const noBoxes = noLocation.productReferences.productHotspots
+  Object.assign(noBoxes, { status: 'UNAVAILABLE', locatedCount: 0 })
+  Object.assign(noBoxes.items[0], { status: 'UNLOCATED', source: undefined, resultBbox1000: undefined, projectedBbox1000: projection.bbox1000 })
+  jobs.push(noLocation)
+  await page.getByRole('button', { name: '刷新记录', exact: true }).click()
+  await hotspot.waitFor()
+  await page.locator('.render-history-item').last().click()
+  await canvas.getByText(/已定位 0\/1 件商品/).waitFor()
+  assert.equal(await hotspot.count(), 0)
+  await canvas.getByRole('button', { name: '查看商品清单' }).click()
+  await panel.getByText('历史快照商品').click()
+  await panel.getByText(/未可靠定位/).waitFor()
+  await page.locator('.render-history-item').first().click()
+  await hotspot.waitFor()
+  assert.equal(await panel.count(), 0)
+  await checkPlacement()
 
   jobs.push({ ...jobs[0], previewId: 'RPRE-FIXED-LEGACY', view: 'ISOMETRIC', style: '历史固定视角', createdAt: '2025-01-01T00:00:00Z',
     geometryAudit: {version:'geometry-audit-v1',status:'PASS',items:[{referenceId:'F1',productReferenceId:'P1',detectionId:'D1',status:'PASS',centerErrorRatio:.01,groundPolygonIou:.9,confidence:.95}]} })
@@ -443,6 +524,7 @@ try {
   assert.match(await page.getByTestId('render-geometry-audit').innerText(), /中心偏移 1.0%/)
 
   await page.locator('.render-history-item').filter({ hasText: 'qwen-image-3.0' }).first().click()
+  assert.equal(await canvas.count(), 0)
   await openInfo()
   await page.getByRole('button', { name:'逐件复核',exact:true }).click()
   await page.getByTestId('render-instance-audit').getByText('桌面缺失').waitFor()

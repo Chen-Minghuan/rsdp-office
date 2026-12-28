@@ -316,7 +316,8 @@ async function generate() {
             const cameraView = readSavedCameraView()
             usedFallbackCamera = !cameraView
             hasSavedCameraView.value = !!cameraView
-            request.sceneReference = captureRenderSceneFromCamera(room, items, request.decoration, cameraView) ?? undefined
+            request.sceneReference = captureRenderSceneFromCamera(room, items, request.decoration, cameraView,
+              modelOption(request.model)?.capabilities.decorOrientationPlan) ?? undefined
           } else {
             request.sceneReference = captureRenderScene(room, items, request.decoration, request.preserveLayout) ?? undefined
           }
@@ -502,7 +503,11 @@ onBeforeUnmount(() => {
             <p v-if="error" role="alert" class="render-error">{{ error }} <button v-if="!auditView && jobs.some(needsPolling)" @click="poll()">重新查询任务</button></p>
             <p v-if="notice" role="status" class="render-hint">{{ notice }}</p>
             <template v-if="selected">
-              <img v-if="selected.status === 'SUCCEEDED' && selected.imageUrl" class="render-image" :src="api.imageUrl(selected.layoutSafeImageUrl || selected.imageUrl)" :alt="selected.zoneName + imageKind(selected)">
+              <OfficeCanvasRenderProductCanvas
+                v-if="selected.status === 'SUCCEEDED' && selected.imageUrl && !selected.layoutSafeImageUrl && selected.productReferences?.productHotspots?.version === 'product-hotspots-v1'"
+                :key="selected.previewId" :job="selected" :src="api.imageUrl(selected.imageUrl)" :alt="selected.zoneName + imageKind(selected)"
+              />
+              <img v-else-if="selected.status === 'SUCCEEDED' && selected.imageUrl" class="render-image" :src="api.imageUrl(selected.layoutSafeImageUrl || selected.imageUrl)" :alt="selected.zoneName + imageKind(selected)">
               <div v-else-if="renderPreviewActive(selected.status)" class="render-wait" role="status">
                 <div class="render-spinner"></div><strong>{{ statusText(selected) }}，请稍候</strong>
                 <template v-if="downloading(selected)">

@@ -2,6 +2,9 @@ package com.rsdp.officeproduct.importer.office.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.rsdp.officeproduct.importer.config.RenderProperties;
+import com.rsdp.officeproduct.importer.office.dto.RenderPreviewRequest.SceneReference.InstanceProjection;
+import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.service.QwenVisionClient;
 import org.junit.jupiter.api.Test;
 import java.util.List;
@@ -13,6 +16,7 @@ class RenderProductAuditServiceTest {
     private final ObjectMapper json=new ObjectMapper();
     private final QwenVisionClient vision=mock(QwenVisionClient.class);
     private final RenderProductAuditService service=new RenderProductAuditService(vision);
+    private final RenderProductHotspotService hotspots = new RenderProductHotspotService(new RenderProperties());
     private RenderFurnitureBindings.Prepared bindings() {
         return new RenderFurnitureBindings.Prepared(List.of(
             new RenderFurnitureBindings.Binding("F1","A","职员桌","空间左侧后侧",0,0,0,"SKU-1","P1"),
@@ -67,6 +71,57 @@ class RenderProductAuditServiceTest {
         count.put("observed",3);
         assertEquals("FAIL",service.normalize(raw,bindings(),null,true).path("furnitureCount").path("status").asText());
     }
+    @Test void onlyUniqueVerifiedObservationsCreateHotspots() throws Exception {
+        var projections = List.of(
+            new InstanceProjection("A", "VISIBLE", json.readTree("[50,100,250,500]")),
+            new InstanceProjection("B", "NOT_VISIBLE", null));
+        var pending = RenderProductHotspotService.prepare(bindings(), projections);
+        assertEquals(1, pending.path("totalCount").asInt());
+        var raw = passRaw();
+        var observation = (ObjectNode) raw.at("/items/0");
+        observation.put("visibility", "VISIBLE").set("resultBbox1000", json.readTree("[51,110,248,501]"));
+        when(vision.auditRender(anyString(),anyList(),anyInt())).thenReturn(raw);
+        java.util.function.Supplier<ObjectNode> resolve = () -> hotspots.resolve(pending,
+            service.audit(new byte[]{1},new byte[]{2},List.of(),bindings(),json.createArrayNode(),null,false,true));
+        var verified = resolve.get();
+        verify(vision).auditRender(contains("resultBbox1000"),anyList(),eq(4096));
+        assertEquals("READY",verified.path("status").asText());
+        assertEquals(51, verified.at("/items/0/resultBbox1000/0").asInt());
+        assertEquals("PENDING",pending.path("status").asText());
+        for (var box : List.of("[0,0,0,0]", "[50,100,250,1001]", "[600,100,800,500]", "[50,100,\"250\",500]")) {
+            observation.set("resultBbox1000", json.readTree(box));
+            assertEquals("UNAVAILABLE",resolve.get().path("status").asText());
+        }
+        observation.set("resultBbox1000", projections.getFirst().bbox1000());
+        observation.put("productReferenceId", "P2");
+        assertFalse(resolve.get().at("/items/0").has("resultBbox1000"));
+        observation.put("productReferenceId", "P1").put("visibility", "OCCLUDED");
+        assertEquals("UNAVAILABLE", resolve.get().path("status").asText());
+        observation.put("visibility", "VISIBLE");
+        raw.withArray("items").add(observation.deepCopy());
+        assertEquals("UNAVAILABLE", resolve.get().path("status").asText());
+    }
+
+    @Test void repeatedProductsStaySeparateAndAmbiguousLocationsAreSuppressed() throws Exception {
+        var bindings = new RenderFurnitureBindings.Prepared(List.of(this.bindings().items().getFirst(),
+            new RenderFurnitureBindings.Binding("F2","B","职员桌","前侧",0,0,0,"SKU-1","P1")));
+        var first = new InstanceProjection("A", "VISIBLE", json.readTree("[0,0,200,200]"));
+        var second = new InstanceProjection("B", "VISIBLE", json.readTree("[50,0,250,200]"));
+        assertThrows(BusinessException.class, () -> RenderProductHotspotService.prepare(bindings,List.of(first,first)));
+        assertThrows(BusinessException.class, () -> RenderProductHotspotService.prepare(bindings,List.of(first,new InstanceProjection("X","NOT_VISIBLE",null))));
+        assertThrows(BusinessException.class, () -> RenderProductHotspotService.prepare(bindings,List.of(first,new InstanceProjection("B","VISIBLE",json.readTree("[1.5,0,100,300]")))));
+        var pending = RenderProductHotspotService.prepare(bindings,List.of(second,first));
+        var audit = passRaw();
+        var item = (ObjectNode) audit.at("/items/0");
+        item.put("observedProductReferenceId","P1").put("visibility","VISIBLE").set("resultBbox1000",first.bbox1000());
+        assertEquals("PARTIAL",hotspots.resolve(pending,audit).path("status").asText());
+        var other = item.deepCopy().put("furnitureReferenceId","F2");
+        audit.withArray("items").add(other);
+        assertEquals("CONFLICT",hotspots.resolve(pending,audit).at("/items/0/reason").asText());
+        other.set("resultBbox1000",second.bbox1000());
+        assertEquals(2,hotspots.resolve(pending,audit).path("locatedCount").asInt());
+    }
+
     @Test void auditIncludesArchitecturalFactsAndProductVisualProfiles() throws Exception {
         var products=json.createArrayNode();var product=products.addObject().put("productId","SKU-1");product.putArray("candidateImages").addObject().put("imageUrl","/uploads/images/private.png");product.putObject("visualProfile").put("appearancePrompt","保持单侧柜体").putArray("views").addObject().put("imageId","P1-V1");
         var facts=json.createObjectNode().put("openingsKnown",true);facts.putArray("openings").addObject().put("kind","WINDOW");

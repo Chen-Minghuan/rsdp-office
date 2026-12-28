@@ -514,6 +514,14 @@ RENDER-010 2026-11-24 更新：新生图任务的首图、页面核对和生成�
 
 v9 曾将带F的图1/图2送入生图；真实样本出现编号和椅子复制后，v10 改为无F编号的45°结构图和平面控制图，带F白模只供审核，图3仍为带P商品板。`RenderSpatialControl` 统一世界毫米、`z=0`地面轮廓和两套`0～1000`投影坐标；`RenderLayoutSemantics` 从坐标生成两排直线、顺序、间距、旋转和头尾关系，视觉智能体不得决定这些事实。`RenderGeometryAuditService` 不再向观测模型提供预期数量或坐标，只要求其从结果图穷举实例；随后由 `RenderGeometryMetrics` 独立进行一对一匹配，计算中心偏移和地面IoU，类别不覆盖几何。所有输入、映射和审核保存在原任务快照，不新增映射表，不自动重试收费生图。详见 [RENDER-011](tasks/RENDER-011-spatial-layout-control.md)。
 
+## Gemini 装修选品商品框（RENDER-035）
+
+仅 Gemini nano-banana-3 的 `DECOR_PRODUCTS` 新任务在现有装修底图 Three.js 导出中，采用与生图一致的透视相机额外离屏绘制家具 instance ID mask，输出完整家具清单的 `VISIBLE / NOT_VISIBLE` 及 0～1000 归一化预估矩形。家具实例 ID 由权威已保存场景验证，框不作为设计几何或商品绑定事实。后台快照在 `productHotspots` 保存商品绑定和预计矩形。
+
+生成 PNG 后将原商品审核请求异步送入有界 `VisionTaskExecutors`，由 Qwen 同时观察结果图、F 编号结构图及现有商品板。Java 要求原图构图通过、商品审核通过、观察商品号等于已保存 F→P 绑定、框坐标合法且相对预计框通过配置化 IoU、中心偏移和面积比校验，并拒绝重复框；只有据此生成 `VISION_VERIFIED` 的结果像素框才展示。新框写入同一效果图 `snapshotJson`；按任务 ID、项目、结果图片、内容哈希和原 `PENDING` 定位快照加锁，再读取最新版并追加字段，不覆盖其他异步快照写入。队列已满、服务不可用、商品缺图或不确定不影响 AI 成图，仅得到清单未定位项。
+
+Vue SVG 覆盖效果图，并从效果图快照的商品参考记录及快照家具选品读取名称、变体、图片和 mm 尺寸。图片与 SVG 共用 viewport 和 zoom/pan transform；定位坐标只针对该图像像素坐标，不换算为无限画布毫米，不写回项目和下游确认。不提供实时价格或当前目录查价。历史任务无定位快照时和其他生图模式不渲染商品框。
+
 ## 六模式提示词契约（RENDER-034）
 
 2026-12-27 [RENDER-034](tasks/RENDER-034-structured-render-prompts.md) 更新历史实验实现：`RenderGenerationPolicy` 按请求、模型能力和有效选项确定模式及 `RenderPromptPolicy`；`RenderImagePrompt` 核对实际底图来源、平面图角色及商品板映射。`RenderPromptCompiler` 统一编译最终文本，`RenderVisualTaskPrompt` 负责环境与软装。自动构图按实体墙表现；锁定机位时只保留输入已有剖视。装修上下文不等同于四图能力。

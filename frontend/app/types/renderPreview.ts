@@ -10,6 +10,31 @@ export interface RenderSceneReference {
   frame: { originX: number; originY: number; scale: number }
   /** 图1 中各家具标签锚点的像素坐标（1536×1024），供后端按 F 编号绘制同机位编号图。 */
   labelPoints?: Array<{ furnitureId: string; x: number; y: number }>
+  instanceProjections?: RenderInstanceProjection[]
+}
+
+export type RenderImageBox = [number, number, number, number]
+export type RenderInstanceProjection = { furnitureId: string } & (
+  { visibility: 'VISIBLE'; bbox1000: RenderImageBox } | { visibility: 'NOT_VISIBLE' }
+)
+
+export interface RenderProductHotspots {
+  version: 'product-hotspots-v1'
+  coordinateSystem: 'IMAGE_1000'
+  status: 'PENDING' | 'READY' | 'PARTIAL' | 'UNAVAILABLE'
+  totalCount: number
+  locatedCount: number
+  items: Array<{
+    furnitureId: string
+    furnitureReferenceId: string
+    productReferenceId: string
+    productId: string
+    projectedBbox1000?: RenderImageBox
+    resultBbox1000?: RenderImageBox
+    status: 'PENDING' | 'LOCATED' | 'UNLOCATED'
+    source?: 'VISION_VERIFIED'
+    reason?: string
+  }>
 }
 
 export interface RenderDecoration {
@@ -187,6 +212,7 @@ export interface RenderPreview {
   auditPending?: boolean
   productReferences?: {
     version: string
+    productHotspots?: RenderProductHotspots
     furnitureBindings?: Array<{ referenceId: string; furnitureId: string; type: string; location: string; centerX: number; centerY: number; rotation: number; productId: string; productReferenceId: string }>
     items: Array<{
       referenceId: string

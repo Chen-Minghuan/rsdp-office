@@ -23,8 +23,10 @@ public class RenderPreviewRequest {
     private String viewImage;
     /** Fixed-camera Three.js reference tied to the expected saved snapshot. */
     private SceneReference sceneReference;
-    public record SceneReference(String png, Frame frame, List<LabelPoint> labelPoints) {
+    public record SceneReference(String png, Frame frame, List<LabelPoint> labelPoints, List<InstanceProjection> instanceProjections) {
         public SceneReference(String png, Frame frame) { this(png, frame, null); }
+        public SceneReference(String png, Frame frame, List<LabelPoint> labelPoints) { this(png, frame, labelPoints, null); }
+        public record InstanceProjection(String furnitureId, String visibility, JsonNode bbox1000) {}
         /** 图1 中家具顶面中心的像素锚点；F 编号仍由后端按 furnitureId 映射。 */
         public record LabelPoint(String furnitureId, double x, double y) {}
     }

@@ -21,6 +21,15 @@ const procedural = await import(await moduleUrl('../app/utils/furniture3d/proced
   '../lPairDeskGeometry': await moduleUrl('../app/utils/lPairDeskGeometry.ts'),
 }))
 const THREE = await import(threeUrl)
+const { visibleInstanceBoxes } = await import(await moduleUrl('../app/utils/furniture3d/captureInstanceProjection.ts', { three: threeUrl }))
+const mask = new Uint8Array(4 * 4 * 4)
+mask[0] = mask[4] = 1
+mask[60] = 2
+assert.deepEqual(visibleInstanceBoxes(mask, 4, 4, ['desk', 'chair', 'hidden']), [
+  { furnitureId: 'desk', visibility: 'VISIBLE', bbox1000: [0, 750, 500, 1000] },
+  { furnitureId: 'chair', visibility: 'VISIBLE', bbox1000: [750, 0, 1000, 250] },
+  { furnitureId: 'hidden', visibility: 'NOT_VISIBLE' },
+])
 const { buildWindowModel } = await import(await moduleUrl('../app/utils/furniture3d/windowModel.ts', { three: threeUrl }))
 const { buildDoorModel } = await import(await moduleUrl('../app/utils/furniture3d/doorModel.ts', { three: threeUrl }))
 const polygonUrl = new URL('../node_modules/polygon-clipping/dist/polygon-clipping.esm.js', import.meta.url).href

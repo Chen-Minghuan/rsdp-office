@@ -48,6 +48,8 @@ public class RenderPreviewService {
     private final OfficeProposalConfirmationService confirmations;
     private final OfficeProjectAccessService access;
     private final TransactionOperations transactions;
+    private final VisionTaskExecutors visionTasks;
+    private final RenderProductHotspotService productHotspots;
     private final Set<String> reviewingInstances=java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     public RenderImageModelResolver.Options modelOptions() { return models.options(); }
@@ -65,6 +67,7 @@ public class RenderPreviewService {
         Map<String,Object> content=new LinkedHashMap<>();content.put("snapshot",expected);content.put("style",request.getStyle());content.put("view",request.getView());content.put("instructions",request.getInstructions());content.put("model",model);
         if(capture!=null)content.put("sceneReference",Map.of("sha256",capture.imageHash(),"frame",request.getSceneReference().frame()));
         if(capture!=null && request.getSceneReference().labelPoints()!=null)content.put("sceneLabelPoints",request.getSceneReference().labelPoints());
+        if(capture!=null && request.getSceneReference().instanceProjections()!=null)content.put("instanceProjections",request.getSceneReference().instanceProjections());
         if(preserve)content.put("preserveLayout",true);
         if(request.getDecoration()!=null)content.put("decoration",request.getDecoration());
         if(options.explicit())content.put("generation",options.manifest());
@@ -279,6 +282,12 @@ public class RenderPreviewService {
         entry.setModel(binding.option().id());entry.setProviderBaseUrl(binding.settings().connection().baseUrl());entry.setStatus("SUBMITTING");
         ObjectNode storedScene=scene.deepCopy();
         ObjectNode references=storedScene.putObject("renderProductReferences");
+        if (capture != null && request.getSceneReference().instanceProjections() != null) {
+            if (!plan.decorOrientationPlan() || request.getSceneReference().labelPoints() == null) {
+                throw new BusinessException("商品定位需要 Gemini 装修底图＋已选商品的同机位参考");
+            }
+            references.set("productHotspots", RenderProductHotspotService.prepare(bindings, request.getSceneReference().instanceProjections()));
+        }
         references.putObject("modelRoute").put("format", binding.option().format()).put("modelName", binding.settings().modelName());
         references.set("modelOption", json.valueToTree(RenderImageModelResolver.ModelOption.from(binding.option())));
         entry.setCreatedAt(LocalDateTime.now());entry.setUpdatedAt(entry.getCreatedAt());
@@ -565,9 +574,13 @@ public class RenderPreviewService {
         if(references!=null&&references.has("decoration")) result.set("decoration",references.path("decoration"));
         JsonNode option = historicalOption(entry, references);
         if (!option.isNull()) result.set("modelOption", option);
-        if((option.path("capabilities").path("background").asBoolean()||result.path("preserveLayout").asBoolean())&&"SUCCEEDED".equals(entry.getStatus())
+        if((option.path("capabilities").path("background").asBoolean()||result.path("preserveLayout").asBoolean()||references!=null&&references.has("productHotspots"))&&"SUCCEEDED".equals(entry.getStatus())
             &&references!=null&&needsAudit(entry,references)&&entry.getUpdatedAt()!=null
             &&entry.getUpdatedAt().isAfter(LocalDateTime.now().minusMinutes(11))) result.put("auditPending",true);
+        if ("SUCCEEDED".equals(entry.getStatus()) && !result.has("auditPending") && references instanceof ObjectNode visible
+            && visible.get("productHotspots") instanceof ObjectNode pending && "PENDING".equals(pending.path("status").asText())) {
+            visible.set("productHotspots", productHotspots.resolve(pending, productAudit.unavailable()));
+        }
         boolean stale=true;
         try {
             var canvas=office.getCanvas(entry.getProjectId());
@@ -588,11 +601,54 @@ public class RenderPreviewService {
         return json.valueToTree(models.historicalOption(entry.getModel()));
     }
 
+    private record HotspotAudit(String projectId, String previewId, String imageUrl, String contentHash,
+                                ObjectNode stored, ObjectNode references, ObjectNode pending) {}
+
+    private ObjectNode locateProducts(HotspotAudit task) {
+        var references = task.references();
+        try {
+            List<byte[]> boards = new ArrayList<>();
+            for (var url : references.path("sheetUrls")) boards.add(files.read(url.asText()));
+            return productAudit.audit(files.read(task.imageUrl()), files.read(references.path("bindingGuideUrl").asText()),
+                boards, RenderFurnitureBindings.from(task.stored()), (ArrayNode) references.path("items"), references.path("layoutContext"), false, true);
+        } catch (RuntimeException failure) {
+            log.warn("Product location unavailable for {} ({})", task.previewId(), failure.getClass().getSimpleName());
+            return productAudit.unavailable();
+        }
+    }
+
+    private void saveHotspots(HotspotAudit task, ObjectNode quality) {
+        var hotspots = productHotspots.resolve(task.pending(), quality);
+        inTransaction(() -> {
+            var current = previews.lock(task.projectId(), task.previewId());
+            if (current == null || !"SUCCEEDED".equals(current.getStatus()) || !Objects.equals(current.getImageUrl(), task.imageUrl())
+                || !Objects.equals(current.getContentHash(), task.contentHash())) return null;
+            var latest = (ObjectNode)decode(current.getSnapshotJson());
+            if (!(latest.get("renderProductReferences") instanceof ObjectNode target) || !task.pending().equals(target.get("productHotspots"))
+                || target.has("qualityAudit")) return null;
+            target.set("qualityAudit", quality);
+            target.set("productHotspots", hotspots);
+            current.setSnapshotJson(encode(latest));
+            current.setUpdatedAt(LocalDateTime.now());
+            previews.updateSnapshot(current);
+            return null;
+        });
+    }
+
     private void auditResult(RenderPreview entry) {
         ObjectNode stored=(ObjectNode)decode(entry.getSnapshotJson());
         JsonNode referencesNode=stored.path("renderProductReferences");
         if(!(referencesNode instanceof ObjectNode references))return;
         if(!needsAudit(entry,references)) return;
+        if (references.get("productHotspots") instanceof ObjectNode pending && "PENDING".equals(pending.path("status").asText())) {
+            var task = new HotspotAudit(entry.getProjectId(), entry.getPreviewId(), entry.getImageUrl(), entry.getContentHash(), stored, references, pending);
+            try {
+                visionTasks.executeJob(() -> saveHotspots(task, locateProducts(task)));
+            } catch (java.util.concurrent.RejectedExecutionException rejected) {
+                saveHotspots(task, productAudit.unavailable());
+            }
+            return;
+        }
         boolean automatic=RenderPreviewScene.AUTOMATIC_VIEW.equals(entry.getView());
         boolean preserve=references.path("preserveLayout").asBoolean();
         boolean freeCamera=automatic && !preserve && !references.has("decoration");

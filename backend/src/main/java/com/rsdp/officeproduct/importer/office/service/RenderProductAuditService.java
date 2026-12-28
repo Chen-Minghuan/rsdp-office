@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.service.QwenVisionClient;
+import com.rsdp.officeproduct.importer.service.prompt.PromptResources;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import java.util.*;
@@ -29,6 +30,11 @@ public class RenderProductAuditService {
 
     public ObjectNode audit(byte[] result,byte[] guide,List<byte[]> productBoards,
                             RenderFurnitureBindings.Prepared bindings,ArrayNode products,JsonNode layoutFacts,boolean automaticView) {
+        return audit(result,guide,productBoards,bindings,products,layoutFacts,automaticView,false);
+    }
+
+    ObjectNode audit(byte[] result,byte[] guide,List<byte[]> productBoards,
+                     RenderFurnitureBindings.Prepared bindings,ArrayNode products,JsonNode layoutFacts,boolean automaticView,boolean locate) {
         List<byte[]> images=new ArrayList<>();images.add(result);images.add(guide);images.addAll(productBoards);
         String prompt="""
             你是办公空间效果图核对员。图1是生成结果，图2是带F编号的同机位结构参考，后续图片是带P编号的商品参考板，商品组顺序与商品绑定中的P编号一致。
@@ -48,8 +54,10 @@ public class RenderProductAuditService {
             """.formatted(bindings.items().size(),bindings.manifest().toString(),auditProducts(products).toString(),layoutFacts==null?"{}":layoutFacts.toString());
         if(automaticView)prompt+="\n成图可采用独立摄影机位。按实际空间关系核对，透视差异不表示家具移位。若只是部分家具被遮挡、无法确定总数，请返回UNCERTAIN。";
         else prompt+="\n成图应沿用图2的机位。先在图1定位图2每个F对应的桌面或座位，检查相邻关系、行列和朝向，再看商品外观。相似颜色的商品必须对照支撑、抽屉和柜体结构区分。仅看见同款出现在其他位置不能给通过。位置或关键结构看不清时给UNCERTAIN。";
-        JsonNode raw=vision.auditRender(prompt,images);
-        return normalize(raw,bindings,layoutFacts,automaticView);
+        if (locate) prompt += "\n" + PromptResources.load("prompts/render/product-hotspots.md");
+        int budget = Math.clamp(1024L + 120L * bindings.items().size(), 4096, 16384);
+        JsonNode raw = locate ? vision.auditRender(prompt, images, budget) : vision.auditRender(prompt,images);
+        return normalize(raw,bindings,layoutFacts,automaticView,locate);
     }
 
     private static ArrayNode auditProducts(ArrayNode products) {
@@ -73,6 +81,9 @@ public class RenderProductAuditService {
         return normalize(raw,bindings,layoutFacts,false);
     }
     ObjectNode normalize(JsonNode raw,RenderFurnitureBindings.Prepared bindings,JsonNode layoutFacts,boolean automaticView) {
+        return normalize(raw,bindings,layoutFacts,automaticView,false);
+    }
+    private ObjectNode normalize(JsonNode raw,RenderFurnitureBindings.Prepared bindings,JsonNode layoutFacts,boolean automaticView,boolean locate) {
         if(raw==null || !raw.isObject()) throw new BusinessException("效果图检查没有返回有效对象");
         ObjectNode result=JsonNodeFactory.instance.objectNode();
         List<String> statuses=new ArrayList<>();
@@ -117,7 +128,11 @@ public class RenderProductAuditService {
         Set<String> boundFurniture=new HashSet<>();for(var binding:bindings.items())if(!binding.productId().isBlank())boundFurniture.add(binding.referenceId());
         if(raw.path("items").isArray())for(JsonNode item:raw.path("items")) {
             JsonNode furnitureId=item.path("furnitureReferenceId");
-            if(!furnitureId.isTextual()||!boundFurniture.contains(furnitureId.asText())||returned.put(furnitureId.asText(),item)!=null)itemsIncomplete=true;
+            if(!furnitureId.isTextual()||!boundFurniture.contains(furnitureId.asText())) itemsIncomplete=true;
+            else if (returned.put(furnitureId.asText(), item) != null) {
+                itemsIncomplete = true;
+                if (locate) returned.put(furnitureId.asText(), JsonNodeFactory.instance.nullNode());
+            }
         }
         ArrayNode items=result.putArray("items");
         for(var binding:bindings.items()) {
@@ -137,6 +152,10 @@ public class RenderProductAuditService {
                         checked.put("reason",reason(item.path("reason").asText("")));
                     }
                 }
+            }
+            if (locate && "PASS".equals(itemStatus) && "VISIBLE".equals(item.path("visibility").asText())
+                && RenderProductHotspotService.validBox(item.path("resultBbox1000"))) {
+                checked.put("visibility", "VISIBLE").set("resultBbox1000", item.path("resultBbox1000"));
             }
             checked.put("status",itemStatus);statuses.add(itemStatus);
         }

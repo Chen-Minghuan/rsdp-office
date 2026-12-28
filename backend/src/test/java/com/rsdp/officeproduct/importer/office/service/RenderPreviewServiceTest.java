@@ -60,6 +60,7 @@ class RenderPreviewServiceTest {
     private final OfficeProposalConfirmationService confirmations=mock(OfficeProposalConfirmationService.class);
     private final OfficeProjectAccessService access=mock(OfficeProjectAccessService.class);
     private final TransactionOperations transactions=mock(TransactionOperations.class);
+    private final VisionTaskExecutors visionTasks=mock(VisionTaskExecutors.class);
     private RenderPreviewService service;
     private RenderImageModelResolver resolver;
     private CanvasDto canvas;
@@ -163,7 +164,7 @@ class RenderPreviewServiceTest {
     private RenderPreviewService newService(RenderImageModelResolver models) {
         var downloads = new RenderPreviewDownloads(mapper, models, scheduler, files, json, transactions);
         return new RenderPreviewService(office,products,productAudit,geometryAudit,instanceAudit,physicalContext,projects,mapper,
-            models,scheduler,downloads,files,json,confirmations,access,transactions);
+            models,scheduler,downloads,files,json,confirmations,access,transactions,visionTasks,new RenderProductHotspotService(new RenderProperties()));
     }
     private void sync() { canvas.setObjects(json.convertValue(objects,new com.fasterxml.jackson.core.type.TypeReference<List<Object>>(){})); }
 
@@ -1151,6 +1152,61 @@ class RenderPreviewServiceTest {
         assertEquals(linearLights ? 1 : 0, prompt.split("线性灯：适当融入简洁、流畅的线性灯具", -1).length - 1);
         assertEquals(selected, prompt.contains("仅在空间允许时少量补充"));
         assertDecoration(prompt, request, true);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"ready", "unavailable", "replaced"})
+    void geminiHotspotsUsePostDownloadSnapshotAndNeverReplaceNewerResults(String scenario) throws Exception {
+        var properties = new RenderProperties();
+        var factory = register(properties.getOpenAi(),openAi,new OpenAiImageModel.Factory(json),"studio",OPENAI_BASE);
+        properties.getOpenAi().getFirst().setModelName(CHAT);
+        service = newService(new RenderImageModelResolver(new RenderImageModelRegistry(properties,List.of(factory))));
+        when(openAi.available()).thenReturn(true);
+        ((ObjectNode)objects.get(1)).put("productId","SKU-1");
+        sync();
+        var request = decorationRequest();
+        request.setModel("studio");
+        request.setPromptMode("CONCISE_V11");
+        request.setReferenceMode("GUIDE_PRODUCT");
+        var scene = request.getSceneReference();
+        var projected = new RenderPreviewRequest.SceneReference.InstanceProjection("F1","VISIBLE",json.readTree("[100,200,400,700]"));
+        var labels = List.of(new RenderPreviewRequest.SceneReference.LabelPoint("F1",220,300));
+        request.setSceneReference(new RenderPreviewRequest.SceneReference(scene.png(),scene.frame(),labels,List.of(projected)));
+        var product = json.createObjectNode().put("productId","SKU-1").put("referenceId","P1").put("name","办公桌");
+        when(products.prepare(any(),any(RenderFurnitureBindings.Prepared.class))).thenReturn(selectedProduct(new byte[]{9,8,7},product));
+        var base = RenderSceneReference.decode(scene).png();
+        when(openAi.submit(any())).thenReturn(Result.generated("decor-products",base,null));
+        when(files.savePngResult(anyString(),same(base))).thenReturn("/uploads/render-previews/decor-products.png");
+        var created = service.create("PROJECT", json.readValue(json.writeValueAsBytes(request), RenderPreviewRequest.class));
+        String id = created.path("previewId").asText();
+        scheduledTask(id).run();
+        var saved = service.get("PROJECT",id);
+        assertEquals("SUCCEEDED",saved.path("status").asText());
+        assertTrue(saved.path("auditPending").asBoolean());
+        assertEquals("PENDING",saved.at("/productReferences/productHotspots/status").asText());
+        var task = ArgumentCaptor.forClass(Runnable.class);
+        verify(visionTasks).executeJob(task.capture());
+        var audit = json.createObjectNode().put("status","PASS");
+        audit.putObject("composition").put("status","PASS");
+        audit.putArray("items").addObject().put("furnitureReferenceId","F1").put("observedProductReferenceId","P1")
+            .put("status","PASS").put("visibility","VISIBLE").set("resultBbox1000",json.readTree("[110,210,405,705]"));
+        var call = when(productAudit.audit(any(),any(),anyList(),any(),any(),any(),eq(false),eq(true)));
+        if (scenario.equals("unavailable")) call.thenThrow(new BusinessException("视觉服务不可用"));
+        else call.thenReturn(audit);
+        var latest = json.readTree(records.get(id).getSnapshotJson());
+        ((ObjectNode)latest.path("renderProductReferences")).put("otherReview","kept");
+        records.get(id).setSnapshotJson(latest.toString());
+        if (scenario.equals("replaced")) records.get(id).setContentHash("newer");
+        task.getValue().run();
+        var completed = service.get("PROJECT",id);
+        assertEquals("kept",completed.at("/productReferences/otherReview").asText());
+        assertEquals("SUCCEEDED",completed.path("status").asText());
+        var locations = completed.at("/productReferences/productHotspots");
+        assertEquals(switch (scenario) { case "ready" -> "READY"; case "replaced" -> "PENDING"; default -> "UNAVAILABLE"; },locations.path("status").asText());
+        if (scenario.equals("ready")) assertEquals(110, locations.at("/items/0/resultBbox1000/0").asInt());
+        else assertFalse(locations.at("/items/0").has("resultBbox1000"));
+        request.setSceneReference(new RenderPreviewRequest.SceneReference(scene.png(),scene.frame(),labels,List.of()));
+        assertThrows(BusinessException.class, () -> service.create("PROJECT",request));
     }
 
     static java.util.stream.Stream<org.junit.jupiter.params.provider.Arguments> keepFinishesCases() {
