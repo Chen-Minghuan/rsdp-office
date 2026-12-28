@@ -66,6 +66,13 @@ function experimentRequestOptions() {
 const jobs = ref<RenderPreview[]>([])
 const selectedId = ref('')
 const selected = computed(() => jobs.value.find(item => item.previewId === selectedId.value) || jobs.value[0])
+const showProductCanvas = computed(() => {
+  const job = selected.value
+  const version = job?.productReferences?.productHotspots?.version
+  return job?.status === 'SUCCEEDED' && !!job.imageUrl && !job.layoutSafeImageUrl
+    && (version === 'product-hotspots-v1' || version === 'product-hotspots-v2')
+})
+const canRetryLocation = computed(() => props.canGenerate && !auditView.value && !!selected.value?.canRetryLocation)
 const usesBindingGuide = computed(() => selected.value?.productReferences?.generationImages?.some(item => item.role === 'FURNITURE_BINDING_GUIDE'))
 const orientationPlanNumber = computed(() => usesBindingGuide.value
   ? (selected.value?.productReferences?.generationImages?.findIndex(item => item.role === 'SEMANTIC_PLAN') ?? -1) + 1 : 0)
@@ -525,8 +532,9 @@ onBeforeUnmount(() => {
             <p v-if="notice" role="status" class="render-hint">{{ notice }}</p>
             <template v-if="selected">
               <OfficeCanvasRenderProductCanvas
-                v-if="selected.status === 'SUCCEEDED' && selected.imageUrl && !selected.layoutSafeImageUrl && selected.productReferences?.productHotspots && ['product-hotspots-v1', 'product-hotspots-v2'].includes(selected.productReferences.productHotspots.version)"
+                v-if="showProductCanvas && selected.imageUrl"
                 :key="selected.previewId" :job="selected" :src="api.imageUrl(selected.imageUrl)" :alt="selected.zoneName + imageKind(selected)"
+                :can-retry-location="canRetryLocation" :retrying-location="retryingLocation" @retry-location="retryLocation(selected)"
               />
               <img v-else-if="selected.status === 'SUCCEEDED' && selected.imageUrl" class="render-image" :src="api.imageUrl(selected.layoutSafeImageUrl || selected.imageUrl)" :alt="selected.zoneName + imageKind(selected)">
               <div v-else-if="renderPreviewActive(selected.status)" class="render-wait" role="status">
@@ -552,8 +560,8 @@ onBeforeUnmount(() => {
                   <img class="render-image" :src="api.imageUrl(selected.layoutGuideUrl)" alt="本次已保存的装修底图">
                 </figure>
               </div>
-              <div v-if="selected.canRetryLocation || selected.locationError" class="render-hint flex flex-wrap items-center gap-2">
-                <button v-if="props.canGenerate && !auditView && selected.canRetryLocation" type="button" class="underline" :disabled="retryingLocation || selected.locationPending" @click="retryLocation(selected)">
+              <div v-if="(!showProductCanvas && canRetryLocation) || selected.locationError" class="render-hint flex flex-wrap items-center gap-2">
+                <button v-if="!showProductCanvas && canRetryLocation" type="button" class="underline" :disabled="retryingLocation || selected.locationPending" @click="retryLocation(selected)">
                   {{ selected.locationPending || retryingLocation ? '定位进行中…' : '重新定位商品' }}
                 </button>
                 <span v-if="selected.locationError" role="status">{{ locationReason(selected.locationError) }}<template v-if="selected.productReferences?.productHotspots?.locatedCount || selected.productReferences?.productHotspots?.candidateCount">，已保留原定位结果</template></span>

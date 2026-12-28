@@ -1,8 +1,12 @@
 <script setup lang="ts">
 import type { RenderPreview } from '~/types/renderPreview'
-import { fitRenderImage, locatedProducts, locationReason, snapshotProducts } from '~/utils/renderProductHotspots'
+import { money } from '~/utils/helpers'
+import { fitRenderImage, layoutPriceCards, layoutProductMarkers, locatedProducts, locationReason, snapshotProducts } from '~/utils/renderProductHotspots'
 
-const props = defineProps<{ job: RenderPreview; src: string; alt: string }>()
+const props = defineProps<{ job: RenderPreview; src: string; alt: string; canRetryLocation: boolean; retryingLocation: boolean }>()
+defineEmits<{ retryLocation: [] }>()
+const store = useOfficeStore()
+const workspace = useWorkspaceStore()
 const previous = ref(false)
 const last = computed(() => props.job.productReferences?.previousProductHotspots)
 const current = computed(() => props.job.productReferences?.productHotspots)
@@ -12,10 +16,18 @@ const products = computed(() => snapshotProducts(props.job, hotspots.value))
 const pending = computed(() => hotspots.value?.status === 'PENDING')
 const selectedId = ref<string | null>(null)
 const selected = computed(() => products.value.find(item => item.id === selectedId.value))
-const showBoxes = ref(true)
+const hoveredId = ref<string | null>(null)
+const pinnedId = ref<string | null>(null)
+const showFurnitureInfo = ref(true)
+const showLocated = ref(true)
 const showCandidates = ref(true)
-const located = computed(() => locatedProducts(products.value).filter(item => item.candidate ? showCandidates.value : showBoxes.value))
+const located = computed(() => locatedProducts(products.value).filter(item => item.candidate ? showCandidates.value : showLocated.value))
 watch(() => current.value?.batchId, () => { previous.value = false })
+watch([previous, () => current.value?.batchId, pending], () => {
+  hoveredId.value = pinnedId.value = selectedId.value = null
+  showLocated.value = showCandidates.value = true
+})
+const canvas = ref<HTMLElement>()
 const viewport = ref<HTMLDivElement>()
 const width = ref(0)
 const height = ref(0)
@@ -24,12 +36,34 @@ const failed = ref(false)
 const zoom = ref(1)
 const pan = reactive({ left: 0, top: 0 })
 const image = computed(() => fitRenderImage(width.value, height.value, aspect.value || 1))
+const offset = computed(() => ({ left: image.value.left * zoom.value + pan.left, top: image.value.top * zoom.value + pan.top }))
+const layerWidth = computed(() => image.value.width * zoom.value)
+const layerHeight = computed(() => image.value.height * zoom.value)
 const layerStyle = computed(() => ({
-  width: `${image.value.width * zoom.value}px`, height: `${image.value.height * zoom.value}px`,
-  transform: `translate(${image.value.left * zoom.value + pan.left}px, ${image.value.top * zoom.value + pan.top}px)`,
+  width: `${layerWidth.value}px`, height: `${layerHeight.value}px`,
+  transform: `translate(${offset.value.left}px, ${offset.value.top}px)`,
 }))
+const markers = computed(() => layoutProductMarkers(located.value, layerWidth.value, layerHeight.value))
+const pins = computed(() => layoutPriceCards(markers.value, {
+  left: -offset.value.left, top: -offset.value.top, width: width.value, height: height.value,
+}))
+const pinned = computed(() => located.value.find(product => product.id === pinnedId.value))
+const hovered = computed(() => pins.value.find(pin => pin.product.id === hoveredId.value)?.product)
+const active = computed(() => pinned.value ?? hovered.value)
+watch(pinned, product => { if (!product) pinnedId.value = null })
+watch(hovered, product => { if (!product) hoveredId.value = null })
+const prices = computed(() => {
+  if (workspace.currentProject?.auditView || workspace.switching || workspace.currentFloorId !== store.workspaceId || store.catalogStatus !== 'ready') return
+  return new Map(store.products.map(product => [product.id, product.price]))
+})
+
+function priceLabel(productId: string) {
+  const price = prices.value?.get(productId)
+  return price && Number.isFinite(price) && price > 0 ? money(price) : '待报价'
+}
+
 let observer: ResizeObserver | undefined
-let drag: { pointer: number; startX: number; startY: number; left: number; top: number; target: string | null } | undefined
+let drag: { pointer: number; startX: number; startY: number; left: number; top: number; pinId?: string } | undefined
 const moving = ref(false)
 
 function reset() {
@@ -57,8 +91,8 @@ function wheel(event: WheelEvent) {
 
 function start(event: PointerEvent) {
   if (drag || event.button !== 0) return
-  const target = (event.target as Element).closest('[data-instance]')?.getAttribute('data-instance') ?? null
-  drag = { pointer: event.pointerId, startX: event.clientX, startY: event.clientY, left: pan.left, top: pan.top, target }
+  const pinId = (event.target as Element).closest<HTMLElement>('.product-pin')?.dataset.pin
+  drag = { pointer: event.pointerId, startX: event.clientX, startY: event.clientY, left: pan.left, top: pan.top, pinId }
   viewport.value!.setPointerCapture(event.pointerId)
 }
 
@@ -73,12 +107,20 @@ function move(event: PointerEvent) {
 
 function end(event: PointerEvent) {
   if (drag?.pointer !== event.pointerId) return
-  if (!moving.value && event.type === 'pointerup') selectedId.value = drag.target
+  if (!moving.value && event.type === 'pointerup') {
+    if (drag.pinId) pinnedId.value = drag.pinId
+    else selectedId.value = null
+  }
   drag = undefined
   moving.value = false
 }
 
+function clearOutside(event: PointerEvent) {
+  if (!canvas.value?.contains(event.target as Node)) pinnedId.value = hoveredId.value = null
+}
+
 onMounted(() => {
+  document.addEventListener('pointerdown', clearOutside, true)
   observer = new ResizeObserver(([entry]) => {
     if (!entry) return
     width.value = entry.contentRect.width
@@ -87,11 +129,14 @@ onMounted(() => {
   })
   observer.observe(viewport.value!)
 })
-onBeforeUnmount(() => observer?.disconnect())
+onBeforeUnmount(() => {
+  document.removeEventListener('pointerdown', clearOutside, true)
+  observer?.disconnect()
+})
 </script>
 
 <template>
-  <section class="product-canvas" data-testid="render-product-canvas" aria-label="效果图商品画布">
+  <section ref="canvas" class="product-canvas" data-testid="render-product-canvas" aria-label="效果图商品画布">
     <div class="tools">
       <button type="button" aria-label="缩小效果图" :disabled="zoom <= .5" @click="scale(.8)">−</button>
       <span>{{ Math.round(zoom * 100) }}%</span>
@@ -100,25 +145,39 @@ onBeforeUnmount(() => observer?.disconnect())
       <select v-if="last" v-model="previous" aria-label="定位版本">
         <option :value="false">本次定位</option><option :value="true">上次定位</option>
       </select>
-      <label><input v-model="showBoxes" type="checkbox">{{ legacy ? '显示商品框' : '已定位（实线）' }}</label>
-      <label v-if="!legacy" class="candidate-text"><input v-model="showCandidates" type="checkbox">待核对（虚线）</label>
+      <span class="hint">悬停预览范围，左键锁定，右键查看商品详情</span>
+      <label><input v-model="showLocated" type="checkbox">已定位</label>
+      <label v-if="!legacy" class="candidate-text"><input v-model="showCandidates" type="checkbox">待核对</label>
+      <button v-if="canRetryLocation" type="button" :disabled="retryingLocation || job.locationPending" @click="$emit('retryLocation')">
+        {{ job.locationPending || retryingLocation ? '定位进行中…' : '重新定位' }}
+      </button>
+      <button type="button" @click="showFurnitureInfo = !showFurnitureInfo">{{ showFurnitureInfo ? '不显示家具信息' : '显示家具信息' }}</button>
     </div>
     <div class="stage">
       <div ref="viewport" class="viewport" :class="{ moving }" @pointerdown="start" @pointermove="move" @pointerup="end"
         @pointercancel="end" @lostpointercapture="end" @wheel.prevent="wheel">
         <div class="layer" :style="layerStyle">
           <img :src="src" :alt="alt" draggable="false" @load="imageLoaded" @error="failed = true">
-          <svg v-if="aspect" viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-label="商品位置">
-            <rect v-for="product in located" :key="product.id" :data-instance="product.id" :class="{ active: selectedId === product.id, candidate: product.candidate }"
-              :x="product.box[0]" :y="product.box[1]" :width="product.box[2] - product.box[0]" :height="product.box[3] - product.box[1]"
-              role="button" tabindex="0" :aria-label="`${product.instance} ${product.name}`" vector-effect="non-scaling-stroke"
-              @keydown.enter.prevent="selectedId = product.id" @keydown.space.prevent="selectedId = product.id">
-              <title>{{ product.instance }} · {{ product.name }}</title>
-            </rect>
+          <svg v-if="aspect && active" viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-label="商品位置">
+            <rect :data-instance="active.id" :x="active.box[0]" :y="active.box[1]"
+              :width="active.box[2] - active.box[0]" :height="active.box[3] - active.box[1]" vector-effect="non-scaling-stroke" />
           </svg>
           <template v-if="aspect">
-            <span v-for="product in located" :key="product.id" class="tag" :class="{ active: selectedId === product.id, candidate: product.candidate }"
-              :style="{ left: `${product.box[0] / 10}%`, top: `${product.box[1] / 10}%` }">{{ product.instance }}</span>
+            <div v-for="{ product, left, top, radius, card } in pins" :key="product.id" class="product-pin" :data-pin="product.id"
+              :class="{ active: active?.id === product.id }"
+              :style="{ left: `${left}px`, top: `${top}px` }"
+              @mouseenter="hoveredId = product.id" @mouseleave="hoveredId = null"
+              @contextmenu.prevent.stop="selectedId = product.id">
+              <button type="button" class="marker" :class="{ candidate: product.candidate }" :data-instance="product.id"
+                :aria-label="`${product.instance} ${product.name}，${product.location}，锁定定位框`" :aria-pressed="pinnedId === product.id" aria-keyshortcuts="Shift+F10"
+                :style="{ width: `${radius * 2}px`, height: `${radius * 2}px` }"
+                @click="!$event.detail && (pinnedId = product.id)" @keydown.shift.f10.prevent="selectedId = product.id" />
+              <div v-if="showFurnitureInfo" class="price-card" :data-product="product.id" :title="product.name"
+                :style="{ left: `${card.left}px`, top: `${card.top}px`, width: `${card.width}px`, height: `${card.height}px` }">
+                <strong>{{ product.name }}</strong>
+                <span>{{ priceLabel(product.productId) }}</span>
+              </div>
+            </div>
           </template>
         </div>
         <p v-if="!aspect" role="status">{{ failed ? '效果图加载失败，请刷新记录' : '正在加载效果图…' }}</p>
@@ -147,7 +206,8 @@ onBeforeUnmount(() => observer?.disconnect())
 .tools,.summary,.tools label{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
 .tools,.summary{padding:9px 12px}
 .tools span{min-width:42px;text-align:center;font-variant-numeric:tabular-nums}
-.tools label,.summary button{margin-left:auto;cursor:pointer;accent-color:#976332}
+.hint{color:var(--color-muted);margin-left:6px}
+.tools label,.summary button{margin-left:auto;cursor:pointer;accent-color:#7c3aed}
 .tools .candidate-text,.candidate-text{color:#a94706;accent-color:#d76911;margin-left:4px}
 details{padding:0 12px 10px;line-height:1.9;color:var(--color-muted)}
 summary{cursor:pointer;color:#8b5d30}
@@ -156,16 +216,20 @@ button:hover{background:#faf6f1}
 button:disabled{opacity:.4}
 .stage{position:relative;height:clamp(310px,62vh,920px);background:#eee9e0}
 .viewport{position:absolute;inset:0;overflow:hidden;user-select:none;touch-action:none;cursor:grab}
-.viewport.moving,.viewport.moving rect{cursor:grabbing}
+.viewport.moving,.viewport.moving .marker,.viewport.moving .price-card{cursor:grabbing}
 .viewport p{position:absolute;inset:50% 0 auto;text-align:center}
 .layer,img,svg{position:absolute;inset:0;width:100%;height:100%}
-img{pointer-events:none}
-rect{cursor:pointer;stroke:#ffe2b5;stroke-width:1.5;fill:transparent;filter:drop-shadow(0 0 1px #301e0f)}
-rect:hover,rect:focus-visible,rect.active{stroke:#ffb34b;stroke-width:3;fill:#ffb34b1a}
-rect.candidate{stroke:#ff881a;stroke-dasharray:6 4}
-.tag.candidate{background:#a94706;color:white}
-.tag{position:absolute;pointer-events:none;background:#423221d9;color:white;padding:1px 5px;font-size:11px;font-weight:600;border-bottom-right-radius:5px}
-.tag.active{background:#ffb34b;color:#352615}
+img,svg{pointer-events:none}
+rect{stroke:#7c3aed;stroke-width:2;stroke-dasharray:6 4;fill:#7c3aed;fill-opacity:.06}
+.product-pin{position:absolute}
+.marker{position:absolute;z-index:2;transform:translate(-50%,-50%);padding:0;border:none;border-radius:50%!important;background:#fff;cursor:pointer;box-shadow:inset 0 0 0 2px #7c3aed,0 1px 5px #1b102f66!important;transition:transform .12s}
+.product-pin.active .marker{background:#7c3aed;box-shadow:inset 0 0 0 2px white,0 0 0 4px #a78bfa66,0 1px 6px #31106b66!important}
+.marker.candidate{outline:2px solid #f97316;outline-offset:1px}
+.marker:hover,.marker:focus-visible{transform:translate(-50%,-50%) scale(1.12)}
+.price-card{position:absolute;display:flex;flex-direction:column;justify-content:center;padding:0 10px;border-radius:8px!important;background:#fff;color:#252333;line-height:16px;box-shadow:0 2px 10px #1b102f30!important;cursor:pointer}
+.product-pin.active .price-card{z-index:1;outline:1px solid #7c3aed}
+.price-card strong{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.price-card span{color:#7c3aed;font-weight:600;font-variant-numeric:tabular-nums}
 .summary{color:var(--color-muted)}
 .summary button{color:#8b5d30}
 </style>
