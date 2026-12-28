@@ -980,7 +980,7 @@ const legend = [
       <header class="flex flex-none flex-wrap items-center justify-between gap-2 border-b border-line bg-white px-4 py-2.5">
         <div>
           <h2 class="text-sm font-bold">3D 空间预览 · {{ zone?.name || '当前空间' }}<span v-if="readonly" class="ml-2 text-[10px] font-normal text-muted">只读</span></h2>
-          <p class="text-xs text-muted">{{ decorated ? '装修预览 · 沿用当前排版。缺少商品模型时显示类别示意。' : readonly ? '自由旋转/缩放视角；点选家具查看真实业务属性；修改请前往设计模式' : '自由旋转/缩放视角；点选家具可拖动、W/A/S/D 微调、旋转和替换，改动实时同步 2D 排版' }}</p>
+          <p v-if="!decorated" class="text-xs text-muted">{{ readonly ? '自由旋转/缩放视角；点选家具查看真实业务属性；修改请前往设计模式' : '自由旋转/缩放视角；点选家具可拖动、W/A/S/D 微调、旋转和替换，改动实时同步 2D 排版' }}</p>
         </div>
         <div class="flex flex-wrap items-center gap-2">
           <label class="flex items-center gap-1.5 text-xs text-muted">
@@ -994,7 +994,6 @@ const legend = [
             <button type="button" class="rounded-l-lg px-2.5 py-1.5 text-xs" :class="photoView === 'overview' ? 'bg-cream font-semibold' : 'text-muted'" :aria-pressed="photoView === 'overview'" @click="photoView = 'overview'">俯视</button>
             <button type="button" class="rounded-r-lg px-2.5 py-1.5 text-xs disabled:opacity-40" :class="photoView === 'eye' ? 'bg-cream font-semibold' : 'text-muted'" :aria-pressed="photoView === 'eye'" :disabled="!decorPlan?.eye" :title="decorPlan?.eye ? undefined : '空间内没有找到合适的取景点'" @click="photoView = 'eye'">人眼视角</button>
           </div>
-          <button class="rounded-lg border border-line px-3 py-1.5 text-xs" aria-label="关闭 3D 预览" @click="emit('close')">✕ 关闭</button>
         </div>
       </header>
       <div class="relative flex min-h-0 flex-1">

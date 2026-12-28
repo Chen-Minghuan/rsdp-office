@@ -85,8 +85,6 @@ const alternateDecorModel = computed(() => {
   return modelOptions.value?.options?.find(option => option.format === format && option.id !== job.model
     && option.capabilities.decoration && (job.generationExperiment?.referenceMode !== 'GUIDE_PRODUCT' || option.capabilities.decorProducts))
 })
-const headerModel = computed(() => props.canGenerate ? modelLabel(modelReady.value ? selectedModel.value : undefined)
-  : selected.value?.modelOption?.label ?? modelLabel(selected.value?.model))
 const loading = ref(false), submitting = ref(false), error = ref(''), notice = ref('')
 const reviewingInstances = ref(false)
 const ready = computed(() => snapshot.value?.zone.reviewUnit === 'mm' && (snapshot.value?.furniture.length || 0) > 0 && (!props.formal || !!props.confirmationId))
@@ -454,11 +452,11 @@ onBeforeUnmount(() => {
 <template>
       <section aria-labelledby="render-preview-title" class="render-preview" data-testid="render-preview">
         <header>
-          <div>
-            <h2 id="render-preview-title">{{ props.formal ? '方案效果图' : '单空间效果预览' }}</h2>
-            <p>{{ snapshot?.zone.name || '当前空间' }}<template v-if="headerModel"> · {{ headerModel }}</template> · 二维图片</p>
-          </div>
-          <button type="button" @click="emit('back')">{{ props.formal ? '返回空间编辑' : '返回调整视角' }}</button>
+          <button type="button" class="render-back" @click="emit('back')">
+            <AppIcon name="arrowLeft" size="3.5" aria-hidden="true" />
+            <span>{{ props.formal ? '返回空间编辑' : '返回调整视角' }}</span>
+          </button>
+          <h2 id="render-preview-title">{{ props.formal ? '方案效果图' : '单空间效果预览' }}</h2>
         </header>
         <div class="render-content">
           <aside class="render-settings">
@@ -665,10 +663,9 @@ onBeforeUnmount(() => {
 .render-settings .render-decor label{flex-direction:row;align-items:center;font-weight:400;cursor:pointer}
 .render-settings .render-decor input{width:14px;height:14px;padding:0;accent-color:#9c7047}
 .render-preview{display:flex;flex:1;min-width:0;flex-direction:column;background:#fff;color:#45413b;overflow:hidden;overflow-wrap:anywhere}
-.render-preview header{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:14px 20px;border-bottom:1px solid #e9e3db}
-.render-preview h2{font-size:18px;font-weight:700}
-.render-preview header p{font-size:12px;color:#8a8073;margin-top:4px}
-.render-preview header button{flex:none;padding:8px 12px;font-size:12px;border:1px solid #ded8cf;border-radius:8px}
+.render-preview header{display:flex;align-items:center;gap:12px;padding:8px 16px;border-bottom:1px solid #e9e3db}
+.render-preview h2{font-size:16px;font-weight:700}
+.render-preview header button{flex:none;display:inline-flex;align-items:center;gap:6px;padding:6px 10px;font-size:12px;border:1px solid #ded8cf;border-radius:8px}
 .render-preview header button:hover{background:#faf8f5}
 .render-content{display:flex;flex:1;min-height:0}
 .render-settings{width:300px;flex:none;border-left:1px solid #e9e3db;overflow:auto;padding:18px;display:flex;flex-direction:column;gap:14px}

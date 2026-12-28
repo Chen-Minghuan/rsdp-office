@@ -371,7 +371,7 @@ try {
 
   await renderModel.selectOption('MiniMax-H3-Image')
   assert.equal(await page.getByTestId('render-experiment-panel').count(), 0)
-  assert.match(await page.getByTestId('render-preview').locator('header').innerText(), /MiniMax-H3-Image/)
+  assert.doesNotMatch(await page.getByTestId('render-preview').locator('header').innerText(), /MiniMax-H3-Image|二维图片/)
   await page.getByRole('button', { name: '生成效果预览', exact: true }).click()
   await openInfo()
   await page.getByText('AI 生成 · 概念预览 · MiniMax-H3-Image', { exact: true }).waitFor()
