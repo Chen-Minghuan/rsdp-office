@@ -658,6 +658,11 @@ try {
   assert.equal(await page.getByTestId('auto-layout-rule-panel').count(), 0, '点击返回可回到自动布局')
   await page.getByTestId('mixed-auto-layout-panel').waitFor()
   assert.equal((await page.getByTestId('open-rule-layout').innerText()).trim(), '打开规则排版')
+  await page.getByTestId('mixed-category-options').locator('summary').click()
+  await page.getByTestId('functional-category-workstation').check()
+  await page.getByTestId('functional-category-sofa').check()
+  await page.getByTestId('mixed-layout-generate').click()
+  await page.getByTestId('mixed-layout-candidates').waitFor()
   assert.deepEqual(errors, [])
   console.log('规则排版面板回归通过：六类空间单元体/排版/布局/组合预览、方向下拉（自动/横排/纵排）、靠墙二级位置联动与墙面贴合、360px 无横向溢出、预览态主续角标（最左/最上主桌）、预览态框选与整组拖动、一字桌对坐 6 人合并 1 张职员四人桌 + 1 张职员直线对桌落库与设为主桌、会议室带椅应用均通过。使用模拟 API。')
 } finally {

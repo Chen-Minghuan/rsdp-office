@@ -114,6 +114,16 @@ export function wallClearanceMoveDelta(
     : { dx: 0, dy: delta }
 }
 
+/** Validate the distance again at the translated position, where a concave wall may be nearer. */
+export function exactWallClearanceMove(zone: ZoneObject, items: FurnitureObject[], side: WallClearanceSide, target: number) {
+  const current = officeLayoutClearances(zone, items).find(item => item.id === side)
+  const delta = current ? wallClearanceMoveDelta(current, target) : null
+  if (!delta) return null
+  const moved = items.map(item => ({ ...item, x: item.x + delta.dx, y: item.y + delta.dy }))
+  const result = officeLayoutClearances(zone, moved).find(item => item.id === side)
+  return result && Math.abs(result.distanceMm - target) < 0.01 ? delta : null
+}
+
 /** Axis rays intersect the actual polygon, including re-entrant walls. No bounding-box wall substitutes. */
 export function officeLayoutClearances(zone: ZoneObject, items: FurnitureObject[]): OfficeClearanceDimension[] {
   const ring = zone.polygon || []

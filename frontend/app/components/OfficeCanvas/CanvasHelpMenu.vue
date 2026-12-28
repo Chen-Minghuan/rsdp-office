@@ -5,6 +5,7 @@ const open = ref(false)
 const active = ref<HelpPanelKey | null>(null)
 const button = ref<HTMLButtonElement | null>(null)
 const closeButton = ref<HTMLButtonElement | null>(null)
+const dialog = ref<HTMLElement | null>(null)
 const copyStatus = ref('')
 const items: Array<{ key: HelpPanelKey; label: string }> = [
   { key: 'shortcuts', label: '快捷键' },
@@ -68,6 +69,14 @@ function closeDialog() {
 function onGlobalKey(event: KeyboardEvent) {
   if (!active.value) return
   event.stopPropagation()
+  if (event.key === 'Tab') {
+    const controls = Array.from(dialog.value?.querySelectorAll<HTMLElement>('button:not([disabled]), a[href], [tabindex="0"]') ?? [])
+    if (!controls.length) return
+    event.preventDefault()
+    const index = controls.indexOf(document.activeElement as HTMLElement)
+    controls[index < 0 ? (event.shiftKey ? controls.length - 1 : 0)
+      : (index + (event.shiftKey ? -1 : 1) + controls.length) % controls.length]?.focus()
+  }
   if (event.key === 'Escape') {
     event.preventDefault()
     closeDialog()
@@ -106,7 +115,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKey, true))
     </div>
     <Teleport to="body">
       <div v-if="active" class="canvas-help-backdrop" data-testid="help-dialog-backdrop" @pointerdown.self="closeDialog">
-        <section class="canvas-help-dialog" role="dialog" aria-modal="true" :aria-label="dialogTitle(active)" :data-help-panel="active" data-testid="help-dialog" @pointerdown.stop>
+        <section ref="dialog" class="canvas-help-dialog" role="dialog" aria-modal="true" :aria-label="dialogTitle(active)" :data-help-panel="active" data-testid="help-dialog" @pointerdown.stop>
           <header class="dialog-head">
             <strong>{{ dialogTitle(active) }}</strong>
             <button ref="closeButton" type="button" class="dialog-close" aria-label="关闭帮助" data-testid="help-dialog-close" @click="closeDialog">×</button>

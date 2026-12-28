@@ -15,7 +15,7 @@ import { catalogSelectionSlots, hasSelectedProduct, slotItemBadge } from '~/util
 import { layoutRectInsideRing } from '~/utils/officeAutoLayout'
 import { canvasDrawingRect, canvasObjectsForView, canvasZoneBounds, fitCanvasZone, canvasPointerWorld, canvasWorldToScreen, canvasMirrorAxisForView, rotateCanvasVector, rectMatchesMarquee, CANVAS_ZOOM_MIN_PERCENT, CANVAS_ZOOM_MAX_PERCENT } from '~/utils/officeCanvasView'
 import { MIN_DOOR_OPENING_LENGTH_MM, DEFAULT_SLIDING_DOOR_CLEARANCE_MM, MIN_SLIDING_DOOR_CLEARANCE_MM, MIN_DOUBLE_DOOR_LEAF_MM, validDoorOpeningLength, rectangleObstacle, moveObstacle, moveDoorOnWall, reshapeObstacle, obstacleExclusion, obstacleLabel, snapObstacleToZone, snapLineToZoneWall, windowLinePoints, windowOnWall, doorOpeningOnWall, doorOnWall, doubleDoorParts, doubleDoorOnWall, moveDoubleDoorOnWall, resizeDoubleDoor, flipDoubleDoorSide, swapDoubleDoorLeaves, slidingDoorParts, slidingDoorOnWall, moveSlidingDoorOnWall, resizeSlidingDoor, flipSlidingDoorSide, resizeDoorClearance, rotateDoorClearance, mirrorDoorClearance, duplicateObstacle, resizeWindowOnWall, lineOnZoneWall, wallObstacleDistances, moveWallObstacleByDistance } from '~/utils/spatial/obstacles'
-import { wallClearanceMoveDelta, type OfficeClearanceDimension, type WallClearanceSide } from '~/utils/officeDimensionAnnotations'
+import { exactWallClearanceMove, type OfficeClearanceDimension, type WallClearanceSide } from '~/utils/officeDimensionAnnotations'
 import { snapAxisPoint } from '~/utils/spatial/reviewMeasure'
 import type { SpatialObstacle, SpatialObstacleKind, LayoutRegion, SpatialFacility, SpatialFacilityKind } from '~/types/spatial'
 import type { SchemeProductTarget } from '~/types/productScheme'
@@ -1401,13 +1401,14 @@ const moveProblem = ref('')
 const rotateAngle = ref<number | ''>(45)
 const rotatePreview = ref<{ ids: string[]; scope: string } | null>(null)
 const { storageScope } = useAuth()
+const furniturePlan = computed(() => store.designZoneId ? store.productFurniturePlanKey(store.designZoneId) : '')
 const productGroups = ref<FurnitureProductGroupMap>({})
 function reloadProductGroups() {
   productGroups.value = readFurnitureProductGroups(storageScope.value, store.workspaceId)
 }
 watch([storageScope, () => store.workspaceId], reloadProductGroups, { immediate: true })
 const zoneProductGroups = computed(() => normalizeProductGroups(
-  store.designZoneId ? productGroups.value[store.designZoneId] : undefined,
+  furniturePlan.value ? productGroups.value[furniturePlan.value] : undefined,
   furniture.value.map(item => item.id),
 ))
 const selectedProductGroup = computed(() => productGroupForSelection(zoneProductGroups.value, selectedFurnitureIds.value))
@@ -1415,16 +1416,16 @@ function expandWithProductGroups(ids: string[]) {
   return expandProductGroupSelection(zoneProductGroups.value, ids)
 }
 function saveZoneProductGroups(groups: FurnitureProductGroup[]) {
-  const zoneId = store.designZoneId
-  if (!zoneId) return
+  const plan = furniturePlan.value
+  if (!plan) return
   // 失效家具记录只在读取时按当前家具过滤；写入保留原记录，撤销恢复家具后仍可继续使用。
-  const next = { ...productGroups.value, [zoneId]: normalizeProductGroups(groups) }
+  const next = { ...readFurnitureProductGroups(storageScope.value, store.workspaceId), [plan]: normalizeProductGroups(groups) }
   productGroups.value = next
   writeFurnitureProductGroups(storageScope.value, store.workspaceId, next)
 }
 function rawZoneProductGroups() {
-  const zoneId = store.designZoneId
-  return zoneId ? normalizeProductGroups(productGroups.value[zoneId]) : []
+  return furniturePlan.value
+    ? normalizeProductGroups(readFurnitureProductGroups(storageScope.value, store.workspaceId)[furniturePlan.value]) : []
 }
 function combineSelectedFurniture() {
   if (props.readOnly || !store.designZoneId) return
@@ -1450,21 +1451,21 @@ function reloadProductLocks() {
 }
 watch([storageScope, () => store.workspaceId], reloadProductLocks, { immediate: true })
 const zoneLockedIds = computed(() => normalizeProductLocks(
-  store.designZoneId ? productLocks.value[store.designZoneId] : undefined,
+  furniturePlan.value ? productLocks.value[furniturePlan.value] : undefined,
   furniture.value.map(item => item.id),
 ))
 const selectedAllLocked = computed(() => allProductLocked(zoneLockedIds.value, selectedFurnitureIds.value))
 function saveZoneProductLocks(ids: string[]) {
-  const zoneId = store.designZoneId
-  if (!zoneId) return
+  const plan = furniturePlan.value
+  if (!plan) return
   // 失效家具记录只在读取时按当前家具过滤；写入保留原记录，撤销恢复家具后仍可恢复锁定。
-  const next = { ...productLocks.value, [zoneId]: normalizeProductLocks(ids) }
+  const next = { ...readFurnitureProductLocks(storageScope.value, store.workspaceId), [plan]: normalizeProductLocks(ids) }
   productLocks.value = next
   writeFurnitureProductLocks(storageScope.value, store.workspaceId, next)
 }
 function rawZoneLockedIds() {
-  const zoneId = store.designZoneId
-  return zoneId ? normalizeProductLocks(productLocks.value[zoneId]) : []
+  return furniturePlan.value
+    ? normalizeProductLocks(readFurnitureProductLocks(storageScope.value, store.workspaceId)[furniturePlan.value]) : []
 }
 function lockSelectedFurniture() {
   if (props.readOnly || !store.designZoneId || !selectedFurnitureIds.value.length) return
@@ -1476,7 +1477,11 @@ function unlockSelectedFurniture() {
 }
 const lockedMoveMessage = '已上锁，请先解锁后再移动家具'
 function dragLockedProblem(ids: string[] | undefined) {
-  return ids && anyProductLocked(zoneLockedIds.value, ids) ? lockedMoveMessage : ''
+  return ids && anyProductLocked(rawZoneLockedIds(), ids) ? lockedMoveMessage : ''
+}
+function refreshFurnitureBrowserState() {
+  reloadProductGroups()
+  reloadProductLocks()
 }
 const rotateScope = computed(() => JSON.stringify([storageScope.value, store.workspaceId, store.designZoneId, store.schemeToken]))
 watch(rotateScope, () => {
@@ -2627,13 +2632,13 @@ function patchFacility(patch: Partial<SpatialFacility>) {
   report(problem || '设施标注已更新，可撤销', problem ? 'error' : 'success')
 }
 
-function commitFurnitureTranslation(ids: string[], dx: number, dy: number) {
+function commitFurnitureTranslation(ids: string[], dx: number, dy: number, exact = false) {
   const lockedMessage = dragLockedProblem(ids)
   if (lockedMessage) {
     report(lockedMessage, 'warning')
     return
   }
-  const result = store.moveFurnitureGroup(ids, store.designZoneId, dx, dy)
+  const result = store.moveFurnitureGroup(ids, store.designZoneId, dx, dy, { exact })
   const remainingIds = new Set(store.objects.map(object => object.id))
   selectedFurnitureIds.value = selectedFurnitureIds.value.filter(id => remainingIds.has(id))
   if (selectedId.value && !remainingIds.has(selectedId.value)) selectedId.value = null
@@ -2656,14 +2661,15 @@ function commitSelectedWallClearance(payload: { side: WallClearanceSide; targetM
     report('已锁定，请先解锁后再移动家具', 'warning')
     return
   }
-  const delta = wallClearanceMoveDelta(payload.clearance, payload.targetMm)
+  const targetIds = expandWithProductGroups(selectedFurnitureIds.value)
+  const targets = furniture.value.filter(item => targetIds.includes(item.id))
+  const delta = exactWallClearanceMove(designZone.value, targets, payload.side, payload.targetMm)
   if (!delta) {
-    report('请输入有效的非负离墙距离（mm）', 'error')
+    report('当前轮廓无法保持此离墙距离，请调整输入值', 'error')
     return
   }
   if (Math.abs(delta.dx) < 0.001 && Math.abs(delta.dy) < 0.001) return
-  const targetIds = expandWithProductGroups(selectedFurnitureIds.value)
-  commitFurnitureTranslation(targetIds, delta.dx, delta.dy)
+  commitFurnitureTranslation(targetIds, delta.dx, delta.dy, true)
 }
 
 function removeSelectedFacility() {
@@ -3410,10 +3416,15 @@ function onPointerMove(e: PointerEvent) {
       const moved = moveDoubleDoorOnWall(designZone.value, original, p.x - (d.cx || 0), -(p.y - (d.cy || 0)))
       constraintEditPreview.value = moved || original
       constraintEditProblem.value = moved ? '' : '双开门无法贴附目标墙段，请调整位置'
-    } else if (original.kind === 'SLIDING_DOOR' && d.constraintHandle === 'move') {
-      const moved = moveSlidingDoorOnWall(designZone.value, original, p.x - (d.cx || 0), -(p.y - (d.cy || 0)))
+    } else if (original.kind === 'SLIDING_DOOR') {
+      const parts = slidingDoorParts(original)
+      const worldY = -p.y
+      const depth = parts ? (p.x - parts.wallStart[0]) * parts.nx + (worldY - parts.wallStart[1]) * parts.ny : 0
+      const moved = d.constraintHandle === 'move'
+        ? moveSlidingDoorOnWall(designZone.value, original, p.x - (d.cx || 0), -(p.y - (d.cy || 0)))
+        : parts ? resizeSlidingDoor(designZone.value, original, parts.widthMm, Math.round(depth)) : null
       constraintEditPreview.value = moved || original
-      constraintEditProblem.value = moved ? '' : '推拉门无法贴附目标墙段，请调整位置'
+      constraintEditProblem.value = moved ? '' : '推拉门或净空超出可用范围，请调整位置或尺寸'
     } else if (original.kind === 'DOOR_CLEARANCE' && d.constraintHandle === 'move') {
       const moved = moveDoorOnWall(designZone.value, original, p.x - (d.cx || 0), -(p.y - (d.cy || 0)))
       constraintEditPreview.value = moved || original
@@ -4091,6 +4102,7 @@ onMounted(() => {
   window.addEventListener('keydown', onPolygonHistoryShortcut, true)
   window.addEventListener('keydown', onKeydown)
   window.addEventListener('blur', onWindowBlur)
+  window.addEventListener('storage', refreshFurnitureBrowserState)
   nextTick(() => {
     reportViewport()
     fitBoard()
@@ -4107,6 +4119,7 @@ onUnmounted(() => {
   window.removeEventListener('keydown', onPolygonHistoryShortcut, true)
   window.removeEventListener('keydown', onKeydown)
   window.removeEventListener('blur', onWindowBlur)
+  window.removeEventListener('storage', refreshFurnitureBrowserState)
 })
 
 watch([() => store.zoom, () => store.panX, () => store.panY, viewRotation], placeBoard)

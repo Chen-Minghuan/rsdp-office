@@ -809,6 +809,16 @@ try {
   const unlockedGroupAfter = await readFurniture()
   assert.ok(unlockedGroupAfter.find(item => item.id === 'DESK-A').y > unlockedGroupBefore.find(item => item.id === 'DESK-A').y, '组合解锁后应恢复可拖动')
   assert.ok(unlockedGroupAfter.find(item => item.id === 'DESK-B').y > unlockedGroupBefore.find(item => item.id === 'DESK-B').y, '组合解锁后应整组恢复可拖动')
+  // 白模键盘和拖动均只提交命中的家具 ID，store 负责补齐完整组合。
+  await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    const result = store.moveFurnitureGroup(['DESK-A'], 'ROOM', 0, -20)
+    if (result && !result.startsWith('已移动')) throw new Error(result)
+  })
+  const afterSingleMove = await readFurniture()
+  for (const id of ['DESK-A', 'DESK-B']) {
+    assert.equal(afterSingleMove.find(item => item.id === id).y, unlockedGroupAfter.find(item => item.id === id).y - 20)
+  }
 
   // 失效家具的锁定记录只在读取时忽略；删除后再锁定其他家具不得覆盖原记录，撤销恢复后锁定仍生效。
   await openWheelAt(deskA)
@@ -836,6 +846,43 @@ try {
   await waitLockLabel('解锁')
   assert.deepEqual(await readProductLocks(), ['DESK-A', 'DESK-B', 'DESK-C'], '恢复家具后仍保持原锁定')
   await page.keyboard.press('Escape')
+  const lockTab = await page.context().newPage()
+  try {
+    await lockTab.route('**/__furniture-lock-test', route => route.fulfill({ contentType: 'text/html', body: '<title>家具锁测试页</title>' }))
+    await lockTab.goto(baseUrl + '/__furniture-lock-test')
+    await lockTab.evaluate(prefix => {
+      const key = Object.keys(localStorage).find(key => key.startsWith(prefix))
+      const stored = JSON.parse(localStorage.getItem(key))
+      stored.zones.ROOM.push('OTHER-TAB-LOCK')
+      localStorage.setItem(key, JSON.stringify(stored))
+    }, productLockPrefix)
+    await openWheelAt(deskB)
+    await clickLock('解锁')
+    assert.ok((await readProductLocks()).includes('OTHER-TAB-LOCK'), '本标签页解锁不会覆盖另一个标签页新增的锁')
+    await page.keyboard.press('Escape')
+  } finally {
+    await lockTab.close()
+  }
+
+  const groupsInA = await readProductGroups()
+  await page.evaluate(prefix => {
+    const key = Object.keys(localStorage).find(key => key.startsWith(prefix))
+    const stored = JSON.parse(localStorage.getItem(key))
+    stored.zones['ROOM::plan-B'] = structuredClone(stored.zones.ROOM)
+    localStorage.setItem(key, JSON.stringify(stored))
+    window.dispatchEvent(new StorageEvent('storage', { key }))
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    store.roomSchemeSlots.ROOM = 'B'
+  }, productGroupPrefix)
+  await deskA.click()
+  await openWheelAt(deskA)
+  await clickCombine('解除组合')
+  assert.deepEqual(await readProductGroups(), groupsInA, '解除 Plan B 的组合保留 Plan A 的同 ID 家具组合')
+  await page.keyboard.press('Escape')
+  await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    store.roomSchemeSlots.ROOM = 'A'
+  })
   console.log('Furniture product locks: single/multi/group lock, drag blocking, reload persistence, stale record retention and unlock passed')
   await page.waitForTimeout(1100)
   await page.evaluate(snapshot => {

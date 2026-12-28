@@ -236,7 +236,7 @@ export function buildWhiteModelScene(zone: ZoneObject, furniture: FurnitureObjec
       const opensTo: 1 | -1 = (dirPt[0] - p0[0]) * dy / width - (dirPt[1] - p0[1]) * dx / width >= 0 ? 1 : -1
       const height = clippedOpeningTop(wall.heightMm, 0, obstacleVolumeStyle('DOOR_OPENING').heightMm)
       if (height === null) continue
-      const leftLeafRatio = isDouble ? Math.max(0.1, Math.min(0.9, Math.hypot(dirPt[0] - p0[0], dirPt[1] - p0[1]) / width)) : undefined
+      const leftLeafRatio = isDouble ? Math.hypot(dirPt[0] - p0[0], dirPt[1] - p0[1]) / Math.hypot(p1[0] - p0[0], p1[1] - p0[1]) : undefined
       wall.openings ||= []
       wall.openings.push({ startMm: start, endMm: end, bottomMm: 0, topMm: height })
       doors.push({

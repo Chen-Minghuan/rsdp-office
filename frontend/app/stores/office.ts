@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import type { RoomSchemeResult } from '~/types/productScheme'
+import type { RoomSchemeResult, SchemeSlot } from '~/types/productScheme'
 import type {
   ProjectFile,
   OfficeObject,
@@ -58,7 +58,7 @@ import { layoutRegionProblem, layoutRegionRing, measureLayoutRegionWallOffsets, 
 import { facilityCanvasPoints, facilityProblem, migrateLegacyPointOutlets } from '~/utils/spatial/facilities'
 import { fireClearanceBindingSignature } from '~/utils/spatial/fireClearance'
 import { planFurnitureArrayCopies, furnitureArrayOptionsProblem, type FurnitureArrayOptions } from '~/utils/furnitureArray'
-import { layoutSourceKey, furnitureSeatCount, confirmedLayoutProblem, confirmedLayoutWarning } from '~/utils/layoutPlanning'
+import { layoutSourceKey, confirmedArrangementSeatCount, confirmedLayoutProblem, confirmedLayoutWarning } from '~/utils/layoutPlanning'
 import { mixedOfficeSeats, mixedOfficeUnits, mixedPlacementProblem } from '~/utils/mixedLayout'
 import { clampChannelsToZone } from '~/utils/layoutChannels'
 import { detectTranslation, shiftZoneOwnedObjects, translateZonePatch } from '~/utils/spatial/zoneTranslation'
@@ -72,7 +72,8 @@ import { clearZoneStructuralPatch } from '~/utils/spatial/zoneContent'
 import { authEnabled, useAuth } from '~/composables/useAuth'
 import { projectPermissionsFor } from '~/utils/projectPermissions'
 import { canSetManualFurnitureMain, manualFurnitureGroupIds, normalizeManualFurnitureGroups, planManualFurniturePlacement, prepareManualFurnitureCopies, reconcileManualFurnitureMove, rekeyManualFurnitureCopies, withManualFurnitureMain } from '~/utils/manualFurnitureGroup'
-import { expandProductGroupSelection, normalizeProductGroups, readFurnitureProductGroups } from '~/utils/furnitureProductGroups'
+import { expandProductGroupSelection, furniturePlanKey, normalizeProductGroups, readFurnitureProductGroups } from '~/utils/furnitureProductGroups'
+import { readFurnitureProductLocks } from '~/utils/furnitureProductLocks'
 import { mirrorFurnitureItemsWithProductGroups, rotateFurnitureItemsWithProductGroups } from '~/utils/furnitureProductTransforms'
 import { planManualFurnitureGrowth, type ManualGrowthCombination, type ManualGrowthHandle, type ManualGrowthType } from '~/utils/manualFurnitureGrowth'
 import { rekeyAppliedProposalFurniture } from '~/utils/autoLayoutDeskGroups'
@@ -273,6 +274,7 @@ interface OfficeState {
   savedCanvasRevision: number
   canvasCartBusy: boolean
   schemeToken: string | null
+  roomSchemeSlots: Record<string, SchemeSlot>
   canvasMode: CanvasMode
   designZoneId: string | null
   /** 当前房间的会话标注锁，不写入草稿或历史快照。 */
@@ -475,6 +477,7 @@ function defaultState(): OfficeState {
     savedCanvasRevision: 1,
     canvasCartBusy: false,
     schemeToken: null,
+    roomSchemeSlots: {},
     canvasMode: 'overview',
     designZoneId: null,
     annotationLockedZoneId: null,
@@ -694,9 +697,9 @@ function debounce<T extends (this: any, ...args: any[]) => any>(fn: T, ms: numbe
 }
 
 /** 读取当前工作区/楼层保存的产品组合，并过滤掉已不存在的家具。 */
-function storedProductGroups(workspaceId: string, zoneId: string, items: FurnitureObject[]) {
+function storedProductGroups(workspaceId: string, planKey: string, items: FurnitureObject[]) {
   const all = readFurnitureProductGroups(useAuth().storageScope.value, workspaceId)
-  return normalizeProductGroups(all[zoneId], items.map(item => item.id))
+  return normalizeProductGroups(all[planKey], items.map(item => item.id))
 }
 
 export const useOfficeStore = defineStore('office', {
@@ -1086,6 +1089,7 @@ export const useOfficeStore = defineStore('office', {
 
     applyRoomScheme(result: RoomSchemeResult, floorId: string) {
       if (this.workspaceId !== floorId || result.canvas.projectId !== floorId) return
+      if (this.designZoneId && result.scheme?.activeSlot) this.roomSchemeSlots[this.designZoneId] = result.scheme.activeSlot
       this.objects = result.canvas.objects
       this.cart = result.cart
       this.canvasRevision = result.canvas.revision
@@ -2021,20 +2025,32 @@ export const useOfficeStore = defineStore('office', {
       return true
     },
 
-    moveFurnitureGroup(ids: string[], zoneId: string, dx: number, dy: number): string | null {
+    productFurniturePlanKey(zoneId: string) {
+      return furniturePlanKey(zoneId, this.roomSchemeSlots[zoneId])
+    },
+
+    moveFurnitureGroup(ids: string[], zoneId: string, dx: number, dy: number, options: { exact?: boolean } = {}): string | null {
+      if (!canEditFloor(this.workspaceId)) return '当前为只读查看模式'
       const zone = this.zones.find(item => item.id === zoneId)
       if (this.zoneLockedProblem(zoneId, '移动家具')) return '已锁定，请先解锁后再移动家具'
-      const selected = new Set(ids)
       const current = this.furnitureForZone(zoneId)
+      const planKey = this.productFurniturePlanKey(zoneId)
+      const radialLocks = new Set(readFurnitureProductLocks(useAuth().storageScope.value, this.workspaceId)[planKey] || [])
+      const selected = new Set(expandProductGroupSelection(storedProductGroups(this.workspaceId, planKey, current), ids))
       const items = current.filter(item => selected.has(item.id))
       if (!zone || !items.length || items.length !== selected.size || !Number.isFinite(dx) || !Number.isFinite(dy)) return '所选家具或位移无效'
       const locked = furnitureLockedProblem(items, '移动家具')
       if (locked) return locked
+      if (items.some(item => radialLocks.has(item.id))) return '已上锁，请先解锁后再移动家具'
       if (dx === 0 && dy === 0) return null
       const candidates = items.map(item => ({ ...item, x: item.x + dx, y: item.y + dy }))
       const problem = officeFurnitureMoveProblem(zone, candidates, current)
       if (problem) return problem
-      const { updates, removedIds } = reconcileManualFurnitureMove(current, candidates, uid)
+      const { updates, removedIds } = reconcileManualFurnitureMove(current, candidates, uid, radialLocks, !options.exact)
+      if (current.some(item => (item.locked || radialLocks.has(item.id))
+        && (removedIds.includes(item.id) || updates.has(item.id) && JSON.stringify(updates.get(item.id)) !== JSON.stringify(item)))) {
+        return '移动将改变已锁定家具的分组，请先解锁'
+      }
       this.lastManualFurnitureEdit = { zoneId, at: Date.now() }
       this.objectUpdate(() => {
         if (removedIds.length) this.objects = this.objects.filter(object => !removedIds.includes(object.id))
@@ -2058,7 +2074,7 @@ export const useOfficeStore = defineStore('office', {
       const requestedItems = current.filter(item => requested.has(item.id))
       if (!zone || !requestedItems.length || requestedItems.length !== requested.size) return '所选家具无效'
       if (!Number.isFinite(angleDeg) || angleDeg % 360 === 0) return '请输入非零旋转角度'
-      const groups = storedProductGroups(this.workspaceId, zoneId, current)
+      const groups = storedProductGroups(this.workspaceId, this.productFurniturePlanKey(zoneId), current)
       const selected = new Set(expandProductGroupSelection(groups, ids))
       const items = current.filter(item => selected.has(item.id))
       const locked = furnitureLockedProblem(items, '旋转家具')
@@ -2533,7 +2549,7 @@ export const useOfficeStore = defineStore('office', {
       const current = this.furnitureForZone(zoneId)
       const requestedItems = current.filter(item => requested.has(item.id))
       if (!zone || !requestedItems.length || requestedItems.length !== requested.size) return '所选家具无效'
-      const groups = storedProductGroups(this.workspaceId, zoneId, current)
+      const groups = storedProductGroups(this.workspaceId, this.productFurniturePlanKey(zoneId), current)
       const selected = new Set(expandProductGroupSelection(groups, ids))
       const items = current.filter(item => selected.has(item.id))
       const locked = furnitureLockedProblem(items, '镜像家具')
@@ -2573,6 +2589,8 @@ export const useOfficeStore = defineStore('office', {
       const current = this.furnitureForZone(zoneId)
       const items = current.filter(item => selected.has(item.id))
       if (!zone || !items.length || items.length !== selected.size) return '所选家具无效'
+      const lock = furnitureLockedProblem(items, '阵列家具')
+      if (lock) return lock
       const copiesIdSet = new Set<string>()
       const nextId = () => {
         let id = uid('f')
@@ -2586,7 +2604,8 @@ export const useOfficeStore = defineStore('office', {
       const accepted: FurnitureObject[] = []
       for (let index = 0; index < copies.length; index += items.length) {
         const batch = copies.slice(index, index + items.length)
-        const problem = officeFurnitureMoveProblem(zone, batch, [...current, ...accepted])
+        const finalLayout = [...current, ...accepted, ...batch]
+        const problem = batch.map(candidate => officeFurnitureMoveProblem(zone, [candidate], finalLayout)).find(Boolean)
           || batch.map(candidate => furnitureChannelProblem(candidate, channelBlockers)).find(Boolean)
         if (problem) return `阵列无法放置：${problem}`
         accepted.push(...batch)
@@ -3318,8 +3337,7 @@ export const useOfficeStore = defineStore('office', {
         return preferences.objective !== 'max-capacity' && count < preferences.targetSeats ? `目标 ${preferences.targetSeats} 人，当前仅 ${count} 个办公工位` : null
       }
       const target = zone.layoutPreferences?.targetSeats || 0
-      const primary = items.find(item => item.layoutRole === 'primary')
-      const seats = primary?.layoutSettings?.layoutContext === 'other' ? items.filter(item => item.furnitureTemplateId === primary.furnitureTemplateId).length : furnitureSeatCount(items, items.some(item => item.layoutSettings?.layoutContext === 'meeting'))
+      const seats = confirmedArrangementSeatCount(items)
       if (target && seats < target) return `目标 ${target} 人，当前仅 ${seats} 座，请增加工位或调整目标人数`
       return null
     },
@@ -3683,7 +3701,9 @@ export const useOfficeStore = defineStore('office', {
         item.spaceTemplateId = this.spaceTemplate.templateId
         item.templateSpaceId = zone.id
       }
-      const plan = planManualFurniturePlacement(this.furnitureForZone(zone.id), item, uid)
+      const planKey = this.productFurniturePlanKey(zone.id)
+      const radialLocks = new Set(readFurnitureProductLocks(useAuth().storageScope.value, this.workspaceId)[planKey] || [])
+      const plan = planManualFurniturePlacement(this.furnitureForZone(zone.id), item, uid, radialLocks)
       const updatesById = new Map(plan.updates.map(entry => [entry.id, entry]))
       const placed = plan.additions.find(entry => entry.id === item.id)
         || plan.updates.find(entry => entry.furnitureTemplateId.startsWith('desk-pair') || entry.furnitureTemplateId.startsWith('desk-l-pair')) || item

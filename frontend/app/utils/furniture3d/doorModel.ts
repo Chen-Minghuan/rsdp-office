@@ -66,9 +66,10 @@ export function buildDoorModel(door: WhiteModelDoor): THREE.Group {
   }
 
   if (doorType === 'double') {
-    const ratio = Math.max(0.1, Math.min(0.9, door.leftLeafRatio ?? 0.5))
-    const leftWidth = Math.max(20, usableWidth * ratio - 2)
-    const rightWidth = Math.max(20, usableWidth * (1 - ratio) - 2)
+    const specified = door.leftLeafRatio ?? 0.5
+    const ratio = Number.isFinite(specified) && specified > 0 && specified < 1 ? specified : 0.5
+    const leftWidth = (usableWidth - 4) * ratio
+    const rightWidth = (usableWidth - 4) * (1 - ratio)
     addSwingLeaf(frame + 3, leftWidth, 'left')
     addSwingLeaf(width - frame - 3, rightWidth, 'right')
   } else if (doorType === 'sliding') {

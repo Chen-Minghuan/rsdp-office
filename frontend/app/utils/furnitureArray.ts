@@ -1,4 +1,5 @@
 import type { FurnitureObject } from '~/types/office'
+import { furnitureFootprintRings } from './furnitureFootprint'
 
 export interface FurnitureArrayOptions {
   columns: number
@@ -36,23 +37,10 @@ function isManualDeskItem(item: FurnitureObject) {
   return MANUAL_DESK_TEMPLATE_IDS.has(baseId) || item.manualDeskRole != null
 }
 
-function footprint(item: FurnitureObject) {
-  const radians = item.rotation * Math.PI / 180
-  const w = Math.abs(item.w * Math.cos(radians)) + Math.abs(item.h * Math.sin(radians))
-  const h = Math.abs(item.w * Math.sin(radians)) + Math.abs(item.h * Math.cos(radians))
-  return { x: item.x + (item.w - w) / 2, y: item.y + (item.h - h) / 2, w, h }
-}
-
 function selectionBounds(items: FurnitureObject[]) {
-  const boxes = items.map(footprint)
-  return {
-    minX: Math.min(...boxes.map(box => box.x)),
-    minY: Math.min(...boxes.map(box => box.y)),
-    maxX: Math.max(...boxes.map(box => box.x + box.w)),
-    maxY: Math.max(...boxes.map(box => box.y + box.h)),
-    width: Math.max(...boxes.map(box => box.x + box.w)) - Math.min(...boxes.map(box => box.x)),
-    height: Math.max(...boxes.map(box => box.y + box.h)) - Math.min(...boxes.map(box => box.y)),
-  }
+  const points = items.flatMap(item => furnitureFootprintRings(item).flat())
+  const xs = points.map(([x]) => x), ys = points.map(([, y]) => y)
+  return { width: Math.max(...xs) - Math.min(...xs), height: Math.max(...ys) - Math.min(...ys) }
 }
 
 export function furnitureArrayOptionsProblem(options: FurnitureArrayOptions): string | null {
@@ -122,20 +110,28 @@ export function planFurnitureArrayCopies(items: FurnitureObject[], options: Furn
   const rowZeroGroupId = rowZeroAnchor
     ? rowZeroAnchor.manualGroupId || `array-mg:${rowZeroAnchor.id}:0`
     : null
-  if (rowZeroAnchor && rowZeroGroupId && !rowZeroAnchor.manualGroupId) {
-    sourceUpdates.push({
-      id: rowZeroAnchor.id,
-      patch: {
-        manualGroupId: rowZeroGroupId,
-        manualUnitId: rowZeroAnchor.manualUnitId || `array-mu:${rowZeroAnchor.id}`,
-        manualUnitIndex: rowZeroAnchor.manualUnitIndex ?? 0,
-        manualUnitKind: rowZeroAnchor.manualUnitKind || 'single',
-        manualPartIndex: rowZeroAnchor.manualPartIndex ?? 0,
-        manualDeskRole: 'main',
-        manualParentId: rowZeroAnchor.manualParentId,
-        manualParentAnchorId: rowZeroAnchor.manualParentAnchorId,
-      },
-    })
+  let firstRowParent = rowZeroAnchor
+  let firstRowIndex = Math.max(-1, ...items.filter(item => item.manualGroupId === rowZeroGroupId).map(item => item.manualUnitIndex ?? -1)) + 1
+  if (rowZeroAnchor && rowZeroGroupId) {
+    const originals = deskSourceIndexes.map(index => items[index]!).filter(item => !item.manualGroupId)
+    originals.sort((first, second) => Number(second === rowZeroAnchor) - Number(first === rowZeroAnchor) || first.x - second.x || first.y - second.y)
+    for (const item of originals) {
+      const main = item === rowZeroAnchor
+      sourceUpdates.push({
+        id: item.id,
+        patch: {
+          manualGroupId: rowZeroGroupId,
+          manualUnitId: item.manualUnitId || `array-mu:${item.id}`,
+          manualUnitIndex: firstRowIndex++,
+          manualUnitKind: item.manualUnitKind || 'single',
+          manualPartIndex: item.manualPartIndex ?? 0,
+          manualDeskRole: main ? 'main' : 'continuation',
+          manualParentId: main ? undefined : firstRowParent?.id,
+          manualParentAnchorId: main ? undefined : 'row-right',
+        },
+      })
+      firstRowParent = item
+    }
   }
   const rows = new Map<number, Array<{ copy: FurnitureObject; source: FurnitureObject }>>()
   for (const cell of cells) {
@@ -172,11 +168,8 @@ export function planFurnitureArrayCopies(items: FurnitureObject[], options: Furn
   for (const [rowIndex, rowItems] of rows) {
     if (rowIndex === 0) {
       if (!rowZeroGroupId || !rowZeroAnchor) continue
-      const baseUnitIndex = Math.max(-1, ...items
-        .filter(item => isManualDeskItem(item) && item.manualGroupId === rowZeroGroupId)
-        .map(item => item.manualUnitIndex ?? -1)) + 1
-      let parentId = rowZeroAnchor.id
-      let unitIndex = baseUnitIndex
+      let parentId = firstRowParent?.id ?? rowZeroAnchor.id
+      let unitIndex = firstRowIndex
       for (const { copy } of rowItems) {
         copy.manualGroupId = rowZeroGroupId
         copy.manualUnitId = `array-mu:${copy.id}`

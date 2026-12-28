@@ -22,7 +22,7 @@ async function load(path) {
   return url
 }
 
-const { officeLayoutClearances, wallClearanceMoveDelta } = await import(await load(new URL('../app/utils/officeDimensionAnnotations.ts', import.meta.url)))
+const { officeLayoutClearances, wallClearanceMoveDelta, exactWallClearanceMove } = await import(await load(new URL('../app/utils/officeDimensionAnnotations.ts', import.meta.url)))
 const { doorOnWall, doorOpeningOnWall, windowOnWall, doubleDoorOnWall, doubleDoorParts, moveDoubleDoorOnWall, resizeDoubleDoor, flipDoubleDoorSide, swapDoubleDoorLeaves, slidingDoorOnWall, slidingDoorParts, moveSlidingDoorOnWall, resizeSlidingDoor, flipSlidingDoorSide, zoneLayoutExclusions, wallObstacleDistances, moveWallObstacleByDistance } = await import(await load(new URL('../app/utils/spatial/obstacles.ts', import.meta.url)))
 const { zoneGeometryProblem } = await import(await load(new URL('../app/utils/spatial/review.ts', import.meta.url)))
 const { channelEgressIssues } = await import(await load(new URL('../app/utils/channelEgress.ts', import.meta.url)))
@@ -83,6 +83,8 @@ approx(lBottom.distanceMm, 1200, 'L-shape bottom clearance hits re-entrant wall 
 const lDelta = wallClearanceMoveDelta(lBottom, 250)
 const lMoved = { ...lDesk, x: lDesk.x + lDelta.dx, y: lDesk.y + lDelta.dy }
 approx(officeLayoutClearances(lZone, [lMoved]).find(c => c.id === 'bottom').distanceMm, 250, 'L-shape bottom round-trip')
+assert.deepEqual(exactWallClearanceMove(lZone, [lDesk], 'bottom', 250), lDelta)
+assert.equal(exactWallClearanceMove(lZone, [lDesk], 'bottom', 4600), null, '远端墙不应替代实际凹墙')
 
 // 2. Feature 2: wallObstacleDistances & moveWallObstacleByDistance
 // Horizontal top wall (world y=0, x from 0 to 6000)
@@ -101,6 +103,12 @@ const hMovedStartInfo = wallObstacleDistances(rectZone, hMovedStart)
 approx(hMovedStartInfo.startDistanceMm, 350, 'hDoor moved start')
 approx(hMovedStartInfo.widthMm, 800, 'hDoor width preserved')
 approx(hMovedStartInfo.endDistanceMm, 4850, 'hDoor updated end')
+const atCorner = moveWallObstacleByDistance(rectZone, hDoor, 'start', 0)
+assert.ok(atCorner)
+assert.equal(wallObstacleDistances(rectZone, atCorner).edgeIndex, hInfo.edgeIndex, '铰链贴墙角时保持门扇闭合边对应的墙')
+const movedAgain = moveWallObstacleByDistance(rectZone, atCorner, 'start', 200)
+assert.ok(movedAgain)
+approx(wallObstacleDistances(rectZone, movedAgain).startDistanceMm, 200, '贴墙角后二次输入仍沿原墙')
 
 const hMovedEnd = moveWallObstacleByDistance(rectZone, hMovedStart, 'end', 600)
 assert.ok(hMovedEnd, 'move horizontal door by end distance')
@@ -223,6 +231,7 @@ approx(slidingDoorParts(slideDragged).widthMm, 1800, 'sliding door dragged width
 approx(slidingDoorParts(slideDragged).depthMm, 800, 'sliding door dragged depth preserved')
 
 assert.equal(resizeSlidingDoor(rectZone, slide, 1600, 50), null, 'depth below minimum rejected')
+assert.equal(resizeSlidingDoor(rectZone, slide, 1600, 6000), null, '净空不得穿过对面墙')
 assert.equal(moveWallObstacleByDistance(rectZone, slide, 'start', 5000), null, 'overflowing sliding door wall distance rejected')
 
 // 4. Plan A+C: DOUBLE_DOOR symmetric & asymmetric (子母门)

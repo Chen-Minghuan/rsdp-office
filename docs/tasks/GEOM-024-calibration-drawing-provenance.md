@@ -1,9 +1,11 @@
 # GEOM-024 尺寸校准的底图归属
 
-状态：已编码待验证  
-更新日期：2026-12-23  
-负责人：Codex  
-基线/交付版本：当前工作区（未提交）  
+状态：已合入本地集成分支。前端构建、校准纯函数和几何内容守卫模拟回归通过。
+
+更新日期：2026-12-28
+
+交付版本：PR #128 的 `a4e598ac`
+
 关联：[GEOM-021](GEOM-021-space-geometry-content-guard.md)、[RECOG-003](RECOG-003-dimension-calibration.md)、[UPLOAD-006](UPLOAD-006-project-create-overview-and-retire-drawing-page.md)
 
 ## 目标与验收

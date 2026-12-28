@@ -71,7 +71,8 @@ const selectedItem = computed(() => furniture.value.find(item => item.id === sel
 function isFurnitureLocked(id: string) {
   if (!activeZoneId.value || !id) return false
   const locks = readFurnitureProductLocks(storageScope.value, store.workspaceId)
-  return isProductLocked(normalizeProductLocks(locks[activeZoneId.value], furniture.value.map(item => item.id)), id)
+  return furniture.value.some(item => item.id === id && item.locked)
+    || isProductLocked(normalizeProductLocks(locks[store.productFurniturePlanKey(activeZoneId.value)], furniture.value.map(item => item.id)), id)
 }
 // 列表按模块与布局规格合并职员桌，商品绑定/排版来源不拆行；属性仍读取实际选中实例。
 const furnitureRows = computed(() => {

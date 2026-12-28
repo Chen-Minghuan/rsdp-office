@@ -1,6 +1,10 @@
 export type FurnitureProductGroup = string[]
 export type FurnitureProductGroupMap = Record<string, FurnitureProductGroup[]>
 
+export function furniturePlanKey(zoneId: string, slot?: 'A' | 'B' | 'C') {
+  return slot === 'B' || slot === 'C' ? `${zoneId}::plan-${slot}` : zoneId
+}
+
 const STORAGE_PREFIX = 'rsdp-office-furniture-product-groups'
 
 export function furnitureProductGroupsStorageKey(storageScope: string, workspaceId: string) {

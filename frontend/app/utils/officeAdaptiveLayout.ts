@@ -65,6 +65,11 @@ export function edgeFillSlots(zone: ZoneObject, w: number, d: number, spacing: O
   return placed
 }
 
+export function deskFillWalls(orientation?: 'horizontal' | 'vertical'): Array<'top' | 'bottom' | 'left' | 'right'> | undefined {
+  if (orientation === 'horizontal') return ['top', 'bottom']
+  if (orientation === 'vertical') return ['left', 'right']
+}
+
 export interface AdaptiveArrangementOptions {
   /** 是否在主网格评估和结果中包含沿墙补位；纯“桌岛”传 false，避免按补位选优后再丢弃补位导致容量倒挂。 */
   allowEdgeFill?: boolean
@@ -83,6 +88,7 @@ export function planAdaptiveArrangement(zone: ZoneObject, w: number, d: number, 
   const gap = spacing.faceGapMm ?? preset.defaults.faceGapMm ?? 900
   if (zone.reviewUnit !== 'mm' || !zone.polygon?.length || ![w, d, spacing.wallMm, spacing.aisleMm, gap, target].every(v => Number.isFinite(v) && v >= 0) || w < 10 || d < 10 || !Number.isInteger(target)) return empty('请检查空间、毫米尺寸和间距')
   const allowEdgeFill = options?.allowEdgeFill !== false
+  const fillWalls = deskFillWalls(options?.strictOrientation)
   const bounds = canvasZoneBounds(zone)
   const allBlockers = [...blockers, ...fireClearanceBlockers(zone)]
   // Only the seat side owes the wall any clearance; panel sides may touch it.
@@ -126,7 +132,7 @@ export function planAdaptiveArrangement(zone: ZoneObject, w: number, d: number, 
       if (!nx || !nyRaw) continue
       // 同时评估预留双侧靠墙座席净空后的排数，避免按无净空多挤 1 排后两端整排被裁掉。
       const nySafe = fit(Math.max(0, height - 2 * seatWall), cellH, gapY)
-      const nyCounts = nySafe > 0 && nySafe !== nyRaw ? [nyRaw, nySafe] : [nyRaw]
+      const nyCounts = presetId !== 'screen-t-face-to-face' && nySafe > 0 && nySafe !== nyRaw ? [nyRaw, nySafe] : [nyRaw]
       for (const ny of nyCounts) {
         if (nx * ny * motif.length > MAX_MODULES) { oversized = true; continue }
         const usedW = nx * cellW + (nx - 1) * gapX, usedH = ny * cellH + (ny - 1) * gapY
@@ -159,7 +165,7 @@ export function planAdaptiveArrangement(zone: ZoneObject, w: number, d: number, 
             if (allowEdgeFill) {
               // Second pass: fill the leftover wall strips with single modules.
               const fillBudget = Math.max(0, Math.min(target ? target - slots.length : MAX_MODULES, MAX_MODULES - slots.length))
-              slots.push(...edgeFillSlots(zone, w, d, spacing, allBlockers, slots, fillBudget, seatOverhang, gap, seatCorner))
+              slots.push(...edgeFillSlots(zone, w, d, spacing, allBlockers, slots, fillBudget, seatOverhang, gap, seatCorner, fillWalls))
             }
             const mains = slots.filter(slot => !slot.fill)
             candidates.push({ slots, rows: new Set(mains.map(s => Math.round(s.y * 1000))).size, columns: new Set(mains.map(s => Math.round(s.x * 1000))).size, rotated: turned, problem: null, presetId, productStyleId: style })
@@ -171,8 +177,8 @@ export function planAdaptiveArrangement(zone: ZoneObject, w: number, d: number, 
   if (!candidates.length && !oversized && allowEdgeFill) {
     // The intact motif fits nowhere; fall back to wall-side singles instead of
     // reporting a dead end, so tight rooms still get an editable starter layout.
-    const fills = edgeFillSlots(zone, w, d, spacing, allBlockers, [], target || MAX_MODULES, seatOverhang, gap, seatCorner)
-    if (fills.length) return { slots: fills, rows: new Set(fills.map(s => Math.round(s.y * 1000))).size, columns: new Set(fills.map(s => Math.round(s.x * 1000))).size, rotated: false, problem: null, presetId, productStyleId: style }
+    const fills = edgeFillSlots(zone, w, d, spacing, allBlockers, [], target || MAX_MODULES, seatOverhang, gap, seatCorner, fillWalls)
+    if (fills.length) return { slots: fills, rows: new Set(fills.map(s => Math.round(s.y * 1000))).size, columns: new Set(fills.map(s => Math.round(s.x * 1000))).size, rotated: options?.strictOrientation === 'vertical', problem: null, presetId, productStyleId: style }
   }
   // On equal totals prefer the candidate whose main grid is more complete;
   // fills use leftovers, they never substitute for the reference grid.

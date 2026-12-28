@@ -172,6 +172,21 @@ function doorParts(obstacle: SpatialObstacle) {
   return radius >= 1 ? { hinge: { x: hinge[0], y: hinge[1] }, leaf, opening, radius } : null
 }
 
+function singleDoorHostWall(zone: ZoneObject, parts: NonNullable<ReturnType<typeof doorParts>>) {
+  const hinge: RingPoint = [parts.hinge.x, parts.hinge.y]
+  const edges = windowWallEdges(zone)
+  for (const vector of [parts.leaf, parts.opening]) {
+    const tip: RingPoint = [hinge[0] + vector.x, hinge[1] + vector.y]
+    const host = edges.find(edge => {
+      const start = edge.a as RingPoint
+      const end: RingPoint = [start[0] + edge.length * edge.ux, start[1] + edge.length * edge.uy]
+      return pointOnFiniteWall(hinge, start, end) && pointOnFiniteWall(tip, start, end)
+    })
+    if (host) return { ...host, distance: 0 }
+  }
+  return nearestWindowWall(zone, parts.hinge)
+}
+
 export function resizeDoorClearance(obstacle: SpatialObstacle, radiusMm: number): SpatialObstacle | null {
   const parts = doorParts(obstacle)
   const next = parts ? doorSectorObstacle(obstacle.spaceId!, parts.hinge, parts.leaf, parts.opening, radiusMm, obstacle.obstacleId) : null
@@ -418,7 +433,7 @@ export function moveDoorOnWall(zone: ZoneObject, obstacle: SpatialObstacle, dx: 
   const moved = moveObstacle(obstacle, dx, dy)
   const target = doorParts(moved)
   if (!source || !target || zone.reviewUnit !== 'mm') return null
-  const sourceWall = nearestWindowWall(zone, source.hinge)
+  const sourceWall = singleDoorHostWall(zone, source)
   const targetWall = nearestWindowWall(zone, target.hinge)
   if (!sourceWall || !targetWall) return null
   const room = (zone.polygon || []).map(([x, y]): RingPoint => [x, -y])
@@ -919,7 +934,7 @@ export function wallObstacleDistances(zone: ZoneObject, obstacle: SpatialObstacl
   if (obstacle.kind === 'DOOR_CLEARANCE') {
     const parts = doorParts(obstacle)
     if (!parts) return null
-    wall = nearestWindowWall(zone, parts.hinge)
+    wall = singleDoorHostWall(zone, parts)
     if (!wall) return null
     const tHinge = (parts.hinge.x - wall.a[0]) * wall.ux + (parts.hinge.y - wall.a[1]) * wall.uy
     const leafProj = Math.abs(parts.leaf.x * wall.ux + parts.leaf.y * wall.uy)

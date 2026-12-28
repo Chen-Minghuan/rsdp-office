@@ -116,7 +116,10 @@ export function useProductScheme(active: Ref<boolean>, target: Ref<SchemeFurnitu
         return
       }
       void api.loadRoomScheme(floorId, zoneId).then(data => {
-        if (current) state.value = data?.activeSlot ? data : null
+        if (current) {
+          state.value = data?.activeSlot ? data : null
+          if (data?.activeSlot) store.roomSchemeSlots[zoneId] = data.activeSlot
+        }
       }).catch(() => { if (current) state.value = null })
       void api.loadProposalConfirmation(floorId).then(data => {
         if (current) confirmation.value = data

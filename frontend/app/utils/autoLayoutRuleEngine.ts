@@ -5,7 +5,7 @@ import type { AutoLayoutSpaceRule, RuleArrangementMapping, RuleOrientation, Rule
 import { ruleWallSidesForOrientation } from './autoLayoutRules'
 import type { OfficeLayoutSpacing } from '~/utils/officeAutoLayout'
 import { seatWallClearance, workstationSeatCorner, workstationSeatOverhang } from '~/utils/officeAutoLayout'
-import { edgeFillSlots, planAdaptiveArrangement } from '~/utils/officeAdaptiveLayout'
+import { deskFillWalls, edgeFillSlots, planAdaptiveArrangement } from '~/utils/officeAdaptiveLayout'
 import { canvasZoneBounds } from '~/utils/officeCanvasView'
 import { zoneLayoutExclusions } from '~/utils/spatial/obstacles'
 import { facilityLayoutHints } from '~/utils/spatial/facilities'
@@ -744,6 +744,8 @@ type WallRegionV = { start: number; end: number; touchesMinWall: boolean; touche
 function splitVRegions(
   vMin: number,
   vMax: number,
+  uMin: number,
+  uMax: number,
   vertical: boolean,
   zone: ZoneObject,
   rawChannels: NonNullable<LayoutPreferences['channels']>,
@@ -752,7 +754,11 @@ function splitVRegions(
   const vOrientation = vertical ? 'vertical' : 'horizontal'
   const vChannels = rawChannels.filter(ch => ch.orientation === vOrientation)
   const vRects = channelRects(zone, vChannels)
-  const cuts: Array<[number, number]> = vRects.map(ch => vertical ? [ch.x, ch.x + ch.w] : [ch.y, ch.y + ch.h])
+  const cuts: Array<[number, number]> = vRects.filter(ch => {
+    const from = vertical ? ch.y : ch.x
+    const to = from + (vertical ? ch.h : ch.w)
+    return from <= uMin + EPS && to >= uMax - EPS
+  }).map(ch => vertical ? [ch.x, ch.x + ch.w] : [ch.y, ch.y + ch.h])
   return subtractIntervals(vMin, vMax, cuts).map(seg => ({
     ...seg,
     touchesMinWall: Math.abs(seg.start - vMin) <= EPS,
@@ -865,7 +871,7 @@ function planStaffWallAligned(
       gapV = Math.max(effectiveSpacing.aisleMm, chairSpace)
     }
 
-    const vRegions = splitVRegions(vMin, vMax, vertical, ctx.zone, ctx.preferences.channels || [])
+    const vRegions = splitVRegions(vMin, vMax, uMin, uMax, vertical, ctx.zone, ctx.preferences.channels || [])
     const chairMinClear = chairSpace
     const regionBandOptions = vRegions.map(reg => {
       let regVMin: number
@@ -1104,6 +1110,7 @@ function planStaff(state: RulePlacementState, input: RulePlanInput, preferTurned
   const template = ctx.template
   const w = ctx.widthMm, d = ctx.depthMm
   const { orientation, allowedAngles, strictOrientation } = ruleLayoutControl(input, 'staff')
+  const fillWalls = deskFillWalls(strictOrientation)
   const unitId = input.unit?.id || ''
   const arrangement = input.arrangementLabel
   const layout = ctx.layoutLabel
@@ -1118,7 +1125,7 @@ function planStaff(state: RulePlacementState, input: RulePlanInput, preferTurned
   if (unitId === 'y-desk') {
     const placed = placeStaffYDesks(state, template, w, d, arrangement, targetDesks, orientation)
     if (!placed) return '当前空间无法容纳 Y 型桌排布'
-    if (layout === '混合') addStaffEdgeFills(state, template, w, d, targetDesks)
+    if (layout === '混合') addStaffEdgeFills(state, template, w, d, targetDesks, fillWalls)
     placeStaffChairsForPlacedDesks(state)
     return null
   }
@@ -1126,7 +1133,7 @@ function planStaff(state: RulePlacementState, input: RulePlanInput, preferTurned
   if (arrangement === '背靠背' || arrangement === '错位') {
     const placed = placeStaffGridDesks(state, template, w, d, arrangement, targetDesks, preferTurned, orientation, allowedAngles)
     if (!placed) return `当前空间无法容纳${arrangement}排布`
-    if (layout === '混合') addStaffEdgeFills(state, template, w, d, targetDesks)
+    if (layout === '混合') addStaffEdgeFills(state, template, w, d, targetDesks, fillWalls)
     placeStaffChairsForPlacedDesks(state)
     return null
   }
@@ -1231,7 +1238,7 @@ function planStaff(state: RulePlacementState, input: RulePlanInput, preferTurned
     placed = commitStaffSlots(state, template, w, d, slots)
   }
   if (!placed) return plan.problem || '当前空间无法容纳所选排布'
-  if (layout === '混合') addStaffEdgeFills(state, template, w, d, targetDesks)
+  if (layout === '混合') addStaffEdgeFills(state, template, w, d, targetDesks, fillWalls)
   placeStaffChairsForPlacedDesks(state)
   return null
 }

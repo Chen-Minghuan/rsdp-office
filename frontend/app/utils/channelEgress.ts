@@ -70,7 +70,8 @@ export interface ChannelEgressIssue { kind: 'unmarked' | 'unlinked' | 'blocked';
  */
 export function channelEgressIssues(zone: ZoneObject, channels: LayoutChannel[], furniture: FurnitureObject[], firstBlockDepthMm?: number): ChannelEgressIssue[] {
   if (!channels.length) return []
-  const doors = (zone.obstacles || []).filter(obstacle => obstacle.kind === 'DOOR_CLEARANCE')
+  const doors = (zone.obstacles || []).filter(obstacle =>
+    ['DOOR_CLEARANCE', 'DOUBLE_DOOR', 'SLIDING_DOOR', 'DOOR_OPENING'].includes(obstacle.kind))
   if (!doors.length) return [{ kind: 'unmarked', text: '未标注门洞净空（入口）：通道与入口的连通未核验，可在空间核对中补充标注' }]
   const doorRings = doors.map(obstacle => obstacleRing(zone, obstacle))
   const doorBoxes = doorRings.map(bounds)

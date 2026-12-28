@@ -359,6 +359,16 @@ async function clearAutomaticLayout() {
           class="mt-2 w-full border border-accent bg-accent px-2 py-1.5 text-[11px] font-semibold text-white hover:bg-accent-ink disabled:opacity-50"
           @click="openRuleLayout"
         >打开规则排版</button>
+        <details class="mt-3 text-xs" data-testid="mixed-category-options">
+          <summary class="cursor-pointer font-medium">组合排版</summary>
+          <div class="mt-2 grid grid-cols-2 gap-2" aria-label="组合排版家具类型">
+            <label v-for="category in categories" :key="category.id" class="flex items-center gap-1.5">
+              <input type="checkbox" :data-testid="'functional-category-' + category.id"
+                :checked="selectedCategories.includes(category.id)" :disabled="isReadOnly" @change="selectCategory(category.id)">
+              {{ category.label }}
+            </label>
+          </div>
+        </details>
       </div>
     </template>
 
