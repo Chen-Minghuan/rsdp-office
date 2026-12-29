@@ -1,3 +1,4 @@
+import type { CanvasStructureChange, CanvasStructureRestore, SpaceStructure } from '~/types/workspace'
 import { defineStore } from 'pinia'
 import type { RoomSchemeResult, SchemeSlot } from '~/types/productScheme'
 import type {
@@ -335,6 +336,7 @@ type ReviewGeometryEdit = {
   reviewAll?: boolean
 }
 type CanvasHistorySnapshot = Pick<CanvasHistoryState, 'objects' | 'blank' | 'floorPlan' | 'spaceTemplate' | 'cart'> & {
+  restoreStructure?: CanvasStructureRestore
   files?: ProjectFile[]
   traceDrawingId?: string
   trace?: ProjectFile['trace']
@@ -345,7 +347,7 @@ type CanvasSyncState = Pick<OfficeState, 'workspaceId' | 'schemeToken'>
 type CanvasSyncContext = CanvasSyncState & { storageScope: string }
 type RecognitionCommitResult =
   | { ok: true }
-  | { ok: false; error: string; conflict?: boolean; remoteBaseline?: string; confirmationRooms?: StoredRecognitionTask['confirmationRooms'] }
+  | { ok: false; error: string; conflict?: boolean; remoteBaseline?: string; expectedStructureRevision?: number; confirmationRooms?: StoredRecognitionTask['confirmationRooms'] }
 
 type SpaceReviewSource = 'MANUAL' | 'SYSTEM_AUTO'
 type ReviewApi = ReturnType<typeof useOfficeApi>
@@ -369,7 +371,7 @@ function isCanvasConflictError(error: unknown) {
   const candidate = error as { statusCode?: number; status?: number; data?: { code?: number; message?: string }; message?: string } | null
   if (candidate?.statusCode === 409 || candidate?.status === 409 || candidate?.data?.code === 409) return true
   const message = typeof candidate?.data?.message === 'string' ? candidate.data.message : candidate?.message || ''
-  return /画布已变化|画布或房间方案已变化|画布版本已过期/.test(message)
+  return /画布已变化|画布或房间方案已变化|画布版本已过期|空间结构已更新/.test(message)
 }
 
 function canvasSavePayload(state: OfficeState) {
@@ -1479,22 +1481,45 @@ export const useOfficeStore = defineStore('office', {
       const localRevision = this.canvasRevision
       const localBaseline = canvasSnapshotFingerprint(this)
       const localChanged = () => this.canvasRevision !== localRevision || canvasSnapshotFingerprint(this) !== localBaseline
+      const projectId = useWorkspaceStore().currentProjectId
+      const replaceStructure = task.overwriteZones === true || task.requiresConfirmation === true
       const api = useOfficeApi()
-      const [remote, cart] = await Promise.all([api.loadCanvas(floorId), api.loadCart(floorId)])
+      const remoteState = (readStructure: boolean) => Promise.all([
+        api.loadCanvas(floorId), api.loadCart(floorId),
+        readStructure ? useWorkspaceApi().getSpaceStructure(projectId) : Promise.resolve(null),
+      ])
+      const [remote, cart, structure] = await remoteState(replaceStructure)
       if (!current()) return { ok: false, error: '当前楼层或图纸已变化，请重新核对' }
       if (!remote || !recognitionTaskMatchesDrawing(task, remote.files[0])) {
         return { ok: false, error: '服务端图纸已变更或尚未保存，请核对当前图纸后重试' }
       }
       if (!remote.canvasVersion) return { ok: false, error: '无法核对服务端画布版本，请稍后重试' }
+      if (replaceStructure && !Number.isInteger(structure?.revision)) {
+        return { ok: false, error: '无法核对服务端空间结构版本，请稍后重试' }
+      }
 
+      const conflict = (canvas: typeof remote, currentCart: CartItem[], tree: SpaceStructure | null): RecognitionCommitResult => {
+        const floor = tree?.floors.find(item => item.floorId === floorId)
+        const pending = floor
+          ? [...floor.ungroupedSpaces, ...floor.zones.flatMap(zone => zone.spaces)].filter(space => !space.canvasZoneId) : []
+        return {
+          ok: false, conflict: true, remoteBaseline: canvasSnapshotFingerprint({ ...canvas, cart: currentCart }),
+          expectedStructureRevision: tree?.revision,
+          confirmationRooms: [
+            ...canvas.objects.flatMap(object => object.kind === 'zone' ? [{ name: object.name, locked: !!object.locked }] : []),
+            ...pending.map(space => ({ name: space.name + '（待画）', locked: false })),
+          ],
+          error: replaceStructure && tree?.revision !== task.expectedStructureRevision
+            ? '空间结构已更新，请核对本楼层空间后重新确认是否覆盖'
+            : '画布已被其他成员修改，请核对最新画布后重新确认是否覆盖',
+        }
+      }
       const baseline = canvasSnapshotFingerprint({ ...remote, cart })
-      const conflict = (): RecognitionCommitResult => ({
-        ok: false, conflict: true, remoteBaseline: baseline,
-        confirmationRooms: remote.objects.flatMap(object => object.kind === 'zone'
-          ? [{ name: object.name, locked: !!object.locked }] : []),
-        error: '画布已被其他成员修改，请核对最新画布后重新确认是否覆盖',
-      })
-      if (baseline !== task.overwriteBaseline || localChanged()) return conflict()
+      if (baseline !== task.overwriteBaseline || localChanged()
+        || (replaceStructure && structure?.revision !== task.expectedStructureRevision)) {
+        const tree = structure ?? await useWorkspaceApi().getSpaceStructure(projectId).catch(() => null)
+        return conflict(remote, cart, tree)
+      }
       if (remote.objects.some(object => object.kind === 'zone' && object.locked)) {
         return { ok: false, error: '存在已锁定空间，请先解锁后再清空' }
       }
@@ -1517,7 +1542,7 @@ export const useOfficeStore = defineStore('office', {
         ? await useFloorPlanApi().getFloorPlan(historyDrawing.analysisId).catch(() => null) : null
       const previousPlan = capturedPlan ?? (fetchedPlan && fetchedPlan.analysisId === historyDrawing.analysisId
         ? { ...fetchedPlan, sourceDrawingId: historyDrawing.drawingId } : null)
-      if (!current() || localChanged()) return conflict()
+      if (!current() || localChanged()) return conflict(remote, cart, structure)
       const plan = { ...source, sourceDrawingId: drawing.drawingId }
       const snapshot = canvasHistorySnapshot({
         objects: remote.objects, cart, files: previousFiles, blank: remote.blank,
@@ -1550,20 +1575,24 @@ export const useOfficeStore = defineStore('office', {
           spaceTemplate: null,
           cart: cart.filter(row => !row.zoneId || !existingZoneIds.has(row.zoneId)),
         }
-        return { target, recordHistory: () => {
-          pushHistorySnapshot(this.undoStack, { ...snapshot, atomicCart: true })
+        return { target, recordHistory: (change?: CanvasStructureChange) => {
+          pushHistorySnapshot(this.undoStack, { ...snapshot, atomicCart: true,
+            ...(change ? { restoreStructure: { expectedSpaces: change.currentSpaces, spaces: change.previousSpaces } } : {}),
+          })
           this.redoStack = []
         } }
       }, {
         forceOverview: true,
-        replaceStructureSpaces: true,
+        expectedStructureRevision: replaceStructure ? structure?.revision : undefined,
         remote: { revision: remote.revision, version: remote.canvasVersion, schemeToken: remote.schemeToken, cart },
         onError: error => { commitError = error },
       })
       if (!applied) {
-        if (changedLocally) return conflict()
-        if (isCanvasConflictError(commitError)) return {
-          ok: false, conflict: true, error: '画布已被其他成员修改，请核对最新画布后重新确认是否覆盖',
+        if (changedLocally) return conflict(remote, cart, structure)
+        if (isCanvasConflictError(commitError)) {
+          const fresh = await remoteState(true).catch(() => null)
+          if (fresh?.[0] && current()) return conflict(fresh[0], fresh[1], fresh[2])
+          return { ok: false, conflict: true, error: '画布或空间结构已更新，请核对后重新确认是否覆盖' }
         }
         return { ok: false, error: this.syncError || '清空空间并应用识别结果失败，请稍后重试' }
       }
@@ -1573,10 +1602,10 @@ export const useOfficeStore = defineStore('office', {
       return { ok: true }
     },
 
-    async commitCanvasCart(prepare: () => { target: CanvasHistorySnapshot; recordHistory: () => void } | null,
+    async commitCanvasCart(prepare: () => { target: CanvasHistorySnapshot; recordHistory: (change?: CanvasStructureChange) => void } | null,
       options: {
         forceOverview?: boolean
-        replaceStructureSpaces?: boolean
+        expectedStructureRevision?: number
         remote?: { revision: number; version: string; schemeToken: string | null; cart: CartItem[] }
         onError?: (error: unknown) => void
       } = {}) {
@@ -1610,7 +1639,9 @@ export const useOfficeStore = defineStore('office', {
         syncDrawingAnalysisId(files, target.floorPlan || tracePlanForFile(files[0]), target.objects.filter(item => item.kind === 'zone'))
         const result = await useOfficeApi().saveCanvasAndCart(context.workspaceId, {
           objects: target.objects, files, blank: target.blank, mode, designZoneId,
-          ...(options.replaceStructureSpaces ? { replaceStructureSpaces: true } : {}),
+          ...(options.expectedStructureRevision !== undefined
+            ? { replaceStructureSpaces: true, expectedStructureRevision: options.expectedStructureRevision } : {}),
+          ...(target.restoreStructure ? { restoreStructure: target.restoreStructure } : {}),
           revision, expectedCanvasRevision,
           expectedCanvasVersion: options.remote?.version,
           schemeToken: options.remote ? options.remote.schemeToken : context.schemeToken,
@@ -1624,7 +1655,7 @@ export const useOfficeStore = defineStore('office', {
           const comboId = comboIds.get(row.id)
           return comboId ? { ...row, comboId } : row
         })
-        recordHistory()
+        recordHistory(result.structureChange)
         this.applyCanvasHistory({ ...target, objects: result.canvas.objects, cart: committedCart })
         this.files = result.canvas.files
         this.canvasMode = result.canvas.mode
@@ -2665,11 +2696,13 @@ export const useOfficeStore = defineStore('office', {
         return this.commitCanvasCart(() => {
           if (changesLockedAnnotations(this, target)) return null
           const inverse = canvasHistorySnapshot(this)
-          return { target, recordHistory: () => {
+          return { target, recordHistory: change => {
             from.pop()
-            pushHistorySnapshot(to, { ...inverse, atomicCart: true })
+            pushHistorySnapshot(to, { ...inverse, atomicCart: true,
+              ...(change ? { restoreStructure: { expectedSpaces: change.currentSpaces, spaces: change.previousSpaces } } : {}),
+            })
           } }
-        })
+        }, { forceOverview: !!target.restoreStructure })
       }
       const previousCart = this.cart.map(item => ({ ...item }))
       from.pop()

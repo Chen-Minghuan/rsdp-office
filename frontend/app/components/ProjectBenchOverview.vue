@@ -1447,7 +1447,7 @@ async function confirmRoomReview(zone: ZoneObject) {
               <h2 id="overwrite-zones-title" class="text-lg font-bold">{{ upload.activeTrace ? '替换描摹稿' : '当前画布已有空间' }}</h2>
               <p class="mt-2 text-sm leading-6 text-neutral-600">{{ upload.activeTrace
                 ? '识别完成后将用新结果替换当前描摹稿，是否继续？'
-                : '当前画布上已有空间，是否全部删除并使用最新识别结果？' }}</p>
+                : '当前画布上已有空间，是否替换本楼层的画布空间和待画空间？' }}</p>
             </div>
             <button type="button" aria-label="关闭" :disabled="upload.isApplying"
               class="rounded-lg p-2 text-neutral-500 hover:bg-neutral-100 disabled:cursor-not-allowed disabled:opacity-50"
@@ -1459,7 +1459,7 @@ async function confirmRoomReview(zone: ZoneObject) {
           <p v-if="upload.zoneOverwriteError" role="alert" data-testid="overwrite-zones-error"
             class="mt-2 text-xs text-red-700">{{ upload.zoneOverwriteError }}</p>
           <div v-if="upload.confirmationRooms?.length" class="mt-3 text-xs leading-5 text-neutral-600">
-            <p>最新画布的 {{ upload.confirmationRooms.length }} 个房间</p>
+            <p>本次覆盖涉及本楼层的 {{ upload.confirmationRooms.length }} 个空间</p>
             <ul class="mt-1 max-h-32 list-disc overflow-auto pl-5">
               <li v-for="(room, index) in upload.confirmationRooms" :key="index">{{ room.name }}{{ room.locked ? '（已锁定）' : '' }}</li>
             </ul>

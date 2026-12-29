@@ -508,8 +508,8 @@ watch([
             entryResult.value = null
           } else if (isCurrent()) {
             if (result.conflict) writeRecognitionTask(scope, {
-              ...task, overwriteZones: false, requiresConfirmation: true, overwriteBaseline: result.remoteBaseline,
-              confirmationRooms: result.confirmationRooms,
+              ...task, overwriteZones: false, requiresConfirmation: true, overwriteBaseline: result.remoteBaseline, confirmationMessage: result.error,
+              expectedStructureRevision: result.expectedStructureRevision, confirmationRooms: result.confirmationRooms,
             })
             entryError.value = result.error + '。请返回项目总览处理。'
           }

@@ -599,6 +599,11 @@ class SpaceStructurePostgresTest {
             List.of(newIds.get(0), newIds.get(1))));
         assertThrows(BusinessException.class, () -> invokeReorder(structure, fixture.projectId(), floorId, afterRevision,
             List.of(newIds.get(0), newIds.get(0), newIds.get(2))));
+        initial.setRevision(baseCanvas.getRevision() + 1);
+        initial.setSchemeToken(baseCanvas.getSchemeToken());
+        canvas.saveCanvas(initial);
+        assertEquals(List.of("会议室", "大厅", "茶水间"), structure.get(fixture.projectId()).floors().getFirst()
+            .ungroupedSpaces().stream().map(SpaceStructureDto.Space::name).toList());
         assertEquals(afterRevision, structure.get(fixture.projectId()).revision());
         assertEquals(List.of("会议室", "大厅", "茶水间"), jdbc.query("select name from office_project_space where floor_id = ? order by sort_order",
             (rs, index) -> rs.getString(1), floorId));

@@ -420,20 +420,22 @@ export const useWorkspaceStore = defineStore('workspace', {
       return updated
     },
     async loadSpaceStructure(projectId: string, force = false) {
-      if (!projectId) return null
+      if (!projectId || projectId !== this.currentProjectId) return null
       if (!force && this.spaceStructureProjectId === projectId && this.spaceStructure) return this.spaceStructure
       const scope = useAuth().storageScope.value
       const requestVersion = ++spaceStructureRequestVersion
+      const isCurrent = () => requestVersion === spaceStructureRequestVersion && projectId === this.currentProjectId
+        && scope === useAuth().storageScope.value
       this.spaceStructureLoading = true
       this.spaceStructureError = ''
       try {
         const structure = await useWorkspaceApi().getSpaceStructure(projectId)
-        if (requestVersion !== spaceStructureRequestVersion || scope !== useAuth().storageScope.value) return null
+        if (!isCurrent()) return null
         this.spaceStructure = structure
         this.spaceStructureProjectId = projectId
         return structure
       } catch (error) {
-        if (requestVersion !== spaceStructureRequestVersion) return null
+        if (!isCurrent()) return null
         if (this.spaceStructureProjectId === projectId) {
           this.spaceStructure = null
           this.spaceStructureProjectId = ''

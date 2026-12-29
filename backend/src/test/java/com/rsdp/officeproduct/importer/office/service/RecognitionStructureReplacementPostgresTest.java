@@ -2,8 +2,6 @@ package com.rsdp.officeproduct.importer.office.service;
 
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.office.dto.CanvasCartTransaction;
@@ -64,7 +62,7 @@ class RecognitionStructureReplacementPostgresTest {
 
             List<String> secondNames = List.of("总经理办公室", "前台", "大厅", "茶水间", "会议室", "打印间", "项目部", "行政部",
                 "财务部", "吧台", "文化墙", "背景墙", "端景", "暗门", "洽谈室");
-            var secondRequest = withStructureReplacement(recognitionRequest(FLOOR_1, secondNames, "B2")
+            var secondRequest = withStructureReplacement(jdbc, recognitionRequest(FLOOR_1, secondNames, "B2")
                 .withBase(firstCanvas));
             var secondCanvas = service.saveCanvasAndCart(FLOOR_1,
                 new CanvasCartTransaction(secondRequest, List.of(), List.of())).canvas();
@@ -74,7 +72,7 @@ class RecognitionStructureReplacementPostgresTest {
             assertEquals(List.of("二层会议室"), structureRows(jdbc, FLOOR_2).stream().map(TreeRow::name).toList());
 
             List<String> thirdNames = List.of("大厅", "茶水间", "会议室", "打印间", "项目部", "行政部", "财务部", "吧台");
-            var thirdRequest = withStructureReplacement(recognitionRequest(FLOOR_1, thirdNames, "B3")
+            var thirdRequest = withStructureReplacement(jdbc, recognitionRequest(FLOOR_1, thirdNames, "B3")
                 .withBase(secondCanvas));
             var thirdCanvas = service.saveCanvasAndCart(FLOOR_1,
                 new CanvasCartTransaction(thirdRequest, List.of(), List.of())).canvas();
@@ -82,7 +80,7 @@ class RecognitionStructureReplacementPostgresTest {
             assertEquals(List.of("二层会议室"), structureRows(jdbc, FLOOR_2).stream().map(TreeRow::name).toList());
 
             jdbc.execute("alter table office_cart add constraint reject_replace_line check (line_id <> 'REJECTED-LINE')");
-            var fourthRequest = withStructureReplacement(recognitionRequest(FLOOR_1,
+            var fourthRequest = withStructureReplacement(jdbc, recognitionRequest(FLOOR_1,
                 List.of("新大厅", "新前台", "新会议室"), "B4").withBase(thirdCanvas));
             var rejectedCart = new CartItemDto();
             rejectedCart.setProjectId(FLOOR_1);
@@ -105,12 +103,12 @@ class RecognitionStructureReplacementPostgresTest {
         withDatabase((jdbc, service, floorModes) -> {
             CanvasDto base = service.saveCanvas(drawing(FLOOR_1, 1, null, List.of("原空间")));
 
-            var nonTransaction = withStructureReplacement(recognitionRequest(FLOOR_1, List.of("误替换"), "N1").withBase(base));
+            var nonTransaction = withStructureReplacement(jdbc, recognitionRequest(FLOOR_1, List.of("误替换"), "N1").withBase(base));
             assertThrows(BusinessException.class, () -> service.saveCanvas(nonTransaction));
             assertEquals(List.of("原空间"), structureRows(jdbc, FLOOR_1).stream().map(TreeRow::name).toList());
 
             jdbc.update("update office_design_floor set space_mode = 'DOCUMENT_MANUAL' where floor_id = ?", FLOOR_1);
-            var manualFloor = withStructureReplacement(recognitionRequest(FLOOR_1, List.of("手画楼层误替换"), "N2").withBase(base));
+            var manualFloor = withStructureReplacement(jdbc, recognitionRequest(FLOOR_1, List.of("手画楼层误替换"), "N2").withBase(base));
             assertThrows(BusinessException.class, () -> service.saveCanvasAndCart(FLOOR_1,
                 new CanvasCartTransaction(manualFloor, List.of(), List.of())));
             assertEquals(List.of("原空间"), structureRows(jdbc, FLOOR_1).stream().map(TreeRow::name).toList());
@@ -118,7 +116,7 @@ class RecognitionStructureReplacementPostgresTest {
 
             floorModes.resetMode(FLOOR_1);
             jdbc.update("update office_design_floor set space_mode = 'DRAWING_RECOGNITION' where floor_id = ?", FLOOR_1);
-            var manualZoneRequest = withStructureReplacement(recognitionRequest(FLOOR_1, List.of("普通手画空间"), "N3").withBase(base));
+            var manualZoneRequest = withStructureReplacement(jdbc, recognitionRequest(FLOOR_1, List.of("普通手画空间"), "N3").withBase(base));
             manualZoneRequest.getObjects().forEach(item -> {
                 ((Map<?, ?>) item).remove("source");
                 ((Map<?, ?>) item).remove("sourceAnalysisId");
@@ -127,6 +125,53 @@ class RecognitionStructureReplacementPostgresTest {
                 new CanvasCartTransaction(manualZoneRequest, List.of(), List.of())));
             assertEquals(List.of("原空间"), structureRows(jdbc, FLOOR_1).stream().map(TreeRow::name).toList());
         });
+    }
+
+    @Test
+    void rejectsConcurrentPlanningChangesAndRestoresExactRowsOnUndoAndRedo() throws Exception {
+        withDatabase((jdbc, service, floorModes) -> {
+            CanvasDto base = service.saveCanvas(drawing(FLOOR_1, 1, null, List.of("原会议室")));
+            var request = withStructureReplacement(jdbc, recognitionRequest(FLOOR_1, List.of("新会议室"), "NEXT").withBase(base));
+
+            jdbc.update("""
+                insert into office_project_space(space_id, project_id, floor_id, name, sort_order, functional_zone)
+                values ('PENDING-ROOM', ?, ?, '同事预留间', 4, 'FUNC:MEETING')
+                """, PROJECT, FLOOR_1);
+            jdbc.update("update office_design_project set space_structure_revision = space_structure_revision + 1 where project_id = ?", PROJECT);
+            assertEquals(409, assertThrows(BusinessException.class, () ->
+                service.saveCanvasAndCart(FLOOR_1, new CanvasCartTransaction(request, List.of(), List.of()))).getCode());
+            assertEquals(base.getCanvasVersion(), service.getCanvas(FLOOR_1).getCanvasVersion());
+            assertEquals(List.of("原会议室", "同事预留间"), structureRows(jdbc, FLOOR_1).stream().map(TreeRow::name).toList());
+
+            request.setExpectedStructureRevision(structureRevision(jdbc));
+            var replaced = service.saveCanvasAndCart(FLOOR_1, new CanvasCartTransaction(request, List.of(), List.of()));
+            var before = replaced.structureChange().previousSpaces();
+            var after = replaced.structureChange().currentSpaces();
+            assertEquals("PENDING-ROOM", before.getLast().spaceId());
+            var undo = historyRequest(replaced.canvas(), base, new CanvasCartTransaction.StructureRestore(after, before));
+            var undone = service.saveCanvasAndCart(FLOOR_1, new CanvasCartTransaction(undo, List.of(), List.of()));
+            assertEquals(before, undone.structureChange().currentSpaces());
+            assertEquals(new TreeRow("同事预留间", null), structureRows(jdbc, FLOOR_1).getLast());
+
+            var redo = historyRequest(undone.canvas(), replaced.canvas(), new CanvasCartTransaction.StructureRestore(before, after));
+            var redone = service.saveCanvasAndCart(FLOOR_1, new CanvasCartTransaction(redo, List.of(), List.of()));
+            assertEquals(after, redone.structureChange().currentSpaces());
+            assertTreeMatchesCanvas(jdbc, FLOOR_1, redone.canvas(), List.of("新会议室"));
+
+            jdbc.update("update office_project_space set sort_order = 7 where floor_id = ?", FLOOR_1);
+            var staleUndo = historyRequest(redone.canvas(), base, new CanvasCartTransaction.StructureRestore(after, before));
+            assertEquals(409, assertThrows(BusinessException.class, () ->
+                service.saveCanvasAndCart(FLOOR_1, new CanvasCartTransaction(staleUndo, List.of(), List.of()))).getCode());
+            assertEquals(redone.canvas().getCanvasVersion(), service.getCanvas(FLOOR_1).getCanvasVersion());
+        });
+    }
+
+    private static SaveCanvasRequest historyRequest(CanvasDto current, CanvasDto historical, CanvasCartTransaction.StructureRestore restore) {
+        var request = recognitionRequest(FLOOR_1, List.of(), "HISTORY").withBase(current);
+        request.setObjects(historical.getObjects());
+        request.setFiles(historical.getFiles());
+        request.setRestoreStructure(restore);
+        return request;
     }
 
     private static SaveCanvasRequest drawing(String floorId, int revision, String token, List<String> names) {
@@ -178,11 +223,14 @@ class RecognitionStructureReplacementPostgresTest {
         return zones;
     }
 
-    private static SaveCanvasRequest withStructureReplacement(SaveCanvasRequest source) {
-        var mapper = new ObjectMapper().configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
-        Map<String, Object> values = mapper.convertValue(source, new TypeReference<>() {});
-        values.put("replaceStructureSpaces", true);
-        return mapper.convertValue(values, SaveCanvasRequest.class);
+    private static SaveCanvasRequest withStructureReplacement(JdbcTemplate jdbc, SaveCanvasRequest request) {
+        request.setReplaceStructureSpaces(true);
+        request.setExpectedStructureRevision(structureRevision(jdbc));
+        return request;
+    }
+
+    private static int structureRevision(JdbcTemplate jdbc) {
+        return jdbc.queryForObject("select space_structure_revision from office_design_project where project_id = ?", Integer.class, PROJECT);
     }
 
     private record TreeRow(String name, String canvasZoneId) {}
@@ -279,6 +327,8 @@ class RecognitionStructureReplacementPostgresTest {
               zone_id varchar(64), functional_zone varchar(64), name varchar(200) not null, sort_order integer,
               canvas_zone_id varchar(128), created_at timestamp, updated_at timestamp)
             """);
+        jdbc.execute("create table office_project_space_zone (zone_id varchar(64) primary key, project_id varchar(64), floor_id varchar(64))");
+        jdbc.execute("create table office_space_category_rule (project_id varchar(64), name varchar(64), generation varchar(64), available boolean)");
         jdbc.execute("create unique index uk_space_name_test on office_project_space(project_id, floor_id, lower(name))");
         jdbc.execute("create table office_proposal_confirmation (confirmation_id varchar(64) primary key, floor_id varchar(64), retired boolean)");
         jdbc.update("insert into office_design_project(project_id, space_structure_revision) values (?, 0)", PROJECT);

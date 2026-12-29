@@ -63,6 +63,7 @@ try {
       return respond(null)
     }
     if (path === '/api/v1/office/projects') return respond([project])
+    if (path === `/api/v1/office/projects/${floor1}/space-structure`) return respond({ projectId: floor1, revision: 0, floors: [] })
     if (path === '/api/v1/floor-plan/analyze') {
       const analysisId = `CAD-ASYNC-${++analysisSequence}`
       const body = request.postDataBuffer().toString()
@@ -204,8 +205,43 @@ try {
   assert.ok(floor1Canvas.objects.filter(object => object.kind === 'zone').every(object => object.sourceAnalysisId === delayedAnalyzeIds[0]),
     '2F 应用结果时不能改动 1F 已应用的空间来源')
 
+  // 同一楼层的后发 CAD 请求先返回，旧回执不得改写刷新恢复记录。
+  const beginOverwrite = async () => {
+    const button = page.getByTestId('overview-recognize-drawing')
+    await page.waitForFunction(() => document.querySelector('[data-testid="overview-recognize-drawing"]')?.disabled === false)
+    await button.click()
+    const started = page.waitForRequest(request => new URL(request.url()).pathname === '/api/v1/floor-plan/analyze')
+    await page.getByTestId('overwrite-zones-confirm').click()
+    await started
+  }
+  let releaseOld, releaseNew
+  analyzeGates.push({ gate: new Promise(resolve => { releaseOld = resolve }) })
+  analyzeGates.push({ gate: new Promise(resolve => { releaseNew = resolve }) })
+  await beginOverwrite()
+  await floorNavigation.getByRole('link', { name: '1F', exact: true }).click()
+  await page.waitForURL(url => url.searchParams.get('floorId') === floor1)
+  await floorNavigation.getByRole('link', { name: '2F', exact: true }).click()
+  await page.waitForURL(url => url.searchParams.get('floorId') === floor2)
+  await beginOverwrite()
+
+  const newResponse = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/floor-plan/analyze')
+  releaseNew()
+  const { data: { analysisId: newTaskId } } = await (await newResponse).json()
+  await page.waitForFunction(({ floorId, taskId }) => Object.keys(sessionStorage)
+    .filter(key => key.startsWith('rsdp-office-recognition-task-v1:') && key.endsWith(':' + floorId))
+    .some(key => JSON.parse(sessionStorage.getItem(key))?.analysisId === taskId), { floorId: floor2, taskId: newTaskId })
+  const oldResponse = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/floor-plan/analyze')
+  releaseOld()
+  await oldResponse
+  await page.waitForLoadState('networkidle')
+  assert.equal((await readStoredTasks(floor2))[0]?.analysisId, newTaskId, '旧回执不能覆盖恢复记录')
+  const resumed = page.waitForRequest(request => new URL(request.url()).pathname === '/api/v1/floor-plan/' + newTaskId)
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  await resumed
+  assert.equal((await readStoredTasks(floor2))[0]?.analysisId, newTaskId, '刷新只恢复最新提交的 CAD 任务')
+
   assert.deepEqual(errors, [])
-  console.log('CAD 后台识别 UI 通过：analyze 未返回即切 2F / 去产品库均保留原楼层任务与 background=true；返回原楼层恢复并自动应用；楼层间画布互不串扰。API 全部模拟。')
+  console.log('CAD 后台识别 UI 通过：analyze 未返回即切 2F / 去产品库均保留原楼层任务与 background=true；返回原楼层恢复并自动应用；楼层间画布互不串扰；同楼层乱序回执刷新后只恢复最新任务。API 全部模拟。')
 } finally {
   await browser?.close()
   if (app.exitCode === null) {

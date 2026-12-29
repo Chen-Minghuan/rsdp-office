@@ -28,6 +28,7 @@ async function waitUntil(check, message, timeout = 15000) {
 const PROJECT_ID = 'OFFICE-REORDER'
 const FLOOR_1 = 'OFFICE-REORDER'
 const FLOOR_2 = 'OFLR-REORDER-2'
+const OTHER_PROJECT = 'OFFICE-OTHER-REORDER'
 const zone = (id, name, x) => ({
   id, kind: 'zone', name, zoneType: 'OPEN_OFFICE', displayCategory: 'FUNC:OFFICE',
   x, y: 0, w: 4000, h: 3000, polygon: [[x, 0], [x + 4000, 0], [x + 4000, 3000], [x, 3000]],
@@ -60,6 +61,8 @@ const structureData = {
 }
 let readOnlyMode = false
 let failOrder = false
+let pendingOrderFailure
+let structureReads = 0
 const orderRequests = []
 const ordinaryCanvasWrites = []
 
@@ -94,7 +97,14 @@ try {
     const path = url.pathname
     const respond = data => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ code: 200, data }) })
 
-    if (path === '/api/v1/office/projects') return respond([projectPayload()])
+    if (path === '/api/v1/office/projects') return respond([projectPayload(), {
+      ...projectPayload(), projectId: OTHER_PROJECT, name: '项目 B',
+      floors: [{ projectId: OTHER_PROJECT, floorId: OTHER_PROJECT, name: '1F' }],
+    }])
+    if (path === `/api/v1/office/projects/${OTHER_PROJECT}/space-structure`) return respond({
+      projectId: OTHER_PROJECT, revision: 1, floors: [{ floorId: OTHER_PROJECT, floorName: '1F',
+        zones: [], ungroupedSpaces: [space('B-PENDING', '项目 B 待画空间', 0, null)] }],
+    })
     if (path === '/api/v1/office/project-activity') return respond({ items: [], nextCursor: null })
     if (path.endsWith('/room-scheme')) return respond({ activeSlot: 'A', alternativeSaved: false, confirmedSlot: null, slots: [] })
     const canvasMatch = path.match(/^\/api\/v1\/office\/projects\/([^/]+)\/canvas$/)
@@ -103,12 +113,14 @@ try {
       if (request.method() === 'GET') return respond(canvasRecords[floorId] || null)
       if (request.method() === 'PUT') {
         ordinaryCanvasWrites.push({ floorId, body: request.postDataJSON() })
-        return respond({ ...canvasRecords[floorId], ...request.postDataJSON(), canvasVersion: 'cv-updated' })
+        canvasRecords[floorId] = { ...canvasRecords[floorId], ...request.postDataJSON(), canvasVersion: 'cv-updated' }
+        return respond(canvasRecords[floorId])
       }
     }
     const cartMatch = path.match(/^\/api\/v1\/office\/projects\/([^/]+)\/cart$/)
     if (cartMatch && request.method() === 'GET') return respond([])
     if (path === `/api/v1/office/projects/${PROJECT_ID}/space-structure` && request.method() === 'GET') {
+      structureReads++
       return respond(structuredClone(structureData))
     }
     const orderMatch = path.match(new RegExp(`^/api/v1/office/projects/${PROJECT_ID}/space-structure/floors/([^/]+)/order$`))
@@ -116,6 +128,7 @@ try {
       const body = request.postDataJSON()
       orderRequests.push({ floorId: orderMatch[1], body })
       if (failOrder) {
+        if (pendingOrderFailure) await pendingOrderFailure
         return route.fulfill({ status: 500, json: { code: 500, message: '模拟排序保存失败', data: null } })
       }
       const floor = structureData.floors.find(item => item.floorId === orderMatch[1])
@@ -167,6 +180,12 @@ try {
   assert.equal(new URL(page.url()).pathname, '/workspace/project-bench', '拖拽松手不得触发点击进入房间')
   assert.equal(ordinaryCanvasWrites.length, baselineCanvasWrites, '拖拽排序不得触发画布几何保存')
 
+  await page.evaluate(async () => {
+    const office = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    office.addObject({ id: 'ORDER-NOTE', kind: 'note', text: '备注', x: 100, y: 100 })
+    await office.flushPendingCanvasSave()
+  })
+  assert.ok(ordinaryCanvasWrites.some(write => write.body.objects.some(object => object.id === 'ORDER-NOTE')))
   await page.reload({ waitUntil: 'networkidle' })
   await floor1Node.locator('.row').first().waitFor()
   assert.deepEqual(await sidebarNames(), ['茶水间', '会议室', '大厅'], '刷新后左侧顺序保持')
@@ -213,13 +232,37 @@ try {
   await page.mouse.up({ button: 'left' })
   await page.waitForURL(url => new URL(url).pathname === '/canvas' && new URL(url).searchParams.get('drawSpaceId') === 'SP-F')
 
+  // A 保存失败时 B 已加载，迟到的失败不能替换 B 的结构。
+  await page.goto(`${baseUrl}/workspace/project-bench?view=overview&floorId=${FLOOR_1}`, { waitUntil: 'networkidle' })
+  await floor1Node.locator('.row').first().waitFor()
+  let releaseFailure
+  pendingOrderFailure = new Promise(resolve => { releaseFailure = resolve })
+  failOrder = true
+  await dragRow(floor1Node.locator('.row').filter({ hasText: '茶水间' }).first(), floor1Node.locator('.row').filter({ hasText: '大厅' }).first(), 'bottom')
+  await waitUntil(() => orderRequests.length === 3, 'A 的排序请求已提交')
+  await page.evaluate(async url => {
+    const router = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$router
+    await router.push(url)
+  }, '/workspace/project-bench?view=overview&floorId=' + OTHER_PROJECT)
+  const pending = tree.getByText('项目 B 待画空间', { exact: true })
+  await pending.waitFor()
+  const readsBeforeFailure = structureReads
+  const failedResponse = page.waitForResponse(response => response.status() === 500 && response.url().endsWith('/order'))
+  releaseFailure()
+  await failedResponse
+  await page.waitForLoadState('networkidle')
+  assert.equal(structureReads, readsBeforeFailure, '已经切到 B，A 的失败不应刷新 A')
+  assert.equal(await pending.isVisible(), true, 'B 的待画空间继续显示')
+  failOrder = false
+  pendingOrderFailure = undefined
+
   // 只读成员不能拖拽排序。
   readOnlyMode = true
   await page.goto(`${baseUrl}/workspace/project-bench?view=overview&floorId=${FLOOR_1}`, { waitUntil: 'networkidle' })
   await floor1Node.locator('.row').first().waitFor()
   await dragRow(floor1Node.locator('.row').filter({ hasText: '会议室' }).first(), floor1Node.locator('.row').filter({ hasText: '茶水间' }).first(), 'top')
   await sleep(300)
-  assert.equal(orderRequests.length, 2, '只读用户拖拽不得调用排序接口')
+  assert.equal(orderRequests.length, 3, '只读用户拖拽不得调用排序接口')
   assert.deepEqual(errors, [], '页面不得出现未捕获脚本错误')
   console.log('空间结构树整行左键拖拽与表格顺序联动 e2e 通过')
 } finally {

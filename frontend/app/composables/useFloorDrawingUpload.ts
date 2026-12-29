@@ -9,6 +9,9 @@ import {
 } from '~/utils/recognitionTask'
 import { canvasSnapshotFingerprint } from '~/utils/overwriteGuard'
 
+// 跨楼层切换及组件重建，仅最新提交能更新同一楼层的恢复记录。
+const latestRecognitionSubmissions = new Map<string, symbol>()
+
 const OVERWRITE_CONFLICT_MESSAGE = '画布已被其他成员修改，请核对最新画布后重新确认是否覆盖'
 
 /**
@@ -161,7 +164,7 @@ export function useFloorDrawingUpload(options: {
         const task = state.task
         if (!readingOnly && task?.analysisId === id && task.autoApply) {
           if (task.requiresConfirmation || task.overwriteZones === false) {
-            askToConfirmOverwrite(OVERWRITE_CONFLICT_MESSAGE)
+            askToConfirmOverwrite(task.confirmationMessage ?? OVERWRITE_CONFLICT_MESSAGE)
           } else {
             await applyCompletedTask(detail, task, isCurrent)
           }
@@ -447,6 +450,7 @@ export function useFloorDrawingUpload(options: {
       return
     }
     const floorId = api.projectId
+    const projectId = useWorkspaceStore().currentProjectId
     const scope = auth.storageScope.value
     const generation = auth.sessionGeneration.value
     if (!floorId) {
@@ -459,12 +463,16 @@ export function useFloorDrawingUpload(options: {
     }
     forgetRecognitionTask()
     const ticket = recognitionSequence
+    const submissionKey = JSON.stringify([scope, floorId])
+    const submission = Symbol()
+    latestRecognitionSubmissions.set(submissionKey, submission)
     // 切楼层/离开页面后界面轮询停止，但已发起的识别仍属于原楼层，拿到任务编号后必须落盘供回来恢复。
     const isCurrent = () => !disposed && options.canEdit.value && ticket === recognitionSequence
       && api.projectId === floorId && store.workspaceId === floorId && auth.storageScope.value === scope
       && auth.sessionGeneration.value === generation && !auth.sessionChangePending.value
       && recognitionTaskMatchesDrawing(file, store.files[0])
-    const canSubmitForFloor = () => options.canEdit.value && auth.storageScope.value === scope
+    const canSubmitForFloor = () => latestRecognitionSubmissions.get(submissionKey) === submission
+      && auth.storageScope.value === scope
       && auth.sessionGeneration.value === generation && !auth.sessionChangePending.value
     state.activeFile = file.name
     state.isParsing = true
@@ -501,6 +509,13 @@ export function useFloorDrawingUpload(options: {
       if (!Number.isInteger(pageNumber) || pageNumber < 1) {
         throw new Error('请输入从 1 开始的整数 PDF 页码')
       }
+      let expectedStructureRevision: number | undefined
+      if (recognizeOptions.overwriteZones) {
+        const structure = await useWorkspaceApi().getSpaceStructure(projectId)
+        if (!canSubmitForFloor()) return
+        if (!Number.isInteger(structure.revision)) throw new Error('无法核对空间结构，请稍后重试')
+        expectedStructureRevision = structure.revision
+      }
       const result = await floorPlanApi.analyzeFloorPlan({
         image: isCad ? undefined : rawFile,
         cad: isCad ? rawFile : undefined,
@@ -512,7 +527,7 @@ export function useFloorDrawingUpload(options: {
       const task: StoredRecognitionTask = {
         analysisId: result.analysisId, name: file.name, size: file.size,
         drawingId: file.drawingId, projectId: floorId, pageNumber, source: isCad ? 'cad' : 'vision',
-        autoApply: options.autoApplyRecognition, overwriteBaseline,
+        autoApply: options.autoApplyRecognition, overwriteBaseline, expectedStructureRevision,
         ...(recognizeOptions.overwriteZones ? { overwriteZones: true } : {}),
       }
       writeRecognitionTask(scope, task)
@@ -525,6 +540,7 @@ export function useFloorDrawingUpload(options: {
       if (!isCurrent()) return
       state.parseError = e?.message || '图纸识别失败'
     } finally {
+      if (latestRecognitionSubmissions.get(submissionKey) === submission) latestRecognitionSubmissions.delete(submissionKey)
       if (!recognitionPoll && ticket === recognitionSequence) state.isParsing = false
     }
   }
@@ -551,8 +567,8 @@ export function useFloorDrawingUpload(options: {
         state.parseError = null
         resetZoneOverwriteDialog()
       } else if (isCurrent() && result.conflict) {
-        persistTask({ overwriteZones: false, requiresConfirmation: true, overwriteBaseline: result.remoteBaseline,
-          confirmationRooms: result.confirmationRooms })
+        persistTask({ overwriteZones: false, requiresConfirmation: true, overwriteBaseline: result.remoteBaseline, confirmationMessage: result.error,
+          expectedStructureRevision: result.expectedStructureRevision, confirmationRooms: result.confirmationRooms })
         askToConfirmOverwrite(result.error)
       } else if (isCurrent()) {
         if (state.zoneOverwritePhase === 'after') state.zoneOverwriteError = result.error

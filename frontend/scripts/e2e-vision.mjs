@@ -49,6 +49,7 @@ try {
     const respond = data => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ code: 200, message: '成功', data }) })
     if (url.pathname === '/api/v1/office/projects') return respond([project])
     if (url.pathname === '/api/v1/office/project-activity') return respond({ items: [], nextCursor: null })
+    if (url.pathname.endsWith('/space-structure')) return respond({ projectId: 'OFFICE-PROJECT-001', revision: 0, floors: [] })
     if (url.pathname.endsWith('/canvas') && request.method() === 'GET') return respond(canvasRecord)
     if (url.pathname.endsWith('/canvas') && request.method() === 'PUT') {
       const payload = request.postDataJSON()
@@ -158,7 +159,7 @@ try {
   const overwriteDialog = page.getByTestId('overwrite-zones-dialog')
   await recognize.click()
   await overwriteDialog.waitFor()
-  assert.match(await overwriteDialog.innerText(), /当前画布上已有空间，是否全部删除并使用最新识别结果/)
+  assert.match(await overwriteDialog.innerText(), /当前画布上已有空间，是否替换本楼层的画布空间和待画空间/)
   assert.equal(analyzeRequests, 1, '已有空间时确认覆盖前不得开始新的识别')
   await page.getByTestId('overwrite-zones-cancel').click()
   await overwriteDialog.waitFor({ state: 'hidden' })

@@ -90,6 +90,7 @@ try {
       }
     }
     if (path === '/api/v1/office/projects') return respond([project])
+    if (path.endsWith('/space-structure')) return respond({ projectId: project.projectId, revision: 0, floors: [] })
     if (path === '/api/v1/office/floors/OFFICE-PROJECT-001/room-scheme') {
       const zoneId = new URL(route.request().url()).searchParams.get('zoneId')
       return respond(zoneId === 'ROOM-2'
@@ -411,7 +412,7 @@ try {
   await page.getByTestId('overview-recognize-drawing').click()
   const overwriteDialog = page.getByTestId('overwrite-zones-dialog')
   await overwriteDialog.waitFor()
-  assert.match(await overwriteDialog.innerText(), /当前画布上已有空间，是否全部删除并使用最新识别结果/)
+  assert.match(await overwriteDialog.innerText(), /当前画布上已有空间，是否替换本楼层的画布空间和待画空间/)
   assert.equal(analysisSequence, postsBeforeButtonDrop, '已有空间时识别开始前先确认覆盖，不创建识别任务')
   assert.equal(await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')

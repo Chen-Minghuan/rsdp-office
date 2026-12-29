@@ -145,16 +145,17 @@ function finishPointerDrag(event: PointerEvent, cancelled: boolean) {
 async function commitFloorOrder(floorId: string, nextIds: string[]) {
   const projectId = workspace.currentProject?.projectId
   const previous = workspace.spaceStructure
-  if (!projectId || !previous || reorderSaving.value) return
+  if (!projectId || workspace.spaceStructureProjectId !== projectId || !previous || reorderSaving.value) return
   reorderSaving.value = true
   const optimistic = withFloorSpaceOrder(previous, floorId, nextIds)
   workspace.spaceStructure = optimistic
   try {
     const saved = await workspaceApi.reorderSpaceFloor(projectId, floorId, previous.revision ?? 0, nextIds)
-    if (workspace.spaceStructureProjectId === projectId && workspace.spaceStructure === optimistic) {
+    if (workspace.currentProjectId === projectId && workspace.spaceStructureProjectId === projectId && workspace.spaceStructure === optimistic) {
       workspace.spaceStructure = saved
     }
   } catch (cause) {
+    if (workspace.currentProjectId !== projectId) return
     if (workspace.spaceStructureProjectId === projectId && workspace.spaceStructure === optimistic) {
       workspace.spaceStructure = previous
     }

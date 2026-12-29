@@ -60,6 +60,13 @@ try {
   const previewFor = analysisId => 'data:image/svg+xml;base64,' + Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="80" height="50"><desc>' + analysisId + '</desc></svg>').toString('base64')
   const canvasRecords = new Map()
   const cartLines = new Map()
+  const structureRows = new Map()
+  let structureRevision = 0
+  let beforeStructureSubmit
+  const toStructureRows = objects => objects.filter(item => item.kind === 'zone').map((zone, sortOrder) => ({
+    spaceId: 'STRUCT-' + zone.id, zoneId: null, name: zone.name, sortOrder, canvasZoneId: zone.id,
+    functionalZone: zone.displayCategory || 'FUNC:OTHER',
+  }))
   const analyses = new Map()
   const analyzeRequests = []
   const recognitionGets = []
@@ -77,6 +84,11 @@ try {
     const path = url.pathname
     const respond = data => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ code: 200, data }) })
     if (path === '/api/v1/office/projects') return respond([project])
+    if (path === `/api/v1/office/projects/${project.projectId}/space-structure`) {
+      return respond({ projectId: project.projectId, revision: structureRevision,
+        floors: project.floors.map(floor => ({ floorId: floor.floorId, floorName: floor.name, zones: [],
+          ungroupedSpaces: structureRows.get(floor.floorId) ?? toStructureRows(canvasRecords.get(floor.floorId)?.objects ?? []) })) })
+    }
     if (path === '/api/v1/office/project-activity') return respond({ items: [], nextCursor: null })
     const floorMatch = path.match(/^\/api\/v1\/office\/projects\/([^/]+)\/canvas(?:\/cart-transaction)?$/)
     if (floorMatch) {
@@ -99,9 +111,25 @@ try {
           files: body.canvas.files, mode: body.canvas.mode, designZoneId: body.canvas.designZoneId,
           blank: body.canvas.blank, objects: body.canvas.objects,
         }
+        let structureChange
+        if (body.canvas.replaceStructureSpaces || body.canvas.restoreStructure) {
+          if (beforeStructureSubmit) {
+            beforeStructureSubmit()
+            beforeStructureSubmit = undefined
+          }
+          if (body.canvas.replaceStructureSpaces && body.canvas.expectedStructureRevision !== structureRevision) {
+            return route.fulfill({ json: { code: 409, message: '空间结构已更新，请重新确认覆盖' } })
+          }
+          const previousSpaces = structureRows.get(floorId) ?? toStructureRows(canvasRecords.get(floorId)?.objects ?? [])
+          const currentSpaces = body.canvas.restoreStructure?.spaces ?? toStructureRows(canvas.objects)
+          if (body.canvas.restoreStructure) assert.deepEqual(body.canvas.restoreStructure.expectedSpaces, previousSpaces)
+          structureRows.set(floorId, currentSpaces)
+          structureRevision++
+          structureChange = { previousSpaces, currentSpaces }
+        }
         canvasRecords.set(floorId, canvas)
         cartLines.set(floorId, body.cart)
-        return respond({ canvas, cart: body.cart })
+        return respond({ canvas, cart: body.cart, structureChange })
       }
       if (path.endsWith('/canvas') && request.method() === 'GET') return respond(canvasRecords.get(floorId) || null)
       if (path.endsWith('/canvas') && request.method() === 'PUT') {
@@ -365,7 +393,7 @@ try {
   await page.waitForTimeout(1000)
   analyses.get(secondAnalysisId).complete = true
   await overwriteDialog.waitFor()
-  await overwriteDialog.getByText('当前画布上已有空间，是否全部删除并使用最新识别结果？').waitFor()
+  await overwriteDialog.getByText('当前画布上已有空间，是否替换本楼层的画布空间和待画空间？').waitFor()
   const afterDialogState = await storeState()
   assert.equal(afterDialogState.task?.analysisId, secondAnalysisId)
   assert.equal(afterDialogState.files[0]?.analysisId, 'OLD-B', '识别中保留原图纸绑定')
@@ -726,6 +754,35 @@ try {
   assert.ok(canvasRecords.get('OFLR-G').objects.some(object => object.id === collaboratorNote.id), '覆盖保留远端新增楼层备注')
   await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').undo())
   assert.ok(canvasRecords.get('OFLR-G').objects.some(object => object.id === collaboratorRoom.id), '撤销恢复最终确认过的远端房间')
+  // 结构同事编辑只推进结构版本，不推进画布版本。
+  await page.getByTestId('overview-recognize-drawing').click()
+  await overwriteDialog.waitFor()
+  const submitted = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/floor-plan/analyze')
+  await overwriteDialog.getByTestId('overwrite-zones-confirm').click()
+  await submitted
+  const plannedTask = analyzeRequests.at(-1).analysisId
+  const pendingRoom = { spaceId: 'PENDING-G', zoneId: null, name: '同事规划间', sortOrder: 9,
+    canvasZoneId: null, functionalZone: 'FUNC:MEETING' }
+  structureRows.get('OFLR-G').push(pendingRoom)
+  structureRevision++
+  const writesBeforePlanningConflict = cartTransactions
+  analyses.get(plannedTask).complete = true
+  await overwriteDialog.getByText('同事规划间（待画）').waitFor()
+  assert.equal(cartTransactions, writesBeforePlanningConflict, '结构版本变化时不提交覆盖事务')
+  const laterRoom = { ...pendingRoom, spaceId: 'PENDING-G-2', name: '第二间同事规划间', sortOrder: 10 }
+  beforeStructureSubmit = () => {
+    structureRows.get('OFLR-G').push(laterRoom)
+    structureRevision++
+  }
+  await overwriteDialog.getByTestId('overwrite-zones-confirm').click()
+  await overwriteDialog.getByText('第二间同事规划间（待画）', { exact: true }).waitFor()
+  assert.equal(cartTransactions, writesBeforePlanningConflict + 1, '提交前再变更时由后端拒绝')
+  await overwriteDialog.getByTestId('overwrite-zones-confirm').click()
+  await overwriteDialog.waitFor({ state: 'hidden' })
+  assert.ok(!structureRows.get('OFLR-G').some(row => row.spaceId === pendingRoom.spaceId))
+  await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').undo())
+  assert.deepEqual(structureRows.get('OFLR-G').filter(row => row.canvasZoneId === null), [pendingRoom, laterRoom],
+    '撤销恢复最后确认过的待画行和原 ID、分类及顺序')
   assert.deepEqual(errors, [])
   console.log('覆盖识别边界回归通过：锁定拒绝；保存失败保留旧设计与任务；刷新自动重试并保留楼层级对象与撤销快照（含图纸识别绑定）；完成后确认刷新恢复、取消还原绑定；旧分析绑定下画布页仅显示识别状态并在完成后应用；同事保存新房间后刷新不自动覆盖并须重新确认；阶段后确认期间远端变化首次点击只提示冲突；替换旧图纸后覆盖撤销恢复旧原图、识别绑定与旧设计，重新进入画布不再重复导入新结果；会话核对与缓存进度提示保持可用。API 全部模拟。')
 } finally {
