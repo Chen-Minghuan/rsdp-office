@@ -145,6 +145,9 @@ try {
     }
     const cartMatch = path.match(/^\/api\/v1\/office\/projects\/([^/]+)\/cart$/)
     if (cartMatch && request.method() === 'GET') return respond(cartLines.get(cartMatch[1]) || [])
+    if (path === '/api/v1/floor-plan/models') {
+      return respond({ defaultModel: 'qwen4-max', models: ['qwen4-max', 'gemini-4-neon', 'gpt-6.2-sol'] })
+    }
     if (path === '/api/v1/floor-plan/analyze') {
       const analysisId = `OVERWRITE-${++analysisSequence}`
       const body = request.postDataBuffer().toString()
@@ -221,6 +224,7 @@ try {
   await page.getByTestId('project-bench-overview').waitFor()
   await page.getByLabel('上传一张办公图纸', { exact: true }).setInputFiles({ name: 'old.png', mimeType: 'image/png', buffer: png })
   await page.waitForFunction(name => document.querySelector('[data-testid="floor-drawing-upload-entry"]')?.getAttribute('data-drawing-name') === name, 'old.png')
+  await page.waitForFunction(() => !document.querySelector('input[aria-label="上传一张办公图纸"]').disabled)
   await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     store.importFloorPlanToZones({

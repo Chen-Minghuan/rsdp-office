@@ -136,6 +136,8 @@ Office 系统管理员标记存于 `office_user.is_system_admin`，PostgreSQL �
 
 识别上传的历史参数 `projectId` 必须传当前楼层 ID。认证开启时，后端先从楼层查所属项目，再按画布接口的规则检查访问权限。读取识别结果、确认空间及尺寸标定按分析记录对应的楼层鉴权。识别后台任务使用提交时已保存的分析记录执行。
 
+RECOG-016 允许图片/PDF 通过 PR #145 的 OpenAI 兼容网关按任务选择 Qwen4-Max、Gemini 4 Neon 或 GPT-6.2 Sol。标准图缓存与墙线核查为三种模型共用。主请求、独立房名定位和功能分区使用同一所选模型，原始结果保存模型、网关、请求 ID 与响应声明的模型版本。见 [RECOG-016](tasks/RECOG-016-drawing-model-selection.md)。
+
 任务池 2 个线程/8 个等待位，独立模型池 4 个线程/8 个等待位，满载明确失败。当前后台队列限单 Java 实例；进程重启时，启动扫描将遗留后台任务标为失败并保留底图，需要重新发起。标准 PNG 缓存按源 SHA256、页码、最长边、PDF DPI 和转换版本隔离，30 分钟 TTL、最多 8 项/64 MiB LRU；同键转换合并，不缓存 AI 或人工几何。详见 [RECOG-007](tasks/RECOG-007-progressive-recognition.md)。
 
 所有关联使用稳定 ID。文件名、数组下标、可修改的房间名称不能作为唯一关联键。

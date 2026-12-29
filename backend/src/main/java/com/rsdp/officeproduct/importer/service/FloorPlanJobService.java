@@ -61,11 +61,16 @@ public class FloorPlanJobService {
     }
 
     public Map<String, String> start(MultipartFile file, String projectId, String sourceName, String baseUrl, int page) {
+        return start(file, projectId, sourceName, baseUrl, page, null);
+    }
+
+    public Map<String, String> start(MultipartFile file, String projectId, String sourceName, String baseUrl, int page,
+                                     FloorPlanVisionClient.Model model) {
         // The source and task are committed before submission; never retain the servlet's temporary upload.
         var work = plans.beginBackground(file, projectId, sourceName, baseUrl, page);
         var progress = new RecognitionProgress(json, value -> plans.updateProgress(work.analysisId(), value));
         progress.stage("QUEUED");
-        try { executors.executeJob(() -> run(work, baseUrl, page, progress)); }
+        try { executors.executeJob(() -> run(work, baseUrl, page, progress, model)); }
         catch (RuntimeException full) {
             progress.stage("FAILED");
             plans.failBackground(work.analysisId(), "识别任务繁忙，请稍后重试", progress.snapshot());
@@ -73,7 +78,8 @@ public class FloorPlanJobService {
         return Map.of("analysisId", work.analysisId(), "taskId", "TASK-" + work.analysisId());
     }
 
-    private void run(FloorPlanService.AnalysisWork work, String baseUrl, int page, RecognitionProgress progress) {
+    private void run(FloorPlanService.AnalysisWork work, String baseUrl, int page, RecognitionProgress progress,
+                     FloorPlanVisionClient.Model model) {
         try {
             progress.stage("PREPARING");
             long started = System.nanoTime();
@@ -84,11 +90,13 @@ public class FloorPlanJobService {
             var bounds = raw.putObject("drawingBounds").put("minX", 0).put("minY", 0).put("maxX", image.width()).put("maxY", image.height());
             raw.putObject("preview").put("width", image.width()).put("height", image.height()).put("pngBase64", image.base64()).set("bounds", bounds.deepCopy());
             raw.putObject("unitResolution").put("canonicalUnit", "px").put("confirmed", false).put("pageNumber", image.pageNumber()).put("pageCount", image.pageCount());
+            if (model != null) raw.put("model", model.id());
             raw.set("processing", progress.snapshot());
             plans.publishPreview(work.analysisId(), raw, baseUrl);
             progress.completed("prepare", started);
             // The preview is durable and pollable before either model request finishes.
-            ObjectNode result = (ObjectNode) qwen.recognizePrepared(image, progress);
+            ObjectNode result = (ObjectNode) (model == null ? qwen.recognizePrepared(image, progress)
+                : qwen.recognizePrepared(image, progress, model));
             progress.stage("SAVING");
             started = System.nanoTime();
             result.set("processing", progress.snapshot());

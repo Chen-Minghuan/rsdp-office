@@ -88,6 +88,13 @@ public class FloorPlanService {
     @Transactional
     public Map<String, String> analyze(MultipartFile image, MultipartFile cad, String hint,
                                        String projectId, String sourceName, String baseUrl, int pageNumber) {
+        return analyze(image, cad, hint, projectId, sourceName, baseUrl, pageNumber, null);
+    }
+
+    @Transactional
+    public Map<String, String> analyze(MultipartFile image, MultipartFile cad, String hint,
+                                       String projectId, String sourceName, String baseUrl, int pageNumber,
+                                       FloorPlanVisionClient.Model model) {
         var work = createWork(image, cad, projectId, sourceName, baseUrl);
         var analysis = work.analysis();
         var revision = work.revision();
@@ -100,7 +107,8 @@ public class FloorPlanService {
             if (hasCad) {
                 rawResult = cadParseClient.parse(cad);
             } else {
-                rawResult = visionRecognitionClient.recognize(image, pageNumber);
+                rawResult = model == null ? visionRecognitionClient.recognize(image, pageNumber)
+                    : visionRecognitionClient.recognize(image, pageNumber, model);
             }
         } catch (Exception e) {
             log.error("识别失败", e);
@@ -119,7 +127,9 @@ public class FloorPlanService {
     }
 
     private void finishRecognition(FloorPlanAnalysis analysis, FloorPlanSceneRevision revision, JsonNode rawResult, boolean hasCad, String baseUrl) {
-        applyFunctionalZones(rawResult);
+        String recognitionModel = !hasCad && FloorPlanVisionClient.GATEWAY.equals(rawResult.path("recognitionGateway").asText())
+            ? rawResult.path("model").asText(null) : null;
+        applyFunctionalZones(rawResult, recognitionModel);
         String analysisId = analysis.getAnalysisId();
         // 解析结果并落库
         String geometrySource = hasCad ? FloorPlanAnalysis.GEOMETRY_SOURCE_CAD_GEOMETRY
@@ -348,7 +358,10 @@ public class FloorPlanService {
         response.setQualityIssues(parseQualityIssues(analysis.getQualityIssues()));
         response.setRooms(rooms.stream().map(this::toRoomResponse).toList());
         JsonNode currentRaw = parseJsonNode(analysis.getRawResult());
-        if (currentRaw != null) response.setProcessing(currentRaw.get("processing"));
+        if (currentRaw != null) {
+            response.setProcessing(currentRaw.get("processing"));
+            response.setModel(currentRaw.path("model").asText(null));
+        }
 
         response.setAnalysisRevision(targetRevision);
         response.setActiveAnalysisRevision(analysis.getActiveAnalysisRevision());
@@ -363,7 +376,10 @@ public class FloorPlanService {
             response.setPreviewBounds(parseBounds(revision.getPreviewBounds()));
             response.setUnitResolution(parseJsonNode(revision.getUnitResolution()));
             JsonNode original = parseJsonNode(revision.getRawResult());
-            if (original != null) response.setUnresolvedSpaces(original.path("unresolvedSpaces"));
+            if (original != null) {
+                response.setUnresolvedSpaces(original.path("unresolvedSpaces"));
+                if (analysisRevision != null) response.setModel(original.path("model").asText(null));
+            }
             String imageSha256 = original == null ? null : original.path("imageSha256").asText(null);
             response.setImageSha256(imageSha256);
             if (!"cad".equals(analysis.getInputMode())) response.setDesignCorrections(designCorrectionService.find(analysis.getProjectId(), imageSha256));
@@ -452,7 +468,7 @@ public class FloorPlanService {
 
     // ==================== 私有工具 ====================
 
-    private void applyFunctionalZones(JsonNode rawResult) {
+    private void applyFunctionalZones(JsonNode rawResult, String recognitionModel) {
         if (!(rawResult instanceof ObjectNode root)) return;
         ArrayNode rooms = root.path("rooms").isArray() ? (ArrayNode) root.path("rooms") : null;
         if (rooms != null && !rooms.isEmpty()) {
@@ -465,7 +481,8 @@ public class FloorPlanService {
             }
             List<String> zones;
             try {
-                zones = functionalZoneClassifier.classify(briefs);
+                zones = recognitionModel == null ? functionalZoneClassifier.classify(briefs)
+                    : functionalZoneClassifier.classify(briefs, recognitionModel);
             } catch (RuntimeException failure) {
                 zones = List.of();
             }

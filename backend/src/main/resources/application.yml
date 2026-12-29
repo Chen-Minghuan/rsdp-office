@@ -143,6 +143,8 @@ rsdp:
     api-key: ${DASHSCOPE_API_KEY:}
     base-url: ${DASHSCOPE_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode/v1}
     model: ${RSDP_VISION_MODEL:qwen3-vl-max}
+    open-ai-api-key: ${RSDP_RENDER_OPENAI_API_KEY:}
+    open-ai-base-url: ${RSDP_RENDER_OPENAI_BASE_URL:}
     max-image-edge: 3072
     pdf-dpi: 144
 logging:

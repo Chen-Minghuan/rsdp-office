@@ -43,6 +43,8 @@ export function useFloorDrawingUpload(options: {
     recognitionSource: null as 'cad' | 'vision' | null,
     analysisId: null as string | null,
     pdfPages: {} as Record<string, number>,
+    selectedModel: undefined as string | undefined,
+    loadingModels: false,
     localPreviewUrl: null as string | null,
     zoneOverwritePending: false,
     zoneOverwritePhase: null as 'before' | 'after' | null,
@@ -57,6 +59,7 @@ export function useFloorDrawingUpload(options: {
   let recognitionPoll: ReturnType<typeof setTimeout> | undefined
   let recognitionQuery: AbortController | null = null
   let disposed = false
+  let overwriteModel: string | undefined
   function persistTask(patch: Partial<StoredRecognitionTask> = {}) {
     if (!state.task) return
     state.task = { ...state.task, ...patch }
@@ -97,6 +100,7 @@ export function useFloorDrawingUpload(options: {
     state.zoneOverwritePhase = null
     state.zoneOverwriteError = null
     state.zoneOverwriteTargetDrawingId = null
+    overwriteModel = undefined
   }
 
   function resetRecognitionView() {
@@ -117,7 +121,7 @@ export function useFloorDrawingUpload(options: {
   const canResumeTracking = computed(() => !state.isParsing && hasPendingTask.value && !!state.parseError)
   const busy = computed(() => state.isParsing || state.isUploading || state.isApplying || state.isDeletingDrawing)
   const recognizeDisabled = computed(() => busy.value || hasPendingTask.value || auth.sessionChangePending.value
-    || !currentFile.value || !isRecognizableDrawing(currentFile.value.name))
+    || state.loadingModels || !currentFile.value || !isRecognizableDrawing(currentFile.value.name))
 
   const totalRecognizedRooms = computed(() => {
     if (!state.recognitionResult || hasRunningResult.value || state.recognitionResult.status === 'failed') return 0
@@ -415,7 +419,7 @@ export function useFloorDrawingUpload(options: {
       state.parseError = '当前楼层已选择文档手画空间，不能再上传图纸；如需识别，请清空楼层数据后重选'
       return
     }
-    if (!options.canEdit.value || busy.value || hasPendingTask.value) return
+    if (!options.canEdit.value || busy.value || hasPendingTask.value || state.loadingModels) return
     if (auth.sessionChangePending.value) {
       state.parseError = '正在核对登录账号，请稍候重试。'
       return
@@ -433,13 +437,14 @@ export function useFloorDrawingUpload(options: {
       state.zoneOverwriteError = null
       state.zoneOverwritePhase = 'before'
       state.zoneOverwriteTargetDrawingId = file.drawingId || null
+      overwriteModel = state.selectedModel
       state.zoneOverwritePending = true
       return
     }
-    void recognizeFile(file)
+    void recognizeFile(file, { modelId: state.selectedModel })
   }
 
-  async function recognizeFile(file: ProjectFile, recognizeOptions: { overwriteZones?: boolean } = {}) {
+  async function recognizeFile(file: ProjectFile, recognizeOptions: { overwriteZones?: boolean; modelId?: string } = {}) {
     if (options.uploadBlocked?.value) {
       state.parseError = '当前楼层已选择文档手画空间，不能再上传图纸；如需识别，请清空楼层数据后重选'
       return
@@ -522,6 +527,7 @@ export function useFloorDrawingUpload(options: {
         floorId,
         sourceName: file.name,
         pageNumber,
+        modelId: recognizeOptions.modelId,
       })
       if (!canSubmitForFloor()) return
       const task: StoredRecognitionTask = {
@@ -598,8 +604,9 @@ export function useFloorDrawingUpload(options: {
         return
       }
       if (busy.value || hasPendingTask.value) return
+      const modelId = overwriteModel
       resetZoneOverwriteDialog()
-      await recognizeFile(drawing, { overwriteZones: true })
+      await recognizeFile(drawing, { overwriteZones: true, modelId })
       return
     }
     const task = state.task
@@ -661,6 +668,8 @@ export function useFloorDrawingUpload(options: {
     recognitionSource: computed(() => state.recognitionSource),
     analysisId: computed(() => state.analysisId),
     pdfPages: state.pdfPages,
+    selectedModel: toRef(state, 'selectedModel'),
+    loadingModels: toRef(state, 'loadingModels'),
     localPreviewUrl: computed(() => state.localPreviewUrl),
     currentFile,
     busy,

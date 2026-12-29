@@ -1,11 +1,13 @@
 package com.rsdp.officeproduct.importer.controller;
 
 import com.rsdp.officeproduct.importer.common.Result;
+import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.dto.request.FloorPlanConfirmRequest;
 import com.rsdp.officeproduct.importer.dto.response.FloorPlanAnalysisResponse;
 import com.rsdp.officeproduct.importer.service.FloorPlanService;
 import com.rsdp.officeproduct.importer.service.FloorPlanDimensionService;
 import com.rsdp.officeproduct.importer.service.FloorPlanJobService;
+import com.rsdp.officeproduct.importer.service.FloorPlanVisionClient;
 import com.rsdp.officeproduct.importer.config.VisionProperties;
 import com.rsdp.officeproduct.importer.office.service.SpaceFloorModeService;
 import com.rsdp.officeproduct.importer.dto.response.DimensionCalibrationReport;
@@ -42,6 +44,12 @@ public class FloorPlanController {
     private final FloorPlanJobService floorPlanJobService;
     private final VisionProperties visionProperties;
     private final SpaceFloorModeService spaceFloorModeService;
+    private final FloorPlanVisionClient floorPlanVision;
+
+    @GetMapping("/models")
+    public Result<FloorPlanVisionClient.ModelOptions> models() {
+        return Result.ok(floorPlanVision.modelOptions());
+    }
 
     /**
      * 上传户型图并创建分析任务。
@@ -62,17 +70,21 @@ public class FloorPlanController {
         @RequestParam(required = false) String sourceName,
         @RequestParam(defaultValue = "1") int pageNumber,
         @RequestParam(defaultValue = "false") boolean background,
+        @RequestParam(required = false) String modelId,
         HttpServletRequest request) {
         String baseUrl = ServletUriComponentsBuilder.fromRequestUri(request)
             .replacePath("").toUriString();
         spaceFloorModeService.requireDrawingAllowed(projectId);
-        if (background && cad != null && !cad.isEmpty()) {
+        boolean cadInput = cad != null && !cad.isEmpty();
+        if (modelId != null && cadInput) throw new BusinessException("DWG/DXF 使用 CAD 解析，请勿选择视觉模型");
+        var model = modelId == null ? null : floorPlanVision.select(modelId);
+        if (background && cadInput) {
             return Result.ok(floorPlanJobService.startCad(cad, projectId, sourceName, baseUrl));
         }
-        if (background && (cad == null || cad.isEmpty()) && !org.springframework.util.StringUtils.hasText(visionProperties.getUrl())) {
-            return Result.ok(floorPlanJobService.start(image, projectId, sourceName, baseUrl, pageNumber));
+        if (background && !cadInput && !org.springframework.util.StringUtils.hasText(visionProperties.getUrl())) {
+            return Result.ok(floorPlanJobService.start(image, projectId, sourceName, baseUrl, pageNumber, model));
         }
-        return Result.ok(floorPlanService.analyze(image, cad, hint, projectId, sourceName, baseUrl, pageNumber));
+        return Result.ok(floorPlanService.analyze(image, cad, hint, projectId, sourceName, baseUrl, pageNumber, model));
     }
 
     /**
