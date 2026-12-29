@@ -415,10 +415,11 @@ export function useOfficeApi() {
     await request<void>('DELETE', `/api/v1/office/projects/${encodeURIComponent(targetFloorId)}/cart/${encodeURIComponent(lineId)}`, undefined, cartHeaders(targetFloorId, schemeToken))
   }
 
-  async function loadProducts(floorId: string): Promise<Product[]> {
-    const list = await request<ProductDto[]>('GET', `/api/v1/office/products?floorId=${encodeURIComponent(floorId)}`, undefined, undefined, 15_000)
+  async function loadProducts(floorId: string, selectedOnly = false): Promise<Product[]> {
+    const query = `floorId=${encodeURIComponent(floorId)}${selectedOnly ? '&selectedOnly=true' : ''}`
+    const list = await request<ProductDto[]>('GET', `/api/v1/office/products?${query}`, undefined, undefined, 15_000)
     // 已选公共规格可能只有报价摘要。保留已核验的项目单价，缺少的尺寸不能作为排版依据。
-    return list.filter(p => p.projectPriced || (p.widthCm != null && p.widthCm > 0 && p.depthCm != null && p.depthCm > 0
+    return list.filter(p => selectedOnly || p.projectPriced || (p.widthCm != null && p.widthCm > 0 && p.depthCm != null && p.depthCm > 0
       && (p.price > 0 || localProductId(p.rspuId || '')))).map((p) => ({
       id: p.id, rspuId: p.rspuId, variantId: p.variantId, widthMm: p.widthMm, depthMm: p.depthMm, heightMm: p.heightMm,
       colorPrimaryName: p.colorPrimaryName,

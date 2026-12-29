@@ -33,6 +33,8 @@ let boundProduct = false
 let jobs = [], submissions = [], polls = 0, mode = 'RUNNING', failedSubmission = false, loseFirstResponse = true
 let locationAttempts = 0
 let spacingReads = 0
+const catalogReads = []
+let catalogPrice = 14800, catalogGate, catalogFailure = false
 const byChange = new Map(), attemptedIds = []
 let browser, page
 try {
@@ -44,13 +46,28 @@ try {
   browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH || undefined, args: ['--enable-unsafe-swiftshader'] })
   const context = await browser.newContext({ viewport: { width: 1600, height: 1000 }, acceptDownloads: true })
   await context.addInitScript(() => Object.defineProperty(Crypto.prototype, 'randomUUID', { value: undefined, configurable: true }))
-  await context.route('**/api/auth/me', route => route.fulfill({ json: { code: 200, data: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'USER' } } }))
+  await context.addInitScript(() => {
+    window.EventSource = class extends EventTarget {
+      constructor(url) {
+        super()
+        this.url = url
+        window.priceSource = this
+        queueMicrotask(() => this.dispatchEvent(new Event('open')))
+      }
+      close() { this.closed = true }
+    }
+  })
+  await context.route('**/api/auth/me', route => route.fulfill({ json: { code: 200, data: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'USER', workspaceType: 'DEALER' } } }))
   await context.route('**/api/v1/**', async route => {
     const req = route.request(), url = new URL(req.url()), path = url.pathname
     const respond = (data, code = 200, message = 'success') => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code, message, data }) })
     if (path === '/api/v1/office/products') {
       assert.equal(url.searchParams.get('floorId'), floorId)
-      return respond([{ id: 'SKU-SELECTED', name: '目录新名称', price: 14800, projectPriced: true }])
+      catalogReads.push(url.searchParams.get('selectedOnly') === 'true' ? 'selected' : 'full')
+      const price = catalogPrice
+      await catalogGate
+      if (catalogFailure) return respond(null, 503, '核价失败')
+      return respond([{ id: 'SKU-SELECTED', name: '目录新名称', price, projectPriced: true }])
     }
     if (path === '/api/v1/office/projects') return respond([{ projectId, name: '效果图测试', leader: { userId: 'MOCK-USER', role: 'LEADER', permissions: ['READ', 'EDIT'] }, floors: [{ projectId, floorId, name: '1F' }] }])
     if (path.endsWith('/canvas')) {
@@ -228,9 +245,44 @@ try {
     await info.waitFor()
     if (!(await info.evaluate(element => element.open))) await info.locator('summary').first().click()
   }
-  await page.goto(baseUrl + '/product-canvas?zoneId=ROOM-X&floorId=' + floorId + '&renderExperiment=1', { waitUntil: 'networkidle' })
+  const canvasUrl = baseUrl + '/product-canvas?zoneId=ROOM-X&floorId=' + floorId + '&renderExperiment=1'
+  const selectedUrl = '**/api/v1/office/products?floorId=*&selectedOnly=true'
+  let releaseCatalog
+  const checkPrices = await context.newPage()
+  await checkPrices.clock.install({ time: new Date('2026-12-29T23:59:51+08:00') })
+  saved.objects[1] = { ...furniture, productId: 'SKU-SELECTED', productSelection: { product: { id: 'SKU-SELECTED', name: '快照', price: 9999 } } }
+  const firstRead = checkPrices.waitForRequest(selectedUrl)
+  catalogGate = new Promise(resolve => { releaseCatalog = resolve })
+  await checkPrices.goto(canvasUrl + '&render=formal')
+  await firstRead
+  const priceRow = checkPrices.getByTestId('render-furniture-card-F1')
+  await priceRow.getByText('核价中…').waitFor()
+  assert.doesNotMatch(await priceRow.innerText(), /9,999/)
+  const midnightRead = checkPrices.waitForResponse(selectedUrl)
+  catalogGate = undefined
+  catalogPrice = 15300
+  await checkPrices.clock.fastForward(9000)
+  await priceRow.getByText('¥15,300').waitFor()
+  await midnightRead
+  const stale = checkPrices.waitForResponse(selectedUrl)
+  releaseCatalog()
+  await (await stale).finished()
+  await checkPrices.waitForTimeout(120)
+  assert.match(await priceRow.innerText(), /¥15,300/)
+  assert.deepEqual(catalogReads, ['selected', 'selected'], '跨日立即重查，旧结果不得覆盖新价格')
+  await checkPrices.close()
+  saved.objects[1] = furniture
+  catalogReads.length = 0
+  catalogPrice = 14800
+  await page.goto(canvasUrl + '&render=concept', { waitUntil: 'networkidle' })
+  assert.deepEqual(catalogReads, ['selected'], '直接打开效果图不加载完整目录')
+  await page.evaluate(url => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$router.replace(url), canvasUrl.slice(baseUrl.length))
+  await page.getByTestId('white-model-preview').waitFor()
+  await page.waitForLoadState('networkidle')
+  assert.deepEqual(catalogReads, ['selected', 'full'], '退出效果图需要补齐完整目录')
   await open()
   await page.getByText('尚无效果预览', { exact: true }).waitFor()
+  assert.equal(catalogReads.length, 2, '同楼层重进效果图应复用目录')
   await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     const first = store.objects.find(item => item.id === 'F1')
@@ -546,6 +598,51 @@ try {
   assert.equal(await hotspot.count(), 0)
   await card.getByText('所选红色桌').waitFor()
   await card.getByText('¥14,800').waitFor()
+  const refocus = () => page.evaluate(() => {
+    document.dispatchEvent(new Event('visibilitychange'))
+    window.dispatchEvent(new Event('focus'))
+  })
+  const beforeRefresh = catalogReads.length
+  const pendingRefresh = page.waitForRequest(selectedUrl)
+  catalogGate = new Promise(resolve => { releaseCatalog = resolve })
+  catalogPrice = 15200
+  try {
+    await refocus()
+    await pendingRefresh
+    await refocus()
+    await page.waitForTimeout(180)
+    assert.deepEqual(catalogReads.slice(beforeRefresh), ['selected'])
+    assert.match(await card.innerText(), /¥14,800/)
+    assert.match(await groupedCard.innerText(), /¥14,800/)
+  } finally {
+    releaseCatalog()
+    catalogGate = undefined
+  }
+  await card.getByText('¥15,200').waitFor()
+  await groupedCard.getByText('¥15,200').waitFor()
+  const beforeSignal = catalogReads.length
+  catalogGate = new Promise(resolve => { releaseCatalog = resolve })
+  catalogPrice = 16100
+  const pendingChange = page.waitForRequest(selectedUrl)
+  await refocus()
+  await pendingChange
+  await page.evaluate(() => window.priceSource.dispatchEvent(new Event('price-changed')))
+  await page.waitForTimeout(180)
+  catalogPrice = 16300
+  catalogGate = undefined
+  releaseCatalog()
+  await card.getByText('¥16,300').waitFor()
+  await groupedCard.getByText('¥16,300').waitFor()
+  assert.deepEqual(catalogReads.slice(beforeSignal), ['selected', 'selected'], '核价中收到变价信号，完成后补查一次')
+  catalogFailure = true
+  await refocus()
+  await card.getByText('待报价').waitFor()
+  await groupedCard.getByText('待报价').waitFor()
+  catalogFailure = false
+  catalogPrice = 14800
+  await page.getByRole('button', { name: '重新核价' }).click()
+  await card.getByText('¥14,800').waitFor()
+  await groupedCard.getByText('¥14,800').waitFor()
   assert.equal(await card.evaluate(element => getComputedStyle(element).borderRadius), '8px')
   assert.equal(await hotspot.count(), 0)
   assert.ok((await card.boundingBox()).x > (await marker.boundingBox()).x + 14)
@@ -555,6 +652,7 @@ try {
   await setAuditView(true)
   await page.getByText('只读成员可查看生成记录。').waitFor()
   await card.getByText('待报价').waitFor()
+  await groupedCard.getByText('待报价').waitFor()
   assert.equal(await relocate.count(), 0)
   await setAuditView(false)
   await page.getByText('只读成员可查看生成记录。').waitFor({ state: 'hidden' })

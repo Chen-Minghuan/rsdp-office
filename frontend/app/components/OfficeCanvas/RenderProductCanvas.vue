@@ -3,10 +3,8 @@ import type { RenderPreview } from '~/types/renderPreview'
 import { money } from '~/utils/helpers'
 import { fitRenderImage, layoutPriceCards, layoutProductMarkers, locatedProducts, locationReason, snapshotProducts } from '~/utils/renderProductHotspots'
 
-const props = defineProps<{ job: RenderPreview; src: string; alt: string; canRetryLocation: boolean; retryingLocation: boolean }>()
+const props = defineProps<{ job: RenderPreview; src: string; alt: string; canRetryLocation: boolean; retryingLocation: boolean; prices: ReadonlyMap<string, number>; pricing: boolean }>()
 const emit = defineEmits<{ retryLocation: []; selectFurniture: [furnitureId: string | null] }>()
-const store = useOfficeStore()
-const workspace = useWorkspaceStore()
 const previous = ref(false)
 const last = computed(() => props.job.productReferences?.previousProductHotspots)
 const current = computed(() => props.job.productReferences?.productHotspots)
@@ -53,13 +51,10 @@ const active = computed(() => pinned.value ?? hovered.value)
 watch(pinned, product => { if (!product) pinnedId.value = null })
 watch(pinnedId, furnitureId => emit('selectFurniture', furnitureId))
 watch(hovered, product => { if (!product) hoveredId.value = null })
-const prices = computed(() => {
-  if (workspace.currentProject?.auditView || workspace.switching || workspace.currentFloorId !== store.workspaceId || store.catalogStatus !== 'ready') return
-  return new Map(store.products.map(product => [product.id, product.price]))
-})
 
 function priceLabel(productId: string) {
-  const price = prices.value?.get(productId)
+  if (props.pricing) return '核价中…'
+  const price = props.prices.get(productId)
   return price && Number.isFinite(price) && price > 0 ? money(price) : '待报价'
 }
 

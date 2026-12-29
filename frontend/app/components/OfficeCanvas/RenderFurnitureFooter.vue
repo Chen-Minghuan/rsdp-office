@@ -4,7 +4,7 @@ import type { CatalogSelectionSlot } from '~/utils/catalogSelection'
 import { money } from '~/utils/helpers'
 import CatalogSelectionThumbnail from './CatalogSelectionThumbnail.vue'
 
-const props = defineProps<{ slots: CatalogSelectionSlot[]; selectedFurnitureId?: string | null }>()
+const props = defineProps<{ slots: CatalogSelectionSlot[]; pricing: boolean; selectedFurnitureId?: string | null }>()
 
 // 同组卡片共用图片失败记录，避免重复请求已失效的商品图。
 const failedImageUrls = reactive(new Set<string>())
@@ -24,6 +24,7 @@ function displayedProduct(slot: CatalogSelectionSlot): Product | null {
 function selectionLabel(slot: CatalogSelectionSlot) {
   if (!slot.selectedItems.length) return '待选品'
   if (slot.unselectedItems.length) return `已选 ${slot.selectedItems.length}/${slot.items.length} 件`
+  if (props.pricing) return '核价中…'
   const price = displayedProduct(slot)?.price ?? 0
   return price > 0 ? money(price) : '待报价'
 }

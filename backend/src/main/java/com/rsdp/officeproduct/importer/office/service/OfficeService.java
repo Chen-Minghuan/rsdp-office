@@ -520,6 +520,10 @@ public class OfficeService {
         return projectService.floorProducts(floorId, external ? List.of() : listOfficeProducts(), false);
     }
 
+    public List<OfficeProductDto> listSelectedFloorProducts(String floorId) {
+        return projectService.selectedFloorProducts(floorId);
+    }
+
     void priceCandidates(String floorId, List<ModuleRecommendationDto.Candidate> candidates, boolean selection) {
         if (candidates.isEmpty() || !accessService.enforcementEnabled()) return;
         var byId = projectService.floorProducts(floorId, candidates.stream()

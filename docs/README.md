@@ -22,6 +22,7 @@
 | [本机 Office 库清理](tasks/DB-003-local-office-cleanup.md) | 本机 24 张业务表、旧排版归档及备份恢复验证 |
 | [Office 读取性能](tasks/PERF-001-office-read-performance.md) | 项目预算异步加载、商品详情去重、选品目录回源合并和实测口径 |
 | [Office 批量查价和商品库分页](tasks/PERF-002-batch-prices-catalog-pagination.md) | 预算冷读、商品库分页、报价和权限验证 |
+| [效果图家具核价](tasks/PERF-005-render-prices.md) | 已选商品独立查价、前台恢复静默核验、公共商品并发核价 |
 | [款式推荐加载与本地运行恢复](tasks/PERF-003-recommendation-loading.md) | 运行 JAR 隔离、画布重复保存合并及超时重试 |
 | [楼层加载与商品目录并行](tasks/PERF-004-canvas-catalog-loading.md) | 画布先显示、目录失败重试、楼层隔离和首屏实测 |
 | [Office 角色、主号名额与授权设计](tasks/TENANT-004-office-role-model.md) | 表关系、20 个主号上限、主号逐人授权和存量迁移 |

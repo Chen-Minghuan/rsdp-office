@@ -15,10 +15,19 @@ const workspace = useWorkspaceStore()
 const auth = useAuth()
 const api = useRenderPreviewApi()
 const auditView = computed(() => !!workspace.currentProject?.auditView)
+const priceVisible = computed(() => !auditView.value && !workspace.switching && workspace.currentFloorId === store.workspaceId)
+useProjectPriceStream(computed(() => !priceVisible.value), false)
+const priceStatus = computed(() => store.selectedCatalog?.status ?? store.catalogStatus)
+const pricing = computed(() => priceVisible.value && (priceStatus.value === 'loading' || priceStatus.value === 'idle'))
+const pricedProducts = computed(() => {
+  if (!priceVisible.value || priceStatus.value !== 'ready') return []
+  return (store.selectedCatalog?.products ?? store.products).filter(product => store.selectedProductIds.has(product.id))
+})
+const prices = computed(() => new Map(pricedProducts.value.map(product => [product.id, product.price])))
 const zoneId = computed(() => store.designZoneId || '')
 const snapshot = computed(() => renderPreviewSnapshot(store.objects, zoneId.value))
 const furnitureSlots = computed(() => zoneId.value
-  ? catalogSelectionSlots(store.furnitureForZone(zoneId.value), store.products)
+  ? catalogSelectionSlots(store.furnitureForZone(zoneId.value), pricedProducts.value)
   : [])
 const selectedProductCount = computed(() => new Set(snapshot.value?.furniture.map(item => item.productId).filter(Boolean)).size)
 const currentKey = computed(() => renderSnapshotKey(snapshot.value))
@@ -533,11 +542,13 @@ onBeforeUnmount(() => {
           </aside>
           <div class="render-result" :aria-busy="submitting || (!auditView && selected && renderPreviewActive(selected.status))">
             <div class="render-result-body">
+            <p v-if="priceVisible && priceStatus === 'error'" role="alert" class="render-error">家具价格暂不可用。<button @click="store.loadProductCatalog(false, true)">重新核价</button></p>
             <p v-if="error" role="alert" class="render-error">{{ error }} <button v-if="!auditView && jobs.some(needsPolling)" @click="poll()">重新查询任务</button></p>
             <p v-if="notice" role="status" class="render-hint">{{ notice }}</p>
             <template v-if="selected">
               <OfficeCanvasRenderProductCanvas
                 v-if="showProductCanvas && selected.imageUrl"
+                :prices="prices" :pricing="pricing"
                 :key="selected.previewId" :job="selected" :src="api.imageUrl(selected.imageUrl)" :alt="selected.zoneName + imageKind(selected)"
                 :can-retry-location="canRetryLocation" :retrying-location="retryingLocation" @retry-location="retryLocation(selected)"
                 @select-furniture="selectedFurnitureId = $event"
@@ -661,7 +672,7 @@ onBeforeUnmount(() => {
             </template>
             <div v-else class="render-empty"><span>空间排版 → 效果预览</span><h3>看看这个空间的立体效果</h3><p>{{ capabilities?.fixedScene ? '机位沿用立体场景图，模型根据空间选择材质和光照。' : '模型会根据空间和家具自行选择风格与取景。' }}</p></div>
             </div>
-            <OfficeCanvasRenderFurnitureFooter v-if="furnitureSlots.length" :slots="furnitureSlots" :selected-furniture-id="selectedFurnitureId" />
+            <OfficeCanvasRenderFurnitureFooter v-if="furnitureSlots.length" :slots="furnitureSlots" :pricing="pricing" :selected-furniture-id="selectedFurnitureId" />
           </div>
         </div>
       </section>

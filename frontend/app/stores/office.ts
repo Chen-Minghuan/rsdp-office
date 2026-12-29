@@ -69,6 +69,7 @@ import { projectPermissionsFor } from '~/utils/projectPermissions'
 import { canSetManualFurnitureMain, manualFurnitureGroupIds, manualFurnitureWholeGroupSelected, mirrorManualFurnitureItems, normalizeManualFurnitureGroups, planManualFurniturePlacement, prepareManualFurnitureCopies, reconcileManualFurnitureMove, rekeyManualFurnitureCopies, rotateManualFurnitureItems, withManualFurnitureMain } from '~/utils/manualFurnitureGroup'
 import { planManualFurnitureGrowth, type ManualGrowthCombination, type ManualGrowthHandle, type ManualGrowthType } from '~/utils/manualFurnitureGrowth'
 import { hasSelectedProduct } from '~/utils/catalogSelection'
+import { isRenderPage } from '~/utils/projectBenchRoutes'
 import { createRoomLayoutClipboard, createRoomLayoutPreview, planRoomLayoutPaste, type RoomLayoutClipboard } from '~/utils/roomLayoutPaste'
 
 const STORAGE_KEY = 'rsdp-office-v01'
@@ -155,7 +156,9 @@ let cartMutationQueue = Promise.resolve()
 const floorSyncQueues = new Map<string, Promise<void>>()
 let persistTimer: ReturnType<typeof setTimeout> | null = null
 const cartLineIdAliases = new Map<string, string>()
-const catalogRequests = new WeakMap<object, symbol>()
+type CatalogRequest = { key: string; promise: Promise<void>; changed?: boolean; newerPrices?: Product[] }
+type CatalogRequests = { full?: CatalogRequest; selected?: CatalogRequest }
+const catalogRequests = new WeakMap<object, CatalogRequests>()
 const canvasCartOperations = new WeakMap<object, Promise<boolean>>()
 
 function cancelScheduledPersist() {
@@ -269,6 +272,7 @@ interface OfficeState {
   panY: number
   products: Product[]
   catalogStatus: ProductCatalogStatus
+  selectedCatalog: { products: Product[]; status: ProductCatalogStatus } | null
   combos: ProductCombo[]
   apiReady: boolean
   loading: boolean
@@ -468,6 +472,7 @@ function defaultState(): OfficeState {
     panY: 0,
     products: [],
     catalogStatus: 'idle',
+    selectedCatalog: null,
     combos: [],
     apiReady: false,
     loading: false,
@@ -656,7 +661,7 @@ function loadLocalState(workspaceId: string): Partial<OfficeState> {
     } else if (workspaceId === LEGACY_WORKSPACE_ID && !authEnabled) {
       localStorage.removeItem(LEGACY_STORAGE_KEY)
     }
-    const { undoStack, redoStack, workspaceId: storedWorkspaceId, initialized, loading, apiReady, products, catalogStatus, canvasCartBusy, annotationLockedZoneId, ...rest } = parsed
+    const { undoStack, redoStack, workspaceId: storedWorkspaceId, initialized, loading, apiReady, products, catalogStatus, selectedCatalog, canvasCartBusy, annotationLockedZoneId, ...rest } = parsed
     return { ...rest, customModules: restoreCustomModules(rest.customModules), furniturePlacement: null, furnitureClipboard: null, roomLayoutClipboard: null, pendingRoomLayoutPaste: null, channelClipboard: null, channelPlacement: null, obstacleClipboard: null, obstaclePlacement: null }
   } catch {
     return {}
@@ -675,6 +680,13 @@ export const useOfficeStore = defineStore('office', {
   state: (): OfficeState => ({ ...defaultState(), initialized: false, loading: false, floorPlanLoading: false, syncState: 'idle', syncError: null }),
 
   getters: {
+    selectedProductIds(state): Set<string> {
+      const ids = new Set(state.cart.map(item => item.productId))
+      for (const item of state.objects) {
+        if (item.kind === 'furniture' && item.productId) ids.add(item.productId)
+      }
+      return ids
+    },
     drawingName: (state): string => state.files[0]?.name || state.floorPlan?.sourceName || '办公空间',
     canEditCurrentFloor: (state): boolean => canEditFloor(state.workspaceId),
     annotationsLockedForZone: state => (zoneId: string) =>
@@ -793,7 +805,7 @@ export const useOfficeStore = defineStore('office', {
       if (canEditFloor(workspaceId)) this.$patch(loadLocalState(workspaceId))
       this.loading = true
       const api = useOfficeApi()
-      void this.loadProductCatalog()
+      void this.loadProductCatalog(false, isRenderPage(useRouter().currentRoute.value))
       try {
         const [canvasResult, cart] = await Promise.all([
           api.loadCanvas().then(canvas => ({ available: true, canvas })).catch(() => ({ available: false, canvas: null })),
@@ -888,43 +900,106 @@ export const useOfficeStore = defineStore('office', {
       this.initialized = true
     },
 
-    async loadProductCatalog(reprice = false) {
+    loadProductCatalog(reprice = false, selectedOnly = false, changed = false): Promise<void> | undefined {
       const workspace = useWorkspaceStore()
       const floorId = this.workspaceId
       if (!floorId || workspace.currentFloorId !== floorId) return
-      if (!reprice && (this.catalogStatus === 'loading' || this.catalogStatus === 'ready')) return
-      const { storageScope } = useAuth()
-      const scope = storageScope.value
-      const token = Symbol()
-      catalogRequests.set(this, token)
-      // 清单后台核价时保留当前显示，等新价格到齐再替换，避免单价和小计闪成零。
-      const previous = reprice ? new Set(this.products) : null
-      if (!reprice || this.catalogStatus !== 'ready') this.catalogStatus = 'loading'
-      const isCurrent = () => catalogRequests.get(this) === token
-        && this.workspaceId === floorId && workspace.currentFloorId === floorId && storageScope.value === scope
-      try {
-        const products = await useOfficeApi().loadProducts(floorId)
-        if (!isCurrent()) return
+      const { storageScope, sessionGeneration } = useAuth()
+      const requestKey = () => JSON.stringify([storageScope.value, sessionGeneration.value, floorId])
+      const key = requestKey()
+      const kind = selectedOnly ? 'selected' : 'full'
+      const requests: CatalogRequests = catalogRequests.get(this) ?? {}
+      catalogRequests.set(this, requests)
+      const pending = requests[kind]
+      if (pending?.key === key) {
+        if (changed) pending.changed = true
+        return pending.promise
+      }
+      if (!selectedOnly && requests.selected?.key === key) {
+        const selected = requests.selected
+        return selected.promise.then(() => this.loadProductCatalog(reprice, false, changed))
+      }
+      if (!reprice && (this.catalogStatus === 'ready' || (selectedOnly && this.selectedCatalog?.status === 'ready'))) return
+      const previous = selectedOnly ? null : new Set(this.products)
+      const selectedAtStart = requests.selected
+      const fullAtStart = requests.full
+      const route = useRouter().currentRoute
+      if (selectedOnly) {
+        if (this.catalogStatus !== 'ready' && this.selectedCatalog?.status !== 'ready') {
+          this.selectedCatalog = { products: [], status: 'loading' }
+        }
+        if (reprice && requests.full) {
+          delete requests.full
+          if (this.catalogStatus === 'loading') this.catalogStatus = 'idle'
+        }
+      } else if (this.catalogStatus !== 'ready') {
+        this.catalogStatus = 'loading'
+      }
+      const isCurrent = () => catalogRequests.get(this) === requests && requests[kind] === request
+        && this.workspaceId === floorId && workspace.currentFloorId === floorId && requestKey() === key
+      const promise = useOfficeApi().loadProducts(floorId, selectedOnly).then(products => {
+        if (!isCurrent() || request.changed) return
+        if (selectedOnly) {
+          if (fullAtStart && requests.full === fullAtStart) fullAtStart.newerPrices = products
+          if (this.catalogStatus === 'ready') {
+            this.mergeSelectedPrices(products)
+            this.selectedCatalog = null
+          } else this.selectedCatalog = { products, status: 'ready' }
+          return
+        }
         const available = products.length || authEnabled ? products : SAMPLE_PRODUCTS
         const byId = new Map(available.map(product => [product.id, product]))
-        // 保留等待期间用户新选的、已经由后端核验过的商品。
         for (const product of this.products) {
           if (!previous?.has(product)) byId.set(product.id, product)
         }
+        if (selectedAtStart && requests.selected === selectedAtStart) delete requests.selected
         this.products = [...byId.values()]
+        if (request.newerPrices) this.mergeSelectedPrices(request.newerPrices)
         this.catalogStatus = 'ready'
-      } catch {
-        if (isCurrent()) {
-          if (reprice) this.products = []
+        this.selectedCatalog = null
+      }).catch(() => {
+        if (!isCurrent() || request.changed) return
+        if (selectedOnly) {
+          if (requests.full === fullAtStart) delete requests.full
+          this.$patch({ products: [], catalogStatus: requests.full ? 'loading' : 'idle', selectedCatalog: { products: [], status: 'error' } })
+        } else {
+          this.products = []
           this.catalogStatus = 'error'
+          if (!request.newerPrices && this.selectedCatalog?.status === 'ready') this.selectedCatalog = null
         }
-      }
+      }).finally(() => {
+        const repeat = request.changed && isCurrent()
+        if (requests[kind] === request) delete requests[kind]
+        if (repeat) void this.loadProductCatalog(true, isRenderPage(route.value))
+      })
+      const request: CatalogRequest = { key, promise }
+      requests[kind] = request
+      return promise
     },
 
-    refreshProductCatalog() {
+    mergeSelectedPrices(products: Product[]) {
+      const selected = this.selectedProductIds
+      const updates = new Map(products.filter(product => selected.has(product.id)).map(product => [product.id, product]))
+      const merged: Product[] = []
+      for (const product of this.products) {
+        if (!selected.has(product.id)) merged.push(product)
+        else {
+          const update = updates.get(product.id)
+          if (update) merged.push({ ...product, price: update.price, projectPriced: update.projectPriced })
+          updates.delete(product.id)
+        }
+      }
+      this.products = [...merged, ...updates.values()]
+    },
+
+    invalidateProductCatalog() {
       catalogRequests.delete(this)
-      this.$patch({ products: [], catalogStatus: 'idle' })
-      return this.loadProductCatalog()
+      this.$patch({ products: [], catalogStatus: 'idle', selectedCatalog: null })
+    },
+
+    refreshProductCatalog(selectedOnly = false) {
+      this.invalidateProductCatalog()
+      return this.loadProductCatalog(false, selectedOnly)
     },
 
     async refreshCanvasAfterStructureRename(floorId: string) {
@@ -964,13 +1039,14 @@ export const useOfficeStore = defineStore('office', {
         } catch { /* The floor-scoped local draft remains available when the remote save is unavailable. */ }
       }
       if (previous.storageScope !== useAuth().storageScope.value || this.workspaceId !== previous.workspaceId) return
+      catalogRequests.delete(this)
       this.$patch({ ...defaultState(), workspaceId })
       await this.init()
     },
 
     saveLocal() {
       if (typeof window === 'undefined' || !this.workspaceId || !canEditFloor(this.workspaceId)) return
-      const { furniturePlacement, furnitureClipboard, roomLayoutClipboard, pendingRoomLayoutPaste, channelClipboard, channelPlacement, obstacleClipboard, obstaclePlacement, syncState, syncError, canvasCartBusy, annotationLockedZoneId, lastManualFurnitureEdit, reviewFocusZoneId, pendingAutoConfirmAll, pendingAutoConfirmZoneIds, redoStack, products, catalogStatus, ...persisted } = this.$state
+      const { furniturePlacement, furnitureClipboard, roomLayoutClipboard, pendingRoomLayoutPaste, channelClipboard, channelPlacement, obstacleClipboard, obstaclePlacement, syncState, syncError, canvasCartBusy, annotationLockedZoneId, lastManualFurnitureEdit, reviewFocusZoneId, pendingAutoConfirmAll, pendingAutoConfirmZoneIds, redoStack, products, catalogStatus, selectedCatalog, ...persisted } = this.$state
       const trace = this.files[0]?.trace
       const payload = { ...persisted, floorPlan: trace?.id === this.floorPlan?.analysisId ? null : this.floorPlan, undoStack: [] }
       try {

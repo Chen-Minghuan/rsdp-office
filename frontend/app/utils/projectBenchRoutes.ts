@@ -1,6 +1,10 @@
 export const projectBenchPath = '/workspace/project-bench'
 export const homepagePath = '/home'
 
+export function isRenderPage(route: { path: string; query: Record<string, unknown> }) {
+  return route.path === '/product-canvas' && (route.query.render === 'concept' || route.query.render === 'formal')
+}
+
 export function projectOverviewRoute(floorId: string) {
   return { path: projectBenchPath, query: { view: 'overview', floorId } }
 }
