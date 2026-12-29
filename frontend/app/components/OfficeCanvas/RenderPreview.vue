@@ -61,7 +61,6 @@ watch(capabilities, support => {
   if (support && !support.decorProducts && renderMode.value === 'decor-products') renderMode.value = 'standard'
 })
 const useDecorProducts = computed(() => useDecoration.value && renderMode.value === 'decor-products')
-const hasSavedCameraView = ref(false)
 function readSavedCameraView(): CameraViewSnapshot | null {
   try {
     return parseCameraViewSnapshot(localStorage.getItem(cameraViewStorageKey(store.workspaceId || '', zoneId.value)))
@@ -86,7 +85,6 @@ async function refreshViewPreview() {
   const ticket = ++viewPreviewSequence
   releaseViewPreviewUrl()
   const cameraView = readSavedCameraView()
-  hasSavedCameraView.value = !!cameraView
   if (!cameraView || !zoneId.value) {
     viewPreviewState.value = cameraView ? 'error' : 'missing'
     return
@@ -363,7 +361,6 @@ async function loadModels(ticket = sequence) {
 async function load() {
   const ticket = ++sequence
   clearTimeout(timer); jobs.value = []; selectedId.value = ''; error.value = ''; notice.value = ''; loading.value = true
-  hasSavedCameraView.value = !!readSavedCameraView()
   try {
     const raw = sessionStorage.getItem(pendingStorageKey())
     pending = raw ? JSON.parse(raw) : null
@@ -421,7 +418,6 @@ async function generate() {
           if (request.decoration && request.referenceMode === 'GUIDE_PRODUCT') {
             const cameraView = readSavedCameraView()
             usedFallbackCamera = !cameraView
-            hasSavedCameraView.value = !!cameraView
             request.sceneReference = captureRenderSceneFromCamera(room, items, request.decoration, cameraView,
               modelOption(request.model)?.capabilities.decorOrientationPlan) ?? undefined
           } else {
@@ -593,12 +589,6 @@ onBeforeUnmount(() => {
             <label>补充偏好（选填）<textarea v-model="instructions" aria-label="效果图补充偏好" maxlength="500" rows="3" :disabled="submitting" placeholder="例如：灰色地毯、柔和自然光"></textarea></label>
             <details v-if="experimentEnabled" class="render-experiment" data-testid="render-experiment-panel" open><summary>生图提示词 A/B 实验</summary><label>实验组<select v-model="experimentGroup" aria-label="生图实验组" :disabled="submitting"><option value="A">A · 当前完整技术版</option><option value="B">B · 精简视觉任务版</option><option value="C">C · 精简版且不发送平面图</option><option value="D">D · 精简版＋Direct改写</option><option value="E">E · 完整技术版＋Direct改写</option></select></label><label>样本序号<input v-model.number="experimentSample" aria-label="实验样本序号" type="number" min="1" max="999" :disabled="submitting"></label><p>Seed {{ experimentSeed }} · 每次点击只创建1次收费生图，不会自动批量生成。</p></details>
             <p v-if="experimentEnabled" class="render-hint">当前选择实验 {{ experimentGroup }}：{{ experimentGroup === 'A' || experimentGroup === 'E' ? '完整提示词' : '精简提示词' }}，{{ experimentGroup === 'C' ? '不发送平面图，但保留审核平面图' : '发送无编号平面图' }}，Prompt Extend {{ experimentGroup === 'D' || experimentGroup === 'E' ? 'direct' : 'false' }}。</p>
-            <p v-else-if="useDecorProducts" class="render-hint">
-              图1：无编号装修底图，按已保存的 3D 视角确定机位和空间结构。<template v-if="!hasSavedCameraView">（当前未检测到已保存视角，本次将回退默认 3D 机位；可在产品画布 3D 中点击「确认视角」保存）</template><br>
-              图2：同机位 F 编号图，定位每件家具。<br>
-              图3：已选商品参考板，确定家具外观。
-              <template v-if="capabilities?.decorOrientationPlan"><br>图4：平面核对图，确定每件家具的实际摆放朝向。</template>
-            </p>
             <p v-else-if="useDecoration" class="render-hint">使用一张固定机位的装修底图。可布置的位置不足时略过相应软装。家具外观以底图中的示意模型为参考。</p>
             <button class="rounded-lg border border-line px-3 py-2 text-xs disabled:opacity-50" :disabled="!ready || measuringSpacing" @click="measureSpacing">{{ measuringSpacing ? '正在测量…' : '测量已保存的家具间距' }}</button>
             <p v-if="spacingError" role="status" class="render-hint">{{ spacingError }}</p>
