@@ -231,6 +231,29 @@ try {
   await page.goto(baseUrl + '/product-canvas?zoneId=ROOM-X&floorId=' + floorId + '&renderExperiment=1', { waitUntil: 'networkidle' })
   await open()
   await page.getByText('尚无效果预览', { exact: true }).waitFor()
+  await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    const first = store.objects.find(item => item.id === 'F1')
+    const copy = JSON.parse(JSON.stringify(first))
+    store.objects.push(
+      { ...copy, id: 'F1-DUP', x: first.x + 1300 },
+      { ...copy, id: 'F2-WIDE', w: 1400, x: first.x + 2600 },
+    )
+  })
+  const furnitureFooter = page.getByTestId('render-furniture-footer')
+  await furnitureFooter.getByText('2 类 · 3 件', { exact: true }).waitFor()
+  assert.equal(await furnitureFooter.locator('article').count(), 2, '同款同尺寸合并，不同尺寸单独显示')
+  const groupedCard = page.getByTestId('render-furniture-card-F1')
+  assert.equal(await groupedCard.getByLabel('数量 2 件', { exact: true }).innerText(), '2')
+  assert.match(await groupedCard.innerText(), /1200×600 mm/)
+  assert.match(await page.getByTestId('render-furniture-card-F2-WIDE').innerText(), /1400×600 mm/)
+  await page.screenshot({ path: '../output/validation/e2e-render-furniture-footer.png', fullPage: true })
+  await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    store.objects.splice(2)
+  })
+  await furnitureFooter.getByText('1 类 · 1 件', { exact: true }).waitFor()
+  assert.equal(await furnitureFooter.locator('article').count(), 1)
   const renderModel = page.getByLabel('生成模型', { exact: true })
   assert.equal(await renderModel.inputValue(), bananaModel, '默认选中第一个模型 gemini-nano-banana-3')
   assert.equal(await renderModel.locator('option:not([disabled])').first().innerText(), 'gemini-nano-banana-3')
@@ -328,6 +351,8 @@ try {
   await open()
   await renderModel.selectOption('qwen-image-3.0')
   await page.getByTestId('render-selected-products').waitFor()
+  await furnitureFooter.getByText('目录新名称', { exact: true }).waitFor()
+  await furnitureFooter.getByText('¥14,800', { exact: true }).waitFor()
   await page.getByLabel('生图实验组', { exact: true }).selectOption('E')
   await page.getByRole('button',{name:'生成效果预览',exact:true}).click()
   await openInfo()
@@ -804,7 +829,7 @@ try {
   assert.deepEqual(pageErrors, [])
   await page.keyboard.press('Escape')
   await page.getByTestId('render-preview').waitFor({ state: 'detached' })
-  await page.getByRole('button', { name: '关闭 3D 预览' }).click()
+  await page.goto(baseUrl + '/canvas?mode=design&view=products&floorId=' + floorId + '&zoneId=' + zone.id, { waitUntil: 'networkidle' })
   await page.getByTestId('product-scheme').waitFor()
   await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')

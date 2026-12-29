@@ -3,6 +3,7 @@ import { locationReason } from '~/utils/renderProductHotspots'
 import type { RenderDecoration, RenderFurnitureSpacing, RenderModelOptions, RenderPreview, RenderPreviewRequest } from '~/types/renderPreview'
 import type { FurnitureObject, OfficeObject } from '~/types/office'
 import { renderPreviewSnapshot, renderSnapshotKey, renderPreviewActive } from '~/utils/renderPreview'
+import { catalogSelectionSlots } from '~/utils/catalogSelection'
 import { createUuid } from '~/utils/uuid'
 import { roomDecorThemes } from '~/utils/furniture3d/roomDecorPlan'
 import { cameraViewStorageKey, parseCameraViewSnapshot, type CameraViewSnapshot } from '~/utils/furniture3d/cameraView'
@@ -16,6 +17,9 @@ const api = useRenderPreviewApi()
 const auditView = computed(() => !!workspace.currentProject?.auditView)
 const zoneId = computed(() => store.designZoneId || '')
 const snapshot = computed(() => renderPreviewSnapshot(store.objects, zoneId.value))
+const furnitureSlots = computed(() => zoneId.value
+  ? catalogSelectionSlots(store.furnitureForZone(zoneId.value), store.products)
+  : [])
 const selectedProductCount = computed(() => new Set(snapshot.value?.furniture.map(item => item.productId).filter(Boolean)).size)
 const currentKey = computed(() => renderSnapshotKey(snapshot.value))
 const instructions = ref('')
@@ -526,6 +530,7 @@ onBeforeUnmount(() => {
             </button>
           </aside>
           <div class="render-result" :aria-busy="submitting || (!auditView && selected && renderPreviewActive(selected.status))">
+            <div class="render-result-body">
             <p v-if="error" role="alert" class="render-error">{{ error }} <button v-if="!auditView && jobs.some(needsPolling)" @click="poll()">重新查询任务</button></p>
             <p v-if="notice" role="status" class="render-hint">{{ notice }}</p>
             <template v-if="selected">
@@ -652,6 +657,8 @@ onBeforeUnmount(() => {
               </details>
             </template>
             <div v-else class="render-empty"><span>空间排版 → 效果预览</span><h3>看看这个空间的立体效果</h3><p>{{ capabilities?.fixedScene ? '机位沿用立体场景图，模型根据空间选择材质和光照。' : '模型会根据空间和家具自行选择风格与取景。' }}</p></div>
+            </div>
+            <OfficeCanvasRenderFurnitureFooter v-if="furnitureSlots.length" :slots="furnitureSlots" />
           </div>
         </div>
       </section>
@@ -682,7 +689,8 @@ onBeforeUnmount(() => {
 .render-history-item.selected{border-color:#ae8254;background:#fcf7ef}
 .render-history-item small{display:block;color:#8a8073;margin-top:5px}
 .render-history-item b{font-size:10px;color:#b17529;margin-left:4px}
-.render-result{order:-1;flex:1;min-width:0;overflow:auto;background:#faf8f5;padding:22px;display:flex;flex-direction:column;gap:14px}
+.render-result{order:-1;flex:1;min-width:0;min-height:0;overflow:hidden;background:#faf8f5;display:flex;flex-direction:column}
+.render-result-body{flex:1;min-height:0;overflow:auto;padding:22px;display:flex;flex-direction:column;gap:14px}
 .render-result-info>summary{cursor:pointer;padding:8px 0;font-size:12px;font-weight:600;color:#82786b}
 .render-result-info-body{display:flex;flex-direction:column;gap:14px;padding-top:6px}
 .render-result-heading{display:flex;justify-content:space-between;gap:10px;font-size:13px}
@@ -707,7 +715,8 @@ onBeforeUnmount(() => {
 @media(max-width:760px){
   .render-content{flex-direction:column;overflow:auto}
   .render-settings{width:auto;border-left:0;border-top:1px solid #e9e3db;overflow:visible}
-  .render-result{flex:none;overflow:visible;min-height:320px;padding:16px}
+  .render-result{flex:none;overflow:visible;min-height:320px}
+  .render-result-body{flex:none;overflow:visible;padding:16px}
   .render-result-heading{flex-direction:column}
 }
 .render-agent{padding:10px 12px;border-radius:8px;font-size:12px;line-height:1.7;background:#edf4f6;color:#39616b}.agent-partial,.agent-unavailable{background:#fff0d9;color:#986f2d}.agent-disabled,.agent-not_required{background:#f3f0eb;color:#82786b}.render-audit{padding:11px 13px;border-radius:8px;font-size:12px;line-height:1.7}.render-audit p{margin-top:4px}.audit-pass{background:#edf6ed;color:#376b3d}.audit-fail{background:#fff0ed;color:#a64c38}.audit-uncertain,.audit-unavailable{background:#fff0d9;color:#986f2d}
