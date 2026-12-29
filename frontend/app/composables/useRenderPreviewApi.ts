@@ -1,7 +1,7 @@
 import type { RenderFurnitureSpacing, RenderModelOptions, RenderPreview, RenderPreviewRequest } from '~/types/renderPreview'
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8082'
-export function useRenderPreviewApi(floorId?: string) {
+export function useRenderPreviewApi(floorId?: string, expectedUser?: string) {
   const resolveFloor = floorId === undefined ? useOfficeApi() : null
   async function request<T>(path: string, body?: RenderPreviewRequest | Record<string, never>): Promise<T> {
     const target = floorId ?? resolveFloor?.projectId
@@ -9,6 +9,7 @@ export function useRenderPreviewApi(floorId?: string) {
     const base = API_BASE + '/api/v1/office/projects/' + encodeURIComponent(target) + '/render-previews'
     const response = await $fetch<{ code: number; message: string; data: T }>(base + path, {
       method: body ? 'POST' : 'GET', body, credentials: 'include', retry: 0,
+      headers: body && expectedUser ? { 'X-Office-Expected-User': expectedUser } : undefined,
     })
     if (response.code !== 200) throw new Error(response.message || '效果预览请求失败')
     return response.data

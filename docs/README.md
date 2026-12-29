@@ -42,6 +42,7 @@
 | [商品定位与外观审核解耦](tasks/RENDER-036-product-location.md) | 独立定位、密集场景补查、分级展示与历史成图重新定位 |
 | [Gemini 4 Hydrogen 商品定位](tasks/RENDER-037-gemini-product-location.md) | 复用 Nano Banana 3 的 OpenAI 连接，独立识别商品位置 |
 | [效果图商品圆点与价格卡片](tasks/RENDER-038-product-markers.md) | 家具信息开关、悬停预览与点击锁定定位框、右键查看商品详情及标记避让 |
+| [软装预览即时反馈与后台生成](tasks/RENDER-039-background-decor.md) | 站内离页、后台备图与编译、自动查询和保存、收费前复核 |
 | [生图执行、交付与生成策略解耦](tasks/RENDER-028-generation-policy.md) | 协议声明、同步 URL 补下载、生成策略与历史快照兼容 |
 | [OpenAI 结果补下载](tasks/RENDER-027-openai-download-recovery.md) | 结果地址持久化、查询时补下载、次数和计费边界 |
 | [后台生图共享调度器](tasks/RENDER-026-shared-render-scheduler.md) | 单 JVM 并发、按模型限额、有界等待和超时处理 |

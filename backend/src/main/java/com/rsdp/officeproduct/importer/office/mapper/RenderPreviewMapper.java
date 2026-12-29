@@ -28,6 +28,27 @@ public interface RenderPreviewMapper {
     @Update("UPDATE office_render_preview SET snapshot_json=CAST(#{snapshotJson} AS jsonb), updated_at=#{updatedAt} WHERE preview_id=#{previewId} AND project_id=#{projectId}")
     int updateSnapshot(RenderPreview preview);
 
+    @Update("""
+        UPDATE office_render_preview SET prompt=#{prompt}, reference_url=#{referenceUrl},
+            snapshot_json=CAST(#{snapshotJson} AS jsonb), updated_at=#{updatedAt}
+        WHERE preview_id=#{previewId} AND project_id=#{projectId} AND status='SUBMITTING' AND prompt=''
+        """)
+    int finishPreparation(RenderPreview preview);
+
+    @Select("""
+        SELECT project_id, preview_id FROM office_render_preview
+        WHERE status IN ('PENDING','RUNNING','POLLING','SUBMITTING','DOWNLOAD_PENDING','DOWNLOADING')
+          AND snapshot_json #>> '{renderProductReferences,decorWorkflow}' = 'v1'
+          AND CASE status
+            WHEN 'SUBMITTING' THEN (snapshot_json #>> '{renderProductReferences,generationTiming,deadlineAt}')::numeric <= #{now}
+            WHEN 'POLLING' THEN updated_at <= CAST(#{localNow} AS timestamp) - interval '2 minutes'
+            WHEN 'DOWNLOAD_PENDING' THEN next_download_at IS NULL OR next_download_at <= #{localNow}
+            WHEN 'DOWNLOADING' THEN download_lease_until IS NULL OR download_lease_until <= #{localNow}
+            ELSE updated_at <= CAST(#{localNow} AS timestamp) - interval '3 seconds' END
+        ORDER BY updated_at, preview_id LIMIT 24
+        """)
+    List<RenderPreview> dueDecor(@Param("now") long now, @Param("localNow") java.time.LocalDateTime localNow);
+
     @Select("SELECT *, snapshot_json::text AS snapshot_json FROM office_render_preview WHERE preview_id=#{previewId}")
     RenderPreview byId(@Param("previewId") String previewId);
 

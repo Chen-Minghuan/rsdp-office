@@ -33,6 +33,8 @@ public class RenderPreviewRequest {
     public record Frame(double originX,double originY,double scale) {}
     /** Present when the fixed-camera reference includes decor. GUIDE_PRODUCT also sends selected product references. */
     private Decoration decoration;
+    @com.fasterxml.jackson.annotation.JsonSetter(nulls = com.fasterxml.jackson.annotation.Nulls.SKIP)
+    private JsonNode expectedDecorationRegions;
     public record Decoration(String theme, boolean plant, boolean wallAccent, boolean linearLights) {}
     /** Optional controlled render experiment; null values preserve the current v10 baseline. */
     private String promptMode;

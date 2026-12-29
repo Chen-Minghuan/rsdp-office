@@ -32,6 +32,7 @@ let saved = { revision: 3, mode: 'design', designZoneId: zone.id, objects: [zone
 let boundProduct = false
 let jobs = [], submissions = [], polls = 0, mode = 'RUNNING', failedSubmission = false, loseFirstResponse = true
 let locationAttempts = 0
+let canvasGate
 let spacingReads = 0
 const catalogReads = []
 let catalogPrice = 14800, catalogGate, catalogFailure = false
@@ -71,7 +72,10 @@ try {
     }
     if (path === '/api/v1/office/projects') return respond([{ projectId, name: '效果图测试', leader: { userId: 'MOCK-USER', role: 'LEADER', permissions: ['READ', 'EDIT'] }, floors: [{ projectId, floorId, name: '1F' }] }])
     if (path.endsWith('/canvas')) {
-      if (req.method() === 'PUT') saved = req.postDataJSON()
+      if (req.method() === 'PUT') {
+        saved = req.postDataJSON()
+        await canvasGate
+      }
       return respond(saved)
     }
     if (path.endsWith('/render-previews/models')) return respond({ models: modelOptions.map(option => option.id), options: modelOptions })
@@ -132,6 +136,9 @@ try {
         job.layoutSafeTone = true
       }
       if (body.decoration) {
+        assert.ok(path.endsWith(`/projects/${floorId}/render-previews`))
+        assert.equal(req.headers()['x-office-expected-user'], 'MOCK-USER')
+        job.generationStage = 'PREPARING'
         job.decoration = body.decoration
         job.sourceType = 'decoratedThreeScene'
         if (body.referenceMode !== 'GUIDE_PRODUCT') {
@@ -174,6 +181,7 @@ try {
       if (mode === 'ERROR') return respond(null, 400, '暂时无法查询，请稍后重试')
       const job = jobs.find(item => path.endsWith('/' + item.previewId))
       job.status = mode
+      if (mode === 'SUCCEEDED') delete job.generationStage
       if (mode === 'SUCCEEDED') job.imageUrl = '/uploads/render-previews/result.png'
       const locations = job.productReferences?.productHotspots
       if (job.locationPending) {
@@ -506,7 +514,26 @@ try {
   await page.getByRole('checkbox', { name: '绿植' }).check()
   await page.getByRole('checkbox', { name: '墙饰' }).check()
   await page.getByRole('checkbox', { name: '线性灯' }).check()
+  const beforeDecor = submissions.length
+  let releaseCanvas
+  canvasGate = new Promise(resolve => { releaseCanvas = resolve })
+  const saveStarted = page.waitForRequest(req => req.method() === 'PUT' && req.url().endsWith('/canvas'))
+  const clickedAt = Date.now()
   await page.getByRole('button', { name: '生成软装预览', exact: true }).click()
+  await page.locator('.render-wait strong').filter({ hasText: '生成中，请稍后' }).waitFor({ timeout: 1500 })
+  console.log('Decor feedback with blocked save (ms):', Date.now() - clickedAt)
+  await saveStarted
+  assert.equal(submissions.length, beforeDecor)
+  await page.getByRole('button', { name: '返回调整视角' }).click()
+  await page.getByTestId('white-model-preview').waitFor()
+  await open()
+  await page.getByText('正在准备空间和装修底图…').waitFor()
+  assert.ok(await page.getByRole('button', { name: '生成中，请稍后' }).isDisabled())
+  await new Promise(resolve => setTimeout(resolve, Math.max(0, 10000 - (Date.now() - clickedAt))))
+  releaseCanvas()
+  canvasGate = undefined
+  await page.getByText('正在准备装修底图并构建提示词…').waitFor()
+  assert.equal(submissions.length, beforeDecor + 1)
   await openInfo()
   await page.getByText('AI 生成 · 软装概念图 · gemini-nano-banana-3', { exact: true }).waitFor()
   const decorated = submissions.at(-1)
@@ -551,7 +578,15 @@ try {
   await openInfo()
   await page.getByRole('button', { name: '切换到装修底图＋已选商品', exact: true }).click()
   assert.equal(await renderMethod.inputValue(), 'decor-products')
+  const beforeLostDecor = submissions.length
+  loseFirstResponse = true
   await page.getByRole('button', { name: '生成软装预览', exact: true }).click()
+  await page.getByText(/上次提交结果可能未知/).waitFor()
+  await page.getByRole('button', { name: '生成软装预览', exact: true }).click()
+  await page.getByText('正在收集商品参考图并构建提示词…').waitFor()
+  assert.equal(attemptedIds.at(-2), attemptedIds.at(-1))
+  assert.equal(submissions.length, beforeLostDecor + 1)
+  assert.deepEqual(submissions.at(-1).expectedDecorationRegions, [])
   await openInfo()
   await page.getByTestId('render-product-images-used').waitFor()
   const withProducts = submissions.at(-1)
@@ -582,6 +617,7 @@ try {
   await page.getByText('当前空间未保存 3D 视角，本次图1已回退使用默认 3D 机位生成。', { exact: true }).waitFor()
   const fallbackCapture = submissions.at(-1)
   assert.equal(fallbackCapture.model, bananaModel)
+  await openInfo()
   await page.getByText('查看图4 · 平面核对图', { exact: true }).click()
   await page.getByTestId('render-plan-guide').getByText(/办公桌坐人侧/).waitFor()
   assert.equal(fallbackCapture.referenceMode, 'GUIDE_PRODUCT')

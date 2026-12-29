@@ -710,6 +710,10 @@ public class OfficeService {
     }
 
     OfficeProductDto renderProductVariant(String rspuId, String variantId) {
+        return renderProductVariant(rspuId,variantId,false);
+    }
+
+    OfficeProductDto renderProductVariant(String rspuId, String variantId, boolean refresh) {
         if (LocalProductReference.isLocal(variantId)) {
             var local = currentLocalProductVariant(variantId);
             return local != null && (rspuId == null || rspuId.equals(local.getRspuId())) ? local : null;
@@ -720,7 +724,8 @@ public class OfficeService {
         String parent = StringUtils.hasText(rspuId) ? rspuId : rsdpCatalogGateway.renderVariantParent(variantId);
         if (parent == null) return null;
         links.requirePublicProduct(parent);
-        return rsdpCatalogGateway.renderVariant(viewMode, parent, variantId);
+        return refresh ? rsdpCatalogGateway.refreshRenderVariant(viewMode,parent,variantId)
+            : rsdpCatalogGateway.renderVariant(viewMode, parent, variantId);
     }
 
     OfficeProductDto currentLocalProductVariant(String variantId) {

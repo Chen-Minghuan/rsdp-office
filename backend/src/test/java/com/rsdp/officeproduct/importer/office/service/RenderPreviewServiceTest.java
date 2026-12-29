@@ -3,6 +3,7 @@ package com.rsdp.officeproduct.importer.office.service;
 import com.fasterxml.jackson.databind.*;
 import com.fasterxml.jackson.databind.node.*;
 import com.rsdp.officeproduct.importer.common.BusinessException;
+import com.rsdp.officeproduct.importer.util.CurrentUserContext;
 import com.rsdp.officeproduct.importer.config.RenderProperties;
 import com.rsdp.officeproduct.importer.office.dto.*;
 import com.rsdp.officeproduct.importer.office.entity.RenderPreview;
@@ -136,6 +137,7 @@ class RenderPreviewServiceTest {
              {"id":"F1","kind":"furniture","zoneId":"ROOM","label":"办公桌","x":-5500,"y":-3500,"w":1200,"h":600,"rotation":90,"productId":""}]
             """);
         when(products.prepare(any(),any(RenderFurnitureBindings.Prepared.class))).thenReturn(RenderProductReferences.Prepared.empty());
+        when(products.prepareDecor(any(),any(),any())).thenAnswer(call -> products.prepare(call.getArgument(0),call.<RenderFurnitureBindings.Prepared>getArgument(1)));
         canvas=new CanvasDto(); canvas.setRevision(3); sync();
         when(office.getCanvas("PROJECT")).thenAnswer(call->canvas);
         when(projects.lockWorkspace("PROJECT")).thenReturn(1);
@@ -159,6 +161,15 @@ class RenderPreviewServiceTest {
         when(mapper.lock(eq("PROJECT"),anyString())).thenAnswer(call->records.get(call.getArgument(1)));
         when(mapper.findByFloorAndId(eq("PROJECT"),anyString())).thenAnswer(call->records.get(call.getArgument(1)));
         when(mapper.updateSnapshot(any())).thenReturn(1);
+        when(mapper.finishPreparation(any())).thenAnswer(call -> {
+            RenderPreview prepared = call.getArgument(0);
+            var target = records.get(prepared.getPreviewId());
+            assertEquals("",target.getPrompt());
+            target.setPrompt(prepared.getPrompt());
+            target.setReferenceUrl(prepared.getReferenceUrl());
+            target.setSnapshotJson(prepared.getSnapshotJson());
+            return 1;
+        });
         when(mapper.update(any())).thenReturn(1);
     }
 
@@ -935,18 +946,165 @@ class RenderPreviewServiceTest {
         verifyNoInteractions(gemini);
     }
 
+    @Test void decorChecksOriginalOperatorAndRoomBeforeBilling() {
+        var request = decorationRequest();
+        when(access.currentUserId()).thenReturn("original-id");
+        CurrentUserContext.set("original-actor");
+        ObjectNode accepted;
+        try { accepted = service.create("PROJECT",request); }
+        finally { CurrentUserContext.clear(); }
+        assertFalse(accepted.toString().contains("original-"));
+        assertFalse(accepted.toString().contains("decorInput"));
+        String id=accepted.path("previewId").asText();
+        assertEquals("QUEUED",accepted.path("generationStage").asText());
+        assertEquals(id,service.create("PROJECT",request).path("previewId").asText());
+        assertEquals("",records.get(id).getPrompt());
+        when(access.currentUserId()).thenAnswer(call -> {
+            assertEquals("original-actor",CurrentUserContext.currentUsername());
+            return "original-id";
+        });
+        ((ObjectNode)objects.get(1)).put("x",-5400);
+        sync();
+        var task=scheduledTask(id);
+        task.run();
+        task.run();
+        assertEquals("system",CurrentUserContext.currentUsername());
+        assertEquals("FAILED",records.get(id).getStatus());
+        assertTrue(records.get(id).getErrorMessage().contains("空间或方案已变化"));
+        verify(gemini,never()).submit(any());
+    }
+
+    @Test void acceptedDecorChecksVisibleRegionsEvenWhenRoomSnapshotDoesNotChange() {
+        var request = decorationRequest();
+        request.setExpectedDecorationRegions(json.createArrayNode());
+        canvas.setRevision(4);
+        var id=service.create("PROJECT",request).path("previewId").asText();
+        var polygon=((ObjectNode)objects.get(0)).putArray("layoutRegions").addObject().put("enabled",true).putArray("polygonMm");
+        polygon.addArray().add(0).add(0);
+        polygon.addArray().add(100).add(0);
+        polygon.addArray().add(100).add(100);
+        sync();
+        scheduledTask(id).run();
+        assertEquals("FAILED",records.get(id).getStatus());
+        assertTrue(service.get("PROJECT",id).path("stale").asBoolean());
+        request.setClientChangeId("NEW-ID");
+        assertThrows(BusinessException.class,()->service.create("PROJECT",request));
+        verify(gemini,never()).submit(any());
+    }
+
+    @Test void timedOutPreparationCannotBillWhenWorkerReturns() throws Exception {
+        var id=service.create("PROJECT",decorationRequest()).path("previewId").asText();
+        var row=records.get(id);
+        var snapshot=(ObjectNode)json.readTree(row.getSnapshotJson());
+        snapshot.withObject("/renderProductReferences/generationTiming").put("preparationStartedAt",1).put("deadlineAt",2);
+        row.setSnapshotJson(snapshot.toString());
+        service.advanceDecor("PROJECT",id);
+        scheduledTask(id).run();
+        assertEquals("FAILED",row.getStatus());
+        assertTrue(row.getErrorMessage().contains("准备超时"));
+        verify(gemini,never()).submit(any());
+    }
+
+    @Test void revokedAccountCannotGenerateQueuedDecor() {
+        when(access.currentUserId()).thenReturn("actor");
+        var id=service.create("PROJECT",decorationRequest()).path("previewId").asText();
+        when(access.currentUserId()).thenReturn("replacement");
+        scheduledTask(id).run();
+        assertEquals("FAILED",records.get(id).getStatus());
+        verify(gemini,never()).submit(any());
+    }
+
+    @Test void decorChecksProductsAgainAfterPreparingAndKeepsGuideOnFailure() {
+        ((ObjectNode)objects.get(1)).put("productId","SKU-1");
+        sync();
+        var request=decorationRequest();
+        request.setModel(MINI);
+        request.setPromptMode("CONCISE_V11");
+        request.setReferenceMode("GUIDE_PRODUCT");
+        var accepted=service.create("PROJECT",request);
+        var id=accepted.path("previewId").asText();
+        verifyNoInteractions(products);
+        doAnswer(call -> {
+            assertEquals("PREPARING",service.get("PROJECT",id).path("generationStage").asText());
+            var product=json.createObjectNode().put("productId","SKU-1").put("referenceId","P1").put("name","办公桌");
+            return selectedProduct(new byte[]{1,2,3},product);
+        }).when(products).prepareDecor(any(),any(),any());
+        doThrow(new BusinessException("商品失效")).when(products).recheckProducts(any());
+        scheduledTask(id).run();
+        var failed=service.get("PROJECT",id);
+        assertEquals("商品失效",failed.path("errorMessage").asText());
+        assertEquals(accepted.get("layoutGuideUrl"),failed.get("layoutGuideUrl"));
+        verify(miniMax,never()).submit(any());
+    }
+
+    @Test void monitorCompletesRemoteDecorWithoutBrowserEvenAfterUnrelatedRevision() throws Exception {
+        var accepted=service.create("PROJECT",decorationRequest());
+        String id=accepted.path("previewId").asText();
+        canvas.setRevision(4);
+        when(gemini.submit(any())).thenReturn(Result.accepted("async-task","async-id"));
+        when(gemini.poll("async-task")).thenThrow(new BusinessException("temporary"))
+            .thenReturn(Result.polled("SUCCEEDED",null,"https://example.test/render.png"));
+        when(files.publishDownload(anyString(),eq(id))).thenReturn("/uploads/render-previews/final.png");
+        var task=scheduledTask(id);
+        task.run();
+        task.run();
+        var row=records.get(id);
+        assertEquals("PENDING",row.getStatus());
+        assertThrows(BusinessException.class,()->service.advanceDecor("PROJECT",id));
+        assertEquals("PENDING",row.getStatus());
+        when(mapper.dueDecor(anyLong(),any())).thenReturn(List.of(row));
+        var monitor=new DecorRenderMonitor(mapper,service);
+        var done=new CountDownLatch(1);
+        when(mapper.update(any())).thenAnswer(call->{
+            if ("SUCCEEDED".equals(row.getStatus())) done.countDown();
+            return 1;
+        });
+        try {
+            monitor.check();
+            assertTrue(done.await(5,TimeUnit.SECONDS));
+            assertEquals("/uploads/render-previews/final.png",row.getImageUrl());
+            verify(gemini).submit(any());
+            verify(gemini,times(2)).poll(any());
+            verify(gemini).download(any(),any(),any());
+        } finally { monitor.stop(); }
+    }
+
+    @Test void remoteDecorRetriesOnlyDownloadWithNoBrowser() {
+        String id=service.create("PROJECT",decorationRequest()).path("previewId").asText();
+        when(gemini.submit(any())).thenReturn(Result.accepted("decor-retry","req"));
+        when(gemini.poll("decor-retry")).thenReturn(Result.polled("SUCCEEDED",null,SIGNED_RESULT));
+        when(gemini.download(same(files),anyString(),eq(SIGNED_RESULT)))
+            .thenThrow(new RenderPreviewFiles.DownloadFailure(true,"timeout")).thenReturn("downloaded");
+        when(files.publishDownload(anyString(),eq(id))).thenReturn("/uploads/render-previews/final.png");
+        scheduledTask(id).run();
+        service.advanceDecor("PROJECT",id);
+        var pending=service.get("PROJECT",id);
+        assertEquals("SAVING",pending.path("generationStage").asText());
+        assertFalse(pending.toString().contains("private-download-signature"));
+        records.get(id).setNextDownloadAt(LocalDateTime.now().minusSeconds(1));
+        service.advanceDecor("PROJECT",id);
+        var jobs=ArgumentCaptor.forClass(Runnable.class);
+        verify(scheduler,times(2)).schedule(anyString(),eq(id),anyLong(),jobs.capture(),any());
+        jobs.getAllValues().getLast().run();
+        assertEquals("SUCCEEDED",records.get(id).getStatus());
+        verify(gemini).submit(any());
+        verify(gemini).poll(any());
+        verify(gemini,times(2)).download(any(),any(),any());
+    }
+
     @Test void decorationUsesOnlyTheCapturedImageAndRemainsBoundToTheConfirmedScheme() {
         var request=decorationRequest();
         request.setConfirmationId("PROP-A");
         request.setInstructions("柔和自然光");
-        when(confirmations.requireRenderScene("PROJECT","ROOM","PROP-A")).thenThrow(new BusinessException("方案已过期"));
+        when(confirmations.requireConfirmedScene("PROJECT","ROOM","PROP-A")).thenThrow(new BusinessException("方案已过期"));
         assertThrows(BusinessException.class,()->service.create("PROJECT",request));
         verifyNoInteractions(gemini,files);
-        doReturn(request.getExpectedSnapshot()).when(confirmations).requireRenderScene("PROJECT","ROOM","PROP-A");
+        doReturn(request.getExpectedSnapshot()).when(confirmations).requireConfirmedScene("PROJECT","ROOM","PROP-A");
         var now=LocalDateTime.now();
         when(confirmations.latest("PROJECT")).thenReturn(new OfficeProposalConfirmationService.Status("PROP-A",3,now,true));
         when(gemini.submit(any())).thenReturn(Result.accepted("decor-job","decor-request"));
         String imageUrl="https://cloudflarer2.ttapi.io/decor.jpg";
+        when(files.publishDownload(anyString(),anyString())).thenReturn("/uploads/render-previews/decor.png");
         when(gemini.poll("decor-job")).thenReturn(Result.polled("SUCCEEDED",null,imageUrl));
         when(gemini.download(same(files),anyString(),eq(imageUrl))).thenReturn("/uploads/render-previews/decor.png");
 
@@ -958,6 +1116,11 @@ class RenderPreviewServiceTest {
         assertEquals("oak",created.path("decoration").path("theme").asText());
         assertFalse(created.path("productImagesUsed").asBoolean());
         assertFalse(created.has("planGuideUrl"));
+        verify(gemini,never()).submit(any());
+        scheduledTask(id).run();
+        created = service.get("PROJECT",id);
+        verify(office).checkProposalCatalog("PROJECT");
+        verify(gemini,never()).poll(any());
         var references=created.path("productReferences");
         assertEquals("DECORATED_THREE_SCENE",references.path("generationImages").get(0).path("role").asText());
         assertEquals(1,references.path("generationImages").size());
@@ -974,6 +1137,7 @@ class RenderPreviewServiceTest {
         request.setDecoration(new RenderPreviewRequest.Decoration("oak",false,true,false));
         assertThrows(BusinessException.class,()->service.create("PROJECT",request));
         when(confirmations.latest("PROJECT")).thenReturn(new OfficeProposalConfirmationService.Status("PROP-A",3,now,false));
+        service.advanceDecor("PROJECT",id);
         var result=service.get("PROJECT",id);
         assertEquals("SUCCEEDED",result.path("status").asText());
         assertTrue(result.path("stale").asBoolean());
@@ -1030,7 +1194,7 @@ class RenderPreviewServiceTest {
         ImageIO.write(image,"png",bytes);
         request.setSceneReference(new RenderPreviewRequest.SceneReference("data:image/png;base64," + Base64.getEncoder().encodeToString(bytes.toByteArray()),request.getSceneReference().frame()));
         when(gemini.submit(any())).thenReturn(Result.accepted("opaque","req"));
-        service.create("PROJECT", request);
+        scheduledTask(service.create("PROJECT",request).path("previewId").asText()).run();
         var input = submitted(gemini,NATIVE);
         assertArrayEquals(bytes.toByteArray(),input.references().getFirst());
         assertTrue(input.prompt().contains("仅对输入底图中已经淡化的近侧墙"));
@@ -1054,15 +1218,14 @@ class RenderPreviewServiceTest {
             .thenReturn(selectedProduct(board, productsManifest.get(0)));
         when(miniMax.submit(any())).thenReturn(Result.generated("decor-products",base,null));
         when(files.savePngResult(anyString(),same(base))).thenReturn("/uploads/render-previews/decor-products.png");
-        var task=org.mockito.ArgumentCaptor.forClass(Runnable.class);
-
         var created=service.create("PROJECT",request);
+        var id=created.path("previewId").asText();
+        scheduledTask(id).run();
+        created=service.get("PROJECT",id);
         assertTrue(created.path("productImagesUsed").asBoolean());
         assertEquals("oak",created.path("decoration").path("theme").asText());
         var inputs=created.path("productReferences").path("generationImages");
         assertEquals(List.of("DECORATED_THREE_SCENE","FURNITURE_BINDING_GUIDE","PRODUCT_BOARD"),inputs.findValuesAsText("role"));
-        verify(scheduler).schedule(eq(MINI),anyString(),anyLong(),task.capture(),any());
-        task.getValue().run();
         var input=submitted(miniMax,request.getModel());
         var images=input.references();
         assertEquals(3,images.size());
@@ -1112,10 +1275,12 @@ class RenderPreviewServiceTest {
         when(openAi.submit(any())).thenReturn(Result.generated("decor-products",base,null));
         when(files.savePngResult(anyString(),same(base))).thenReturn("/uploads/render-previews/decor-products.png");
         var created = service.create("PROJECT",request);
+        var previewId = created.path("previewId").asText();
+        scheduledTask(previewId).run();
+        created=service.get("PROJECT",previewId);
         var manifest = created.at("/productReferences/generationImages");
         assertEquals(List.of("DECORATED_THREE_SCENE","FURNITURE_BINDING_GUIDE","PRODUCT_BOARD","SEMANTIC_PLAN"),manifest.findValuesAsText("role"));
         assertEquals(created.get("planGuideUrl"),manifest.get(3).get("url"));
-        scheduledTask(created.path("previewId").asText()).run();
         var input = submitted(openAi,"studio");
         assertEquals(4,input.references().size());
         assertArrayEquals(base,input.references().getFirst());
@@ -1361,9 +1526,10 @@ class RenderPreviewServiceTest {
             .thenReturn(selectedProduct(board, productsManifest.get(0)));
         when(miniMax.submit(any())).thenReturn(Result.generated("decor-products-custom",base,null));
         when(files.savePngResult(anyString(),same(base))).thenReturn("/uploads/render-previews/decor-products-custom.png");
-        var task=org.mockito.ArgumentCaptor.forClass(Runnable.class);
-
         var created=service.create("PROJECT",request);
+        var id=created.path("previewId").asText();
+        scheduledTask(id).run();
+        created=service.get("PROJECT",id);
         assertEquals(List.of("DECORATED_THREE_SCENE","FURNITURE_BINDING_GUIDE","PRODUCT_BOARD"),created.path("productReferences").path("generationImages").findValuesAsText("role"));
         var guideLabels=created.path("productReferences").path("guideLabels");
         assertEquals(1,guideLabels.size());
@@ -1371,8 +1537,6 @@ class RenderPreviewServiceTest {
         assertEquals(300.0,guideLabels.get(0).path("x").asDouble(),0.001);
         assertEquals(240.0,guideLabels.get(0).path("y").asDouble(),0.001);
 
-        verify(scheduler).schedule(eq(MINI),anyString(),anyLong(),task.capture(),any());
-        task.getValue().run();
         var input=submitted(miniMax,request.getModel());
         var images=input.references();
         assertEquals(3,images.size());

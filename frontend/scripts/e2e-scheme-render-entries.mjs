@@ -37,6 +37,7 @@ const auditedPreviewId = 'RPRE-AUDIT-ACTIVE'
 let auditedDetailReads = 0
 let canvasWrites = 0
 let renderWrites = 0
+let pendingSave
 let role = 'DEALER'
 let browser
 try {
@@ -65,6 +66,7 @@ try {
       if (method === 'PUT') {
         canvasWrites++
         canvas = request.postDataJSON()
+        await pendingSave
       }
       return ok(canvas)
     }
@@ -73,7 +75,9 @@ try {
     if (path.endsWith('/room-scheme/slots')) return ok({ activeSlot: 'A', active: [], inactive: [] })
     if (path.endsWith('/proposal-confirmation')) return ok(confirmation)
     if (path.endsWith('/product-bundles')) return ok([])
-    if (path.endsWith('/render-previews/models')) return ok({ models: ['qwen-image-3.0'] })
+    if (path.endsWith('/render-previews/models')) return ok({ models: ['qwen-image-3.0', 'decor-test'], options: [
+      { id: 'decor-test', label: '软装测试模型', capabilities: { fixedScene: true, decoration: true, decorProducts: true } },
+    ] })
     if (path.endsWith(`/render-previews/${auditedPreviewId}`)) {
       auditedDetailReads++
       return ok(formalHistory.find(job => job.previewId === auditedPreviewId))
@@ -160,7 +164,30 @@ try {
   await formal.getByRole('button', { name: '生成方案效果图', exact: true }).click()
   await formal.getByText('测试供应商响应', { exact: true }).waitFor()
   assert.equal(formalRequests.at(-1)?.confirmationId, 'PROP-ENTRY', '正式方案请求必须携带当前确认 ID')
+  await formal.getByLabel('生成模型').selectOption('decor-test')
+  await formal.getByLabel('出图方式').selectOption('decor-products')
+  let releaseSave
+  pendingSave = new Promise(resolve => { releaseSave = resolve })
+  const started = page.waitForRequest(req => req.method() === 'PUT' && req.url().endsWith('/canvas'))
+  const posted = page.waitForRequest(req => req.method() === 'POST' && req.url().endsWith('/render-previews'))
+  await formal.getByRole('button', { name: '生成软装预览' }).click()
+  await formal.locator('.render-wait strong').filter({ hasText: '生成中，请稍后' }).waitFor()
+  await started
   await returnToScheme()
+  await page.evaluate(() => {
+    const stores = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s
+    stores.get('workspace').currentFloorId = 'OFLR-OTHER'
+    stores.get('office').workspaceId = 'OFLR-OTHER'
+  })
+  releaseSave()
+  pendingSave = undefined
+  const decorRequest = await posted
+  assert.ok(decorRequest.url().endsWith(`/projects/${floorId}/render-previews`))
+  assert.equal(decorRequest.postDataJSON().confirmationId, 'PROP-ENTRY')
+  assert.ok(decorRequest.postDataJSON().sceneReference.png.startsWith('data:image/png;base64,'))
+  await decorRequest.response()
+  await page.goto(schemeUrl)
+  await output.waitFor()
 
   // 3. 生成记录中重试正式任务，沿用当前有效的确认 ID。
   const recordsButton = output.getByRole('button', { name: '生成记录', exact: true })
@@ -200,7 +227,7 @@ try {
   assert.equal(await retryButton(concept).count(), 0)
   await concept.getByRole('button', { name: '返回调整视角' }).click()
   await concept.waitFor({ state: 'hidden' })
-  await page.getByRole('button', { name: '关闭 3D 预览' }).click()
+  await page.goto(schemeUrl)
   await output.waitFor()
 
   // 4. 未摆家具的房间仍显示白模墙体。
@@ -213,7 +240,7 @@ try {
   await whiteModel.waitFor()
   assert.equal(await whiteModel.getAttribute('data-furniture'), '0', '空房间白模应显示 0 件家具')
   assert.ok(Number(await whiteModel.getAttribute('data-walls')) > 0, '空房间白模仍应生成墙体')
-  await page.getByRole('button', { name: '关闭 3D 预览' }).click()
+  await page.goto(schemeUrl)
   await whiteModel.waitFor({ state: 'hidden' })
 
   // 5. 只有 READ 权限的成员能读记录，页面不提供生图或重试操作。
@@ -241,6 +268,7 @@ try {
   await page.goto(schemeUrl)
   await page.getByTestId('canvas-audit-badge').waitFor()
   await recordsButton.click()
+  await formal.getByTestId('render-result-info').locator('summary').first().click()
   await formal.getByText(`${zone.name} · 生成中`, { exact: true }).waitFor()
   await formal.getByText('正在读取记录…', { exact: true }).waitFor({ state: 'hidden' })
   assert.equal(auditedDetailReads, 0, '打开巡查记录时不查询进行中任务详情')

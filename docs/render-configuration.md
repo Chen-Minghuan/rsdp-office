@@ -1,6 +1,6 @@
 # 单空间 AI 效果图
 
-更新日期：2026-12-28。空间效果图可选 `gemini-nano-banana-3`（默认走 OpenAI 兼容中转，可另配 TTAPI 专用协议）、MiniMax H3 和 Qwen Image。各模型使用当前空间和家具参考图，结果由后端保存为 PNG。
+更新日期：2026-12-29。空间效果图可选 `gemini-nano-banana-3`（默认走 OpenAI 兼容中转，可另配 TTAPI 专用协议）、MiniMax H3 和 Qwen Image。各模型使用当前空间和家具参考图，结果由后端保存为 PNG。
 
 ## 使用方式
 
@@ -127,7 +127,7 @@ RSDP_RENDER_MINIMAX_BASE_URL=https://api.minimax.cn/v1
 
 ### 后台生图调度
 
-OpenAI 兼容模式和 MiniMax 在单个 Java 进程内共享工作线程，额度覆盖生成、结果保存和随后的自动审核，不含预约前素材准备、DashScope 或 TTAPI 的远程异步任务。多副本各自计数；共用同一账号的多个模型不会合并额度。
+OpenAI 兼容模式和 MiniMax 在单个 Java 进程内共享工作线程。新版软装（含 TTAPI）的备图、编译和提交也使用该额度；远程等待、定时查询不占用生图线程。标准多图和保留排版仍先准备素材，远程异步提交不进入该队列。多副本各自计数；共用同一账号的多个模型不会合并额度。
 
 | `rsdp.render.scheduler` 下的配置 | 环境变量 | 默认值 |
 | --- | --- | ---: |
@@ -166,6 +166,14 @@ Compose 已传入生图配置并为默认图片目录配置独立持久卷。手
 
 「下载图片」使用登录会话读取已保存的 PNG，不会重新生图。本地开发允许 `http://localhost` 和 `http://127.0.0.1` 的不同端口携带凭据读取效果图，前后端请使用相同主机名；部署环境沿用同源 `/uploads` 代理。见 [RENDER-029](tasks/RENDER-029-preview-image-download.md)。
 
+### 软装后台任务
+
+单图软装、装修底图＋已选商品的概念及正式入口均支持点击后立即站内返回、切换页面或楼层。画布保存与装修底图导出由应用继续执行；服务端收到完整请求并建任务后，可刷新、关页或退出浏览器。上传前直接关闭浏览器、刷新或切换账号不保证提交。仍需可用的 WebGL、网络及有效权限。
+
+原 `POST` 另可传 `expectedDecorationRegions`（按当前顺序排列的启用且可见的布置区 `polygonMm`，无则 `[]`）。传入后同时比较目标空间快照和避让区，允许其他房间单独修改；未传沿用严格画布修订比较。正式任务始终要求楼层确认 ID 有效。受理时返回 `previewId` 和 `SUBMITTING`；排队被拒则可直接返回失败。新增可选 `generationStage`：`QUEUED`、`PREPARING`、`GENERATING`、`SAVING`。`generationTiming` 的 `guideMs` 从服务端解码至受理，`queueWaitMs` 为等待时间，`collectionMs`、`understandingMs` 为商品图片和视觉理解，`drawingMs` 包含场景及制板，`compilationMs` 为提示词编译，单位毫秒。单图不收集商品图片。
+
+仅 `renderProductReferences.decorWorkflow=v1` 的新任务由后端每 5 秒扫描到期记录，每批最多 24 条、并行最多 4 条；详情 GET 不触发供应商请求。等待、准备（15 分钟）、供应商执行分别计时。已获取远程任务 ID 的任务可继续轮询；TTAPI 软装轮询取得 URL 后和 OpenAI 延期下载一样使用私有地址、租约及 5/15/30 秒补下载策略。服务重启不恢复尚未提交的内存队列，到期标记失败；提交结果未知时不重新发起收费请求。详见 [RENDER-039](tasks/RENDER-039-background-decor.md)。
+
 ## 接口与状态
 
 楼层路径：`/api/v1/office/projects/{floorId}/render-previews`。
@@ -191,13 +199,13 @@ Compose 已传入生图配置并为默认图片目录配置独立持久卷。手
 
 `render-prompt-v2` 在入库前按需编译任务、图片职责、不可变约束、空间与布局事实、家具与绑定、编辑优先级、风格、软装、偏好和输出要求。自动构图按实体墙表现；固定白模、保留排版、装修及新发起的旧 `ISOMETRIC` 请求锁定底图机位，保持已有淡化前墙，不凭空剖切。无商品板时不要求应用商品。OpenAI 兼容协议的横向 3:2 要求由编译器追加，最终文本与 MiniMax 一样按 32,000 个 Unicode 码点校验。其他协议保持原生尺寸或画幅参数。DashScope 的 `negative_prompt` 独立编译，禁止额外家具、重影和错误合并，不抑制合法同款。见 [RENDER-034](tasks/RENDER-034-structured-render-prompts.md)。
 
-`office_render_preview.prompt` 只保存最终正向文本；`snapshot_json.renderProductReferences.promptMetadata` 私有保存 `mode`、`version` 和可选的 `negativePrompt`。创建、详情与列表响应不公开这些内容。同步与后台提交都使用已存文本，供应商内部增强结果不在此列。旧任务不补写画幅或负向文本，查询、审核和补下载不重新编译，无需改表或新增配置。详见 [RENDER-030](tasks/RENDER-030-unified-prompt-compiler.md)。
+`office_render_preview.prompt` 保存最终正向文本；新版软装先以空串占位，入队后编译，提交前与最终参考图快照原子写入。`snapshot_json.renderProductReferences.promptMetadata` 私有保存 `mode`、`version` 和可选的 `negativePrompt`。创建、详情与列表响应不公开这些内容或私有 `decorInput`。同步与后台提交都使用已存文本，供应商内部增强结果不在此列。旧任务不补写画幅或负向文本，查询、审核和补下载不重新编译，无需改表或新增配置。详见 [RENDER-030](tasks/RENDER-030-unified-prompt-compiler.md)。
 
 ## 存储与失败处理
 
 启动期幂等建立 `office_render_preview` 表，保存效果图快照、参数、模型、任务状态、正式确认 ID 和本地资源地址；不存储 API Key。
 布局参考图与效果 PNG 保存到配置目录，保存成功才标记 `SUCCEEDED`。百炼结果只从其 HTTPS OSS 地址下载，且不会向图片地址转发密钥。MiniMax 使用接口内联的 PNG。两条路径均限制文件大小和像素数。
-项目成员打开窗口时每 3 秒查询进行中或待核对的任务，关闭后暂停查询，重新打开后恢复。系统管理员巡查只通过手动刷新读取已有数据。百炼任务及临时图片地址有效期约 24 小时，当前没有后台常驻任务回收器，运行超过 23 小时的未完成百炼任务将在项目成员下次查询时标为超时，可能需要重新生成。
+项目成员打开窗口时每 3 秒查询进行中或待核对的任务，关闭后暂停页面查询，重新打开后恢复。新版软装后台继续执行。系统管理员巡查只通过手动刷新读取已有数据。百炼任务及临时图片地址有效期约 24 小时，百炼仍依赖成员查询，运行超过 23 小时的未完成百炼任务将在项目成员下次查询时标为超时，可能需要重新生成。
 详情查询接口暂时失败时保留原任务，可点 **重新查询任务**；不自动重新计费。未配置密钥、权限/地域错误、限流、任务失败均明确反馈，无演示结果回退。
 项目重置不删除预览历史；被删除空间的任务继续保存在数据库，当前 UI 只提供当前空间记录入口，不提供全项目归档管理。
 
@@ -206,6 +214,8 @@ Compose 已传入生图配置并为默认图片目录配置独立持久卷。手
 参考：[千问图像生成与编辑 3.0 官方接口](https://help.aliyun.com/zh/model-studio/qwen-image-generation-and-editing-api-reference)。
 
 ### OpenAI 结果补下载
+
+以下为原有非托管任务行为；新版软装的 OpenAI、TTAPI 自动补下载见[软装后台任务](#软装后台任务)。
 
 支持延期下载的同步协议（当前仅 OpenAI）成功返回 HTTPS 地址且没有内联 PNG 时，先保存 `provider_request_id`、`provider_image_url` 和供应商完成时间，状态为 `DOWNLOAD_PENDING`。首次立即在原后台线程领取并下载，领取后为 `DOWNLOADING`。`imageUrl` 只返回发布后的本地 PNG；临时签名地址不写入响应或快照。不要开启 `RenderPreviewMapper` 的 SQL 参数调试日志。内联 PNG 直接保存，未启用延期下载的 URL 直接下载，百炼和 TTAPI 仍在轮询成功后下载。
 

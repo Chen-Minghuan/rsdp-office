@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { locationReason } from '~/utils/renderProductHotspots'
+import { useDecorRenderStore } from '~/stores/decorRender'
 import type { RenderDecoration, RenderFurnitureSpacing, RenderModelOptions, RenderPreview, RenderPreviewRequest } from '~/types/renderPreview'
 import type { FurnitureObject, OfficeObject } from '~/types/office'
 import { renderPreviewSnapshot, renderSnapshotKey, renderPreviewActive } from '~/utils/renderPreview'
@@ -163,7 +164,12 @@ const alternateDecorModel = computed(() => {
   return modelOptions.value?.options?.find(option => option.format === format && option.id !== job.model
     && option.capabilities.decoration && (job.generationExperiment?.referenceMode !== 'GUIDE_PRODUCT' || option.capabilities.decorProducts))
 })
-const loading = ref(false), submitting = ref(false), error = ref(''), notice = ref('')
+const loading = ref(false), standardSubmitting = ref(false), error = ref(''), notice = ref('')
+const decorTasks = useDecorRenderStore()
+const pendingStorageKey = () => 'rsdp-render-request:' + auth.storageScope.value + ':' + store.workspaceId + ':' + zoneId.value + (props.formal ? ':formal' : '')
+const receipt = computed(() => props.canGenerate ? decorTasks.receipts[pendingStorageKey()] : undefined)
+const decorSubmitting = computed(() => !!receipt.value?.waiting)
+const submitting = computed(() => standardSubmitting.value || decorSubmitting.value)
 const reviewingInstances = ref(false)
 const ready = computed(() => snapshot.value?.zone.reviewUnit === 'mm' && (snapshot.value?.furniture.length || 0) > 0 && (!props.formal || !!props.confirmationId))
 const retryProblem = computed(() => {
@@ -208,7 +214,15 @@ const stale = (job: RenderPreview) => job.stale || renderSnapshotKey(job.snapsho
 const currentJobs = computed(() => jobs.value.filter(item => !stale(item)
   && (props.formal ? item.confirmationId === props.confirmationId : item.purpose === 'CONCEPT_PREVIEW')))
 const activeCurrent = computed(() => currentJobs.value.find(item => renderPreviewActive(item.status)))
+const settingsLocked = computed(() => submitting.value || !!activeCurrent.value?.generationStage)
 const downloading = (job: RenderPreview) => job.status === 'DOWNLOAD_PENDING' || job.status === 'DOWNLOADING'
+function stageText(job: RenderPreview) {
+  if (job.generationStage === 'SAVING') return '正在保存生成结果…'
+  if (job.generationStage === 'QUEUED') return '任务已进入生成队列…'
+  if (job.generationStage === 'PREPARING') return job.generationExperiment?.referenceMode === 'GUIDE_PRODUCT'
+    ? '正在收集商品参考图并构建提示词…' : '正在准备装修底图并构建提示词…'
+  return 'AI 正在生成空间效果图…'
+}
 const statusText = (job: RenderPreview) => ({
   SUBMITTING: jobOption(job)?.capabilities.background ? '生成中' : '正在提交', PENDING: '排队中', POLLING: '正在查询', RUNNING: '生成中',
   DOWNLOAD_PENDING: '效果图已生成，正在等待下载', DOWNLOADING: '效果图已生成，正在下载并保存',
@@ -246,6 +260,12 @@ const timingDetail = (job: RenderPreview) => {
   if (!value) return ''
   const parts = []
   if (value.preparationMs !== undefined || value.submitMs !== undefined) parts.push(`准备与提交 ${duration((value.preparationMs || 0) + (value.submitMs || 0))}`)
+  if (value.guideMs !== undefined) {
+    for (const [key, name] of Object.entries({ guideMs: '底图受理', queueWaitMs: '排队', collectionMs: '商品图片', understandingMs: '商品理解', drawingMs: '参考图', compilationMs: '提示词' }) as [keyof typeof value, string][]) {
+      const elapsed = value[key]
+      if (elapsed !== undefined) parts.push(`${name} ${duration(elapsed)}`)
+    }
+  }
   if (value.providerMs !== undefined) parts.push(`服务生成 ${duration(value.providerMs)}`)
   if (value.downloadMs !== undefined) parts.push(`图片就绪 ${duration(value.downloadMs)}`)
   return parts.join(' · ')
@@ -276,7 +296,6 @@ const time = (value: string) => new Date(value).toLocaleString('zh-CN', { hour12
 let sequence = 0
 let timer: ReturnType<typeof setTimeout> | undefined
 // Persist an uncertain submission's ID across reopening/reload. Retrying it cannot create a second billed task.
-const pendingStorageKey = () => 'rsdp-render-request:' + auth.storageScope.value + ':' + store.workspaceId + ':' + zoneId.value + (props.formal ? ':formal' : '')
 let pending: RenderPreviewRequest | null = null
 
 function remember(value: RenderPreviewRequest | null, key = pendingStorageKey()) {
@@ -378,11 +397,28 @@ async function load() {
     response.forEach(merge)
     const initial = jobs.value.find(job => job.previewId === props.initialPreviewId)
     if (props.initialPreviewId && !initial) notice.value = '指定的效果图不在当前空间的生成记录中。'
-    selectedId.value = initial?.previewId || jobs.value[0]?.previewId || ''
+    selectedId.value = initial?.previewId || activeCurrent.value?.previewId || jobs.value[0]?.previewId || ''
     await poll(ticket)
   } catch (failure) { if (ticket === sequence) error.value = message(failure) }
   finally { if (ticket === sequence) loading.value = false }
 }
+
+watch([receipt, loading], ([result, busy]) => {
+  if (!result || result.waiting || busy || !sequence) return
+  const job = result.job
+  if (job) {
+    pending = null
+    if (!jobs.value.some(item => item.previewId === job.previewId)) merge(job)
+    selectedId.value = job.previewId
+    if (stale(job)) notice.value = '布局已变化，本次结果将保留为历史预览。'
+    else if (result.fallback) notice.value = '当前空间未保存 3D 视角，本次图1已回退使用默认 3D 机位生成。'
+    schedule(sequence)
+  } else {
+    pending = result.uncertain ?? pending
+    error.value = result.error || '软装提交失败，请重试。'
+  }
+  delete decorTasks.receipts[pendingStorageKey()]
+})
 
 async function generate() {
   if (!props.canGenerate || loading.value || submitting.value || !ready.value || activeCurrent.value
@@ -390,44 +426,49 @@ async function generate() {
   const ticket = sequence, expectedKey = currentKey.value, storageKey = pendingStorageKey()
   const revision = store.canvasRevision
   const objects: OfficeObject[] = JSON.parse(JSON.stringify(store.objects))
+  const room = objects.find(object => object.kind === 'zone' && object.id === zoneId.value)
+  const regions = room?.kind === 'zone' ? (room.layoutRegions ?? [])
+    .filter(region => region.enabled && region.visible !== false && region.polygonMm?.length >= 3)
+    .map(region => region.polygonMm) : []
   const expectedSnapshot = JSON.parse(JSON.stringify(snapshot.value))
   const options: Omit<RenderPreviewRequest, 'clientChangeId'> = { zoneId: zoneId.value, canvasRevision: revision, model: selectedModel.value, expectedSnapshot, view: 'AUTO', instructions: instructions.value.trim(), ...experimentRequestOptions(),
     ...(preserveLayout.value ? { preserveLayout: true } : {}),
-    ...(useDecoration.value ? { decoration: { ...decoration.value } } : {}),
+    ...(useDecoration.value ? { decoration: { ...decoration.value }, expectedDecorationRegions: regions } : {}),
     ...(useDecorProducts.value ? { promptMode: 'CONCISE_V11', referenceMode: 'GUIDE_PRODUCT' } : {}),
     ...(props.formal ? { confirmationId: props.confirmationId } : {}) }
   const stillCurrent = () => ticket === sequence && expectedKey === currentKey.value && props.canGenerate
     && (!props.formal || (options.confirmationId === props.confirmationId && revision === store.canvasRevision))
-  const retry = pending && generationKey(pending) === generationKey(options) ? pending : null
+  const replayOptions = pending?.decoration && !pending.expectedDecorationRegions
+    ? { ...options, expectedDecorationRegions: undefined } : options
+  const retry = pending && generationKey(pending) === generationKey(replayOptions) ? pending : null
   if (!retry && (selected.value?.failureStage === 'DOWNLOAD' || currentJobs.value[0]?.failureStage === 'DOWNLOAD')
     && !window.confirm('原任务可能已计费，重新生成可能产生额外费用。请先核对平台记录。确定要重新生成吗？')) return
-  submitting.value = true; error.value = ''; notice.value = ''
-  let usedFallbackCamera = false
+  error.value = ''; notice.value = ''
+  const request: RenderPreviewRequest = retry ? { ...retry, canvasRevision: revision } : { ...options, clientChangeId: createUuid() }
+  if (request.decoration) {
+    if (!store.workspaceId) { error.value = '请先选择楼层'; return }
+    void decorTasks.submit({ key: storageKey, floorId: store.workspaceId, request, camera: readSavedCameraView(),
+      orientationPlan: !!modelOption(request.model)?.capabilities.decorOrientationPlan,
+      canvas: { objects, files: JSON.parse(JSON.stringify(store.files)), schemeToken: store.schemeToken,
+        mode: store.canvasMode, designZoneId: store.designZoneId, revision, blank: store.blank } })
+    return
+  }
+  standardSubmitting.value = true
   try {
     // Flush a copy; backend compares both the revision and the selected room snapshot.
     await useOfficeApi().saveCanvas({ objects, files: JSON.parse(JSON.stringify(store.files)),
       mode: store.canvasMode, designZoneId: store.designZoneId, revision, blank: store.blank })
     if (!stillCurrent()) return
-    const request: RenderPreviewRequest = retry ? { ...retry, canvasRevision: revision } : { ...options, clientChangeId: createUuid() }
     if (!retry && (modelOption(request.model)?.capabilities.fixedScene || request.preserveLayout)) {
-      const room = objects.find(object => object.kind === 'zone' && object.id === request.zoneId)
       if (room?.kind === 'zone' && room.polygon && room.polygon.length >= 3) {
         try {
-          const { captureRenderScene, captureRenderSceneFromCamera } = await import('~/utils/furniture3d/captureRenderScene')
+          const { captureRenderScene } = await import('~/utils/furniture3d/captureRenderScene')
           const items = objects.filter((object): object is FurnitureObject => object.kind === 'furniture' && object.zoneId === room.id)
-          if (request.decoration && request.referenceMode === 'GUIDE_PRODUCT') {
-            const cameraView = readSavedCameraView()
-            usedFallbackCamera = !cameraView
-            request.sceneReference = captureRenderSceneFromCamera(room, items, request.decoration, cameraView,
-              modelOption(request.model)?.capabilities.decorOrientationPlan) ?? undefined
-          } else {
-            request.sceneReference = captureRenderScene(room, items, request.decoration, request.preserveLayout) ?? undefined
-          }
+          request.sceneReference = captureRenderScene(room, items, undefined, request.preserveLayout) ?? undefined
         } catch { /* Standard renders allow a server-generated structural guide. */ }
       }
     }
     if (!stillCurrent()) return
-    if (request.decoration && !request.sceneReference) throw new Error('装修底图导出失败。可以重试，或切换为标准多图生成。')
     if (request.preserveLayout && !request.sceneReference) throw new Error('固定机位白模导出失败，请重试。')
     remember(request, storageKey)
     const job = await api.create(request)
@@ -436,10 +477,9 @@ async function generate() {
     pending = null
     merge(job); selectedId.value = job.previewId
     if (expectedKey !== currentKey.value) notice.value = '布局已变化，本次结果将保留为历史预览。'
-    else if (usedFallbackCamera) notice.value = '当前空间未保存 3D 视角，本次图1已回退使用默认 3D 机位生成。'
     schedule(ticket)
   } catch (failure) { if (ticket === sequence) error.value = message(failure) }
-  finally { submitting.value = false }
+  finally { standardSubmitting.value = false }
 }
 
 function retrySelected(model?: string) {
@@ -550,21 +590,21 @@ onBeforeUnmount(() => {
               <figcaption>{{ viewPreviewState === 'ready' ? '已确认的 3D 视角' : '3D 视角' }}</figcaption>
             </figure>
             <label v-if="props.canGenerate">生成模型
-              <select v-model="selectedModel" aria-label="生成模型" :disabled="submitting || !modelOptions?.models.length">
+              <select v-model="selectedModel" aria-label="生成模型" :disabled="settingsLocked || !modelOptions?.models.length">
                 <option value="" disabled>{{ loadingModels ? '正在读取模型…' : modelOptions?.models.length ? '请选择模型' : '暂无可用模型' }}</option>
                 <option v-for="model in modelIds" :key="model" :value="model">{{ modelLabel(model) }}</option>
               </select>
             </label>
             <p v-if="modelError" role="status" class="render-hint">{{ modelError }} <button type="button" class="underline" @click="loadModels()">重新读取模型</button></p>
             <label v-if="props.canGenerate && capabilities?.preserveLayout">出图方式
-              <select v-model="cameraMode" aria-label="构图方式" :disabled="submitting">
+              <select v-model="cameraMode" aria-label="构图方式" :disabled="settingsLocked">
                 <option value="auto">自动构图</option>
                 <option value="preserve">保留排版</option>
               </select>
             </label>
             <template v-if="props.canGenerate && capabilities?.decoration">
               <label>出图方式
-                <select v-model="renderMode" :disabled="submitting">
+                <select v-model="renderMode" :disabled="settingsLocked">
                   <option value="standard">标准多图</option>
                   <option value="decor">单图软装预览（试验）</option>
                   <option v-if="capabilities.decorProducts" value="decor-products" :disabled="!selectedProductCount">装修底图＋已选商品</option>
@@ -572,11 +612,11 @@ onBeforeUnmount(() => {
               </label>
               <template v-if="useDecoration">
                 <label>装修风格
-                  <select v-model="decoration.theme" :disabled="submitting">
+                  <select v-model="decoration.theme" :disabled="settingsLocked">
                     <option v-for="(theme, key) in roomDecorThemes" :key="key" :value="key">{{ theme.label }}</option>
                   </select>
                 </label>
-                <fieldset class="render-decor" :disabled="submitting">
+                <fieldset class="render-decor" :disabled="settingsLocked">
                   <legend>添加软装</legend>
                   <div>
                     <label v-for="(label, key) in decorOptions" :key="key">
@@ -586,14 +626,14 @@ onBeforeUnmount(() => {
                 </fieldset>
               </template>
             </template>
-            <label>补充偏好（选填）<textarea v-model="instructions" aria-label="效果图补充偏好" maxlength="500" rows="3" :disabled="submitting" placeholder="例如：灰色地毯、柔和自然光"></textarea></label>
+            <label>补充偏好（选填）<textarea v-model="instructions" aria-label="效果图补充偏好" maxlength="500" rows="3" :disabled="settingsLocked" placeholder="例如：灰色地毯、柔和自然光"></textarea></label>
             <details v-if="experimentEnabled" class="render-experiment" data-testid="render-experiment-panel" open><summary>生图提示词 A/B 实验</summary><label>实验组<select v-model="experimentGroup" aria-label="生图实验组" :disabled="submitting"><option value="A">A · 当前完整技术版</option><option value="B">B · 精简视觉任务版</option><option value="C">C · 精简版且不发送平面图</option><option value="D">D · 精简版＋Direct改写</option><option value="E">E · 完整技术版＋Direct改写</option></select></label><label>样本序号<input v-model.number="experimentSample" aria-label="实验样本序号" type="number" min="1" max="999" :disabled="submitting"></label><p>Seed {{ experimentSeed }} · 每次点击只创建1次收费生图，不会自动批量生成。</p></details>
             <p v-if="experimentEnabled" class="render-hint">当前选择实验 {{ experimentGroup }}：{{ experimentGroup === 'A' || experimentGroup === 'E' ? '完整提示词' : '精简提示词' }}，{{ experimentGroup === 'C' ? '不发送平面图，但保留审核平面图' : '发送无编号平面图' }}，Prompt Extend {{ experimentGroup === 'D' || experimentGroup === 'E' ? 'direct' : 'false' }}。</p>
-            <p v-else-if="useDecoration" class="render-hint">使用一张固定机位的装修底图。可布置的位置不足时略过相应软装。家具外观以底图中的示意模型为参考。</p>
+            <p v-else-if="useDecoration && !useDecorProducts" class="render-hint">使用一张固定机位的装修底图。可布置的位置不足时略过相应软装。家具外观以底图中的示意模型为参考。</p>
             <button class="rounded-lg border border-line px-3 py-2 text-xs disabled:opacity-50" :disabled="!ready || measuringSpacing" @click="measureSpacing">{{ measuringSpacing ? '正在测量…' : '测量已保存的家具间距' }}</button>
             <p v-if="spacingError" role="status" class="render-hint">{{ spacingError }}</p>
             <OfficeCanvasRenderFurnitureSpacing v-if="measuredSpacing" :spacing="measuredSpacing" data-testid="render-current-spacing" />
-            <button v-if="props.canGenerate" class="render-primary" :disabled="loading || !ready || submitting || !!activeCurrent || !modelReady || (useDecorProducts && !selectedProductCount)" @click="generate">{{ submitting ? (useDecoration && !useDecorProducts ? '正在导出底图并提交…' : '正在理解商品并提交…') : activeCurrent ? (downloading(activeCurrent) ? '正在获取已生成的图片…' : '当前布局正在生成…') : useDecoration ? '生成软装预览' : props.formal ? '生成方案效果图' : '生成效果预览' }}</button>
+            <button v-if="props.canGenerate" class="render-primary" :disabled="loading || !ready || submitting || !!activeCurrent || !modelReady || (useDecorProducts && !selectedProductCount)" @click="generate">{{ decorSubmitting ? '生成中，请稍后' : submitting ? '正在理解商品并提交…' : activeCurrent ? (downloading(activeCurrent) ? '正在获取已生成的图片…' : '当前布局正在生成…') : useDecoration ? '生成软装预览' : props.formal ? '生成方案效果图' : '生成效果预览' }}</button>
             <p v-if="!props.canGenerate" class="render-hint">只读成员可查看生成记录。</p>
             <p v-else-if="!ready" class="render-hint">{{ props.formal && !props.confirmationId ? '请到全案清单确认当前楼层方案。' : '请先校准当前空间，并摆放家具。' }}</p>
             <p v-if="props.canGenerate && pending && !submitting" class="render-hint">上次提交结果可能未知。保持参数重试会查询同一生成请求；改动参数会创建新任务。</p>
@@ -609,7 +649,12 @@ onBeforeUnmount(() => {
             <p v-if="priceVisible && priceStatus === 'error'" role="alert" class="render-error">家具价格暂不可用。<button @click="store.loadProductCatalog(false, true)">重新核价</button></p>
             <p v-if="error" role="alert" class="render-error">{{ error }} <button v-if="!auditView && jobs.some(needsPolling)" @click="poll()">重新查询任务</button></p>
             <p v-if="notice" role="status" class="render-hint">{{ notice }}</p>
-            <template v-if="selected">
+            <div v-if="decorSubmitting" class="render-wait" role="status">
+              <div class="render-spinner"></div><strong>生成中，请稍后</strong>
+              <p>正在准备空间和装修底图…</p>
+              <p>可返回继续设计，稍后在生成记录中查看结果。</p>
+            </div>
+            <template v-else-if="selected">
               <OfficeCanvasRenderProductCanvas
                 v-if="showProductCanvas && selected.imageUrl"
                 :prices="prices" :pricing="pricing"
@@ -620,8 +665,12 @@ onBeforeUnmount(() => {
               />
               <img v-else-if="selected.status === 'SUCCEEDED' && selected.imageUrl" class="render-image" :src="api.imageUrl(selected.layoutSafeImageUrl || selected.imageUrl)" :alt="selected.zoneName + imageKind(selected)">
               <div v-else-if="renderPreviewActive(selected.status)" class="render-wait" role="status">
-                <div class="render-spinner"></div><strong>{{ statusText(selected) }}，请稍候</strong>
-                <template v-if="downloading(selected)">
+                <div class="render-spinner"></div><strong>{{ selected.generationStage ? '生成中，请稍后' : statusText(selected) + '，请稍候' }}</strong>
+                <template v-if="selected.generationStage">
+                  <p>{{ stageText(selected) }}</p>
+                  <p>可返回继续设计，稍后在生成记录中查看结果。</p>
+                </template>
+                <template v-else-if="downloading(selected)">
                   <p v-if="auditView">仅查看已保存的状态，项目成员查询时可继续下载。</p>
                   <template v-else>
                     <p v-if="selected.errorMessage">{{ selected.errorMessage }}</p>
@@ -659,7 +708,7 @@ onBeforeUnmount(() => {
                 <span>软装概念图 · {{ roomDecorThemes[selected.decoration.theme].label }}。本次使用装修底图{{ selected.productImagesUsed ? '和已选商品参考。' : '和示意家具。' }}</span>
                 <a v-if="selected.layoutGuideUrl" :href="api.imageUrl(selected.layoutGuideUrl)" target="_blank" rel="noopener" class="underline">查看实际提交的装修底图</a>
                 <button v-if="props.canGenerate && modelOption(selected.model)?.capabilities.decorProducts && selectedProductCount && selected.status === 'SUCCEEDED' && !selected.productImagesUsed"
-                  type="button" class="underline" :disabled="submitting || !modelReady" @click="useProductDecoration(selected)">切换到装修底图＋已选商品</button>
+                  type="button" class="underline" :disabled="settingsLocked || !modelReady" @click="useProductDecoration(selected)">切换到装修底图＋已选商品</button>
               </div>
               <p v-else-if="selected.snapshot.furniture.some(item => item.productId) && !selected.productImagesUsed" class="render-outdated" role="status">此任务未使用所选商品图片，请重新生成以参考商品外观。</p>
               <p v-if="selected.productImagesUsed" class="render-hint" data-testid="render-product-images-used">已使用 {{ selected.productReferences?.items.length || 0 }} 款所选商品、{{ selected.productReferences?.items.reduce((sum, item) => sum + (item.usedImageCount || 1), 0) || 0 }} 张图片作为外观参考。</p>

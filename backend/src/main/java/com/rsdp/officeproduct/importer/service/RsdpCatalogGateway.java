@@ -335,6 +335,11 @@ public class RsdpCatalogGateway {
         if ("none".equals(viewMode) || !StringUtils.hasText(rspuId) || !StringUtils.hasText(variantId)) return null;
         var cached = renderVariants.get(new RenderVariantKey(viewMode, rspuId, variantId));
         if (cached != null) return copyProduct(cached);
+        return refreshRenderVariant(viewMode,rspuId,variantId);
+    }
+
+    public OfficeProductDto refreshRenderVariant(String viewMode, String rspuId, String variantId) {
+        if ("none".equals(viewMode) || !StringUtils.hasText(rspuId) || !StringUtils.hasText(variantId)) return null;
         var products = withCatalogCompatibility(false,
             () -> loadProductPage(viewMode, 1, 1, "", "active", rspuId).rows(),
             () -> readLegacyRenderProduct(viewMode, rspuId));

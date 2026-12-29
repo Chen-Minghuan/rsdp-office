@@ -12,6 +12,7 @@ import com.rsdp.officeproduct.importer.office.product.LocalProductService;
 import com.rsdp.officeproduct.importer.service.RenderInputCache;
 import com.rsdp.officeproduct.importer.service.RsdpCatalogGateway;
 import com.rsdp.officeproduct.importer.service.VisionImagePreparer;
+import com.rsdp.officeproduct.importer.util.CurrentUserContext;
 import jakarta.annotation.PreDestroy;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
@@ -29,6 +30,9 @@ import java.time.Duration;
 import java.util.*;
 import java.util.List;
 import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
@@ -52,6 +56,8 @@ public class RenderProductReferences {
             photo -> photo.source().png().length + photo.image().getWidth() * photo.image().getHeight() * 4);
     private final ThreadPoolExecutor warmups = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS,
         new ArrayBlockingQueue<>(8), Thread.ofVirtual().name("render-reference-").factory(), new ThreadPoolExecutor.DiscardPolicy());
+    private final ThreadPoolExecutor collectors = new ThreadPoolExecutor(4,4,0,TimeUnit.SECONDS,
+        new ArrayBlockingQueue<>(72),Thread.ofVirtual().name("decor-photos-",1).factory());
 
     public record ProductBoard(byte[] bytes, List<JsonNode> groups) {
         public ProductBoard { groups = List.copyOf(groups); }
@@ -82,6 +88,10 @@ public class RenderProductReferences {
     public Prepared prepare(JsonNode scene, boolean guided) { return prepare(scene); }
 
     public Prepared prepare(JsonNode scene, RenderFurnitureBindings.Prepared bindings) {
+        return prepareDecor(scene,bindings,null);
+    }
+
+    Prepared prepareDecor(JsonNode scene, RenderFurnitureBindings.Prepared bindings, ObjectNode timing) {
         Map<String,JsonNode> furnitureById=new LinkedHashMap<>();
         Map<String,Integer> furnitureNumbers=new LinkedHashMap<>();
         int furnitureIndex=0;
@@ -108,9 +118,11 @@ public class RenderProductReferences {
         }
         if(chosen.isEmpty()) return Prepared.empty();
         if(chosen.size()>12) throw new BusinessException("三图空间控制模式单次最多支持 12 种商品，请分空间生成");
-        List<CandidateProduct> candidates=new ArrayList<>();
-        for(var choice:chosen.entrySet()) candidates.add(candidates(choice.getKey(),choice.getValue(),selections.get(choice.getKey())));
+        long collectionStarted=System.currentTimeMillis();
+        var candidates=collect(chosen,selections,timing!=null);
+        long collected=System.currentTimeMillis();
         var batch=understanding.understandAll(candidates.stream().map(this::request).toList());
+        if (timing!=null) timing.put("collectionMs",collected-collectionStarted).put("understandingMs",System.currentTimeMillis()-collected);
 
         List<JsonNode> groups = new ArrayList<>();
         List<ProductGroupImage> photos=new ArrayList<>();
@@ -196,13 +208,46 @@ public class RenderProductReferences {
         return new CandidateProduct(product,name,variant,referenceId,bindings,images,warnings,urls.size());
     }
 
+    private List<CandidateProduct> collect(Map<String,List<RenderFurnitureBindings.Binding>> chosen,
+                                           Map<String,JsonNode> selections,boolean parallel) {
+        if (!parallel) return chosen.entrySet().stream()
+            .map(choice->candidates(choice.getKey(),choice.getValue(),selections.get(choice.getKey()))).toList();
+        String actor=CurrentUserContext.currentUsername();
+        try {
+            var tasks=chosen.entrySet().stream().map(choice->CompletableFuture.supplyAsync(()->{
+                CurrentUserContext.set(actor);
+                try { return candidates(choice.getKey(),choice.getValue(),selections.get(choice.getKey())); }
+                finally { CurrentUserContext.clear(); }
+            },collectors)).toList();
+            return tasks.stream().map(CompletableFuture::join).toList();
+        } catch (CompletionException failure) {
+            if (failure.getCause() instanceof RuntimeException cause) throw cause;
+            throw failure;
+        } catch (RejectedExecutionException busy) {
+            throw new BusinessException("商品图片准备任务较多，请稍后重试");
+        }
+    }
+
+    void recheckProducts(JsonNode scene) {
+        Set<String> checked = new HashSet<>();
+        for (var item : scene.path("furniture")) {
+            String id = item.path("productId").asText("");
+            if (!id.isBlank() && checked.add(id)) checkedProduct(id,item.at("/productSelection/product"),true);
+        }
+    }
+
     private OfficeProductDto checkedProduct(String productId, JsonNode selected) {
+        return checkedProduct(productId,selected,false);
+    }
+
+    private OfficeProductDto checkedProduct(String productId, JsonNode selected, boolean refresh) {
         String description=selected.path("name").asText(productId);
         String variant=selected.path("variant").asText("");
         if(!variant.isBlank()) description+="（"+variant+"）";
         OfficeProductDto product;
         try {
-            product=office.renderProductVariant(selected.path("rspuId").asText(null),productId);
+            String parent=selected.path("rspuId").asText(null);
+            product=refresh ? office.renderProductVariant(parent,productId,true) : office.renderProductVariant(parent,productId);
         } catch(AccessDeniedException denied) {
             throw new BusinessException(403,"当前工作区无权使用所选商品："+description);
         } catch(BusinessException unavailable) {
@@ -247,7 +292,7 @@ public class RenderProductReferences {
         });
     }
 
-    @PreDestroy void stopWarmups() { warmups.shutdownNow(); }
+    @PreDestroy void stopWarmups() { warmups.shutdownNow(); collectors.shutdown(); }
 
     private ProductVisualUnderstandingService.Request request(CandidateProduct candidate) {
         OfficeProductDto product=candidate.product();

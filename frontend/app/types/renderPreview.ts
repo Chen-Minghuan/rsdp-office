@@ -68,6 +68,7 @@ export interface RenderPreviewRequest {
   view: 'AUTO' | 'ISOMETRIC' | 'INTERIOR'
   instructions: string
   sceneReference?: RenderSceneReference
+  expectedDecorationRegions?: Array<Array<[number, number]>>
   preserveLayout?: boolean
   decoration?: RenderDecoration
   promptMode?: 'TECHNICAL_V10' | 'CONCISE_V11'
@@ -198,6 +199,7 @@ export interface RenderPreview {
   instructions: string
   status: 'SUBMITTING' | 'PENDING' | 'RUNNING' | 'POLLING' | 'DOWNLOAD_PENDING' | 'DOWNLOADING' | 'SUCCEEDED' | 'FAILED'
   failureStage?: 'DOWNLOAD'
+  generationStage?: 'QUEUED' | 'PREPARING' | 'GENERATING' | 'SAVING'
   decoration?: RenderDecoration
   snapshot: RenderPreviewSnapshot
   stale: boolean
@@ -220,7 +222,7 @@ export interface RenderPreview {
   sourceType?: 'whiteModelView' | 'spaceGuide' | 'sharedThreeScene' | 'decoratedThreeScene'
   viewImageUrl?: string
   productImagesUsed?: boolean
-  generationTiming?: { requestStartedAt: number; submitStartedAt?: number; submittedAt?: number; firstRunningAt?: number; lastPolledAt?: number; providerCompletedAt?: number; readyAt?: number; failedAt?: number; totalMs: number; preparationMs?: number; submitMs?: number; providerMs?: number; downloadMs?: number }
+  generationTiming?: { requestStartedAt: number; submitStartedAt?: number; submittedAt?: number; firstRunningAt?: number; lastPolledAt?: number; providerCompletedAt?: number; readyAt?: number; failedAt?: number; totalMs: number; preparationMs?: number; submitMs?: number; providerMs?: number; downloadMs?: number; guideMs?: number; collectionMs?: number; understandingMs?: number; drawingMs?: number; compilationMs?: number; queueWaitMs?: number }
   generationExperiment?: { promptMode: string; promptVersion: string; referenceMode: string; promptExtend: boolean; promptExtendMode?: string; seed?: number; sampleGroup: string; sampleIndex?: number; planHasInstanceLabels?: boolean }
   auditPending?: boolean
   locationPending?: boolean

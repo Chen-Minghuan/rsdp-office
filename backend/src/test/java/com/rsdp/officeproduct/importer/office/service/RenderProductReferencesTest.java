@@ -75,6 +75,54 @@ class RenderProductReferencesTest {
         assertEquals(64,prepared.manifest().get(0).path("imageSha256").asText().length());
         verify(references,times(1)).readImage(p.getImageUrl(),p.getName());
     }
+    @Test void parallelDecorPhotosKeepActorAndBoardOrder() throws Exception {
+        var input=scene("SKU2","SKU1","SKU2");
+        var timing=json.createObjectNode();
+        var pending=new java.util.concurrent.CountDownLatch(2);
+        var bytes=photo();
+        for (String id:List.of("SKU2","SKU1")) stubProduct(product(id));
+        doAnswer(call->{
+            assertEquals("decor-actor",com.rsdp.officeproduct.importer.util.CurrentUserContext.currentUsername());
+            pending.countDown();
+            assertTrue(pending.await(3,java.util.concurrent.TimeUnit.SECONDS));
+            return bytes;
+        }).when(references).readImage(anyString(),anyString());
+        com.rsdp.officeproduct.importer.util.CurrentUserContext.set("decor-actor");
+        try {
+            var prepared=references.prepareDecor(input,RenderFurnitureBindings.from(input),timing);
+            assertEquals(List.of("SKU2","SKU1"),prepared.manifest().findValuesAsText("productId"));
+            assertEquals(2,prepared.manifest().get(0).path("quantity").asInt());
+            assertTrue(timing.has("collectionMs") && timing.has("understandingMs"));
+        } finally {
+            com.rsdp.officeproduct.importer.util.CurrentUserContext.clear();
+            references.stopWarmups();
+        }
+    }
+
+    @Test void decorAndSerialColdReadsProduceIdenticalBoards() throws Exception {
+        var input=scene("SKU1","SKU2","SKU3","SKU4");
+        var bindings=RenderFurnitureBindings.from(input);
+        var parallel=spy(new RenderProductReferences(office,gateway,restTemplate,mainProperties,understanding,localProducts));
+        for (var item:input.path("furniture")) {
+            var product=product(item.path("productId").asText());
+            stubProduct(product);
+            var bytes=photo(product.getId().hashCode());
+            for (var service:List.of(references,parallel)) {
+                doAnswer(call->{ Thread.sleep(150); return bytes; }).when(service).readImage(product.getImageUrl(),product.getName());
+            }
+        }
+        try {
+            long start=System.nanoTime();
+            var serial=references.prepare(input,bindings);
+            long middle=System.nanoTime();
+            var concurrent=parallel.prepareDecor(input,bindings,json.createObjectNode());
+            long end=System.nanoTime();
+            System.out.printf("Mock 4x150ms render photos: serial=%dms parallel=%dms%n",(middle-start)/1_000_000,(end-middle)/1_000_000);
+            assertEquals(serial.manifest(),concurrent.manifest());
+            assertArrayEquals(serial.images().getFirst(),concurrent.images().getFirst());
+        } finally { parallel.stopWarmups(); }
+    }
+
     @Test void usesScopedLocalImagesForLocalSelectionWithoutCallingSharedCatalog() throws Exception {
         var product = product("LOCAL-V");
         product.setRspuId("OFFICE-LOCAL-P");
