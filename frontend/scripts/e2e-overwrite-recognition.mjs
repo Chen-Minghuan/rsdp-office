@@ -37,7 +37,11 @@ try {
   assert.ok(ready, '测试预览服务没有就绪')
   browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH || undefined })
   const context = await browser.newContext()
-  await context.route('**/api/auth/me', route => route.fulfill({ json: { code: 200, data: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'USER' } } }))
+  let reconcileGate
+  await context.route('**/api/auth/me', async route => {
+    if (reconcileGate) await reconcileGate
+    return route.fulfill({ json: { code: 200, data: { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'USER' } } })
+  })
   const user = { userId: 'MOCK-USER', username: 'test', displayName: '测试用户', role: 'LEADER', permissions: ['READ', 'EDIT'] }
   const project = {
     projectId: 'OFFICE-PROJECT-001', name: '覆盖识别测试项目',
@@ -136,13 +140,15 @@ try {
       if (!entry) return route.fulfill({ status: 404, json: { code: 404, message: '任务不存在', data: null } })
       return respond({
         analysisId, projectId: entry.floorId, sourceName: entry.sourceName,
-        status: entry.complete ? 'awaiting_confirm' : 'analyzing', inputMode: 'image', previewUrl: previewFor(analysisId),
+        status: entry.failed ? 'failed' : entry.complete ? 'awaiting_confirm' : 'analyzing', inputMode: 'image', previewUrl: previewFor(analysisId),
+        errorMessage: entry.failed ? '模拟识别失败，请稍后重试' : null,
         unitResolution: { canonicalUnit: 'mm', confirmed: true },
-        rooms: entry.complete ? [
+        rooms: entry.complete && !entry.failed ? [
           { roomId: 'ROOM-1', label: '新开放区', roomType: 'OPEN_OFFICE', polygon: [[0, 0], [5000, 0], [5000, 4000], [0, 4000]], geometrySource: 'ai_vision' },
           { roomId: 'ROOM-2', label: '新会议室', roomType: 'MEETING_ROOM', polygon: [[6000, 0], [10000, 0], [10000, 4000], [6000, 4000]], geometrySource: 'ai_vision' },
         ] : [],
-        processing: { stage: entry.complete ? 'DONE' : 'RECOGNIZING' },
+        processing: { stage: entry.failed ? 'FAILED' : entry.complete ? 'DONE' : 'RECOGNIZING',
+          startedAt: new Date().toISOString(), elapsedMs: 1000, cacheHit: !entry.complete && !entry.failed },
       })
     }
     return respond(path.includes('/canvas') || path === '/api/v1/office/projects/OFFICE-PROJECT-001' ? null : [])
@@ -184,7 +190,7 @@ try {
   await page.goto(baseUrl + '/workspace/project-bench?view=overview&floorId=OFFICE-PROJECT-001', { waitUntil: 'networkidle' })
   await page.getByTestId('project-bench-overview').waitFor()
   await page.getByLabel('上传一张办公图纸', { exact: true }).setInputFiles({ name: 'old.png', mimeType: 'image/png', buffer: png })
-  await page.getByTestId('floor-drawing-upload-entry').getByText('old.png', { exact: true }).waitFor()
+  await page.waitForFunction(name => document.querySelector('[data-testid="floor-drawing-upload-entry"]')?.getAttribute('data-drawing-name') === name, 'old.png')
   await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     store.importFloorPlanToZones({
@@ -206,7 +212,7 @@ try {
   })
   cartLines.set('OFFICE-PROJECT-001', [{ lineId: 'CART-OLD', productId: 'PRODUCT-1', zoneId: 'OLD-ROOM', zoneName: '旧会议室', qty: 1 }])
   await page.getByLabel('上传一张办公图纸', { exact: true }).setInputFiles({ name: 'new.png', mimeType: 'image/png', buffer: png })
-  await page.getByTestId('floor-drawing-upload-entry').getByText('new.png', { exact: true }).waitFor()
+  await page.waitForFunction(name => document.querySelector('[data-testid="floor-drawing-upload-entry"]')?.getAttribute('data-drawing-name') === name, 'new.png')
   await page.waitForTimeout(1000)
 
   // 1. 存在已锁定空间时，识别前直接提示解锁，不弹窗、不创建识别任务、不改动画布。
@@ -308,18 +314,38 @@ try {
   await page.getByTestId('project-bench-overview').waitFor()
   await waitUntil(async () => (await storeState()).workspaceId === 'OFLR-B', '未切换到楼层 B')
   await page.getByLabel('上传一张办公图纸', { exact: true }).setInputFiles({ name: 'b.png', mimeType: 'image/png', buffer: png })
-  await page.getByTestId('floor-drawing-upload-entry').getByText('b.png', { exact: true }).waitFor()
+  await page.waitForFunction(name => document.querySelector('[data-testid="floor-drawing-upload-entry"]')?.getAttribute('data-drawing-name') === name, 'b.png')
   await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     store.$patch({ files: [{ ...store.files[0], analysisId: 'OLD-B', appliedAnalysisId: 'OLD-B', analysisPageNumber: 3 }] })
     store.schedulePersist()
   })
   await page.waitForTimeout(1000)
+  // 会话核对未完成时不得发起识别；核对完成后沿用当前图纸。
+  let releaseSessionCheck
+  reconcileGate = new Promise(resolve => { releaseSessionCheck = resolve })
+  const sessionCheck = page.waitForRequest(request => new URL(request.url()).pathname === '/api/auth/me')
+  await page.evaluate(() => {
+    const channel = new BroadcastChannel('rsdp-auth-session')
+    channel.postMessage({ type: 'session-changed' })
+    channel.close()
+  })
+  await sessionCheck
+  await page.waitForFunction(() => document.querySelector('[data-testid="overview-recognize-drawing"]')?.disabled === true)
+  assert.equal(analyzeRequests.length, 1, '会话核对期间不得新建识别任务')
+  releaseSessionCheck()
+  reconcileGate = undefined
+  await page.waitForFunction(() => document.querySelector('[data-testid="overview-recognize-drawing"]')?.disabled === false)
   const beforeAnalyze = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/floor-plan/analyze')
   await page.getByTestId('overview-recognize-drawing').click()
   await beforeAnalyze
   const secondAnalysisId = analyzeRequests.at(-1).analysisId
   assert.equal(analyzeRequests.length, 2, '无空间时直接开始识别，不弹覆盖确认')
+
+  await page.getByTestId('recognition-progress').waitFor()
+  assert.equal(await page.getByTestId('stop-recognition-tracking').count(), 0, '总览不再提供停止查看进度入口')
+  assert.equal(analyzeRequests.length, 2, '识别中不重复创建任务')
+
   // 识别进行中新增空间，使完成时进入“完成后确认”阶段。
   await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
@@ -399,7 +425,7 @@ try {
   await page.getByTestId('project-bench-overview').waitFor()
   await waitUntil(async () => (await storeState()).workspaceId === 'OFLR-C', '未切换到楼层 C')
   await page.getByLabel('上传一张办公图纸', { exact: true }).setInputFiles({ name: 'c.png', mimeType: 'image/png', buffer: png })
-  await page.getByTestId('floor-drawing-upload-entry').getByText('c.png', { exact: true }).waitFor()
+  await page.waitForFunction(name => document.querySelector('[data-testid="floor-drawing-upload-entry"]')?.getAttribute('data-drawing-name') === name, 'c.png')
   await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     store.importFloorPlanToZones({
@@ -479,7 +505,7 @@ try {
   await page.getByTestId('project-bench-overview').waitFor()
   await waitUntil(async () => (await storeState()).workspaceId === 'OFLR-D', '未切换到楼层 D')
   await page.getByLabel('上传一张办公图纸', { exact: true }).setInputFiles({ name: 'd.png', mimeType: 'image/png', buffer: png })
-  await page.getByTestId('floor-drawing-upload-entry').getByText('d.png', { exact: true }).waitFor()
+  await page.waitForFunction(name => document.querySelector('[data-testid="floor-drawing-upload-entry"]')?.getAttribute('data-drawing-name') === name, 'd.png')
   await page.waitForTimeout(1000)
   const dAnalyze = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/floor-plan/analyze')
   await page.getByTestId('overview-recognize-drawing').click()
@@ -536,7 +562,7 @@ try {
   await page.getByTestId('project-bench-overview').waitFor()
   await waitUntil(async () => (await storeState()).workspaceId === 'OFLR-E', '未切换到楼层 E')
   await page.getByLabel('上传一张办公图纸', { exact: true }).setInputFiles({ name: 'old-e.png', mimeType: 'image/png', buffer: png })
-  await page.getByTestId('floor-drawing-upload-entry').getByText('old-e.png', { exact: true }).waitFor()
+  await page.waitForFunction(name => document.querySelector('[data-testid="floor-drawing-upload-entry"]')?.getAttribute('data-drawing-name') === name, 'old-e.png')
   const oldEDrawingId = await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     const drawingId = store.files[0].drawingId
@@ -560,7 +586,7 @@ try {
   cartLines.set('OFLR-E', [{ lineId: 'CART-E-OLD', productId: 'PRODUCT-1', zoneId: 'OLD-E-ROOM', zoneName: '旧E会议室', qty: 1 }])
   await page.waitForTimeout(1000)
   await page.getByLabel('上传一张办公图纸', { exact: true }).setInputFiles({ name: 'new-e.png', mimeType: 'image/png', buffer: png })
-  await page.getByTestId('floor-drawing-upload-entry').getByText('new-e.png', { exact: true }).waitFor()
+  await page.waitForFunction(name => document.querySelector('[data-testid="floor-drawing-upload-entry"]')?.getAttribute('data-drawing-name') === name, 'new-e.png')
   await page.waitForTimeout(1000)
   assert.ok(!(await indexedFloorFileNames()).includes('old-e.png'), '替换上传后旧图纸从当前楼层文件表移除')
   assert.equal(canvasRecords.get('OFLR-E').files[0].previousDesignDrawing.drawingId, oldEDrawingId)
@@ -618,7 +644,7 @@ try {
   await page.goto(baseUrl + '/workspace/project-bench?view=overview&floorId=OFLR-F', { waitUntil: 'networkidle' })
   await page.getByTestId('project-bench-overview').waitFor()
   await page.getByLabel('上传一张办公图纸', { exact: true }).setInputFiles({ name: 'trace.png', mimeType: 'image/png', buffer: png })
-  await page.getByTestId('floor-drawing-upload-entry').getByText('trace.png', { exact: true }).waitFor()
+  await page.waitForFunction(name => document.querySelector('[data-testid="floor-drawing-upload-entry"]')?.getAttribute('data-drawing-name') === name, 'trace.png')
   await page.evaluate(previewUrl => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     store.files[0].trace = { id: 'TRACE-F', version: 1, previewUrl,
@@ -646,7 +672,7 @@ try {
   await page.goto(baseUrl + '/workspace/project-bench?view=overview&floorId=OFLR-G', { waitUntil: 'networkidle' })
   await page.getByTestId('project-bench-overview').waitFor()
   await page.getByLabel('上传一张办公图纸', { exact: true }).setInputFiles({ name: 'g.png', mimeType: 'image/png', buffer: png })
-  await page.getByTestId('floor-drawing-upload-entry').getByText('g.png', { exact: true }).waitFor()
+  await page.waitForFunction(name => document.querySelector('[data-testid="floor-drawing-upload-entry"]')?.getAttribute('data-drawing-name') === name, 'g.png')
   await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     store.addDrawnZone([[0, 0], [500, 0], [500, 500], [0, 500]], true)
@@ -697,7 +723,7 @@ try {
   await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').undo())
   assert.ok(canvasRecords.get('OFLR-G').objects.some(object => object.id === collaboratorRoom.id), '撤销恢复最终确认过的远端房间')
   assert.deepEqual(errors, [])
-  console.log('覆盖识别边界回归通过：锁定拒绝；保存失败保留旧设计与任务；刷新自动重试并保留楼层级对象与撤销快照（含图纸识别绑定）；完成后确认刷新恢复、取消还原绑定；旧分析绑定下画布页仅显示识别状态并在完成后应用；同事保存新房间后刷新不自动覆盖并须重新确认；阶段后确认期间远端变化首次点击只提示冲突；替换旧图纸后覆盖撤销恢复旧原图、识别绑定与旧设计，重新进入画布不再重复导入新结果。API 全部模拟。')
+  console.log('覆盖识别边界回归通过：锁定拒绝；保存失败保留旧设计与任务；刷新自动重试并保留楼层级对象与撤销快照（含图纸识别绑定）；完成后确认刷新恢复、取消还原绑定；旧分析绑定下画布页仅显示识别状态并在完成后应用；同事保存新房间后刷新不自动覆盖并须重新确认；阶段后确认期间远端变化首次点击只提示冲突；替换旧图纸后覆盖撤销恢复旧原图、识别绑定与旧设计，重新进入画布不再重复导入新结果；会话核对与缓存进度提示保持可用。API 全部模拟。')
 } finally {
   await browser?.close()
   if (app.exitCode === null) {

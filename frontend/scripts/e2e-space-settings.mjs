@@ -47,6 +47,7 @@ try {
     rooms: [{ roomId: 'UNC-1', label: '待校准房间', roomType: 'OPEN_OFFICE', polygon: [[100, 100], [700, 100], [700, 500], [100, 500]], geometrySource: 'ai_vision' }],
   }
   const categoryRules = new Map([['展陈区', { name: '展陈区', available: true, generation: null, color: '#3D6E86' }]])
+  const categoryPosts = []
   let categoryGeneration = 0
   await context.route('**/api/v1/**', route => {
     const path = new URL(route.request().url()).pathname
@@ -62,6 +63,7 @@ try {
     }
     if (path.endsWith('/space-categories') || path.endsWith('/space-categories/remove')) {
       const { name } = route.request().postDataJSON()
+      categoryPosts.push({ path, body: { name } })
       const available = !path.endsWith('/remove')
       const generation = available ? categoryRules.get(name)?.generation ?? null : 'category-' + ++categoryGeneration
       const rule = { name, available, generation }
@@ -208,27 +210,29 @@ try {
   assert.deepEqual(displayEdited.reviewConfirmation, beforeDisplayEdit.reviewConfirmation, '只改展示分类保留复核凭据')
   assert.equal((await storedZone('CONFIRMED-SET-DESK')).layoutConfirmed, true, '只改展示分类保留已确认排版')
 
-  const category = page.getByLabel('功能分区', { exact: true })
-  assert.equal(await category.locator('optgroup[label="项目自定义"] option', { hasText: '展陈区' }).count(), 1, '可使用项目其他楼层的分类')
-  await page.getByRole('button', { name: '管理分类', exact: true }).click()
-  const manager = page.getByRole('dialog', { name: '管理自定义功能分区' })
-  await manager.getByLabel('要删除的功能分区').selectOption('安静工作区')
-  await manager.getByRole('button', { name: '删除功能分区', exact: true }).click()
-  await manager.waitFor({ state: 'hidden' })
+  await openPanel('开放办公区')
+  await form.getByTestId('label-category-trigger').click()
+  await form.getByTestId('label-category-option-CUSTOM:展陈区').waitFor()
+  assert.equal(await form.getByTestId('label-category-delete-FUNC:OFFICE').count(), 0, '内置功能分区没有删除按钮')
+  assert.equal(await form.getByTestId('label-category-delete-CUSTOM:展陈区').count(), 1, '项目其他楼层的自定义分类带删除按钮')
+  assert.equal(await form.getByTestId('label-category-delete-CUSTOM:安静工作区').count(), 1, '新增的自定义分类带删除按钮')
+  await form.getByTestId('label-category-delete-CUSTOM:安静工作区').click()
+  await form.getByTestId('label-category-option-CUSTOM:安静工作区').waitFor({ state: 'detached' })
+  assert.match(await form.locator('.label-select-text').innerText(), /其他区/, '删除当前功能分区后回到其他区')
   const archived = await storedZone('SET-RECT')
-  assert.equal(await category.inputValue(), 'FUNC:OTHER')
+  assert.equal(archived.displayCategory, undefined, '删除的分类内空间自动归回内置分类')
   assert.equal(archived.zoneType, 'OPEN_OFFICE')
-  assert.equal(archived.displayCategory, undefined)
+  assert.equal(archived.clearHeightMm, 3200)
   assert.deepEqual(archived.polygon, displayEdited.polygon)
   assert.deepEqual(archived.reviewConfirmation, displayEdited.reviewConfirmation)
   assert.equal((await storedZone('CONFIRMED-SET-DESK')).layoutConfirmed, true)
-  assert.equal(await category.locator('option', { hasText: '安静工作区' }).count(), 0)
-  await category.selectOption('new')
-  const addDialog = page.getByTestId('add-category-dialog')
-  await addDialog.getByLabel('功能分区名称').fill('安静工作区')
-  await addDialog.getByTestId('topbar-add-category-confirm').click()
-  await addDialog.waitFor({ state: 'hidden' })
-  assert.equal((await storedZone('SET-RECT')).displayCategory, 'CUSTOM:安静工作区', '顶部新增分类直接赋给当前空间')
+  assert.ok(categoryPosts.some(item => item.path.endsWith('/remove') && item.body.name === '安静工作区'), '删除自定义分类调用删除接口')
+  await form.getByTestId('label-custom-category-add').click()
+  await form.getByTestId('label-custom-category-input').fill('安静工作区')
+  await form.getByTestId('label-custom-category-confirm').click()
+  await save()
+  await form.waitFor({ state: 'detached' })
+  assert.equal((await storedZone('SET-RECT')).displayCategory, 'CUSTOM:安静工作区', '房间设置重新新增分类并赋给当前空间')
   assert.equal((await storedZone('SET-RECT')).displayCategoryGeneration, 'category-1', '同名重建采用新代次')
 
   // 三档窗口：面板不被画布边缘裁切（真实鼠标打开，非设值）
@@ -255,9 +259,7 @@ try {
   await pickCategory('FUNC:LOGISTICS')
   await save()
   await form.waitFor({ state: 'detached' })
-  const displayCategory = page.getByTestId('review-display-category')
-  assert.equal(await displayCategory.inputValue(), 'FUNC:LOGISTICS')
-  assert.equal(await displayCategory.locator('option:checked').innerText(), '后勤区')
+  assert.equal((await storedZone('SET-L')).displayCategory, 'FUNC:LOGISTICS')
   assert.equal((await storedZone('SET-L')).zoneType, 'MEETING_ROOM', '功能分区不写回标准用途')
 
   // 未校准：尺寸禁用且不把源单位当毫米

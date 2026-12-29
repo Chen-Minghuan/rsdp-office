@@ -122,22 +122,15 @@ function confirmLayout() {
         <h2 class="text-xs font-semibold text-[#42533d]">产品选型 · 手动排版</h2>
         <span class="text-[10px] text-muted"><b data-testid="current-furniture-count">{{ items.length }}</b> 件 · {{ confirmed ? '已确认' : '待确认' }}</span>
       </div>
-      <p class="mt-1 text-[10px] text-muted">在画布中拖动家具调整位置；右键可调整尺寸，选中后可旋转或删除。</p>
     </div>
 
     <div class="min-h-0 flex-1 overflow-y-auto">
       <div v-if="!items.length" class="px-4 py-8 text-center">
         <AppIcon name="cube" size="8" class="mx-auto mb-3 text-[#c9d3c1]" />
         <h3 class="text-xs font-semibold text-[#56614f]">从手动排版开始</h3>
-        <p class="mt-2 text-[11px] leading-relaxed text-muted">点击下方图例后移动到画布点击放置，也可直接把图例拖拽到画布中。</p>
       </div>
 
       <section ref="catalog" class="px-3 py-2.5" data-testid="unit-module-catalog">
-        <div class="mb-2 flex items-center justify-between">
-          <h3 class="text-[11px] font-semibold text-[#56614f]">家具图例</h3>
-          <span class="text-[9px] text-muted">全部品类均可选择</span>
-        </div>
-        <p class="mb-2 text-[9px] leading-relaxed text-muted">点击图例后在画布点击放置，或直接把图例拖到画布中。</p>
         <button v-if="!isReadOnly" class="mb-2 w-full border border-dashed border-[#a8c99a] px-3 py-2 text-[11px] text-[#4d713d]" @click="openModuleDialog()">＋ 新增单位模块</button>
         <div v-if="lastDeletedModule" role="status" class="mb-2 flex items-center justify-between gap-2 text-[10px] text-muted"><span>已删除 {{ lastDeletedModule.name }}</span><button class="flex-none text-[#4d713d] underline" @click="undoModuleDeletion">撤销删除目录模块</button></div>
         <details v-if="store.customModules.length" open class="mb-1.5">

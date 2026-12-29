@@ -15,6 +15,29 @@ class OfficeLayoutValidationPolicyTest {
              {"id":"T","kind":"furniture","zoneId":"R","layoutConfirmed":true,"x":2000,"y":2000,"w":2800,"h":1200,"rotation":0,"layoutGroupId":"auto:R","layoutRole":"primary","furnitureTemplateId":"table-conference-rect"}]
             """);
     }
+
+    @Test void capacityUsesRealReceptionSeatsAndIgnoresFirstAccessoryInOfficeLayout() throws Exception {
+        ArrayNode reception = scene();
+        ((ObjectNode) reception.get(0).path("layoutPreferences")).put("targetSeats", 4);
+        ObjectNode sofa = (ObjectNode) reception.get(1);
+        sofa.put("furnitureTemplateId", "sofa-double").put("w", 1600).put("h", 800);
+        sofa.putObject("layoutSettings").put("layoutContext", "other");
+        reception.add(sofa.deepCopy().put("id", "S2").put("x", 4000));
+        assertDoesNotThrow(() -> OfficeLayoutValidationPolicy.requireConfirmedValid(reception));
+
+        ArrayNode office = scene();
+        ((ObjectNode) office.get(0).path("layoutPreferences")).put("targetSeats", 2);
+        ObjectNode cabinet = (ObjectNode) office.get(1);
+        cabinet.put("furnitureTemplateId", "cabinet-high").put("w", 900).put("h", 400);
+        cabinet.putObject("layoutSettings").put("layoutContext", "other");
+        ObjectNode desk = cabinet.deepCopy().put("id", "D1").put("x", 3500).put("w", 1200).put("h", 650)
+            .put("furnitureTemplateId", "desk-straight-desk-only");
+        desk.putObject("layoutSettings").put("layoutContext", "workstation");
+        office.add(desk).add(desk.deepCopy().put("id", "D2").put("x", 5100));
+        assertDoesNotThrow(() -> OfficeLayoutValidationPolicy.requireConfirmedValid(office));
+        office.remove(3);
+        assertThrows(BusinessException.class, () -> OfficeLayoutValidationPolicy.requireConfirmedValid(office));
+    }
     @Test void obliqueFurnitureRejectsRealOverlapButAllowsIntersectingBounds() throws Exception {
         ArrayNode objects = scene();
         ObjectNode first = (ObjectNode) objects.get(1);
@@ -453,6 +476,33 @@ class OfficeLayoutValidationPolicyTest {
         geometry.withArray("outer").addArray().add(2600).add(-2600);
         geometry.withArray("outer").addArray().add(2200).add(-2600);
         assertDoesNotThrow(() -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects));
+    }
+    @Test void rejectsConfirmedFurnitureInsideSlidingDoorClearance() throws Exception {
+        ArrayNode objects = scene();
+        ObjectNode obstacle = ((ObjectNode) objects.get(0)).putArray("obstacles").addObject();
+        obstacle.put("obstacleId", "SLIDING-1").put("kind", "SLIDING_DOOR").put("spaceId", "R").put("excludesFloorArea", false);
+        ObjectNode geometry = obstacle.putObject("geometry").put("type", "POLYGON").put("coordinateSystem", "WORLD_MM");
+        geometry.putArray("outer").addArray().add(2200).add(-2200);
+        geometry.withArray("outer").addArray().add(2600).add(-2200);
+        geometry.withArray("outer").addArray().add(2600).add(-2600);
+        geometry.withArray("outer").addArray().add(2200).add(-2600);
+        BusinessException ex = assertThrows(BusinessException.class, () -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects));
+        assertTrue(ex.getMessage().contains("入口或禁放区"));
+    }
+    @Test void rejectsConfirmedFurnitureInsideDoubleDoorSwing() throws Exception {
+        ArrayNode objects = scene();
+        ObjectNode obstacle = ((ObjectNode) objects.get(0)).putArray("obstacles").addObject();
+        obstacle.put("obstacleId", "DOUBLE-1").put("kind", "DOUBLE_DOOR").put("spaceId", "R").put("excludesFloorArea", false);
+        ObjectNode geometry = obstacle.putObject("geometry").put("type", "POLYGON").put("coordinateSystem", "WORLD_MM");
+        ArrayNode outer = geometry.putArray("outer");
+        outer.addArray().add(1600).add(-2000);
+        outer.addArray().add(1600).add(-2800);
+        outer.addArray().add(2400).add(-2800);
+        outer.addArray().add(2400).add(-2001);
+        outer.addArray().add(3200).add(-2800);
+        outer.addArray().add(3200).add(-2000);
+        BusinessException ex = assertThrows(BusinessException.class, () -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects));
+        assertTrue(ex.getMessage().contains("入口或禁放区"));
     }
     @Test void acceptsWallAttachedWindowLineAnnotation() throws Exception {
         ArrayNode objects = scene();

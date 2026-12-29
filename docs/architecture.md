@@ -77,6 +77,10 @@ Viewport（平移、缩放）独立于上述物理几何
 
 2026-12-18 UPLOAD-004/005/006/007：仅上传未识别图片时 `/canvas` 正常显示并使用 IndexedDB 本地上传图片作底图；项目总览上传楼层图纸后默认不自动识别，由用户点击「识别图纸」触发；画布已有空间时在识别开始前弹窗确认，清空后开始识别并在完成后通过画布与选品事务删除全部空间及家具/泡泡图/设施/购物车并应用最新结果，取消不开始识别且不改动画布；画布为空时识别完成自动应用，其他已有设计编辑时提示并保留原稿；识别进行中进入 `/canvas` 只显示当前图纸识别状态而不渲染画布；旧 `?view=drawing` 图纸识别页与 `ProjectDrawingRecognition.vue` 已删除，带 `floorId` 的旧地址重定向到同楼层总览，仅 `?view=drawing` 回到项目列表；新建项目侧栏仅保留项目名称、成员和楼层规划，客户需求在创建后从项目总览左侧栏编辑；楼层参考图空状态撑满右侧栏并居中上传入口。见 [UPLOAD-004](tasks/UPLOAD-004-canvas-entry-guard.md)、[UPLOAD-005](tasks/UPLOAD-005-canvas-local-underlay.md)、[UPLOAD-006](tasks/UPLOAD-006-project-create-overview-and-retire-drawing-page.md)、[UPLOAD-007](tasks/UPLOAD-007-overwrite-zones-on-recognition.md)。
 
+2026-12-23 UPLOAD-008 总览删除楼层平面图：具备项目 EDIT 权限且非文档手画楼层在「识别图纸」下方显示 `overview-delete-drawing`（当前楼层无 `files[0]` 时隐藏），二次确认后由 `store.clearFloorDrawingAndSpaces` 读取最新远端画布/购物车核对图纸身份与锁定空间，复用 `planZoneDeletion` 与一次 `canvas/cart-transaction`（`forceOverview`，携带远端 revision/version/schemeToken CAS）删除 `files`、清空 `floorPlan` 与全部空间内容/空间选品并置 `blank: true`，保留楼层级无 `zoneId` 对象和参考图，不新增后端接口。成功后清理 sessionStorage 识别任务、识别视图与 IndexedDB 当前 `floorFiles` 记录（原图先备份至 `floorFileBackups` 供撤销回读），并推入 `atomicCart` 撤销快照；锁定空间、图纸不匹配或 CAS 冲突时不写入。详见 [UPLOAD-008](tasks/UPLOAD-008-overview-floor-drawing-delete.md)。
+
+2026-12-23 SPACE-003 空间核对页工具栏一键清除空间：`SpaceToolbar` 通过可选 `clearSpaces` prop 在最右侧渲染「一键清除空间」按钮（仅 `SpaceReview.vue` 传入，单房间 `CanvasToolbar` 排版页不显示）。二次确认后复用 `store.deleteZones` 提交一次 `canvas/cart-transaction` 原子事务：按 `planZoneDeletion` 删除当前楼层全部 `zone` 与 `zoneId` 归属对象（家具、泡泡图、设施、通道/建筑标注、归属便签等）并清理关联购物车行，保留 `files` 平面图底图与参考图，`blank: true` 且 `mode: 'overview'`，写入一条 `atomicCart` 撤销快照；存在锁定空间时弹窗提示并拒绝，事务失败保留原画布/购物车/版本。不新增后端接口。详见 [SPACE-003](tasks/SPACE-003-toolbar-clear-all-spaces.md)。
+
 2026-12-16 项目总览房间进度表为具备 EDIT 权限的成员提供逐行/复选框选择、当前筛选结果全选、取消与批量删除。删除复用 `office.deleteZones(ids)` 及画布/选品原子事务，不新增后端接口；项目、楼层、账号作用域或权限变化清空临时选择，失败保留选择并显示原因。房间名链接占满名称单元格，其他行内链接、按钮和输入控件不触发行选择；空间编辑入口固定在视口右下角。见 [PROJECT-008](tasks/PROJECT-008-overview-space-batch-actions.md)。
 
 2026-12-16 空间核对右栏与单空间设计右栏支持指针和键盘拖宽，最小宽度分别为 200px/240px，上限均为视口宽度一半；设计侧栏在 1100px 及以下沿用窄屏布局。拖宽只影响 CSS 显示尺寸，不写业务数据，也不改变世界坐标或毫米几何。见 [UI-002](tasks/UI-002-canvas-panel-resize.md)。
@@ -128,7 +132,7 @@ Office 系统管理员标记存于 `office_user.is_system_admin`，PostgreSQL �
 换图时在新图纸记录的 `previousDesignDrawing` 保存原设计图纸绑定，旧原图移入 IndexedDB 备份表。识别应用按确认的快照保存旧房间、家具、选品及图纸绑定，撤销时一并恢复。描摹稿需先确认替换，再通过相同事务应用结果，撤销时恢复 `trace`。详见 [UPLOAD-007](tasks/UPLOAD-007-overwrite-zones-on-recognition.md#2026-12-21-pr-123-复审修复)。
 
 
-图片描摹稿在当前 `ProjectFile.trace` 保存版本、底图、坐标范围、Y 轴方向与毫米比例。已识别图纸使用其既有预览范围及楼层资产地址。未识别位图使用有大小上限的光栅预览。恢复楼层时依据保存的图纸记录重建底图，旧识别任务的 URL 不触发替换。替换草稿核对楼层和上一个画布修订。清空旧方案时，服务端在同一事务保存画布和删除该楼层选品。停止查看进度只停浏览器轮询，保留原识别编号供续查。旧图纸识别页的描摹入口已随 [UPLOAD-006](tasks/UPLOAD-006-project-create-overview-and-retire-drawing-page.md) 下线，既有 `ProjectFile.trace` 数据与恢复兼容保留。见 [UPLOAD-003](tasks/UPLOAD-003-drawing-workbench-redesign.md)。
+图片描摹稿在当前 `ProjectFile.trace` 保存版本、底图、坐标范围、Y 轴方向与毫米比例。已识别图纸使用其既有预览范围及楼层资产地址。未识别位图使用有大小上限的光栅预览。恢复楼层时依据保存的图纸记录重建底图，旧识别任务的 URL 不触发替换。替换草稿核对楼层和上一个画布修订。清空旧方案时，服务端在同一事务保存画布和删除该楼层选品。旧图纸识别页的描摹入口已随 [UPLOAD-006](tasks/UPLOAD-006-project-create-overview-and-retire-drawing-page.md) 下线，既有 `ProjectFile.trace` 数据与恢复兼容保留。见 [UPLOAD-003](tasks/UPLOAD-003-drawing-workbench-redesign.md)。
 
 识别上传的历史参数 `projectId` 必须传当前楼层 ID。认证开启时，后端先从楼层查所属项目，再按画布接口的规则检查访问权限。读取识别结果、确认空间及尺寸标定按分析记录对应的楼层鉴权。识别后台任务使用提交时已保存的分析记录执行。
 
@@ -168,10 +172,11 @@ Y 轴方向、平移、缩放、旋转使用明确可逆变换处理，不能各
 
 ### 校准与修改尺寸
 
-校准：用户选择图纸上的参考线段并输入实际长度，得到该来源图/页的像素到毫米比例；影响所有依赖该来源的空间。
+校准：用户选择图纸上的参考线段并输入实际长度，得到该来源图/页的像素到毫米比例；只影响明确依赖当前底图的空间。
 自动候选：优先定位外围尺寸长线、裁图转录完整标注；不足时用标准图及四边放大图读取端点。后端从标注和像素跨度计算比例，至少两条独立一致参考及严格多数，当前相对偏差阈值为 3%（本轮策略）；无明确单位需显示假设。候选与确认分开，用户确认时重验版本、图像哈希、报告及单位，客户端不能提交任意比例。报告/确认保存在当前识别 revision 的 raw_result；读取不改 rooms 和来源单位。
 `/api/v1/floor-plan/{id}/dimension-calibration` 提供读取校验，`/recognize` 和 `/confirm` 提供重读与确认；详情见 [RECOG-003](tasks/RECOG-003-dimension-calibration.md)。前端核对页自 2026-10-21 起不再展示自动校准面板，统一以两点校准应用绝对来源比例比值，保留设计编辑并使全空间/排版确认失效；复核确认凭据随几何失效，需重新确认后才能进入排版。已保存空间携带 sourceAnalysisId/sourceAnalysisRevision，同版本恢复时只补回来源元数据；版本不一致保留编辑并提示，不能静默替换底图。
 修改尺寸：用户改变一个设计空间的世界几何；视图比例不变，相邻空间不自动整体缩放。
+空间归属：`ZoneObject.calibrationDrawingId` 记录其坐标校准所依赖的稳定底图 ID；缺失表示独立几何。校准只调整当前底图校准组，换入新底图不迁移旧空间归属，旧数据仅在来源分析与当前底图明确匹配时保守回退。当前底图空间只在实际比例变化时换算并失效确认；仅补归属或同比例重复应用不改几何、不失效确认。合并/剔除仅在所有来源同属一张底图时继承，混合来源保持独立。见 [GEOM-024](tasks/GEOM-024-calibration-drawing-provenance.md)。
 原始底图作为对照保留，设计副本变化不能冒充原始识别结果。
 
 首期矩形修改宽深默认固定局部左下角并显示锚点，用户可以切换；沿矩形局部轴更新对应顶点。
@@ -387,6 +392,9 @@ RSDP 商品详情的 `GET /api/v1/products/{rspuId}` 返回主档 `materialTags`
 
 2026-12-22 空间旋转与等比缩放（GEOM-023）。手柄按下时绑定空间 ID 与包围盒中心，切换选中空间取消预览。旋转与轮廓缩放共用 3 个屏幕像素的拖动阈值，阈值内松手不改动轮廓。编辑轮廓时使用 Shift 启动等比缩放，矩形固定对角，任意多边形固定包围盒中心。见 [GEOM-023](tasks/GEOM-023-space-rotate-handle.md#pr-133-合并评审修复)。
 
+2026-12-23 尺寸校准底图归属（GEOM-024）。`ZoneObject` 增加可选 `calibrationDrawingId`；识别和带图手画记录当前底图，拆分与同源布尔结果继承，混合来源不继承。校准按稳定底图 ID 限定目标并区分几何变化；更换底图后的独立旧房间不参与换算，同比例重复应用保持尺寸与确认。只改归属不使空间复核或排版确认失效。画布 JSON 透传，无 HTTP 接口或数据库迁移。见 [GEOM-024](tasks/GEOM-024-calibration-drawing-provenance.md)。
+2026-12-23 飞书式编辑轮廓、边框双箭头光标与点击角点改边长（GEOM-024）。编辑轮廓模式下角点默认拖动改为自由缩放（矩形固定对角并保持直角与旋转角；任意多边形固定对侧包围盒边并按被拖顶点相对固定边的实际投影计算比例，确保被拖顶点跟手），`Alt` 在 `pointerdown` 时锁定为等比缩放（拖动途中按/松 `Alt` 不切换手势）。悬停边框显示法线方向双箭头、悬停角点显示斜向双箭头、悬停 `＋` 补点保持十字光标；`＋` 新插入转折点保留单点即拖与辅助线。点击角点高亮相邻两条边的尺寸标签，点击标签弹出 mm 数值输入框（遵循 `geometry-rules.md` 的 `> 1 mm` 最短有效边规则），使用稳定顶点与边端点 ID 定位，仅在显式存在有效 `rectangleFrame` 时按矩形传播对边，否则按多边形仅移动选中顶点。见 [GEOM-024](tasks/GEOM-024-feishu-contour-edit.md)。
+
 2026-10-30 设施/点位标注（GEOM-018）：ZoneObject 增加可选 `facilities` 数组（`SpatialFacility`：facilityId/kind/spaceId/shape/pointsMm/sizeMm/clearanceMm/visible 等），与障碍分开建模——点位型（POWER_OUTLET/DATA_OUTLET）、线型（SKIRTING）、占用型（FIRE_FACILITY/ELECTRICAL_BOX），不混入矩形障碍模型。默认语义全部为标注与提示：不扣净面积、不进入 `zoneLayoutExclusions`、不参与排版硬阻断；占用型操作净空 `clearanceMm` 必须来自人工标注（净空环为占地包围盒外扩，诚实标注），缺省只提示；需要实际禁放时另建 NO_PLACEMENT 障碍。pointsMm 为世界毫米 Y 向上；`saveZoneFacility` 校验通过才落库且不失效排版确认；`facilityLayoutHints` 提供提示级排版提醒（踢脚线只承担全局提醒）。服务端无改动（jsonb 透传、不参与确认核验），无数据库迁移。见 [GEOM-018](tasks/GEOM-018-spatial-facilities.md)。
 
 2026-12-01 单空间设计画布支持沿墙拖绘踢脚线，电源和弱电使用 50–600 mm 的等比缩放矩形标记。读取本地草稿、服务器画布或 Plan A/B 时兼容旧单点。点位格式转换保留画布修订与排版确认，转换结果随正常保存写回。建筑约束在单空间设计画布显示，仍参与原有的面积和排版计算。详见 [GEOM-018](tasks/GEOM-018-spatial-facilities.md#2026-12-01-pr-41-合并修复)。
@@ -554,8 +562,16 @@ RenderGenerationOptions 显式定义 A/B/C/D/E；缺省使用正式 E（完整�
 
 2026-12-18 画布批量改名调用现有画布事务。完整名称按 200 个字符校验，楼层写锁内按空间结构树的最终名称检查冲突。名称互换或借用同批旧名时，先在事务内暂移旧名，再更新目标名称及结构修订。画布和结构提交成功后，前端才更新名称和撤销历史。见 [GEOM-022](tasks/GEOM-022-space-batch-rename.md#pr-120-合并评审修复)。
 
+2026-12-22 空间结构树与画布统一同步。画布保存时结构树按 `structureSpaceId`、画布空间 ID、同名复用既有结构空间，清理已不存在于画布的旧绑定记录与旧版重复未绑定副本，保留树内新增的待画规划空间，并按画布对齐名称、功能分区和排序。结构树删除已绑定空间会在同一事务内删除最新画布对应空间及其对象、清理或拆分选品清单行，追加画布修订并轮换方案令牌，锁定空间拒绝删除。启动迁移清理旧重复副本。详见 [SPACE-003](tasks/SPACE-003-space-structure-sync.md)。
+
 2026-12-22 功能分区保存。结构 PUT 沿用旧楼层分区 ID 与空间绑定。未提交原分区的平铺请求保留已有绑定，显式提交或删除原分区仍按结构树协议处理。结构 PUT 可通过 `newFunctionalZoneNames` 在同一事务中保存文档解析出的自定义分区。项目级分区改名锁定相关楼层，为受影响画布追加修订、轮换令牌，并把旧名称标为停用。空间树与手画同步当前自定义分区代次。结构保存拒绝停用分区，画布反向同步过滤停用分区和旧代次。同一识别按唯一空间 ID 继承手动分区，重新识别时要求同一图纸页的原始轮廓唯一匹配。详见 [SPACE-002](tasks/SPACE-002-functional-zone-unification.md#pr-129-合并评审修复)。
 
-2026-12-17 空间结构并发与楼层重置。结构保存持有项目锁，并按 ID 顺序取得已有楼层的画布事务锁，再读取版本和写入节点。`office_design_project.space_structure_revision` 随楼层增删改、结构保存、画布同步引起的树节点或楼层模式变化递增。结构 PUT 仅删除显式标记的节点。单个已绑定空间须先用画布删除流程处理关联几何与选品。结构改名追加完整画布修订并轮换 `schemeToken`，保留几何、复核凭据、模式和图纸引用。提交旧结构版本或旧画布令牌返回业务码 409。清空楼层解除画布绑定并恢复 `UNDECIDED`，只有首次添加 `space_mode` 列时才执行历史回填。详见 [WORKSPACE-009](tasks/WORKSPACE-009-space-structure-tree.md#2026-12-17-pr-107-合并后修复)。
+2026-12-17 空间结构并发与楼层重置。结构保存持有项目锁，并按 ID 顺序取得已有楼层的画布事务锁，再读取版本和写入节点。`office_design_project.space_structure_revision` 随楼层增删改、结构保存、画布同步引起的树节点或楼层模式变化递增。结构 PUT 仅删除显式标记的节点。单个已绑定空间可由画布删除流程处理关联几何与选品，也可在结构树删除并由后端联动删除画布空间与清单行（见 2026-12-22 空间结构树与画布统一同步条目）。结构改名追加完整画布修订并轮换 `schemeToken`，保留几何、复核凭据、模式和图纸引用。提交旧结构版本或旧画布令牌返回业务码 409。清空楼层解除画布绑定并恢复 `UNDECIDED`，只有首次添加 `space_mode` 列时才执行历史回填。详见 [WORKSPACE-009](tasks/WORKSPACE-009-space-structure-tree.md#2026-12-17-pr-107-合并后修复)。
 
 楼层参考图两个入口共享按楼层串行保存队列，基于最新列表合入新增和删除。需求要点按原始行局部更新并区分小数点与列表编号。
+
+2026-12-28 删除楼层平面图核对确认时的楼层、账号、图纸及空间范围，再按远端画布版本提交；原图移入当前账号和楼层的撤销缓存。空间树删除最后一个绑定空间时保存明确空白，避免重新载入旧识别几何。产品画布按当前房间的清单核对项目授权价格。径向菜单的浏览器组合和锁定按房间方案槽隔离，旧浏览器数据沿用 Plan A。精确离墙输入重新测量移动后的真实墙距，门深拖拽和数值共用所在墙段及净空规则。详见 [PR #128–#142 集成验证](tasks/INTEGRATION-128-142.md)。
+
+2026-12-21 产品画布（SE-R10）由占位页替换为真实内容页 `/product-canvas`，URL 携带 `projectId / floorId / zoneId / slot` 并与当前楼层、房间、有效方案（`room-scheme` 激活槽与确认状态）同步。新增 `GET /api/v1/office/floors/{floorId}/product-canvas?zoneId=…&revision=…`（READ 权限），由服务端权威画布独立判定客户端修订是否未保存、目标空间复核确认与家具排版确认，返回只读标记、阻断原因与正式选品可用状态；推荐/选品入口补充 `requireZoneReviewConfirmed` 复核校验。前端整层/选品步骤入口与页面共用 `productCanvas.ts` 门禁口径，只读账号可查看并显示只读提示（后端仍拒绝其正式选品写入），未复核、待确认排版与未保存均返回一致提示。见 [SE-R10](tasks/SE-R10-product-canvas-context.md)。
+
+2026-12-23 产品组合与上锁（LAYOUT-008）：画布径向菜单的产品组合与上锁仅保存在浏览器 localStorage，按 `storageScope` 与工作区隔离、按楼层 ID 保存（键前缀 `rsdp-office-furniture-product-groups:` / `rsdp-office-furniture-product-locks:`），不进入 `canvasSavePayload`，不写入服务端，不改变排版确认、方案指纹或后端 revision。读取时按当前家具 ID 过滤失效记录，写入保留原记录以便撤销恢复；产品组合成员旋转/镜像按各自包围盒中心整体刚体变换，其余选中项和未完整选中的手动组沿用原语义。见 [LAYOUT-008](tasks/LAYOUT-008-multi-furniture-selection.md#2026-12-23-测试补全与修复)。

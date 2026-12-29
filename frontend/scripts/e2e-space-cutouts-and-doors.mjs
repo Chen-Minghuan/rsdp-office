@@ -149,6 +149,8 @@ try {
   }
   await openRoom('SLOPE')
   await page.getByTestId('toolbar-constraints').click()
+  await page.getByTestId('constraint-tool-DOOR').hover()
+  await page.getByTestId('door-submenu').waitFor()
   await page.getByTestId('constraint-tool-DOOR_CLEARANCE').click()
   const slopeBox = await page.locator('polygon[data-id="SLOPE"]').boundingBox()
   assert.ok(slopeBox)

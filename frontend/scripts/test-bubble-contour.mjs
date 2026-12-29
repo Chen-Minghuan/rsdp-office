@@ -29,7 +29,7 @@ const {
   layoutRegionBorderOpacity, layoutRegionBorderWidth, layoutRegionControlRing,
   transformLayoutRegionGeometry, layoutRegionProblem, LAYOUT_REGION_CIRCLE_SEGMENTS,
 } = regions
-const { scaleRectangleContourUniform, scalePolygonContourUniform } = await import(await load(new URL('../app/utils/spatial/contourTransform.ts', import.meta.url)))
+const { scaleRectangleContourUniform, scalePolygonContourUniform, scaleRectangleContourFree, scalePolygonContourFree, resizeEdgeFromVertex } = await import(await load(new URL('../app/utils/spatial/contourTransform.ts', import.meta.url)))
 
 const rect = (x, y, w, h) => [[x, y], [x + w, y], [x + w, y + h], [x, y + h]]
 const world = ring => ring.map(([x, y]) => [x, -y])
@@ -280,4 +280,109 @@ const assertSquareBounds = bounds => {
   assert.equal(scalePolygonContourUniform(ring, -1, point(start), point(target)), null, '非法顶点拒绝')
 }
 
-console.log('bubble-contour: 11 groups of assertions passed')
+// 12. 矩形自由缩放（轴对齐与旋转）、多边形自由缩放与按角点修改边长。
+{
+  // 轴对齐矩形：固定对角，宽深独立缩放。
+  const axisRect = rect(0, 0, 4000, 2000)
+  const freeScaled = scaleRectangleContourFree(axisRect, 2, point([4000, 2000]), point([5000, 2600]))
+  assert.ok(freeScaled)
+  assertPointClose(freeScaled[0], [0, 0], '固定对角')
+  assertPointClose(freeScaled[1], [5000, 0])
+  assertPointClose(freeScaled[2], [5000, 2600])
+  assertPointClose(freeScaled[3], [0, 2600])
+  assert.equal(scaleRectangleContourFree(axisRect, 2, point([4000, 2000]), point([0, 2600])), null, '零宽拒绝')
+  assert.equal(scaleRectangleContourFree(axisRect, 2, point([4000, 2000]), point([-100, 2600])), null, '翻转拒绝')
+
+  // 旋转 30° 矩形：保持 90° 与旋转角，对角固定。
+  const angle = Math.PI / 6
+  const ux = Math.cos(angle), uy = Math.sin(angle)
+  const vx = -uy, vy = ux
+  const rotatedRect = [
+    [0, 0],
+    [ux * 4000, uy * 4000],
+    [ux * 4000 + vx * 2000, uy * 4000 + vy * 2000],
+    [vx * 2000, vy * 2000],
+  ]
+  const start = rotatedRect[2]
+  const current = [start[0] + ux * 1000 + vx * 500, start[1] + uy * 1000 + vy * 500]
+  const rotScaled = scaleRectangleContourFree(rotatedRect, 2, point(start), point(current))
+  assert.ok(rotScaled)
+  assertPointClose(rotScaled[0], [0, 0], '旋转矩形固定对角')
+  assert.ok(Math.abs(distance(rotScaled[0], rotScaled[1]) - 5000) < 1e-6, '旋转矩形宽度更新为 5000')
+  assert.ok(Math.abs(distance(rotScaled[0], rotScaled[3]) - 2500) < 1e-6, '旋转矩形深度更新为 2500')
+  const e0x = rotScaled[1][0] - rotScaled[0][0], e0y = rotScaled[1][1] - rotScaled[0][1]
+  const e3x = rotScaled[3][0] - rotScaled[0][0], e3y = rotScaled[3][1] - rotScaled[0][1]
+  assert.ok(Math.abs(e0x * e3x + e0y * e3y) < 1e-6, '旋转矩形保持直角')
+
+  // 非矩形多边形自由缩放：固定对侧包围盒边，按被拖顶点相对固定边的实际投影计算 sx/sy，确保被拖顶点跟手。
+  const lShape = [[0, 0], [4000, 0], [4000, 1000], [2000, 1000], [2000, 3000], [0, 3000]]
+  const lScaledH = scalePolygonContourFree(lShape, 2, point([4000, 1000]), point([5000, 1000]))
+  assert.ok(lScaledH)
+  assert.equal(lScaledH.length, 6)
+  assertPointClose(lScaledH[0], [0, 0])
+  assertPointClose(lScaledH[1], [5000, 0])
+  assertPointClose(lScaledH[2], [5000, 1000], 'L 形横向拖动 V2 跟手')
+  assertPointClose(lScaledH[5], [0, 3000])
+
+  const lScaledV = scalePolygonContourFree(lShape, 2, point([4000, 1000]), point([4000, 2000]))
+  assert.ok(lScaledV)
+  assert.equal(lScaledV.length, 6)
+  assertPointClose(lScaledV[2], [4000, 2000], 'L 形纵向拖动 V2 精确落在 Y=2000（非 1666.7）')
+  assertPointClose(lScaledV[5], [0, 3000], 'L 形纵向拖动固定底边 Y=3000')
+  assertPointClose(lScaledV[0], [0, 1500], 'L 形顶边按同一 sy=0.5 缩放')
+
+  const lScaledDiag = scalePolygonContourFree(lShape, 2, point([4000, 1000]), point([5000, 2000]))
+  assert.ok(lScaledDiag)
+  assertPointClose(lScaledDiag[2], [5000, 2000], 'L 形斜向拖动 V2 精确跟手')
+  assert.equal(scalePolygonContourFree(lShape, 2, point([4000, 1000]), point([0, 1000])), null, 'L 形零宽拒绝')
+  assert.equal(scalePolygonContourFree(lShape, 2, point([4000, 1000]), point([4000, 3000])), null, 'L 形零高拒绝')
+
+  // 按稳定顶点/边 ID 与显式 rectangleFrame 修改边长。
+  const rectIds = ['R-0', 'R-1', 'R-2', 'R-3']
+  const rectFrame = { angleDeg: 0, cornerVertexIds: { u0v0: 'R-0', u1v0: 'R-1', u1v1: 'R-2', u0v1: 'R-3' } }
+  const resizedFrom2 = resizeEdgeFromVertex(axisRect, rectIds, ['R-1', 'R-2'], 'R-2', 3500, rectFrame)
+  assert.ok(resizedFrom2)
+  assertPointClose(resizedFrom2[0], [0, 0])
+  assertPointClose(resizedFrom2[1], [4000, 0])
+  assertPointClose(resizedFrom2[2], [4000, 3500])
+  assertPointClose(resizedFrom2[3], [0, 3500])
+
+  const resizedFrom0 = resizeEdgeFromVertex(axisRect, rectIds, ['R-0', 'R-1'], 'R-0', 5000, rectFrame)
+  assert.ok(resizedFrom0)
+  assertPointClose(resizedFrom0[1], [4000, 0], '固定边另一端 R-1')
+  assertPointClose(resizedFrom0[0], [-1000, 0])
+  assertPointClose(resizedFrom0[3], [-1000, 2000])
+
+  const rotFrame = { angleDeg: 30, cornerVertexIds: { u0v0: 'R-0', u1v0: 'R-1', u1v1: 'R-2', u0v1: 'R-3' } }
+  const resizedRot = resizeEdgeFromVertex(rotatedRect, rectIds, ['R-0', 'R-1'], 'R-1', 5000, rotFrame)
+  assert.ok(resizedRot)
+  assertPointClose(resizedRot[0], [0, 0])
+  assert.ok(Math.abs(distance(resizedRot[0], resizedRot[1]) - 5000) < 1e-6)
+  assert.ok(Math.abs(distance(resizedRot[0], resizedRot[3]) - 2000) < 1e-6)
+
+  // 四点多边形模式（rectangleFrame=null）不传播对边，仅移动指定顶点。
+  const resizedFourPoly = resizeEdgeFromVertex(axisRect, rectIds, ['R-1', 'R-2'], 'R-2', 3500, null)
+  assert.ok(resizedFourPoly)
+  assertPointClose(resizedFourPoly[0], [0, 0])
+  assertPointClose(resizedFourPoly[1], [4000, 0])
+  assertPointClose(resizedFourPoly[2], [4000, 3500])
+  assertPointClose(resizedFourPoly[3], [0, 2000], '多边形模式不传播对边')
+
+  // 非矩形只移动指定顶点。
+  const lIds = ['L-0', 'L-1', 'L-2', 'L-3', 'L-4', 'L-5']
+  const resizedL = resizeEdgeFromVertex(lShape, lIds, ['L-0', 'L-1'], 'L-1', 5500, null)
+  assert.ok(resizedL)
+  assertPointClose(resizedL[0], [0, 0])
+  assertPointClose(resizedL[1], [5500, 0])
+  assertPointClose(resizedL[2], [4000, 1000], '非矩形不联动其他顶点')
+
+  // 非法输入与 >1mm 边界规则。
+  assert.equal(resizeEdgeFromVertex(axisRect, rectIds, ['R-0', 'R-1'], 'R-2', 5000, rectFrame), null, '顶点不在该边上拒绝')
+  assert.equal(resizeEdgeFromVertex(axisRect, rectIds, ['R-0', 'R-2'], 'R-2', 5000, rectFrame), null, '非相邻端点拒绝')
+  assert.equal(resizeEdgeFromVertex(axisRect, rectIds, ['R-0', 'R-1'], 'R-1', 0, rectFrame), null, '零边长拒绝')
+  assert.equal(resizeEdgeFromVertex(axisRect, rectIds, ['R-0', 'R-1'], 'R-1', 1, rectFrame), null, '等于 1mm 拒绝（要求 >1mm）')
+  assert.ok(resizeEdgeFromVertex(axisRect, rectIds, ['R-0', 'R-1'], 'R-1', 1.5, rectFrame), '大于 1mm 允许')
+  assert.equal(resizeEdgeFromVertex(axisRect, rectIds, ['R-0', 'R-1'], 'R-1', -100, rectFrame), null, '负边长拒绝')
+}
+
+console.log('bubble-contour: 12 groups of assertions passed')

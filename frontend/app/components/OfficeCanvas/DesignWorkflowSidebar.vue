@@ -2,7 +2,7 @@
 import type { LayoutPreview, LayoutReferenceEditing } from '~/types/layoutPlanning'
 import type { OfficeModuleTemplate } from '~/types/officeModule'
 import { furnitureById } from '~/utils/manualFurniture'
-import { productCanvasRoute } from '~/utils/projectBenchRoutes'
+import { isCanvasSyncUnsaved, productCanvasEntryBlocker, productCanvasRouteQuery } from '~/utils/productCanvas'
 
 const store = useOfficeStore()
 const guard = useRecognitionGuard()
@@ -11,7 +11,21 @@ const route = useRoute()
 const workspace = useWorkspaceStore()
 
 function enterProductCanvas() {
-  router.push(productCanvasRoute(workspace.currentFloorId, store.designZoneId || undefined, route.query))
+  const floorId = workspace.currentFloorId || store.workspaceId
+  const zoneId = store.designZoneId || ''
+  if (!floorId || !zoneId) { stepMessage.value = '请先进入有效的空间后再进入产品画布'; return }
+  const blocker = productCanvasEntryBlocker({
+    zone: store.zones.find(zone => zone.id === zoneId),
+    furniture: store.furnitureForZone(zoneId),
+    unsaved: isCanvasSyncUnsaved(store),
+  })
+  if (blocker) { stepMessage.value = blocker.message; return }
+  stepMessage.value = ''
+  void router.push({ path: '/product-canvas', query: productCanvasRouteQuery({
+    projectId: workspace.currentProjectId || undefined,
+    floorId,
+    zoneId,
+  }) })
 }
 
 /** 侧边栏可横向拖动调宽：上限为当前页面横向宽度的一半。 */
@@ -147,7 +161,7 @@ function openManualLayout() {
   if (props.openSelection) schemeStep.value = 'layout'
   collapsed.value = false
 }
-defineExpose({ openFurniture, openManualLayout, selectModule })
+defineExpose({ openFurniture, openManualLayout, selectModule, prepareProductReplace: autoConfirmForReplace })
 const autoLayout = ref<AutoLayoutPanel | null>(null), actionMessage = ref('')
 const stepMessage = ref('')
 const pages = computed<Array<{ id: WorkflowPage; label: string; testId: string }>>(() => props.openSelection
@@ -251,23 +265,30 @@ function openPage(page: WorkflowPage) {
   activePage.value = page
   if (page === 'products') ensureSelectableStep()
 }
-function confirmAndRecommend() {
-  if (isReadOnly.value) return
-  if (!zone.value) return
-  if (hasPendingPreview.value) {
-    actionMessage.value = '当前预览尚未应用，请先应用当前预览，再确认排版'
-    return
+/** 自动确认当前画布排版并进入手动布局②选品 + 款式推荐；供自动确认按钮和画布产品替换菜单共用。 */
+function autoConfirmForReplace() {
+  if (isReadOnly.value || !zone.value) return false
+  const fail = (text: string) => {
+    actionMessage.value = text
+    if (activePage.value === 'products' && props.openSelection) stepMessage.value = text
+    return false
   }
+  if (hasPendingPreview.value) return fail('当前预览尚未应用，请先应用当前预览，再确认排版')
   const problem = store.layoutConfirmProblem(zone.value.id)
-  if (problem) { actionMessage.value = problem; return }
+  if (problem) return fail(problem)
   if (!layoutConfirmed.value && store.confirmLayout(zone.value.id) === false) {
-    actionMessage.value = '当前家具存在越界、重叠或约束冲突，请调整后确认'
-    return
+    return fail('当前家具存在越界、重叠或约束冲突，请调整后确认')
   }
   actionMessage.value = ''
+  stepMessage.value = ''
   // 与手动布局共用确认后跳转；按钮语义为进入款式推荐，选品步骤直接选中款式来源
   onEditorConfirmed()
   if (props.openSelection) schemeSource.value = 'style'
+  collapsed.value = false
+  return true
+}
+function confirmAndRecommend() {
+  autoConfirmForReplace()
 }
 async function clearAutomaticLayout() {
   if (isReadOnly.value) return
@@ -339,6 +360,16 @@ async function clearAutomaticLayout() {
           class="mt-2 w-full border border-accent bg-accent px-2 py-1.5 text-[11px] font-semibold text-white hover:bg-accent-ink disabled:opacity-50"
           @click="openRuleLayout"
         >打开规则排版</button>
+        <details class="mt-3 text-xs" data-testid="mixed-category-options">
+          <summary class="cursor-pointer font-medium">组合排版</summary>
+          <div class="mt-2 grid grid-cols-2 gap-2" aria-label="组合排版家具类型">
+            <label v-for="category in categories" :key="category.id" class="flex items-center gap-1.5">
+              <input type="checkbox" :data-testid="'functional-category-' + category.id"
+                :checked="selectedCategories.includes(category.id)" :disabled="isReadOnly" @change="selectCategory(category.id)">
+              {{ category.label }}
+            </label>
+          </div>
+        </details>
       </div>
     </template>
 

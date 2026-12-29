@@ -52,8 +52,8 @@ const auditProject = computed(() => {
           v-if="link.pending || !link.to"
           type="button"
           class="topbar-link"
-          title="产品画布功能待开发"
-          @click="notify({ message: '产品画布功能即将上线，敬请期待', type: 'info', scopeId: 'product-canvas' })"
+          :title="`${link.label}功能待开发`"
+          @click="notify({ message: `${link.label}功能即将上线，敬请期待`, type: 'info', scopeId: 'product-canvas' })"
         >
           <TopbarNavIcon :name="link.id" />
           <span>{{ link.label }}</span>
@@ -70,7 +70,7 @@ const auditProject = computed(() => {
         </NuxtLink>
       </template>
     </nav>
-    <AppUserSession variant="topbar" class="order-2 ml-auto w-48 sm:w-56 md:order-3 md:w-64" />
+    <AppUserSession variant="topbar" class="order-2 ml-auto w-36 sm:w-40 md:order-3 md:w-44" />
     <span v-if="auditProject?.auditView" data-testid="audit-view-badge"
       class="order-4 flex items-center gap-2 border border-bronze/40 px-3 py-1 text-[11px] font-semibold text-bronze-dark"
       title="系统管理员巡查视图：可查看全部工作区项目，修改和导出不可用">

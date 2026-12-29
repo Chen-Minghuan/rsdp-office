@@ -92,6 +92,38 @@ export interface OfficeClearanceDimension {
   occurrences?: number
 }
 
+export type WallClearanceSide = 'left' | 'right' | 'top' | 'bottom'
+
+/**
+ * Computes the rigid-body furniture translation needed to set a wall clearance
+ * to `targetDistanceMm`. Returns null for non-wall dimensions or invalid values.
+ */
+export function wallClearanceMoveDelta(
+  clearance: Pick<OfficeClearanceDimension, 'id' | 'kind' | 'distanceMm'>,
+  targetDistanceMm: number,
+): { dx: number; dy: number } | null {
+  if (clearance.kind !== 'wall') return null
+  if (!Number.isFinite(targetDistanceMm) || targetDistanceMm < 0) return null
+  if (!Number.isFinite(clearance.distanceMm)) return null
+  const side = clearance.id as WallClearanceSide
+  if (side !== 'left' && side !== 'right' && side !== 'top' && side !== 'bottom') return null
+  const sign = side === 'right' || side === 'bottom' ? 1 : -1
+  const delta = (clearance.distanceMm - targetDistanceMm) * sign
+  return side === 'left' || side === 'right'
+    ? { dx: delta, dy: 0 }
+    : { dx: 0, dy: delta }
+}
+
+/** Validate the distance again at the translated position, where a concave wall may be nearer. */
+export function exactWallClearanceMove(zone: ZoneObject, items: FurnitureObject[], side: WallClearanceSide, target: number) {
+  const current = officeLayoutClearances(zone, items).find(item => item.id === side)
+  const delta = current ? wallClearanceMoveDelta(current, target) : null
+  if (!delta) return null
+  const moved = items.map(item => ({ ...item, x: item.x + delta.dx, y: item.y + delta.dy }))
+  const result = officeLayoutClearances(zone, moved).find(item => item.id === side)
+  return result && Math.abs(result.distanceMm - target) < 0.01 ? delta : null
+}
+
 /** Axis rays intersect the actual polygon, including re-entrant walls. No bounding-box wall substitutes. */
 export function officeLayoutClearances(zone: ZoneObject, items: FurnitureObject[]): OfficeClearanceDimension[] {
   const ring = zone.polygon || []

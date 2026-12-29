@@ -159,12 +159,12 @@ export function zoneGeometryProblem(zone: ZoneObject, zones?: ZoneObject[]): str
   if (problem) return problem
   if (zone.reviewUnit !== 'mm') return null
   for (const obstacle of zone.obstacles || []) {
-    if (!['COLUMN', 'SHAFT', 'NO_PLACEMENT', 'DOOR_OPENING', 'DOOR_CLEARANCE', 'WINDOW', 'OTHER'].includes(obstacle.kind)) return '建筑约束类型无效'
+    if (!['COLUMN', 'SHAFT', 'NO_PLACEMENT', 'DOOR_OPENING', 'DOOR_CLEARANCE', 'DOUBLE_DOOR', 'SLIDING_DOOR', 'WINDOW', 'OTHER'].includes(obstacle.kind)) return '建筑约束类型无效'
     if (obstacle.spaceId !== zone.id || obstacle.geometry?.coordinateSystem !== 'WORLD_MM') return '建筑约束归属或坐标无效'
     const ring = obstacleRing(zone, obstacle)
     if (ringProblem(ring)) return '柱或禁放区轮廓无效'
-    const attached = obstacle.kind === 'DOOR_CLEARANCE' ? doorClearanceAttached(zoneRing(zone), ring) : ringsOverlap(zoneRing(zone), ring)
-    if (!attached) return obstacle.kind === 'DOOR_CLEARANCE' ? '门洞净空未贴附所属空间墙线，请调整' : '柱或禁放区未与所属空间相交，请调整'
+    const attached = (obstacle.kind === 'DOOR_CLEARANCE' || obstacle.kind === 'DOUBLE_DOOR' || obstacle.kind === 'SLIDING_DOOR') ? doorClearanceAttached(zoneRing(zone), ring) : ringsOverlap(zoneRing(zone), ring)
+    if (!attached) return obstacle.kind === 'DOOR_CLEARANCE' ? '门洞净空未贴附所属空间墙线，请调整' : obstacle.kind === 'DOUBLE_DOOR' ? '双开门未贴附所属空间墙线，请调整' : obstacle.kind === 'SLIDING_DOOR' ? '推拉门未贴附所属空间墙线，请调整' : '柱或禁放区未与所属空间相交，请调整'
   }
   const solid = (zone.obstacles || []).filter(obstacle => obstacle.excludesFloorArea)
   for (let i = 0; i < solid.length; i++) for (let j = i + 1; j < solid.length; j++) if (ringsOverlap(obstacleRing(zone, solid[i]), obstacleRing(zone, solid[j]))) return '实体障碍占地重叠，请合并或调整'
@@ -223,7 +223,7 @@ export function zoneProblem(zone: ZoneObject, zones: ZoneObject[]): string | nul
 
 export function zoneReviewMessage(zone: ZoneObject, zones: ZoneObject[]): string | null {
   return zoneProblem(zone, zones) || (zone.contourCorrection ? '已沿用同一底图的人工修正轮廓，可对照原图继续调整' : null) || (zone.geometrySource === 'ai_vision' && !zone.confirmed
-    ? '图像识别轮廓建议对照原图复核；发现不符可直接修改，不影响继续排版' : null)
+    ? 'AI 识别轮廓，可对照原图复核' : null)
 }
 
 /** 当前楼层 ID 来自 Nuxt 自动注入的 workspace store；纯函数单测环境没有该注入，回退占位符，不阻断几何场景构建。 */
@@ -256,6 +256,101 @@ export interface ReviewDrawingBasis {
   mmPerSourceUnit: number
   /** 来源只用于说明比例来自哪里，调用方不应再用来源分支决定保存单位。 */
   source: 'blank' | 'calibration' | 'plan' | 'pixel'
+}
+
+export interface ZoneCalibrationScale {
+  /** 该空间是否属于当前底图的校准组。 */
+  convert: boolean
+  /** 本次校准是否真的改变几何或单位框架；仅补归属或比例不变时为 false。 */
+  geometryChanged: boolean
+  /** 该空间原坐标到毫米的旧比例。 */
+  oldZoneScale: number
+  /** 本次几何缩放倍数。 */
+  zoneFactor: number
+}
+
+function positiveScale(value: number | undefined): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null
+}
+
+/** 当前可保存校准的稳定底图 ID；旧文件无 drawingId 时只接受与当前方案明确匹配的 ID。 */
+export function currentCalibrationDrawingId(
+  drawing?: ProjectFile | null,
+  plan?: FloorPlanAnalysisResponse | null,
+): string | undefined {
+  const direct = drawing?.drawingId?.trim()
+  if (direct) return direct
+  if (!drawing || !plan || !drawingMatchesPlan(drawing, plan)) return undefined
+  return plan.sourceDrawingId?.trim() || undefined
+}
+
+/**
+ * 空间实际归属的底图 ID。显式记录优先；仅当旧数据缺少记录、来源分析与当前已匹配底图一致时才回填，
+ * 不从毫米尺寸或房间名称猜测。
+ */
+export function zoneCalibrationDrawingId(
+  zone: Pick<ZoneObject, 'calibrationDrawingId' | 'sourceAnalysisId'>,
+  drawing?: ProjectFile | null,
+  plan?: FloorPlanAnalysisResponse | null,
+): string | undefined {
+  const explicit = zone.calibrationDrawingId?.trim()
+  if (explicit) return explicit
+  const currentDrawingId = currentCalibrationDrawingId(drawing, plan)
+  if (!drawing || !currentDrawingId || !zone.sourceAnalysisId) return undefined
+  if (plan?.inputMode === 'manual') return undefined
+  if (drawing.drawingId && plan?.sourceDrawingId && drawing.drawingId !== plan.sourceDrawingId) return undefined
+  if (!plan && drawing.analysisId && drawing.analysisId === zone.sourceAnalysisId) return currentDrawingId
+  if (!plan || plan.analysisId !== zone.sourceAnalysisId || (drawing.analysisId && drawing.analysisId !== plan.analysisId)) return undefined
+  if (!drawingMatchesPlan(drawing, plan)) return undefined
+  return currentDrawingId
+}
+
+export function zoneFollowsCalibrationDrawing(
+  zone: Pick<ZoneObject, 'calibrationDrawingId' | 'sourceAnalysisId'>,
+  drawing?: ProjectFile | null,
+  plan?: FloorPlanAnalysisResponse | null,
+): boolean {
+  const currentDrawingId = currentCalibrationDrawingId(drawing, plan)
+  return !!currentDrawingId && zoneCalibrationDrawingId(zone, drawing, plan) === currentDrawingId
+}
+
+/** 几何派生结果只有在全部来源归属于同一张底图时才继承该归属。 */
+export function sharedZoneCalibrationDrawingId(
+  zones: Array<Pick<ZoneObject, 'calibrationDrawingId' | 'sourceAnalysisId'>>,
+  drawing?: ProjectFile | null,
+  plan?: FloorPlanAnalysisResponse | null,
+): string | undefined {
+  if (!zones.length) return undefined
+  const ids = zones.map(zone => zoneCalibrationDrawingId(zone, drawing, plan))
+  return ids.every(id => !!id && id === ids[0]) ? ids[0] : undefined
+}
+
+/**
+ * 逐空间判断校准换算：只有明确属于当前底图的空间参与。新底图上的源坐标空间先转换并绑定；
+ * 已校准底图再次校准时，毫米空间从自身旧比例换算到当前全局新比例；其他底图或独立空间保持原样。
+ */
+export function zoneCalibrationScale(
+  zone: Pick<ZoneObject, 'reviewUnit' | 'mmPerSourceUnit'>,
+  basis: ReviewDrawingBasis,
+  nextScale: number,
+  followsCurrentDrawing: boolean,
+): ZoneCalibrationScale {
+  const oldZoneScale = zone.reviewUnit === 'source'
+    ? 1
+    : positiveScale(zone.mmPerSourceUnit) ?? positiveScale(basis.mmPerSourceUnit) ?? 1
+  const unchanged = { convert: false, geometryChanged: false, oldZoneScale, zoneFactor: 1 }
+  if (!followsCurrentDrawing) return unchanged
+  if (zone.reviewUnit === 'source') {
+    return { convert: true, geometryChanged: true, oldZoneScale: 1, zoneFactor: nextScale }
+  }
+  if (!basis.calibrated) return unchanged
+  const zoneFactor = nextScale / oldZoneScale
+  return {
+    convert: true,
+    geometryChanged: Math.abs(zoneFactor - 1) > 1e-9,
+    oldZoneScale,
+    zoneFactor,
+  }
 }
 
 /**
@@ -320,7 +415,7 @@ export function reviewScene(zones: ZoneObject[], plan: FloorPlanAnalysisResponse
       }
     }),
     walls: [], openings: [], obstacles: zones.flatMap(zone => zone.obstacles || []), annotations: [], boundaryRelations: [], issueDispositions: [],
-    layerAvailability: { walls: 'UNKNOWN', openings: zones.some(zone => zone.obstacles?.some(obstacle => obstacle.kind === 'DOOR_CLEARANCE' || obstacle.kind === 'DOOR_OPENING')) ? 'PARTIAL' : 'UNKNOWN', obstacles: zones.some(zone => zone.obstacles?.length) ? 'PARTIAL' : 'UNKNOWN' },
+    layerAvailability: { walls: 'UNKNOWN', openings: zones.some(zone => zone.obstacles?.some(obstacle => obstacle.kind === 'DOOR_CLEARANCE' || obstacle.kind === 'DOUBLE_DOOR' || obstacle.kind === 'SLIDING_DOOR' || obstacle.kind === 'DOOR_OPENING')) ? 'PARTIAL' : 'UNKNOWN', obstacles: zones.some(zone => zone.obstacles?.length) ? 'PARTIAL' : 'UNKNOWN' },
     qualityIssues: [], tombstones: [], confirmedSceneId: null,
   }
 }

@@ -406,12 +406,22 @@ function placementPlanFromResult(original: FurnitureObject[], result: FurnitureO
   }
 }
 
+/** 自动成组/合并会改写现有家具时，若其中包含锁定家具则跳过成组，让候选家具保持独立。 */
+function placementPlanKeepingLocked(items: FurnitureObject[], candidate: FurnitureObject,
+  plan: ManualFurniturePlacementPlan, additionalLocks: ReadonlySet<string>): ManualFurniturePlacementPlan {
+  const lockedIds = new Set([...additionalLocks, ...items.filter(item => item.locked).map(item => item.id)])
+  if (!plan.updates.some(update => lockedIds.has(update.id))
+    && !items.some(item => lockedIds.has(item.id) && !plan.items.some(next => next.id === item.id))) return plan
+  return placementPlanFromResult(items, [...items.map(item => ({ ...item })), { ...candidate }])
+}
+
 /** 规划目录放置/拖动贴边结果：左右形成同排；直线桌上下贴边合并为一张对桌模块；其余上下对桌保留单元或旧格式。 */
 export function planManualFurniturePlacement(
   items: FurnitureObject[], candidate: FurnitureObject, idFactory: ManualFurnitureIdFactory,
+  additionalLocks: ReadonlySet<string> = new Set(),
 ): ManualFurniturePlacementPlan {
   const result = [...items.map(item => ({ ...item })), { ...candidate }]
-  if (!placementDeskSupported(candidate)) return placementPlanFromResult(items, result)
+  if (!placementDeskSupported(candidate)) return placementPlanKeepingLocked(items, candidate, placementPlanFromResult(items, result), additionalLocks)
   const contact = sharedEdge(items, candidate)
   const pairContact = contact ? null : sharedPairEdge(items, candidate)
   const attachment = contact || pairContact
@@ -432,10 +442,10 @@ export function planManualFurniturePlacement(
           if (next) result[index] = next
         }
       }
-      return placementPlanFromResult(items, result)
+      return placementPlanKeepingLocked(items, candidate, placementPlanFromResult(items, result), additionalLocks)
     }
   }
-  if (!attachment) return placementPlanFromResult(items, result)
+  if (!attachment) return placementPlanKeepingLocked(items, candidate, placementPlanFromResult(items, result), additionalLocks)
   const groupId = attachment.source.manualGroupId || idFactory('mg')
   const scoped = attachment.source.manualGroupId ? result.filter(item => item.manualGroupId === groupId || item.id === candidate.id)
     : result.filter(item => item.id === attachment.source.id || item.id === candidate.id)
@@ -453,7 +463,7 @@ export function planManualFurniturePlacement(
     manualParentId: source.id, manualParentAnchorId: attachment.anchorId,
   })
   const normalized = new Map(normalizeManualFurnitureGroups(scoped).map(item => [item.id, item]))
-  return placementPlanFromResult(items, result.map(item => normalized.get(item.id) || item))
+  return placementPlanKeepingLocked(items, candidate, placementPlanFromResult(items, result.map(item => normalized.get(item.id) || item)), additionalLocks)
 }
 
 /** Group catalog placement by real side contact; left/right forms rows and top/bottom forms a pair. */
@@ -488,6 +498,8 @@ function withoutManualFurnitureGroup(item: FurnitureObject): FurnitureObject {
 /** Reconcile only the groups touched by a validated translation. */
 export function reconcileManualFurnitureMove(
   items: FurnitureObject[], candidates: FurnitureObject[], idFactory: ManualFurnitureIdFactory,
+  additionalLocks: ReadonlySet<string> = new Set(),
+  allowJoin = true,
 ) {
   const updates = new Map(candidates.map(item => [item.id, item]))
   const affected = new Set(candidates.flatMap(item => item.manualGroupId ? [item.manualGroupId] : []))
@@ -563,6 +575,7 @@ export function reconcileManualFurnitureMove(
     }
   }
   // A standalone desk moved back against another desk is re-attached with the same contact rules as placement.
+  if (!allowJoin) return { updates, removedIds: [] as string[] }
   const merged = items.map(item => ({ ...(updates.get(item.id) || item) }))
   const removedIds = new Set<string>()
   let reconciled = false
@@ -570,7 +583,7 @@ export function reconcileManualFurnitureMove(
     const current = merged.find(item => item.id === candidate.id)
     if (!current || current.manualGroupId) continue
     const others = merged.filter(item => item.id !== current.id)
-    const plan = planManualFurniturePlacement(others, current, idFactory)
+    const plan = planManualFurniturePlacement(others, current, idFactory, additionalLocks)
     const planById = new Map(plan.items.map(item => [item.id, item]))
     const keptCandidate = planById.get(current.id)
     if (keptCandidate && !keptCandidate.manualGroupId) continue

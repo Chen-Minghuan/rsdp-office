@@ -76,6 +76,8 @@
 | [未识别上传图片的画布底图](tasks/UPLOAD-005-canvas-local-underlay.md) | 已识别沿用方案底图、未识别展示本地上传图片、无图片不显示底图 |
 | [创建项目进入总览并下线旧图纸识别页](tasks/UPLOAD-006-project-create-overview-and-retire-drawing-page.md) | 旧图纸识别页退役、旧地址重定向、总览内上传与手动识别、楼层参考图空状态与新建侧栏调整 |
 | [识别图纸覆盖已有空间确认](tasks/UPLOAD-007-overwrite-zones-on-recognition.md) | 已有空间时识别开始前弹窗确认，确认后识别并清空全部空间及家具/泡泡图/设施/购物车再应用结果，取消不开始识别；锁定空间拒绝清空；失败/刷新保留任务重试但同事期间修改画布须重新确认；取消恢复旧识别绑定；识别中画布页只显示识别状态 |
+| [总览删除楼层平面图并清空空间](tasks/UPLOAD-008-overview-floor-drawing-delete.md) | 识别按钮下方入口（有图纸且有 EDIT 权限才显示）、二次确认后经画布与选品原子事务删除图纸并清空全部空间/内容/空间选品，锁定空间拒绝，保留参考图与撤销快照 |
+| [空间核对页工具栏一键清除空间](tasks/SPACE-003-toolbar-clear-all-spaces.md) | 工具栏最右侧入口（仅空间核对页、EDIT 权限且有空间可用），二次确认后一次原子事务清空当前楼层全部空间/内容/关联购物车选品并保留楼层图纸底图，锁定空间拒绝，支持一次撤销 |
 | [移除项目信息](tasks/WORKSPACE-001-remove-project-info.md) | 历史上传页精简、资料接口/表移除、设计数据保留与启动迁移 |
 | [项目创建与多楼层](tasks/WORKSPACE-003-project-floors.md) | 项目/需求/楼层规划、分层上传与工作区隔离、楼层树和需求备注 |
 | [项目空间规划树](tasks/WORKSPACE-008-project-space-plan.md) | 图纸上传前建立分区和房间、可选用途、保存和画布关联 |
@@ -129,11 +131,15 @@
 | [房间方案 Plan C](tasks/FLOW-010-plan-c.md) | 房间 Plan A/B/C 顺序创建、当前方案复制、三槽对比、确认锁定与旧数据兼容 |
 | [楼层树下切换空间](tasks/LAYOUT-009-design-space-switcher.md) | 楼层下空间列表/折叠、前后选择、排版状态、家具保留与单空间隔离 |
 | [从空间编辑进入产品画布](tasks/SE-020-enter-product-canvas.md) | 整层/选品步骤/顶部导航进入产品画布，内联复用交互式 3D 白模与选品链路 |
+| [补产品画布内容与方案上下文](tasks/SE-R10-product-canvas-context.md) | 产品画布真实内容、项目/楼层/房间/方案上下文、刷新与返回、四态门禁与后端正式选品校验 |
+| [单件家具锁定与样式粘贴](tasks/SE-R09-furniture-lock-style.md) | 单件锁定可选中查看、拦截拖动/删除/批量变换并可撤销刷新；样式复制粘贴只改约定字段、占地失败保留原对象 |
+| [家具阵列与帮助菜单](tasks/SE-R11-furniture-array-and-help.md) | 家具行列阵列（默认横0纵800、打开即实时虚线预览）预览与提交一致、可撤销；帮助菜单打开真实快捷键/帮助中心/教程/反馈内容（通用图元与对齐已按用户要求撤销） |
 | [自定义模块与逐件添加](tasks/LAYOUT-005-custom-and-manual-modules.md) | 本机自定义目录、尺寸/图例快照、逐件点击与旋转及不覆盖已有家具 |
 | [自动排版入口与结果反馈](tasks/LAYOUT-004-apply-auto-layout.md) | 恢复旧单排后直接自动多排、当前/预估件数与实际应用状态 |
 | [一键多排与空间利用](tasks/LAYOUT-003-auto-multi-row.md) | 自动横纵比较、多排、间距、轮廓约束与恢复验证 |
 | [常用排布与间距初值](tasks/LAYOUT-007-arrangement-presets-and-spacing.md) | 面对面、错位排、中间通道和默认 0 mm 列间距 |
 | [通道复制与连续放置](tasks/LAYOUT-051-channel-copy-placement.md) | 折叠通道列表、复制并放置与再次粘贴、连续点击放置，Esc 或右键取消 |
+| [自动布局方向/靠墙二级联动与对坐主续桌分组](tasks/LAYOUT-060-auto-layout-orientation-wall-and-desk-groups.md) | 方向与靠墙位置二级下拉、职员双轴通道靠墙、对坐优先合并四人桌、预览框选整组拖动与主续桌分组 |
 | [单位模块共用家具图例](tasks/LAYOUT-002-shared-furniture-legend.md) | 手动布局同源目录、毫米规格、参数化线稿与排版恢复验证 |
 | [产品样式与专用排布规则](tasks/LAYOUT-010-product-style-arrangement-rules.md) | 一字/L 型职员台、屏风卡位样式、F/T/C/十字模板与规则版本 |
 | [按空间用途分流排版](tasks/LAYOUT-011-space-layout-profiles.md) | 会议室单桌居中与开放办公区多排工位的流程分流 |
@@ -153,6 +159,7 @@
 | [沿墙轮廓修正](tasks/GEOM-006-wall-contour-correction.md) | 入口/退台完整边界、补转折点、沿墙重描与撤销恢复 |
 | [删除不参与排版的空间](tasks/GEOM-010-delete-spaces.md) | 删除空间及关联内容、撤销与刷新后保持空稿；画布框选与工具栏批量删除 |
 | [空间批量重命名](tasks/GEOM-022-space-batch-rename.md) | 空间核对批量模式前缀/后缀改名、锁定跳过、单次撤销与保存 |
+| [尺寸校准的底图归属](tasks/GEOM-024-calibration-drawing-provenance.md) | 更换底图后的重复校准、稳定底图关联、派生继承与内容保护范围 |
 | [设计画布背景与空间内部填充](tasks/UI-003-canvas-zone-fill.md) | 单空间设计画布深灰背景、浅灰内部填充层与仅描边轮廓 |
 | [单空间视图隔离](tasks/GEOM-005-single-space-view.md) | 当前房间/家具隔离、底图留在总览、负坐标适屏与视图回归 |
 | [空间模板与布局复用](tasks/GEOM-004-space-template.md) | 彩色整层模板、保存/读取、独立布局副本与来源版本 |
@@ -335,6 +342,16 @@ pnpm e2e:catalog-selection
 
 前者覆盖桌面 grid、排版操作双列、窄屏 footer 可达及概念/正式效果图等流程；后者覆盖选品上下文、分组/补选/替换、缓存价格优先和快照回退。两者均不替代真实后端、商品源或业务验收。
 
+画布家具长按径向菜单、产品替换、产品组合/解除组合、产品上锁及组合旋转/镜像联动：先执行 `pnpm build`，再运行纯函数与选品模拟回归：
+
+```bash
+pnpm test:furniture-product-groups
+pnpm test:furniture-product-locks
+pnpm e2e:product-scheme
+```
+
+产品组合与上锁仅保存在浏览器 localStorage，按工作区与楼层隔离，不写入服务端；3D 锁定回归由 `pnpm e2e:white-model` 覆盖。详见 [LAYOUT-008](tasks/LAYOUT-008-multi-furniture-selection.md#2026-12-23-测试补全与修复)。
+
 如未安装 Playwright 浏览器，可设置 `PLAYWRIGHT_EXECUTABLE_PATH` 为本机 Chrome/Chromium 可执行文件路径。`BASE_URL` 和 `OUT_DIR` 可覆盖测试地址与截图目录。
 
 原设计流程冒烟测试也可使用 `MOCK_API=1 pnpm e2e:smoke` 隔离真实后端，避免受到现有项目状态影响或修改真实画布与方案。
@@ -369,6 +386,6 @@ pnpm e2e:space-batch-rename
 
 自动排版入口修正：恢复旧“单排”后，主按钮“一键自动排版”仍直接生成自动多排；需要单排/背靠背/矩阵/沿边时，使用对应的“应用…方案”按钮。当前已放置与当前方式预估分别显示，未应用时保留旧家具并提示；应用后反馈实际件数。几何/图例/尺寸不同也视为尚未应用，主操作固定可见、参数区域可滚动。构建后使用 `pnpm e2e:auto-layout` 复测旧单排恢复及实际应用，详见 [LAYOUT-004](../docs/tasks/LAYOUT-004-apply-auto-layout.md)。
 
-自定义与逐件添加：点击“＋ 新增单位模块”，填写名称、选择办公家具图例及毫米宽深/可选高度，保存到“我的模块 · 本机”；可编辑/移除目录，已摆家具保留各自模块快照。自定义目录在当前浏览器保存，已放置实例随既有画布保存。选好模块后点击“添加到画布”，在空间中连续点击放置；R 或“旋转 90°”切换朝向，Esc/“结束逐件添加”退出。检查真实轮廓、离墙和家具间距，拒绝越界/重叠且保留旧家具；成功添加使当前空间排版待确认，可撤销。先构建后 `pnpm e2e:custom-modules` 验证，API 全部模拟，见 [LAYOUT-005](../docs/tasks/LAYOUT-005-custom-and-manual-modules.md)。
+自定义与逐件添加：点击“＋ 新增单位模块”，填写名称、从按家具类别分组的图例下拉选择办公家具图例并设置毫米宽深/可选高度，保存到“我的模块 · 本机”；可编辑/移除目录，已摆家具保留各自模块快照。自定义目录在当前浏览器保存，已放置实例随既有画布保存。选好模块后点击“添加到画布”，在空间中连续点击放置；R 或“旋转 90°”切换朝向，Esc/“结束逐件添加”退出。检查真实轮廓、离墙和家具间距，拒绝越界/重叠且保留旧家具；成功添加使当前空间排版待确认，可撤销。先构建后 `pnpm e2e:custom-modules` 验证，API 全部模拟，见 [LAYOUT-005](../docs/tasks/LAYOUT-005-custom-and-manual-modules.md)。
 
 删除单位模块：在单空间画布选中家具，点击右上“删除选中模块”，或按 Delete/Backspace；可用工具栏“撤销”恢复。删除使当前空间排版待重新确认，其他空间及单位模块目录保留。自定义目录卡片有“删除”按钮，仅删除本机目录项，已摆家具保留；可点“撤销删除目录模块”恢复最近一次目录删除（当前页面会话）。输入框及打开的弹窗会拦截画布删除快捷键。构建后 `pnpm e2e:delete-modules` 使用模拟 API 回归，见 [LAYOUT-006](../docs/tasks/LAYOUT-006-delete-modules.md)。

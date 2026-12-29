@@ -1,9 +1,9 @@
 # UPLOAD-006 创建项目进入总览并下线旧图纸识别页
 
 状态：已实现，待人工业务验收
-更新日期：2026-12-18
+更新日期：2026-12-21
 负责人：张伟旭
-基线/交付版本：分支 `zwx/feat-Create-Strategy`（合并基线 `abe138f9`，合并提交 `379b1ec4`）；本轮测试补全为未提交工作区改动
+基线/交付版本：分支 `zwx/fix-Toolbar`（原合并提交 `379b1ec4`；后续验证见当前进度记录）
 关联：[UPLOAD-004](UPLOAD-004-canvas-entry-guard.md)、[UPLOAD-005](UPLOAD-005-canvas-local-underlay.md)、[UPLOAD-007](UPLOAD-007-overwrite-zones-on-recognition.md)、[WORKSPACE-003](WORKSPACE-003-project-floors.md)
 
 ## 目标与验收

@@ -42,8 +42,8 @@ public final class RenderArchitecturalOpenings {
         ArrayNode unresolved=JsonNodeFactory.instance.arrayNode();
         for(JsonNode obstacle:scene.path("zone").path("obstacles")) {
             String kind=obstacle.path("kind").asText(),id=obstacle.path("obstacleId").asText();
-            if(!"WINDOW".equals(kind) && !"DOOR_CLEARANCE".equals(kind) && !"DOOR_OPENING".equals(kind)) continue;
-            boolean resolved="WINDOW".equals(kind)?window(walls,obstacle,id,wallHeight):"DOOR_OPENING".equals(kind)?doorOpening(walls,obstacle,id,wallHeight):door(walls,obstacle,id,wallHeight);
+            if(!"WINDOW".equals(kind) && !"DOOR_CLEARANCE".equals(kind) && !"DOUBLE_DOOR".equals(kind) && !"SLIDING_DOOR".equals(kind) && !"DOOR_OPENING".equals(kind)) continue;
+            boolean resolved="WINDOW".equals(kind)?window(walls,obstacle,id,wallHeight):"DOOR_OPENING".equals(kind)?doorOpening(walls,obstacle,id,wallHeight):"DOUBLE_DOOR".equals(kind)?doubleDoor(walls,obstacle,id,wallHeight):"SLIDING_DOOR".equals(kind)?slidingDoor(walls,obstacle,id,wallHeight):door(walls,obstacle,id,wallHeight);
             if(!resolved) unresolved.add(id);
         }
         ArrayNode manifest=JsonNodeFactory.instance.arrayNode();
@@ -83,6 +83,20 @@ public final class RenderArchitecturalOpenings {
         Choice choice=choices(walls,line,"DOOR_OPENING").stream().min(Comparator.comparingDouble(Choice::distance)).orElse(null);
         if(choice==null) return false;
         return addOpening(choice.wall(), id, "DOOR_OPENING", choice.start(), choice.end(), 0, DOOR_HEIGHT_MM, wallHeight);
+    }
+
+    private static boolean doubleDoor(List<Wall> walls,JsonNode obstacle,String id,double wallHeight) {
+        List<Point2D.Double> ring=points(obstacle.path("geometry").path("outer"));if(ring.size()<6) return false;
+        Choice choice=choices(walls,List.of(ring.get(0),ring.get(ring.size()-1)),"DOUBLE_DOOR").stream().min(Comparator.comparingDouble(Choice::distance)).orElse(null);
+        if(choice==null) return false;
+        return addOpening(choice.wall(), id, "DOUBLE_DOOR", choice.start(), choice.end(), 0, DOOR_HEIGHT_MM, wallHeight);
+    }
+
+    private static boolean slidingDoor(List<Wall> walls,JsonNode obstacle,String id,double wallHeight) {
+        List<Point2D.Double> ring=points(obstacle.path("geometry").path("outer"));if(ring.size()!=4) return false;
+        Choice choice=choices(walls,List.of(ring.get(0),ring.get(1)),"SLIDING_DOOR").stream().min(Comparator.comparingDouble(Choice::distance)).orElse(null);
+        if(choice==null) return false;
+        return addOpening(choice.wall(), id, "SLIDING_DOOR", choice.start(), choice.end(), 0, DOOR_HEIGHT_MM, wallHeight);
     }
 
     private static boolean door(List<Wall> walls,JsonNode obstacle,String id,double wallHeight) {

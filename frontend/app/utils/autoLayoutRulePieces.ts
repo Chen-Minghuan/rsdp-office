@@ -246,6 +246,12 @@ export interface RuleCanPlaceOptions extends RulePlacementMeta {
 
 function seatSideFits(ctx: RuleLayoutContext, item: FurnitureObject, template: FurnitureTemplate) {
   if (!ctx.seatCheck || item.layoutRole === 'seat') return true
+  const polygon = ctx.zone.polygon || []
+  if (template.kind === 'pair-desk' || template.kind === 'four-desk') {
+    // 对桌/四人桌两侧都需落椅，双侧净空都不能越出房间轮廓。
+    return [item.rotation, item.rotation + 180].every(rotation =>
+      layoutRectInsideRing(seatSideRect({ ...rotatedFurnitureFootprint(item), rotation, mirrorX: item.mirrorX, mirrorY: item.mirrorY }, ctx.seatCheck!.clearance, false), polygon))
+  }
   if (template.kind === 'y-desk' || !['desk', 'l-desk', 'rounded-l-desk'].includes(template.kind)) return true
   const footprint = rotatedFurnitureFootprint(item)
   const seatRect = seatSideRect(
@@ -253,7 +259,7 @@ function seatSideFits(ctx: RuleLayoutContext, item: FurnitureObject, template: F
     ctx.seatCheck.clearance,
     ctx.seatCheck.corner,
   )
-  return layoutRectInsideRing(seatRect, ctx.zone.polygon || [])
+  return layoutRectInsideRing(seatRect, polygon)
 }
 
 export function canPlaceItem(state: RulePlacementState, item: FurnitureObject, opts: RuleCanPlaceOptions = {}): boolean {
@@ -324,6 +330,8 @@ export interface RuleGroupGridOptions {
   tryRotate?: boolean
   /** 优先使用的旋转角；仅在优先方向放不下任何一组时才回退另一方向。 */
   preferAngle?: 0 | 90
+  /** 限定可用旋转角集合；传入后覆盖 tryRotate 与 preferAngle。 */
+  allowedAngles?: Array<0 | 90>
   counts?: (group: RuleGroup) => RulePlacementCounts
   extraCheck?: (item: FurnitureObject) => boolean
   gapMm?: number
@@ -339,9 +347,11 @@ export function placeGroupGrid(state: RulePlacementState, group: RuleGroup, opts
   const limit = maxGroupsForGoal(state, group.seats, opts.maxGroups)
   if (!Number.isFinite(limit) ? false : limit <= 0) return 0
   const align = opts.align || 'center'
-  const orientationPasses: Array<Array<0 | 90>> = opts.tryRotate && opts.preferAngle != null
-    ? [[opts.preferAngle], [opts.preferAngle === 0 ? 90 : 0]]
-    : [opts.tryRotate ? [0, 90] : [0]]
+  const orientationPasses: Array<Array<0 | 90>> = opts.allowedAngles
+    ? (opts.allowedAngles.length ? [[...new Set(opts.allowedAngles)]] : [])
+    : opts.tryRotate && opts.preferAngle != null
+      ? [[opts.preferAngle], [opts.preferAngle === 0 ? 90 : 0]]
+      : [opts.tryRotate ? [0, 90] : [0]]
   let best: { rotated: number; pieces: RulePiece[] } | null = null
   let bestScore = -1
   for (const orientations of orientationPasses) {
@@ -448,6 +458,8 @@ export interface RuleSingleGroupOptions {
   tryRotate?: boolean
   /** 优先使用的旋转角；仅在优先方向放不下任何一组时才回退另一方向。 */
   preferAngle?: 0 | 90
+  /** 限定可用旋转角集合；传入后覆盖 tryRotate。 */
+  allowedAngles?: Array<0 | 90>
   wallMm?: number
   align?: 'center' | 'top' | 'bottom' | 'left' | 'right' | 'upper' | 'lower' | 'upperLeft' | 'lowerRight'
   counts?: (group: RuleGroup) => RulePlacementCounts
@@ -460,7 +472,10 @@ export function placeSingleGroup(state: RulePlacementState, group: RuleGroup, op
   const bounds = canvasZoneBounds(ctx.zone)
   const wall = opts.wallMm ?? ctx.spacing.wallMm
   const align = opts.align || 'center'
-  for (const angle of opts.tryRotate ? [0, 90] : [0]) {
+  const angles: Array<0 | 90> = opts.allowedAngles
+    ? [...new Set(opts.allowedAngles)]
+    : opts.tryRotate ? [0, 90] : [0]
+  for (const angle of angles) {
     const rotated = rotateGroup(group, angle)
     const spanX = bounds.maxX - bounds.minX, spanY = bounds.maxY - bounds.minY
     if (rotated.width + wall * 2 > spanX + EPS || rotated.height + wall * 2 > spanY + EPS) continue

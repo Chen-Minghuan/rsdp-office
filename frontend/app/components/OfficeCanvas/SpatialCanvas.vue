@@ -64,6 +64,7 @@ const emit = defineEmits<{
   (e: 'selectObstacle', id: string | null): void
   (e: 'obstacleTransformStart', id: string, handle: string, point: { x: number; y: number }): void
   (e: 'selectVertex', spaceId: string, vertexId: string, modifiers: { uniformScale: boolean }): void
+  (e: 'editDimension', spaceId: string, edgeVertexIds: [string, string], screen: { x: number; y: number }): void
   (e: 'blankPointerDown'): void
   (e: 'insertVertex', spaceId: string, edgeIndex: number): void
   (e: 'transformStart', spaceId: string, operation: ContourOperation, point: { x: number; y: number }): void
@@ -164,7 +165,7 @@ const vertexTooltip = computed(() => {
   const point = space.designGeometry.outer[index]
   if (!point) return null
   const screen = pointToSvg({ x: point[0], y: point[1] })
-  const width = 220, height = 48
+  const width = 220, height = 66
   const viewportWidth = svgRef.value?.clientWidth || screen.x + width + 22
   const viewportHeight = svgRef.value?.clientHeight || screen.y + height + 22
   return {
@@ -187,22 +188,50 @@ const obstacleHandles = computed(() => {
   if (obstacle.kind === 'DOOR_CLEARANCE') return [{ handle: 'radius', point: obstacle.geometry.outer[Math.floor(obstacle.geometry.outer.length / 2)] }]
   return obstacle.geometry.outer.slice(0, 4).map((point, index) => ({ handle: String(index), point }))
 })
+const selectedVertexIndex = computed(() => {
+  const space = editingSpace.value
+  if (!space || !props.selectedVertexId) return -1
+  return space.designGeometry.outerVertexIds.indexOf(props.selectedVertexId)
+})
 const dimensions = computed(() => {
   const space = selected.value
   if (!space || !props.showDimensions || space.designGeometry.coordinateSystem !== 'WORLD_MM') return []
   const ring = space.designGeometry.outer
+  const activeEdit = editingSpace.value?.spaceId === space.spaceId
+  const vIdx = activeEdit ? selectedVertexIndex.value : -1
+  const incidentEdges = vIdx >= 0 ? new Set([(vIdx - 1 + ring.length) % ring.length, vIdx]) : null
   return ring.map((a, i) => {
-    if (space.rectangleFrame && i !== 0 && i !== ring.length - 1) return null
+    const isIncident = !!incidentEdges?.has(i)
+    if (space.rectangleFrame) {
+      if (incidentEdges ? !isIncident : (i !== 0 && i !== ring.length - 1)) return null
+    }
     const b = ring[(i + 1) % ring.length]
     const start = pointToSvg({ x: a[0], y: a[1] }), end = pointToSvg({ x: b[0], y: b[1] })
     const dx = end.x - start.x, dy = end.y - start.y, screenLength = Math.hypot(dx, dy)
-    if (screenLength < 40) return null
+    if (screenLength < (isIncident ? 20 : 40)) return null
     const center = labelPosition(space)!
     const midpoint = { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 }
     let nx = -dy / screenLength, ny = dx / screenLength
     if (nx * (midpoint.x - center.x) + ny * (midpoint.y - center.y) < 0) { nx = -nx; ny = -ny }
     const offset = 31
-    return { start, end, a: { x: start.x + nx * offset, y: start.y + ny * offset }, b: { x: end.x + nx * offset, y: end.y + ny * offset }, label: { x: midpoint.x + nx * offset, y: midpoint.y + ny * offset }, value: Math.round(Math.hypot(b[0] - a[0], b[1] - a[1])).toLocaleString(), vertical: Math.abs(dy) > Math.abs(dx) }
+    const lengthMm = Math.hypot(b[0] - a[0], b[1] - a[1])
+    const edgeVertexIds: [string, string] = [
+      space.designGeometry.outerVertexIds[i]!,
+      space.designGeometry.outerVertexIds[(i + 1) % ring.length]!,
+    ]
+    return {
+      edgeIndex: i,
+      edgeVertexIds,
+      lengthMm,
+      editable: isIncident && !props.interactionActive,
+      start,
+      end,
+      a: { x: start.x + nx * offset, y: start.y + ny * offset },
+      b: { x: end.x + nx * offset, y: end.y + ny * offset },
+      label: { x: midpoint.x + nx * offset, y: midpoint.y + ny * offset },
+      value: Math.round(lengthMm).toLocaleString(),
+      vertical: Math.abs(dy) > Math.abs(dx),
+    }
   }).filter(Boolean)
 })
 
@@ -283,11 +312,24 @@ function edgeTransform(space: SpatialSpace, index: number) {
   const point = pointToSvg({ x: (a[0] + b[0]) / 2, y: (a[1] + b[1]) / 2 })
   return 'translate(' + point.x + ',' + point.y + ')'
 }
+function edgeCursor(space: SpatialSpace, index: number) {
+  const ring = space.designGeometry.outer
+  const a = ring[index], b = ring[(index + 1) % ring.length]
+  if (!a || !b) return 'move'
+  const start = pointToSvg({ x: a[0], y: a[1] }), end = pointToSvg({ x: b[0], y: b[1] })
+  const dx = end.x - start.x, dy = end.y - start.y
+  if (Math.hypot(dx, dy) < 1e-6) return 'move'
+  let deg = Math.atan2(dx, -dy) * 180 / Math.PI
+  deg = ((deg % 180) + 180) % 180
+  if (deg < 22.5 || deg >= 157.5) return 'ew-resize'
+  if (deg < 67.5) return 'nwse-resize'
+  if (deg < 112.5) return 'ns-resize'
+  return 'nesw-resize'
+}
 function vertexCursor(space: SpatialSpace, index: number) {
-  if (!props.scaleModifierActive) return 'move'
   const ring = space.designGeometry.outer
   const point = ring[index]
-  if (!point) return 'move'
+  if (!point) return 'nwse-resize'
   const b = pointToSvg({ x: point[0], y: point[1] })
   let a: { x: number; y: number }
   if (space.rectangleFrame && ring.length === 4) {
@@ -424,13 +466,24 @@ function onPointerDown(event: PointerEvent) {
   event.preventDefault()
   hoveredVertex.value = null
   if (event.pointerType === 'mouse') svgRef.value.focus({ preventScroll: true })
-  svgRef.value.setPointerCapture(event.pointerId)
   const screen = screenPoint(event)
   const isPan = props.tool === 'pan' || event.button === 1 || temporaryPan
+  const element = event.target as Element
+  // 点击相邻尺寸标签弹出数值输入，不进入指针捕获、拖动或空白取消。
+  if (!isPan && !props.pointerInSourceCoordinates && props.tool === 'edit' && editingSpace.value) {
+    const dimensionEl = element.closest('[data-dimension-edge]')
+    const startId = dimensionEl?.getAttribute('data-dimension-edge-start')
+    const endId = dimensionEl?.getAttribute('data-dimension-edge-end')
+    if (startId && endId) {
+      event.stopPropagation()
+      emit('editDimension', editingSpace.value.spaceId, [startId, endId], screen)
+      return
+    }
+  }
+  svgRef.value.setPointerCapture(event.pointerId)
   drag.value = { pointerId: event.pointerId, screen, camera: { ...props.camera }, pan: isPan, temporaryPan, spacePan }
   if (temporaryPan) emit('panChange', true)
   if (isPan) return
-  const element = event.target as Element
   // 飞书式旋转手柄：优先于空间移动/框选，进入拖拽旋转。
   const rotateHandle = props.canRotate && props.tool === 'select' ? element.closest('[data-rotate-handle]') : null
   if (rotateHandle) {
@@ -458,7 +511,7 @@ function onPointerDown(event: PointerEvent) {
     if (props.tool === 'select' && !startMarquee) {
       emit('transformStart', spaceId, 'move', svgToPoint(screen))
     } else if (props.tool === 'edit') {
-      if (vertexId) emit('selectVertex', spaceId, vertexId, { uniformScale: event.shiftKey })
+      if (vertexId) emit('selectVertex', spaceId, vertexId, { uniformScale: event.altKey })
       else if (edgeIndex !== null) emit('insertVertex', spaceId, Number(edgeIndex))
       else if (boundaryEdge !== null) emit('transformStart', spaceId, { edge: Number(boundaryEdge) }, svgToPoint(screen))
       else emit('transformStart', spaceId, 'move', svgToPoint(screen))
@@ -692,9 +745,18 @@ onBeforeUnmount(() => {
         <g v-for="(dimension, index) in dimensions" :key="index">
           <template v-if="dimension">
             <path :d="'M' + dimension.start.x + ',' + dimension.start.y + 'L' + dimension.a.x + ',' + dimension.a.y + 'L' + dimension.b.x + ',' + dimension.b.y + 'L' + dimension.end.x + ',' + dimension.end.y" fill="none" />
-            <g :transform="'translate(' + dimension.label.x + ',' + dimension.label.y + ') ' + (dimension.vertical ? 'rotate(-90)' : '')">
-              <rect x="-29" y="-10" width="58" height="20" rx="3" fill="var(--color-accent-tint)" stroke="none" />
-              <text y="4" text-anchor="middle" fill="var(--color-accent-ink)" stroke="none" font-size="11">{{ dimension.value }}</text>
+            <g :transform="'translate(' + dimension.label.x + ',' + dimension.label.y + ') ' + (dimension.vertical ? 'rotate(-90)' : '')"
+              :class="dimension.editable ? 'pointer-events-auto cursor-pointer' : undefined"
+              :data-dimension-edge="dimension.editable ? dimension.edgeIndex : undefined"
+              :data-dimension-edge-start="dimension.editable ? dimension.edgeVertexIds[0] : undefined"
+              :data-dimension-edge-end="dimension.editable ? dimension.edgeVertexIds[1] : undefined"
+              :data-testid="dimension.editable ? 'dimension-label-' + dimension.edgeIndex : undefined">
+              <title v-if="dimension.editable">点击输入边长数值 (mm)</title>
+              <rect x="-29" y="-10" width="58" height="20" rx="3"
+                :fill="dimension.editable ? '#fff' : 'var(--color-accent-tint)'"
+                :stroke="dimension.editable ? 'var(--color-accent)' : 'none'"
+                :stroke-width="dimension.editable ? 1.4 : undefined" />
+              <text y="4" text-anchor="middle" fill="var(--color-accent-ink)" stroke="none" font-size="11" :font-weight="dimension.editable ? 600 : undefined">{{ dimension.value }}</text>
             </g>
           </template>
         </g>
@@ -704,7 +766,7 @@ onBeforeUnmount(() => {
           :x1="pointToSvg({ x: point[0], y: point[1] }).x" :y1="pointToSvg({ x: point[0], y: point[1] }).y"
           :x2="pointToSvg({ x: editingSpace.designGeometry.outer[(index + 1) % editingSpace.designGeometry.outer.length][0], y: editingSpace.designGeometry.outer[(index + 1) % editingSpace.designGeometry.outer.length][1] }).x"
           :y2="pointToSvg({ x: editingSpace.designGeometry.outer[(index + 1) % editingSpace.designGeometry.outer.length][0], y: editingSpace.designGeometry.outer[(index + 1) % editingSpace.designGeometry.outer.length][1] }).y"
-          stroke="transparent" stroke-width="10" :data-boundary-edge="index" class="cursor-move" />
+          stroke="transparent" stroke-width="10" :data-boundary-edge="index" :style="{ cursor: edgeCursor(editingSpace, index) }" />
         <g v-for="(point, index) in editingSpace.designGeometry.outer" :key="'edge-' + index"
           :transform="edgeTransform(editingSpace, index)">
           <circle r="7" fill="#fff" stroke="var(--color-accent)" :data-edge-index="index" class="cursor-crosshair"><title>添加转折点</title></circle>
@@ -717,7 +779,7 @@ onBeforeUnmount(() => {
           :fill="selectedVertexId === editingSpace.designGeometry.outerVertexIds[index] || scaleModifierActive ? 'var(--color-accent)' : '#fff'"
           :fill-opacity="scaleModifierActive && selectedVertexId !== editingSpace.designGeometry.outerVertexIds[index] ? 0.35 : 1"
           stroke="var(--color-accent)" stroke-width="1.8" :style="{ cursor: vertexCursor(editingSpace, index) }"
-          aria-label="拖动：微调顶点位置；Shift + 拖动：等比缩放"
+          aria-label="拖动：缩放空间；Alt + 拖动：等比缩放；单击：点击相邻边长修改尺寸"
           @pointerenter="showVertexTooltip(editingSpace.spaceId, editingSpace.designGeometry.outerVertexIds[index]!)"
           @pointerleave="hideVertexTooltip(editingSpace.spaceId, editingSpace.designGeometry.outerVertexIds[index]!)" />
       </g>
@@ -748,8 +810,9 @@ onBeforeUnmount(() => {
         :transform="`translate(${vertexTooltip.x},${vertexTooltip.y})`">
         <rect :width="vertexTooltip.width" :height="vertexTooltip.height" rx="6" fill="#252b27" fill-opacity="0.94" />
         <text x="12" y="19" fill="#fff" font-size="12">
-          <tspan x="12">拖动：微调顶点位置</tspan>
-          <tspan x="12" dy="18">Shift + 拖动：等比缩放</tspan>
+          <tspan x="12">拖动：缩放空间</tspan>
+          <tspan x="12" dy="18">Alt + 拖动：等比缩放</tspan>
+          <tspan x="12" dy="18">单击：点击相邻边长修改尺寸</tspan>
         </text>
       </g>
       <g v-if="pointerInSourceCoordinates && measurePoints?.length" data-layer="measure" data-testid="review-measure" pointer-events="none">

@@ -21,7 +21,8 @@ public final class OfficeLayoutValidationPolicy {
      */
     private static final Set<String> L_DESK_KINDS = Set.of(
         "l-desk", "rounded-l-desk", "desk-l", "desk-l-rounded", "desk-screen-l", "desk-manager-l", "desk-executive-l",
-        "counter-l");
+        "counter-l", "desk-manager-side");
+    private static final Set<String> RECEPTION_SOFA_TEMPLATES = Set.of("sofa-single", "sofa-double", "sofa-triple", "sofa-module");
     private static final Set<String> FOUR_DESK_TEMPLATES = Set.of("desk-four-hidden", "desk-four-open");
     private static final Set<String> PAIR_DESK_TEMPLATES = Set.of("desk-pair", "desk-l-pair");
     /** 前端「单桌」变体的模板 ID 后缀。 */
@@ -130,16 +131,35 @@ public final class OfficeLayoutValidationPolicy {
                     .mapToLong(item -> fixed ? 1 : officeSeats(item)).sum();
                 if (!"max-capacity".equals(objective) && seats < (fixed ? quantity.asInt() : target)) throw new BusinessException("当前组合的办公工位或套数不足");
             } else if (target > 0 && furniture.stream().allMatch(item -> item.path("layoutConfirmed").asBoolean())) {
-                JsonNode primary = furniture.stream().filter(item -> "primary".equals(item.path("layoutRole").asText())).findFirst().orElse(furniture.get(0));
-                String context = primary.path("layoutSettings").path("layoutContext").asText();
-                boolean meeting = "meeting".equals(context) || primary.path("furnitureTemplateId").asText().startsWith("table-conference-") || primary.path("furnitureTemplateId").asText().startsWith("table-meeting-");
-                long seats = meeting && !"other".equals(context) ? furniture.stream().mapToInt(OfficeLayoutValidationPolicy::meetingSeats).sum()
-                    : furniture.stream().filter(item -> "other".equals(context) ? primary.path("furnitureTemplateId").asText().equals(item.path("furnitureTemplateId").asText())
-                        : item.path("furnitureTemplateId").asText().startsWith("desk-") || "职员桌".equals(item.path("moduleSnapshot").path("category").asText()))
-                        .mapToLong(item -> "other".equals(context) ? 1 : officeSeats(item)).sum();
+                long seats = confirmedArrangementSeats(furniture);
                 if (seats < target) throw new BusinessException("当前排版座位不足，请调整方案或目标人数");
             }
         }
+    }
+
+    private static long confirmedArrangementSeats(List<JsonNode> furniture) {
+        var desks = furniture.stream().filter(item -> !"seat".equals(item.path("layoutRole").asText())
+            && ("workstation".equals(item.path("layoutSettings").path("layoutContext").asText())
+                || item.path("furnitureTemplateId").asText().startsWith("desk-")
+                || "职员桌".equals(item.path("moduleSnapshot").path("category").asText()))).toList();
+        if (!desks.isEmpty()) return desks.stream().mapToInt(OfficeLayoutValidationPolicy::officeSeats).sum();
+        if (furniture.stream().anyMatch(item -> {
+            String id = item.path("furnitureTemplateId").asText();
+            return "meeting".equals(item.path("layoutSettings").path("layoutContext").asText())
+                || id.startsWith("table-conference-") || id.startsWith("table-meeting-");
+        })) return furniture.stream().mapToInt(OfficeLayoutValidationPolicy::meetingSeats).sum();
+        if (furniture.stream().anyMatch(item -> RECEPTION_SOFA_TEMPLATES.contains(item.path("furnitureTemplateId").asText()))) {
+            return furniture.stream().mapToLong(item -> switch (item.path("furnitureTemplateId").asText()) {
+                case "sofa-single", "chair-lounge" -> 1;
+                case "sofa-double" -> 2;
+                case "sofa-triple" -> 3;
+                case "sofa-module" -> Math.max(1, Math.round(item.path("w").asDouble() / 1440) * 2);
+                default -> 0;
+            }).sum();
+        }
+        JsonNode primary = furniture.stream().filter(item -> "primary".equals(item.path("layoutRole").asText())).findFirst().orElse(furniture.getFirst());
+        return "other".equals(primary.path("layoutSettings").path("layoutContext").asText())
+            ? furniture.stream().filter(item -> primary.path("furnitureTemplateId").asText().equals(item.path("furnitureTemplateId").asText())).count() : 0;
     }
 
     private static int meetingSeats(JsonNode item) {

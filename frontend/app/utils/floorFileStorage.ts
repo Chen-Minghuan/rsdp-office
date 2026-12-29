@@ -88,7 +88,7 @@ export async function loadFloorFile(name: string, scope: string, floorId: string
     return await withFloorFileDb(async db => {
       const id = floorFileStorageId(scope, floorId, name, drawingId)
       let record = await readFloorFileRecord(db, DB_STORE, id)
-      if (!record && drawingId) {
+      if (!record) {
         const backup = await readFloorFileRecord(db, BACKUP_STORE, id)
         if (backup?.blob) return new File([backup.blob], backup.name, { type: backup.type })
       }

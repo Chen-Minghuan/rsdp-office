@@ -64,6 +64,26 @@ export function furnitureSeatCount(items: FurnitureObject[], meeting: boolean) {
     .reduce((count, item) => count + manualFurnitureSeatCount(item), 0)
 }
 
+export function confirmedArrangementSeatCount(items: FurnitureObject[]) {
+  const workstations = items.filter(item => item.layoutRole !== 'seat'
+    && (item.layoutSettings?.layoutContext === 'workstation' || item.furnitureTemplateId?.startsWith('desk-')
+      || item.moduleSnapshot?.category === '职员桌'))
+  if (workstations.length) return workstations.reduce((sum, item) => sum + manualFurnitureSeatCount(item), 0)
+  if (items.some(item => item.layoutSettings?.layoutContext === 'meeting' || /^table-(?:conference|meeting)-/.test(item.furnitureTemplateId || ''))) {
+    return furnitureSeatCount(items, true)
+  }
+  if (items.some(item => /^sofa-(?:single|double|triple|module)$/.test(item.furnitureTemplateId || ''))) {
+    return items.reduce((sum, item) => {
+      const id = item.furnitureTemplateId
+      return sum + (id === 'sofa-single' || id === 'chair-lounge' ? 1 : id === 'sofa-double' ? 2
+        : id === 'sofa-triple' ? 3 : id === 'sofa-module' ? Math.max(1, Math.round(item.w / 1440) * 2) : 0)
+    }, 0)
+  }
+  const primary = items.find(item => item.layoutRole === 'primary') ?? items[0]
+  return primary?.layoutSettings?.layoutContext === 'other'
+    ? items.filter(item => item.furnitureTemplateId === primary.furnitureTemplateId).length : 0
+}
+
 export function replaceableLayoutIds(zone: ZoneObject, existing: FurnitureObject[], request: LayoutRequest) {
   return existing.filter(item => item.zoneId === zone.id && (item.layoutGroupId === `auto:${zone.id}`
     || !item.layoutGroupId && !!item.layoutSettings && (item.furnitureTemplateId === request.module.id

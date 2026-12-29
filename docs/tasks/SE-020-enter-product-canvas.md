@@ -88,3 +88,7 @@
 - Chromium 模拟 API：`pnpm e2e:white-model`、`pnpm e2e:render-preview`、`pnpm e2e:scheme-render-entries`、`pnpm e2e:product-scheme`、`pnpm e2e:proposal-3d`、`pnpm e2e:admin-audit`、`pnpm e2e:topbar-nav`、`pnpm e2e:workflows` 最终全部通过。覆盖保存失败留在 3D、确认不自动提交、无浮层、桌面和窄屏布局、刷新/历史导航、机位恢复、正式历史图定位、失效版本、权限与重试。工作流使用本机生产构建预览端口 31781。
 - 中间运行：白模脚本原先断言重置后所有空间均无记录，改为同时核验当前空间已清除、另一空间仍保留。产品选型脚本先后停在几何复核后的模板 ID、旧页签/导航与收藏入口，已接入现有复核模拟并按当前页面进入手动布局，保留业务断言后复跑通过。
 - 未执行真实账号、后端联调、计费生图和业务验收。未修改 Java/CAD，未运行其测试。
+
+2026-12-21：产品画布实际内容、方案上下文、刷新直达、返回路径、四态门禁、只读验收与后端正式选品校验已由 [SE-R10](SE-R10-product-canvas-context.md) 补齐，本任务的后续项随之落地。
+
+新增 `frontend/app/pages/product-canvas.vue`；修改顶部导航、整层画布按钮、选品侧栏按钮、按钮共用样式，以及两份导航相关 e2e 脚本。产品画布实际功能、四态阻断、返回路径、刷新直达、只读验收与后端正式推荐核验留待产品画布任务。

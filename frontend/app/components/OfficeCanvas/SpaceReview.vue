@@ -3,10 +3,15 @@ import SpatialCanvas from './SpatialCanvas.vue'
 import RoomActionMenu from './RoomActionMenu.vue'
 import ReviewRoomList from './ReviewRoomList.vue'
 import { sameOriginAssetUrl } from '~/utils/apiBase'
-import { productCanvasRoute, productSchemeRoute, projectOverviewRoute } from '~/utils/projectBenchRoutes'
+import { productSchemeRoute, projectOverviewRoute } from '~/utils/projectBenchRoutes'
 import SpaceTemplateDialog from './SpaceTemplateDialog.vue'
 import GeometryContentGuardDialog from './GeometryContentGuardDialog.vue'
-import { reviewScene, reviewSceneBounds, geometryForZone, zoneMeasurements, ringProblem, zoneGeometryProblem, zoneLayoutProblem, zoneOverlapNames, zoneReviewMessage, zoneRing } from '~/utils/spatial/review'
+import {
+  geometryForZone, resolveReviewDrawingBasis, reviewScene, reviewSceneBounds, ringProblem,
+  zoneCalibrationScale, zoneFollowsCalibrationDrawing, zoneGeometryProblem, zoneLayoutProblem,
+  zoneMeasurements, zoneOverlapNames, zoneReviewMessage, zoneRing,
+} from '~/utils/spatial/review'
+import { drawingMatchesPlan } from '~/utils/drawingContext'
 import { formatConfirmAllReviewMessage } from '~/utils/spaceReviewMessage'
 import { fitCameraToBoundsBySystem, toScreen } from '~/utils/spatial/camera'
 import { CANVAS_ZOOM_MIN_PERCENT, CANVAS_ZOOM_MAX_PERCENT } from '~/utils/officeCanvasView'
@@ -17,18 +22,18 @@ import type { FloorPlanDrawingBounds } from '~/types/floorPlan'
 import type { ZoneObject } from '~/types/office'
 import type { LayoutRegion } from '~/types/layoutPlanning'
 import type { SpatialFacility, SpatialFacilityKind, SpatialObstacleKind } from '~/types/spatial'
-import { snapPointToAxisGuides, transformContour, scalePolygonContourUniform, scaleRectangleContourUniform } from '~/utils/spatial/contourTransform'
+import { MIN_VALID_EDGE_LENGTH_MM, snapPointToAxisGuides, transformContour, scalePolygonContourUniform, scaleRectangleContourUniform, scaleRectangleContourFree, scalePolygonContourFree, resizeEdgeFromVertex } from '~/utils/spatial/contourTransform'
 import type { AxisGuides, ContourOperation, ContourPoint } from '~/utils/spatial/contourTransform'
 import { polygonBounds, polygonCentroid, rotateRing, ringBoundsCenter, sketchShapePolygon } from '~/utils/spatial/geometry'
 import { measureText, snapAxisPoint } from '~/utils/spatial/reviewMeasure'
-import { doorClearanceObstacle, lineOnZoneWall, obstacleLabel, rectangleObstacle, windowOnWall } from '~/utils/spatial/obstacles'
+import { doorClearanceObstacle, doubleDoorOnWall, lineOnZoneWall, obstacleLabel, rectangleObstacle, slidingDoorOnWall, windowOnWall } from '~/utils/spatial/obstacles'
 import { constrainSquareEnd, ellipseRingFromBounds, layoutRegionDraftProblem, layoutRegionsForZone, nextLayoutRegionName } from '~/utils/spatial/layoutRegions'
 import { useAnnotationPolygonSketch } from '~/composables/useAnnotationPolygonSketch'
 import { facilityLabel, fixedFacilityRingMm, isFixedIconFacility, snapPointToNearestZoneWall } from '~/utils/spatial/facilities'
 import { uid } from '~/utils/helpers'
 import { spaceCategoryColor } from '~/utils/spatial/spaceColors'
 import {
-  ADD_DISPLAY_CATEGORY, DEFAULT_FUNCTIONAL_ZONE, MAX_DISPLAY_CATEGORY_NAME_LENGTH, SPACE_DISPLAY_CATEGORIES,
+  DEFAULT_FUNCTIONAL_ZONE, MAX_DISPLAY_CATEGORY_NAME_LENGTH,
   allocateCustomCategoryColor, assignedDisplayCategory, clearDisplayCategory, clearHeightOrDefault,
   customDisplayCategory, displayCategoryLabel, displayCategoryOptions,
   isCustomDisplayCategory, savedCustomCategoryColor, validateFunctionalZoneName,
@@ -44,6 +49,7 @@ import { hasStructuralContent, zoneStructuralContent } from '~/utils/spatial/zon
 import type { GeometryGuardDecision, GeometryGuardRow, GeometryGuardVariant } from '~/utils/spatial/zoneContent'
 import { intersectRings, planColumnCutouts, unionRings } from '~/utils/spatial/boolean'
 import { planSplitGeometry } from '~/utils/spatial/splitReassign'
+import { isCanvasSyncUnsaved, productCanvasEntryBlocker, productCanvasRouteQuery } from '~/utils/productCanvas'
 
 const CONTOUR_DRAG_THRESHOLD_PX = 3
 const notifyService = useNotify()
@@ -139,16 +145,21 @@ const measureError = ref('')
 const measureResume = ref(false)
 let measureErrorTimer: ReturnType<typeof setTimeout> | null = null
 const calibrationLength = ref(1200), calibrationInput = ref<HTMLInputElement | null>(null)
-const drag = ref<{ zoneId: string; index: number; polygon: Array<[number, number]>; initial?: Array<[number, number]>; start?: ContourPoint; operation?: ContourOperation; inserted?: boolean; uniformScale?: boolean; uniformScaleInvalid?: boolean; rotation?: { center: ContourPoint; startAngle: number; angle: number } } | null>(null)
+const drag = ref<{ zoneId: string; index: number; polygon: Array<[number, number]>; initial?: Array<[number, number]>; start?: ContourPoint; operation?: ContourOperation; inserted?: boolean; cornerScale?: boolean; uniformScale?: boolean; scaleInvalid?: boolean; rotation?: { center: ContourPoint; startAngle: number; angle: number } } | null>(null)
 const selectedVertex = ref<{ zoneId: string; index: number } | null>(null)
+const dimensionEditing = ref<{ zoneId: string; edgeVertexIds: [string, string]; vertexId: string; initialLength: number; screen: { x: number; y: number }; polygonRevision: string } | null>(null)
+const dimensionInputValue = ref('')
+const dimensionInputRef = ref<HTMLInputElement | null>(null)
 const axisGuides = ref<AxisGuides | null>(null)
 // Stays false while the camera is only auto-fitted; manual pan/zoom disables resize refit.
 const cameraTouched = ref(false)
 const shiftPressed = ref(false)
+const altPressed = ref(false)
 const scalePointer = ref<ContourPoint | null>(null)
 const rotatePointer = ref<ContourPoint | null>(null)
 watch(selectedId, () => {
   selectedVertex.value = null
+  closeDimensionEdit()
   axisGuides.value = null
   if (drag.value?.rotation) cancelRotationDrag()
 }, { flush: 'sync' })
@@ -309,7 +320,7 @@ const obstacleDraftPreview = computed(() => {
   const kind = activeConstraintKind.value
   const startW = { x: start.x, y: start.y }
   const endW = { x: current.x, y: current.y }
-  const obstacle = kind === 'WINDOW' ? windowOnWall(zone, startW, endW) : kind === 'DOOR_CLEARANCE' ? doorClearanceObstacle(zone.id, startW, endW) : rectangleObstacle(zone.id, kind, startW, endW)
+  const obstacle = kind === 'WINDOW' ? windowOnWall(zone, startW, endW) : kind === 'DOOR_CLEARANCE' ? doorClearanceObstacle(zone.id, startW, endW) : kind === 'DOUBLE_DOOR' ? doubleDoorOnWall(zone, startW, endW) : kind === 'SLIDING_DOOR' ? slidingDoorOnWall(zone, startW, endW) : rectangleObstacle(zone.id, kind, startW, endW)
   return obstacle?.geometry ?? null
 })
 const annotationDraftPreview = computed(() => {
@@ -373,7 +384,7 @@ function toggleAnnotationPopover(kind: AnnotationPopoverKind) {
   if (!calibrated.value) { notify('请先完成尺寸校准后再进行标注', { type: 'warning' }); return }
   openAnnotationPopover.value = openAnnotationPopover.value === kind ? null : kind
 }
-function startAnnotationConstraint(kind: 'COLUMN' | 'DOOR_OPENING' | 'DOOR_CLEARANCE' | 'WINDOW' | 'NO_PLACEMENT') {
+function startAnnotationConstraint(kind: 'COLUMN' | 'DOOR_OPENING' | 'DOOR_CLEARANCE' | 'DOUBLE_DOOR' | 'SLIDING_DOOR' | 'WINDOW' | 'NO_PLACEMENT') {
   if (readOnly.value || !selected.value || !calibrated.value) return
   cancelCalibration(); cancelTrace(); if (sketching.value) cancelSketch()
   drag.value = null; annotationDrag.value = null; resetAnnotationPolyPoints()
@@ -478,14 +489,6 @@ const labelNameSuggestions = computed(() => {
 })
 const categoryApi = useWorkspaceApi()
 const categoryRules = ref(new Map<string, ProjectSpaceCategory>())
-const categoryManager = ref<HTMLDialogElement | null>(null)
-const addCategoryDialog = ref<HTMLDialogElement | null>(null)
-const addCategoryInput = ref<HTMLInputElement | null>(null)
-const addCategoryName = ref('')
-const addCategoryError = ref('')
-const addCategoryBusy = ref(false)
-const addCategoryTargetZoneId = ref('')
-const categoryToRemove = ref('')
 const categoryError = ref('')
 const categoryLoading = ref(false), archivingCategory = ref(false), savingCategory = ref(false)
 const pendingCategoryName = ref('')
@@ -546,21 +549,9 @@ watch(categoryContext, () => {
   categoryRules.value = new Map()
   categoryError.value = ''
   categoryLoading.value = false
-  categoryManager.value?.close()
   void loadProjectCategories()
 }, { immediate: true })
 watch(() => [store.workspaceId, store.canvasRevision], discardArchivedCategories)
-watch(projectCategories, categories => {
-  if (!categories.some(item => item.name === categoryToRemove.value)) categoryToRemove.value = categories[0]?.name || ''
-}, { immediate: true })
-
-function openCategoryManager() {
-  if (!canBatchEdit.value) return
-  categoryError.value = ''
-  categoryToRemove.value = projectCategories.value[0]?.name || ''
-  categoryManager.value?.showModal()
-  void loadProjectCategories()
-}
 
 function applyProjectCategoryRule(rule: ProjectSpaceCategory) {
   categoryRequest++
@@ -569,28 +560,48 @@ function applyProjectCategoryRule(rule: ProjectSpaceCategory) {
   discardArchivedCategories()
 }
 
-async function archiveCategory() {
+function canDeleteLabelCategory(option: { value: string; label: string }) {
+  if (!isCustomDisplayCategory(option.value)) return false
+  const name = option.label
+  if (pendingCategoryName.value === name) return true
+  return categoryRules.value.get(name)?.available === true
+}
+
+async function removeLabelCategory(option: { value: string; label: string }) {
+  if (!canBatchEdit.value || archivingCategory.value || !canDeleteLabelCategory(option)) return
+  const name = option.label
+  if (pendingCategoryName.value === name) {
+    pendingCategoryName.value = ''
+    if (labelCategory.value === option.value) {
+      labelCategory.value = DEFAULT_FUNCTIONAL_ZONE
+      labelCategoryColor.value = null
+    }
+    return
+  }
   const projectId = workspace.currentProjectId
-  const name = categoryToRemove.value
-  if (!projectId || !name || archivingCategory.value || categoryLoading.value || !canBatchEdit.value) return
+  if (!projectId) return
   const context = categoryContext.value
   archivingCategory.value = true
-  categoryError.value = ''
   try {
     const rule = await categoryApi.archiveSpaceCategory(projectId, name)
     if (context !== categoryContext.value) return
     applyProjectCategoryRule(rule)
-    if (labelCategory.value === customDisplayCategory(name)) chooseLabelCategory(DEFAULT_FUNCTIONAL_ZONE)
-    categoryManager.value?.close()
-    notify(`已删除功能分区「${name}」，相关空间已回到「其他区」`, { type: 'success' })
+    if (labelCategory.value === option.value) {
+      labelCategory.value = DEFAULT_FUNCTIONAL_ZONE
+      labelCategoryColor.value = null
+    }
+    if (pendingCategoryName.value === name) pendingCategoryName.value = ''
+    notify(`已删除功能分区「${name}」，相关空间已自动归到「其他区」`, { type: 'success' })
   } catch (error) {
-    if (context === categoryContext.value) categoryError.value = error instanceof Error ? error.message : '删除功能分区失败'
+    if (context === categoryContext.value) notify(error instanceof Error ? error.message : '删除功能分区失败', { type: 'error' })
   } finally {
     archivingCategory.value = false
   }
 }
 
-const labelCategoryOptions = computed(() => displayCategoryOptions(projectCategories.value, labelCategory.value))
+const labelCategoryOptions = computed(() => displayCategoryOptions(projectCategories.value, labelCategory.value, {
+  customFirst: workspace.currentFloor?.spaceMode === 'DOCUMENT_MANUAL',
+}))
 
 function displayCategoryPatch(value: string, color?: string | null): Partial<ZoneObject> {
   const projectCategory = projectCategories.value.find(rule => customDisplayCategory(rule.name) === value)
@@ -623,6 +634,10 @@ const advancingLayout = ref(false)
 const confirmingAll = ref(false)
 const confirmingReviewId = ref<string | null>(null)
 const overlapEnterDialog = ref<{ zoneId: string; zoneName: string; overlapNames: string[] } | null>(null)
+const clearAllSpacesOpen = ref(false)
+const clearAllSpacesBusy = ref(false)
+const clearAllSpacesError = ref('')
+const clearAllSpacesCancelButton = ref<HTMLButtonElement | null>(null)
 interface GeometryGuardPending {
   title: string
   description: string
@@ -641,6 +656,9 @@ watch([() => router.currentRoute.value.fullPath, () => workspace.currentFloorId,
   confirmingAll.value = false
   confirmingReviewId.value = null
   overlapEnterDialog.value = null
+  clearAllSpacesOpen.value = false
+  clearAllSpacesBusy.value = false
+  clearAllSpacesError.value = ''
   roomActionMenu.value = null
   spatialCanvas.value?.cancelMarquee()
   clearMarqueeSelection()
@@ -649,6 +667,7 @@ watch([() => router.currentRoute.value.fullPath, () => workspace.currentFloorId,
 onBeforeUnmount(() => {
   reviewContextVersion++
   cancelGeometryGuard()
+  window.removeEventListener('keydown', onClearAllSpacesKeydown, true)
   notifyService.dismissScope('space-review')
 })
 
@@ -809,9 +828,31 @@ function closeOverlapEnterDialog() {
   overlapEnterDialog.value = null
   store.cancelRoomLayoutPaste()
 }
-function onEnterProductCanvas() {
-  const floorId = workspace.currentFloorId
-  router.push(productCanvasRoute(floorId, undefined, route.query))
+const productCanvasTargetZoneId = computed(() => {
+  const routeZone = typeof route.query.zoneId === 'string' ? route.query.zoneId : ''
+  return selectedId.value || store.zones.find(zone => zone.id === routeZone)?.id || store.activeZoneId || store.zones[0]?.id || ''
+})
+const productCanvasTargetBlocker = computed(() => {
+  const zoneId = productCanvasTargetZoneId.value
+  if (!zoneId) return null
+  return productCanvasEntryBlocker({
+    zone: store.zones.find(zone => zone.id === zoneId),
+    furniture: store.furnitureForZone(zoneId),
+    unsaved: isCanvasSyncUnsaved(store),
+  })
+})
+async function onEnterProductCanvas() {
+  const floorId = workspace.currentFloorId || store.workspaceId
+  if (!floorId) { notify('请先创建或选择项目与楼层', { type: 'warning' }); return }
+  const zoneId = productCanvasTargetZoneId.value
+  if (!zoneId) { notify('请先识别或新建空间后再进入产品画布', { type: 'warning' }); return }
+  const blocker = productCanvasTargetBlocker.value
+  if (blocker) { notify(blocker.message, { type: 'warning' }); return }
+  await router.push({ path: '/product-canvas', query: productCanvasRouteQuery({
+    projectId: workspace.currentProjectId || undefined,
+    floorId,
+    zoneId,
+  }) })
 }
 
 async function onAdvanceLayout() {
@@ -956,7 +997,7 @@ const scaleWidth = computed(() => 2000 * camera.value.zoom)
 const zoomPercent = computed(() => Math.round(camera.value.zoom / fittedZoom.value * 100))
 const scaleDragHint = computed(() => {
   const draft = drag.value
-  if (!draft?.uniformScale || !draft.initial || !scalePointer.value || !calibrated.value) return null
+  if ((!draft?.cornerScale && !draft?.uniformScale) || !draft.initial || !scalePointer.value || !calibrated.value) return null
   const initial = draft.initial, current = draft.polygon
   if (initial.length < 3 || current.length !== initial.length) return null
   const rectangle = initial.length === 4 && !!scene.value.spaces.find(space => space.spaceId === draft.zoneId)?.rectangleFrame
@@ -971,15 +1012,24 @@ const scaleDragHint = computed(() => {
   const width = rectangle ? length(current, 0) : currentBounds.width
   const depth = rectangle ? length(current, 1) : currentBounds.depth
   const screen = toScreen(scalePointer.value, scene.value.workingCoordinateSystem, camera.value)
+  const isUniform = !!draft.uniformScale
   return {
-    text: `等比缩放 ${percent}% · ${Math.round(width).toLocaleString()} × ${Math.round(depth).toLocaleString()} mm`,
+    text: `${isUniform ? `等比缩放 ${percent}%` : '缩放'} · ${Math.round(width).toLocaleString()} × ${Math.round(depth).toLocaleString()} mm`,
     style: {
       left: Math.max(8, Math.min(screen.x + 16, Math.max(8, viewport.value.width - 270))) + 'px',
       top: Math.max(8, Math.min(screen.y + 16, Math.max(8, viewport.value.height - 58))) + 'px',
     },
   }
 })
-const scaleOriginalRing = computed(() => drag.value?.uniformScale && scalePointer.value ? drag.value.initial || null : null)
+const scaleOriginalRing = computed(() => (drag.value?.cornerScale || drag.value?.uniformScale) && scalePointer.value ? drag.value.initial || null : null)
+const dimensionEditStyle = computed(() => {
+  const editing = dimensionEditing.value
+  if (!editing) return {}
+  return {
+    left: Math.max(8, Math.min(editing.screen.x - 75, Math.max(8, viewport.value.width - 220))) + 'px',
+    top: Math.max(8, Math.min(editing.screen.y + 14, Math.max(8, viewport.value.height - 64))) + 'px',
+  }
+})
 
 /** 拖拽旋转时跟随指针的角度气泡（飞书式）。 */
 const rotateDragHint = computed(() => {
@@ -1012,7 +1062,7 @@ watch(tool, (value, previous) => {
     columnDrafts.value = []
     columnDraftRedo.value = []
   }
-  if (value !== 'edit') { selectedVertex.value = null; axisGuides.value = null }
+  if (value !== 'edit') { selectedVertex.value = null; closeDimensionEdit(); axisGuides.value = null }
 })
 watch(selectedId, id => {
   closeLabelEdit()
@@ -1445,6 +1495,72 @@ function deleteMarqueeSelectedSpaces() {
   if (!toolbarBatchDeleteCount.value || reviewActionBlocked.value) return
   void deleteCheckedSpaces([...marqueeSelectedIds.value])
 }
+const clearSpacesButtonDisabled = computed(() => !canBatchEdit.value || !zones.value.length || reviewActionBlocked.value)
+const clearSpacesButtonHint = computed(() => {
+  if (!zones.value.length) return '当前楼层暂无空间可清除'
+  if (reviewActionBlocked.value) return '画布正在操作或保存中，请稍后重试'
+  return '清除当前楼层全部空间及其内容和关联购物车选品'
+})
+const lockedClearZones = computed(() => zones.value.filter(zone => zone.locked))
+const clearAllSpacesItems = computed(() => zones.value.map(zone => ({
+  id: zone.id,
+  name: zone.name?.trim() || '未命名空间',
+  locked: Boolean(zone.locked),
+  furnitureCount: store.furnitureForZone(zone.id).length,
+})))
+const clearAllSpacesConfirmedIds = ref<string[]>([])
+const clearAllSpacesScopeChanged = computed(() => clearAllSpacesConfirmedIds.value.length !== zones.value.length
+  || clearAllSpacesConfirmedIds.value.some(id => !zones.value.some(zone => zone.id === id)))
+const canConfirmClearAllSpaces = computed(() => clearAllSpacesOpen.value && !clearAllSpacesBusy.value
+  && !lockedClearZones.value.length && !clearSpacesButtonDisabled.value)
+function openClearAllSpacesDialog() {
+  if (clearSpacesButtonDisabled.value) return
+  clearAllSpacesError.value = ''
+  clearAllSpacesConfirmedIds.value = zones.value.map(zone => zone.id)
+  clearAllSpacesOpen.value = true
+  void nextTick(() => clearAllSpacesCancelButton.value?.focus())
+}
+function closeClearAllSpacesDialog() {
+  if (clearAllSpacesBusy.value) return
+  clearAllSpacesOpen.value = false
+  clearAllSpacesError.value = ''
+}
+function onClearAllSpacesKeydown(event: KeyboardEvent) {
+  if (event.key !== 'Escape' || !clearAllSpacesOpen.value || clearAllSpacesBusy.value) return
+  event.preventDefault()
+  event.stopPropagation()
+  closeClearAllSpacesDialog()
+}
+async function confirmClearAllSpaces() {
+  if (!canConfirmClearAllSpaces.value) return
+  if (clearAllSpacesScopeChanged.value) {
+    clearAllSpacesError.value = '当前楼层的空间已变化，请关闭窗口并重新核对清除范围'
+    return
+  }
+  const context = reviewContextVersion
+  const zoneIds = clearAllSpacesConfirmedIds.value
+  clearAllSpacesBusy.value = true
+  clearAllSpacesError.value = ''
+  try {
+    const deleted = await store.deleteZones(zoneIds)
+    if (context !== reviewContextVersion) return
+    if (!deleted) {
+      clearAllSpacesError.value = lockedClearZones.value.length
+        ? '存在已锁定空间，请先解锁后再清除'
+        : (store.syncError || '清除空间失败，请稍后重试')
+      return
+    }
+    selectedId.value = null
+    selectedVertex.value = null
+    focusedZoneId.value = null
+    clearMarqueeSelection()
+    closeLabelEdit()
+    clearAllSpacesOpen.value = false
+    notify(`已清除全部 ${zoneIds.length} 个空间及其内容和关联选品，可通过“撤销”恢复`, { type: 'success' })
+  } finally {
+    if (context === reviewContextVersion) clearAllSpacesBusy.value = false
+  }
+}
 function deleteSelectedSpace() {
   if (selectedId.value) deleteSpace(selectedId.value)
 }
@@ -1457,65 +1573,6 @@ function notify(value: string, opts?: { type?: NotifyType; duration?: number; pl
     scopeId: 'space-review',
     className: 'review-toast',
   })
-}
-function changeReviewDisplayCategory(event: Event) {
-  const input = event.target as HTMLSelectElement
-  const zone = selected.value
-  if (!zone || !canBatchEdit.value || zone.locked || store.canvasCartBusy) return
-  if (input.value === ADD_DISPLAY_CATEGORY) {
-    input.value = assignedDisplayCategory(zone)
-    openAddCategoryDialog(zone)
-    return
-  }
-  store.updateObject(zone.id, { ...displayCategoryPatch(input.value), displayCategoryManual: true })
-}
-function openAddCategoryDialog(zone: ZoneObject) {
-  addCategoryTargetZoneId.value = zone.id
-  addCategoryName.value = ''
-  addCategoryError.value = ''
-  void loadProjectCategories()
-  void nextTick(() => {
-    addCategoryDialog.value?.showModal()
-    addCategoryInput.value?.focus()
-  })
-}
-function resetAddCategoryDialog() {
-  if (addCategoryBusy.value) return
-  addCategoryName.value = ''
-  addCategoryError.value = ''
-  addCategoryTargetZoneId.value = ''
-}
-async function submitAddCategory() {
-  if (addCategoryBusy.value) return
-  const validation = validateFunctionalZoneName(addCategoryName.value, projectCategories.value.map(rule => rule.name))
-  if (validation) { addCategoryError.value = validation; return }
-  const projectId = workspace.currentProjectId
-  if (!projectId) { addCategoryError.value = '请先选择项目'; return }
-  const name = addCategoryName.value.trim()
-  const context = categoryContext.value
-  addCategoryBusy.value = true
-  addCategoryError.value = ''
-  try {
-    const rule = await categoryApi.activateSpaceCategory(projectId, name)
-    if (context !== categoryContext.value) return
-    applyProjectCategoryRule(rule)
-    const target = store.zones.find(zone => zone.id === addCategoryTargetZoneId.value)
-    if (target && canBatchEdit.value && !target.locked && !store.canvasCartBusy) {
-      store.updateObject(target.id, {
-        displayCategory: customDisplayCategory(rule.name),
-        displayCategoryColor: rule.color || allocateCustomCategoryColor(store.zones),
-        displayCategoryGeneration: rule.generation ?? undefined,
-        displayCategoryManual: true,
-      })
-    }
-    addCategoryBusy.value = false
-    addCategoryDialog.value?.close()
-    notify(`已新增功能分区「${rule.name}」`, { type: 'success' })
-  } catch (error) {
-    addCategoryError.value = error instanceof Error ? error.message : '新增功能分区失败'
-  } finally {
-    addCategoryBusy.value = false
-  }
 }
 function startCalibration() {
   if (readOnly.value) return
@@ -1543,20 +1600,28 @@ async function applyCalibration(length: number) {
     notify('参考点不能重合，实际长度必须大于零', { type: 'error' })
     return
   }
-  const rows = store.zones
+  // 只有当前底图关联且本次会实际改变几何的空间需要内容拦截；其他底图或独立空间保持原样。
+  const drawing = store.files[0]
+  const matchedPlan = drawing && store.floorPlan && drawingMatchesPlan(drawing, store.floorPlan) ? store.floorPlan : null
+  const basis = resolveReviewDrawingBasis(drawing, matchedPlan)
+  const nextScale = basis.mmPerSourceUnit * (length / distance)
+  const calibrationTargets = store.zones.filter(zone => zoneCalibrationScale(
+    zone, basis, nextScale, zoneFollowsCalibrationDrawing(zone, drawing, matchedPlan),
+  ).geometryChanged)
+  const rows = calibrationTargets
     .map(zone => zoneGuardRow(zone))
     .filter((row): row is GeometryGuardRow => !!row)
   const context = reviewContextVersion
   const decisions = await requestGeometryGuard(
     '尺寸校准会改变空间面积',
-    '尺寸校准将按新比例调整图纸与全部空间，未列出的空间会自动完成校准。以下空间已有结构类对象，请为每个空间选择「撤销」（保持原几何与对象不变）或「清空」（应用校准并清空该空间的结构类对象）。',
+    '尺寸校准将按新比例调整当前底图关联的空间，其他底图或未关联空间保留原尺寸。以下空间已有结构类对象，请为每个空间选择「撤销」（保持原几何与对象不变）或「清空」（应用校准并清空该空间的结构类对象）。',
     rows,
   )
   if (context !== reviewContextVersion) return
   if (decisions === null) { notify('已取消尺寸校准，空间与对象保持不变'); return }
   const excluded = guardDecisionsBy(decisions, 'undo')
   const clearIds = guardDecisionsBy(decisions, 'clear')
-  if (excluded.length && store.zones.some(zone => zone.reviewUnit !== 'mm')) {
+  if (excluded.length && store.zones.some(zone => excluded.includes(zone.id) && zone.reviewUnit !== 'mm')) {
     notify('首次校准必须统一应用到全部空间，不能仅撤销部分空间；请改选「清空」或取消本次操作', { type: 'error' })
     return
   }
@@ -1640,8 +1705,9 @@ function pointerDown(point: { x: number; y: number }) {
   pointHover.value = null
   openSketchPopover.value = false
   openAnnotationPopover.value = null
+  closeDimensionEdit()
   if (drag.value && !drag.value.operation && drag.value.index >= 0 && !drag.value.start) {
-    drag.value.start = { x: point.x, y: drag.value.uniformScale && calibrated.value ? -point.y : point.y }
+    drag.value.start = { x: point.x, y: (drag.value.cornerScale || drag.value.uniformScale) && calibrated.value ? -point.y : point.y }
   }
   closeLabelEdit()
   if (measuring.value) {
@@ -2061,9 +2127,91 @@ function insertVertex(zoneId: string, index: number) {
   axisGuides.value = null
   drag.value = { zoneId, index: index + 1, polygon, inserted: true }
 }
+function closeDimensionEdit() {
+  dimensionEditing.value = null
+  dimensionInputValue.value = ''
+}
+function openDimensionEdit(zoneId: string, edgeVertexIds: [string, string], screen: { x: number; y: number }) {
+  if (readOnly.value || store.canvasCartBusy || geometryGuard.value || tool.value !== 'edit') return
+  const selection = selectedVertex.value
+  if (!selection || selection.zoneId !== zoneId) return
+  const zone = store.zones.find(item => item.id === zoneId)
+  if (!zone?.polygon || zone.locked) return
+  const geometry = geometryForZone(zone)
+  const vertexId = geometry.outerVertexIds[selection.index]
+  if (!vertexId || (vertexId !== edgeVertexIds[0] && vertexId !== edgeVertexIds[1])) return
+  const aIndex = geometry.outerVertexIds.indexOf(edgeVertexIds[0])
+  const bIndex = geometry.outerVertexIds.indexOf(edgeVertexIds[1])
+  if (aIndex < 0 || bIndex < 0) return
+  const a = zone.polygon[aIndex]!, b = zone.polygon[bIndex]!
+  const len = Math.hypot(b[0] - a[0], b[1] - a[1])
+  if (!(len > 0)) return
+  dimensionEditing.value = { zoneId, edgeVertexIds, vertexId, initialLength: len, screen, polygonRevision: JSON.stringify([zone.polygon, geometry.outerVertexIds]) }
+  dimensionInputValue.value = String(Number(len.toFixed(6)))
+  nextTick(() => {
+    dimensionInputRef.value?.focus()
+    dimensionInputRef.value?.select()
+  })
+}
+async function applyDimensionEdit() {
+  const editing = dimensionEditing.value
+  if (!editing) return
+  if (readOnly.value || store.canvasCartBusy || geometryGuard.value) { closeDimensionEdit(); return }
+  const val = Number(dimensionInputValue.value)
+  if (!Number.isFinite(val) || !(val > MIN_VALID_EDGE_LENGTH_MM)) {
+    notify(`请输入大于 ${MIN_VALID_EDGE_LENGTH_MM} mm 的有效边长数值`, { type: 'warning' })
+    return
+  }
+  const zone = store.zones.find(item => item.id === editing.zoneId)
+  if (!zone?.polygon || zone.locked) { closeDimensionEdit(); return }
+  const geometry = geometryForZone(zone)
+  const polygonRevision = JSON.stringify([zone.polygon, geometry.outerVertexIds])
+  if (polygonRevision !== editing.polygonRevision) {
+    closeDimensionEdit()
+    notify('轮廓已变化，请重新选择要修改的边', { type: 'warning' })
+    return
+  }
+  if (Math.abs(val - editing.initialLength) < 0.000001) { closeDimensionEdit(); return }
+  const space = scene.value.spaces.find(item => item.spaceId === zone.id)
+  const nextPolygon = resizeEdgeFromVertex(
+    zone.polygon,
+    geometry.outerVertexIds,
+    editing.edgeVertexIds,
+    editing.vertexId,
+    val,
+    space?.rectangleFrame ?? null,
+  )
+  if (!nextPolygon) { notify('边长数值无效，无法更新轮廓', { type: 'error' }); return }
+  const problem = ringProblem(nextPolygon)
+  if (problem) { notify('轮廓未更新：' + problem, { type: 'error' }); return }
+  const row = zoneGuardRow(zone)
+  const context = reviewContextVersion
+  closeDimensionEdit()
+  const decisions = await requestGeometryGuard(
+    '修改边长会改变空间边框与面积',
+    '按输入边长调整将改变该空间轮廓与面积。请选择撤销（保持原轮廓与对象不变）或清空（应用新轮廓并清空该空间的结构类对象）。',
+    row ? [row] : [],
+  )
+  if (context !== reviewContextVersion) return
+  if (decisions === null) { notify('已取消本次边长修改，空间与对象保持不变'); return }
+  const decision = decisions[zone.id]
+  if (decision === 'undo') { notify('已撤销本次边长修改，空间与对象保持不变'); return }
+  const current = store.zones.find(item => item.id === editing.zoneId)
+  if (!current?.polygon || JSON.stringify([current.polygon, geometryForZone(current).outerVertexIds]) !== editing.polygonRevision) {
+    notify('轮廓已变化，请重新选择要修改的边', { type: 'warning' })
+    return
+  }
+  const saveProblem = await store.updateZonePolygon(zone.id, nextPolygon, decision === 'clear' ? [zone.id] : [])
+  if (saveProblem) { notify('边长未保存：' + saveProblem, { type: 'error' }); return }
+  const updatedZone = store.zones.find(item => item.id === editing.zoneId)
+  const nextVertexIndex = updatedZone ? geometryForZone(updatedZone).outerVertexIds.indexOf(editing.vertexId) : -1
+  selectedVertex.value = nextVertexIndex >= 0 ? { zoneId: editing.zoneId, index: nextVertexIndex } : null
+  notify(`边长已更新为 ${val.toLocaleString(undefined, { maximumFractionDigits: 6 })} mm${decision === 'clear' ? '；已清空该空间的结构类对象' : ''}`, { type: 'success' })
+}
 function traceKey(event: KeyboardEvent) {
   if (store.canvasCartBusy) return
   shiftPressed.value = event.shiftKey
+  altPressed.value = event.altKey
   // 模板等弹层打开时不响应画布快捷键，避免在弹层内撤销或删除底层空间。
   if (event.defaultPrevented || document.querySelector('[aria-modal="true"], dialog:modal')) return
   if (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'z') {
@@ -2134,6 +2282,7 @@ function traceKey(event: KeyboardEvent) {
   }
   if (event.key === 'Escape' && calibrating.value) { event.preventDefault(); cancelCalibration(); return }
   if (event.key === 'Escape' && isBooleanTool.value) { event.preventDefault(); cancelBoolean(); return }
+  if (event.key === 'Escape' && dimensionEditing.value) { event.preventDefault(); event.stopPropagation(); closeDimensionEdit(); return }
   if (event.key === 'Escape' && tool.value === 'edit') { event.preventDefault(); exitEditMode(); return }
   if (event.key === 'Escape' && (spatialCanvas.value?.cancelMarquee() || marqueeSelectedIds.value.length)) {
     event.preventDefault()
@@ -2157,8 +2306,8 @@ function traceKey(event: KeyboardEvent) {
     } else deleteSelectedSpace()
   }
 }
-function keyUp(event: KeyboardEvent) { shiftPressed.value = event.shiftKey }
-function cancelInteraction() { drag.value = null; selectedVertex.value = null; axisGuides.value = null; sketchDrag.value = null; pointHover.value = null; closeLabelEdit(); shiftPressed.value = false; scalePointer.value = null; rotatePointer.value = null; temporaryPanning.value = false; annotationPolyPointerUp() }
+function keyUp(event: KeyboardEvent) { shiftPressed.value = event.shiftKey; altPressed.value = event.altKey }
+function cancelInteraction() { drag.value = null; selectedVertex.value = null; closeDimensionEdit(); axisGuides.value = null; sketchDrag.value = null; pointHover.value = null; closeLabelEdit(); shiftPressed.value = false; altPressed.value = false; scalePointer.value = null; rotatePointer.value = null; temporaryPanning.value = false; annotationPolyPointerUp() }
 function startTransform(zoneId: string, operation: ContourOperation, point: ContourPoint) {
   if (readOnly.value || calibrating.value || tracing.value || sketching.value) return
   selectedVertex.value = null
@@ -2191,15 +2340,12 @@ function selectVertex(zoneId: string, vertexId: string, modifiers?: { uniformSca
   if (!zone?.polygon) return
   const index = geometryForZone(zone).outerVertexIds.indexOf(vertexId)
   if (index >= 0) {
+    closeDimensionEdit()
     selectedVertex.value = { zoneId, index }
     axisGuides.value = null
     const polygon = zone.polygon.map(([x, y]): [number, number] => [x, y])
-    if (modifiers?.uniformScale) {
-      drag.value = { zoneId, index, polygon, initial: polygon.map(([x, y]): [number, number] => [x, y]), uniformScale: true }
-      scalePointer.value = null
-      return
-    }
-    drag.value = { zoneId, index, polygon }
+    drag.value = { zoneId, index, polygon, initial: polygon.map(([x, y]): [number, number] => [x, y]), cornerScale: true, uniformScale: !!modifiers?.uniformScale }
+    scalePointer.value = null
   }
 }
 function pointerMove(point: { x: number; y: number }) {
@@ -2239,7 +2385,7 @@ function pointerMove(point: { x: number; y: number }) {
     draft.polygon = deg ? (rotateRing(draft.initial, deg, center) ?? draft.initial) : draft.initial.map(([x, y]): [number, number] => [x, y])
     return
   }
-  if (!draft.uniformScale && !draft.operation && draft.index >= 0 && draft.start) {
+  if (!draft.cornerScale && !draft.uniformScale && !draft.operation && draft.index >= 0 && draft.start) {
     const distance = Math.hypot(point.x - draft.start.x, point.y - draft.start.y) * camera.value.zoom
     if (distance < CONTOUR_DRAG_THRESHOLD_PX) {
       if (!draft.inserted) {
@@ -2250,21 +2396,22 @@ function pointerMove(point: { x: number; y: number }) {
     }
   }
   let current = { x: point.x, y: calibrated.value ? -point.y : point.y }
-  if (draft.uniformScale && draft.start && draft.initial) {
+  if ((draft.cornerScale || draft.uniformScale) && draft.start && draft.initial) {
     // start 与 current 同属轮廓坐标，先判定位移，避免点击或拖回时重建原轮廓。
     if (Math.hypot(current.x - draft.start.x, current.y - draft.start.y) * camera.value.zoom < CONTOUR_DRAG_THRESHOLD_PX) {
       draft.polygon = draft.initial
-      draft.uniformScaleInvalid = false
+      draft.scaleInvalid = false
       scalePointer.value = null
       return
     }
     scalePointer.value = { ...point }
     const rectangle = scene.value.spaces.find(space => space.spaceId === draft.zoneId)?.rectangleFrame
+    const isUniform = !!draft.uniformScale
     const scaled = rectangle && draft.initial.length === 4
-      ? scaleRectangleContourUniform(draft.initial, draft.index, draft.start, current)
-      : scalePolygonContourUniform(draft.initial, draft.index, draft.start, current)
-    if (scaled) { draft.polygon = scaled; draft.uniformScaleInvalid = false }
-    else draft.uniformScaleInvalid = true
+      ? (isUniform ? scaleRectangleContourUniform : scaleRectangleContourFree)(draft.initial, draft.index, draft.start, current)
+      : (isUniform ? scalePolygonContourUniform : scalePolygonContourFree)(draft.initial, draft.index, draft.start, current)
+    if (scaled) { draft.polygon = scaled; draft.scaleInvalid = false }
+    else draft.scaleInvalid = true
   } else if (draft.operation && draft.start && draft.initial) {
     if (Math.hypot(current.x - draft.start.x, current.y - draft.start.y) * camera.value.zoom < CONTOUR_DRAG_THRESHOLD_PX) {
       draft.polygon = draft.initial.map(([x, y]) => [x, y])
@@ -2302,7 +2449,7 @@ async function pointerUp() {
     }
     if (tool.value.startsWith('constraints-')) {
       const kind = activeConstraintKind.value
-      const obstacle = kind === 'WINDOW' ? windowOnWall(zone, startW, endW) : kind === 'DOOR_CLEARANCE' ? doorClearanceObstacle(zone.id, startW, endW) : rectangleObstacle(zone.id, kind, startW, endW)
+      const obstacle = kind === 'WINDOW' ? windowOnWall(zone, startW, endW) : kind === 'DOOR_CLEARANCE' ? doorClearanceObstacle(zone.id, startW, endW) : kind === 'DOUBLE_DOOR' ? doubleDoorOnWall(zone, startW, endW) : kind === 'SLIDING_DOOR' ? slidingDoorOnWall(zone, startW, endW) : rectangleObstacle(zone.id, kind, startW, endW)
       if (!obstacle) { notify(kind === 'WINDOW' ? '请沿选中空间的墙边拖出窗' : '标注尺寸无效，请重新拖绘', { type: 'warning' }); return }
       const problem = store.saveZoneObstacle(zone.id, obstacle)
       if (problem) { notify(problem, { type: 'error' }); return }
@@ -2394,7 +2541,7 @@ async function pointerUp() {
   }
   const zone = store.zones.find(item => item.id === draft.zoneId)
   const before = zone?.polygon
-  if (draft.uniformScale && draft.uniformScaleInvalid) {
+  if ((draft.cornerScale || draft.uniformScale) && draft.scaleInvalid) {
     // 零缩放、翻转或非法指针终点：放弃本次手势，不保存最后一个有效预览。
     drag.value = null
     return
@@ -2515,6 +2662,7 @@ function closePopoversOnOutsidePointerDown(event: PointerEvent) {
   openAnnotationPopover.value = null
 }
 onMounted(() => {
+  window.addEventListener('keydown', onClearAllSpacesKeydown, true)
   window.addEventListener('keydown', traceKey)
   window.addEventListener('keyup', keyUp)
   window.addEventListener('blur', cancelInteraction)
@@ -2576,8 +2724,9 @@ onBeforeUnmount(() => {
             :tools="toolStates" :pointer-tools="pointerTools" :zoom-percent="zoomPercent" :inert="!!tracing || !!sketching"
             :hide-history="readOnly" :history-blocked="historyBlocked" :undo-disabled="undoDisabled" :redo-disabled="redoDisabled"
             :hide-settings="pointCollecting" :batch-delete-count="toolbarBatchDeleteCount" :batch-delete-disabled="toolbarBatchDeleteDisabled"
+            :clear-spaces="{ disabled: clearSpacesButtonDisabled, hint: clearSpacesButtonHint }"
             @primary="onEnterRoom" @undo="undoEdit()" @redo="redoEdit()" @batch-delete="deleteMarqueeSelectedSpaces" @zoom-out="zoom(1 / 1.2)" @zoom-in="zoom(1.2)"
-            @zoom-percent="setZoomPercent" @fit="fit('selected')" @fit-all="fit('all')"
+            @zoom-percent="setZoomPercent" @fit="fit('selected')" @fit-all="fit('all')" @clear-spaces="openClearAllSpacesDialog"
           >
             <template #popover-sketch>
               <div v-if="openSketchPopover" class="toolbar-shape-popover" data-testid="sketch-popover" @click.stop>
@@ -2671,7 +2820,7 @@ onBeforeUnmount(() => {
             <button type="button" class="review-cancel-x" title="放弃未保存的轮廓并退出重描" aria-label="放弃未保存的轮廓并退出重描" @click="cancelTrace">×</button>
           </template>
           <template v-else>
-            <span>拖动顶点可吸附横/纵辅助线；点击 ＋ 补转折点。</span>
+            <span>拖动角点缩放（Alt 等比缩放），拖动边框调整边长；点击角点可输入边长数值；点击 ＋ 补转折点。</span>
             <button :disabled="!selectedVertex" title="也可选中顶点后按 Delete" @click="deleteSelectedVertex">删除顶点</button>
             <button :disabled="!selected" @click="startTrace">沿墙重描轮廓</button>
             <div class="review-tool-exit">
@@ -2710,35 +2859,21 @@ onBeforeUnmount(() => {
           <NotifyHost class="review-result-host" :scope-ids="['space-review']" />
         </div>
         <div class="review-canvas">
-          <div class="review-canvas-top">
-            <div v-if="selectedSpace && !pointCollecting" class="canvas-space-props" data-testid="canvas-space-props">
-              <strong :title="selectedSpace.name">{{ selectedSpace.name }}</strong>
-              <label v-if="selected">功能分区
-                <select :value="assignedDisplayCategory(selected)" :disabled="!canBatchEdit || selected.locked || store.canvasCartBusy"
-                  aria-label="功能分区" data-testid="review-display-category" @focus="void loadProjectCategories()" @change="changeReviewDisplayCategory">
-                  <optgroup label="常用分类">
-                    <option v-for="option in SPACE_DISPLAY_CATEGORIES" :key="option.value" :value="option.value">{{ option.label }}</option>
-                    <option v-if="selected.displayCategory && !isCustomDisplayCategory(selected.displayCategory) && !SPACE_DISPLAY_CATEGORIES.some(option => option.value === selected?.displayCategory)"
-                      :value="selected.displayCategory">{{ displayCategoryLabel(selected.displayCategory) }}</option>
-                  </optgroup>
-                  <optgroup v-if="projectCategories.length" label="项目自定义">
-                    <option v-for="entry in projectCategories" :key="entry.name" :value="customDisplayCategory(entry.name)">{{ entry.name }}</option>
-                  </optgroup>
-                  <option :value="ADD_DISPLAY_CATEGORY">＋ 新增分类</option>
-                </select>
-              </label>
-              <button v-if="canBatchEdit" type="button" class="review-category-manage" @click="openCategoryManager">管理分类</button>
-            </div>
-          </div>
           <span v-if="isExample" class="example-label">界面示例 · 演示几何</span>
           <SpatialCanvas ref="spatialCanvas" :scene="sceneForView" :camera="camera" :selected-space-id="selectedId" :selected-space-ids="marqueeSelectedIds" :selected-vertex-id="selectedVertex?.zoneId === selectedId ? selectedId + '-V-' + selectedVertex.index : null" :tool="tool" :obstacle-editing="false" :interaction-active="!!drag" :can-rotate="!readOnly && !store.canvasCartBusy && !geometryGuard && !selected?.locked" :problem-space-ids="problemSpaceIds" :space-colors="structureColors.byCanvasZoneId" :trace-color="traceColor"
-            :pointer-in-source-coordinates="calibrating || !!tracing || !!sketching || columnCutting || measuring" :measure-active="measuring" :measure-points="measurePoints" :measure-hover="measureHover" :axis-guides="axisGuides" :scale-modifier-active="tool === 'edit' && (shiftPressed || !!drag?.uniformScale)" :contour-original="scaleOriginalRing" :calibration-points="calibrationPoints" :trace-points="tracing?.points || sketchPreview || columnPoints" :trace-hover-active="!!tracing || columnCutting" :trace-hover="pointHover" :draft-rings="columnDrafts"
+            :pointer-in-source-coordinates="calibrating || !!tracing || !!sketching || columnCutting || measuring" :measure-active="measuring" :measure-points="measurePoints" :measure-hover="measureHover" :axis-guides="axisGuides" :scale-modifier-active="tool === 'edit' && (altPressed || !!drag?.uniformScale)" :contour-original="scaleOriginalRing" :calibration-points="calibrationPoints" :trace-points="tracing?.points || sketchPreview || columnPoints" :trace-hover-active="!!tracing || columnCutting" :trace-hover="pointHover" :draft-rings="columnDrafts"
             :annotation-zones="focusedZoneId ? zones.filter(z => z.id === focusedZoneId) : zones" :annotation-draft="annotationDraftPreview" :obstacle-draft="obstacleDraftPreview" :obstacle-draft-kind="activeConstraintKind"
             :fallback-image-url="imageUrl" :show-underlay="showUnderlay" :show-outline="showOutline"
             :show-dimensions="showDimensions" :underlay-opacity="underlayOpacity" :original-geometries="originalGeometries"
-            @viewport="onViewport" @update-camera="onCameraUpdate" @zoom-at="zoom" @pan-change="temporaryPanning = $event" @select-space="selectSpace" @marquee-select="onMarqueeSelect" @space-context-menu="onSpaceContextMenu" @space-label="onSpaceLabel" @select-vertex="selectVertex" @insert-vertex="insertVertex" @transform-start="startTransform" @rotate-start="startRotate" @pointer-cancel="cancelInteraction"
+            @viewport="onViewport" @update-camera="onCameraUpdate" @zoom-at="zoom" @pan-change="temporaryPanning = $event" @select-space="selectSpace" @marquee-select="onMarqueeSelect" @space-context-menu="onSpaceContextMenu" @space-label="onSpaceLabel" @select-vertex="selectVertex" @edit-dimension="openDimensionEdit" @insert-vertex="insertVertex" @transform-start="startTransform" @rotate-start="startRotate" @pointer-cancel="cancelInteraction"
             :annotation-hover-active="tool === 'region-poly'" :cursor-override="annotationPolyCursor"
             @pointer-down="pointerDown" @pointer-move="pointerMove" @pointer-up="pointerUp" @pointer-leave="pointerLeave" @blank-pointer-down="blankPointerDown" />
+          <div v-if="dimensionEditing" class="absolute z-30 flex items-center gap-1.5 rounded-md border border-accent bg-white px-2 py-1.5 text-xs shadow-panel" :style="dimensionEditStyle" data-testid="dimension-edit-popover" @pointerdown.stop>
+            <input ref="dimensionInputRef" v-model="dimensionInputValue" type="number" min="1" step="any" class="w-20 rounded border border-line px-1.5 py-0.5 text-xs text-ink outline-none focus:border-accent" aria-label="边长数值 (mm)" data-testid="dimension-length-input" @keydown.enter.prevent="applyDimensionEdit" @keydown.esc.prevent.stop="closeDimensionEdit">
+            <span class="text-[11px] text-muted">mm</span>
+            <button type="button" class="rounded bg-accent px-2 py-0.5 text-[11px] font-medium text-white" data-testid="dimension-length-confirm" @mousedown.prevent @click="applyDimensionEdit">确定</button>
+            <button type="button" class="rounded border border-line px-1.5 py-0.5 text-[11px] text-muted" data-testid="dimension-length-cancel" @mousedown.prevent @click="closeDimensionEdit">×</button>
+          </div>
           <div v-if="scaleDragHint" class="pointer-events-none absolute z-30 border border-line bg-white/95 px-2 py-1.5 text-[11px] text-[#4f493f] shadow-panel" :style="scaleDragHint.style" data-testid="contour-scale-hint">
             <div>{{ scaleDragHint.text }}</div>
             <div class="mt-0.5 text-[10px] text-muted">Esc 取消本次拖拽</div>
@@ -2791,9 +2926,16 @@ onBeforeUnmount(() => {
                   <span class="label-select-text">{{ labelCategoryOptions.find(item => item.value === labelCategory)?.label || displayCategoryLabel(labelCategory) }}</span><span class="label-caret">▾</span>
                 </button>
                 <div v-if="labelCategoryOpen" class="label-options" data-testid="label-category-options" role="listbox">
-                  <button v-for="option in labelCategoryOptions" :key="option.value" type="button" class="label-option" role="option" :aria-selected="option.value === labelCategory" :data-testid="'label-category-option-' + option.value" @click="chooseLabelCategory(option.value)">
-                    <i class="label-swatch" :style="labelSwatchStyle(option.value)"></i><span>{{ option.label }}</span>
-                  </button>
+                  <div v-for="option in labelCategoryOptions" :key="option.value" class="label-option-row">
+                    <button type="button" class="label-option" role="option" :aria-selected="option.value === labelCategory" :data-testid="'label-category-option-' + option.value" @click="chooseLabelCategory(option.value)">
+                      <i class="label-swatch" :style="labelSwatchStyle(option.value)"></i><span>{{ option.label }}</span>
+                    </button>
+                    <button v-if="canDeleteLabelCategory(option)" type="button" class="label-option-delete" :disabled="archivingCategory"
+                      :aria-label="`删除功能分区 ${option.label}`" :title="`删除功能分区 ${option.label}`" :data-testid="'label-category-delete-' + option.value"
+                      @click.stop="void removeLabelCategory(option)">
+                      <AppIcon name="trash" size="3.5" />
+                    </button>
+                  </div>
                   <div class="label-custom-category">
                     <template v-if="labelCustomAdding">
                       <input v-model="labelCustomName" data-testid="label-custom-category-input" aria-label="功能分区名称" :maxlength="MAX_DISPLAY_CATEGORY_NAME_LENGTH" placeholder="新功能分区名称" @keydown.enter.prevent="confirmCustomCategory">
@@ -2860,12 +3002,13 @@ onBeforeUnmount(() => {
         <div class="review-room-actions">
           <button v-if="!readOnly && manualReviewCount" class="review-all-button" type="button" :disabled="reviewActionBlocked" title="确认已人工核对全层空间；无法确认的空间会列出原因" data-testid="confirm-all-review" @click="confirmAllReviews">{{ confirmingAll ? '复核确认中…' : '一键复核（' + manualReviewCount + '）' }}</button>
           <button
-            v-else
             class="enter-product-canvas-button"
             type="button"
             :disabled="!zones.length"
-            :title="!zones.length ? '请先识别或新建空间' : undefined"
+            :aria-disabled="productCanvasTargetBlocker ? 'true' : undefined"
+            :title="!zones.length ? '请先识别或新建空间' : productCanvasTargetBlocker?.message || '进入产品画布'"
             data-testid="enter-product-canvas"
+            :data-zone-id="productCanvasTargetZoneId"
             @click="onEnterProductCanvas"
           >
             <span class="enter-product-canvas-label">进入产品画布</span>
@@ -2890,39 +3033,57 @@ onBeforeUnmount(() => {
         </div>
       </div>
     </div>
-    <dialog ref="addCategoryDialog" data-testid="add-category-dialog" aria-labelledby="add-space-category-title" class="mx-auto my-auto w-96 max-w-[90vw] rounded-lg border border-line bg-white p-5 text-ink shadow-panel backdrop:bg-black/25" @close="resetAddCategoryDialog" @cancel="event => { if (addCategoryBusy) event.preventDefault() }">
-      <form class="grid gap-3" @submit.prevent="submitAddCategory">
-        <h3 id="add-space-category-title" class="text-sm font-semibold">新增功能分区</h3>
-        <label class="grid gap-1 text-xs">功能分区名称
-          <input ref="addCategoryInput" v-model="addCategoryName" :disabled="addCategoryBusy" maxlength="40" class="rounded border border-line px-2 py-1.5" aria-label="功能分区名称" data-testid="topbar-add-category-input" placeholder="请输入功能分区名称" autocomplete="off">
-        </label>
-        <p v-if="addCategoryError" role="alert" class="text-xs text-red-700">{{ addCategoryError }}</p>
-        <div class="flex justify-end gap-2 text-xs">
-          <button type="button" class="rounded border border-line px-3 py-1.5" :disabled="addCategoryBusy" @click="addCategoryDialog?.close()">取消</button>
-          <button type="submit" class="rounded bg-[#7733a2] px-3 py-1.5 text-white disabled:opacity-45" data-testid="topbar-add-category-confirm" :disabled="addCategoryBusy || !addCategoryName.trim()">{{ addCategoryBusy ? '保存中…' : '确定' }}</button>
+    <div v-if="clearAllSpacesOpen" class="clear-spaces-backdrop" role="presentation" @click.self="closeClearAllSpacesDialog">
+      <section class="clear-spaces-dialog" role="dialog" aria-modal="true" aria-labelledby="clear-all-spaces-title" aria-describedby="clear-all-spaces-desc" data-testid="clear-all-spaces-dialog">
+        <header class="clear-spaces-head">
+          <span class="clear-spaces-head-icon" aria-hidden="true"><AppIcon name="trash" size="5" /></span>
+          <div class="clear-spaces-head-text">
+            <h3 id="clear-all-spaces-title">一键清除全部空间</h3>
+            <p class="clear-spaces-floor-line">当前楼层：<strong data-testid="clear-all-spaces-floor">{{ workspace.currentFloorName }}</strong></p>
+          </div>
+          <button type="button" class="clear-spaces-close" aria-label="关闭" :disabled="clearAllSpacesBusy" @click="closeClearAllSpacesDialog">
+            <AppIcon name="close" size="4" />
+          </button>
+        </header>
+        <div class="clear-spaces-body">
+          <div>
+            <p class="clear-spaces-desc" data-testid="clear-all-spaces-desc">
+              将删除当前楼层的全部 {{ zones.length }} 个空间，以及空间内的家具、泡泡图、设施和关联购物车选品。
+            </p>
+            <p class="clear-spaces-keep">
+              <AppIcon name="checkCircle" size="4" />
+              <span>楼层底图与参考图保留，清除后可通过「撤销」（Ctrl+Z）恢复</span>
+            </p>
+          </div>
+          <div class="clear-spaces-list-section">
+            <div class="clear-spaces-list-header">
+              <span class="clear-spaces-list-title">待清除空间</span>
+              <span class="clear-spaces-count-badge" data-testid="clear-all-spaces-count">{{ clearAllSpacesItems.length }} 个空间</span>
+            </div>
+            <ul class="clear-spaces-list" data-testid="clear-all-spaces-list">
+              <li v-for="item in clearAllSpacesItems" :key="item.id" class="clear-spaces-item" data-testid="clear-all-spaces-item">
+                <span class="clear-spaces-item-name">
+                  <span class="clear-spaces-item-name-text">{{ item.name }}</span>
+                  <span v-if="item.locked" class="clear-spaces-item-locked">已锁定</span>
+                </span>
+                <span class="clear-spaces-item-furniture">{{ item.furnitureCount }} 件家具</span>
+              </li>
+            </ul>
+          </div>
+          <p v-if="lockedClearZones.length" class="clear-spaces-alert is-locked" role="alert" data-testid="clear-all-spaces-locked">
+            <AppIcon name="warning" size="4" />
+            <span>存在已锁定空间（{{ lockedClearZones.map(zone => zone.name).join('、') }}），请先解锁后再清除。</span>
+          </p>
+          <p v-if="clearAllSpacesError" class="clear-spaces-alert is-error" role="alert" data-testid="clear-all-spaces-error">{{ clearAllSpacesError }}</p>
         </div>
-      </form>
-    </dialog>
-    <dialog ref="categoryManager" aria-labelledby="manage-space-categories-title" class="mx-auto my-auto w-96 max-w-[90vw] rounded-lg border border-line bg-white p-5 text-ink shadow-panel backdrop:bg-black/25">
-      <form class="grid gap-3" @submit.prevent="archiveCategory">
-        <h3 id="manage-space-categories-title" class="text-sm font-semibold">管理自定义功能分区</h3>
-        <p v-if="categoryLoading" role="status" class="text-xs text-muted">正在加载功能分区…</p>
-        <template v-else-if="projectCategories.length">
-          <label class="grid gap-1 text-xs">要删除的功能分区
-            <select v-model="categoryToRemove" class="rounded border border-line px-2 py-1.5" :disabled="archivingCategory">
-              <option v-for="entry in projectCategories" :key="entry.name" :value="entry.name">{{ entry.name }}</option>
-            </select>
-          </label>
-          <p class="text-xs text-muted">删除后，本项目使用该功能分区的房间会回到「其他区」。</p>
-        </template>
-        <p v-else class="text-xs text-muted">当前项目没有可删除的自定义功能分区。</p>
-        <p v-if="categoryError" role="alert" class="text-xs text-red-700">{{ categoryError }}</p>
-        <div class="flex justify-end gap-2 text-xs">
-          <button type="button" class="rounded border border-line px-3 py-1.5" @click="categoryManager?.close()">关闭</button>
-          <button type="submit" class="rounded bg-red-700 px-3 py-1.5 text-white disabled:opacity-45" :disabled="!categoryToRemove || categoryLoading || archivingCategory || !canBatchEdit">{{ archivingCategory ? '正在删除…' : '删除功能分区' }}</button>
-        </div>
-      </form>
-    </dialog>
+        <footer class="clear-spaces-footer">
+          <button ref="clearAllSpacesCancelButton" type="button" class="clear-spaces-btn is-cancel" data-testid="clear-all-spaces-cancel" :disabled="clearAllSpacesBusy" @click="closeClearAllSpacesDialog">取消</button>
+          <button type="button" class="clear-spaces-btn is-danger" data-testid="clear-all-spaces-confirm" :disabled="!canConfirmClearAllSpaces" @click="confirmClearAllSpaces">
+            {{ clearAllSpacesBusy ? '正在清除…' : '确认清除' }}
+          </button>
+        </footer>
+      </section>
+    </div>
     <OfficeCanvasCeilingHeightDialog :open="showCeilingHeightDialog" :zone="selected" @close="showCeilingHeightDialog = false" />
     <GeometryContentGuardDialog v-if="geometryGuard" :title="geometryGuard.title" :description="geometryGuard.description" :rows="geometryGuard.rows" :confirm-label="geometryGuard.confirmLabel" :variant="geometryGuard.variant" @resolve="resolveGeometryGuard" @cancel="cancelGeometryGuard" />
   </div>

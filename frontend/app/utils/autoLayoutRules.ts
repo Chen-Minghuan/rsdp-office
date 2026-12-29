@@ -52,6 +52,66 @@ export interface RuleComboOption {
   includeChairs?: boolean
 }
 
+export type RuleOrientation = 'auto' | 'horizontal' | 'vertical'
+export type RuleWallMode = 'both' | 'first' | 'second'
+export type RuleWallSide = 'top' | 'right' | 'bottom' | 'left'
+
+export const RULE_ORIENTATION_OPTIONS: ReadonlyArray<{ value: RuleOrientation; label: string }> = [
+  { value: 'auto', label: '自动' },
+  { value: 'horizontal', label: '横排' },
+  { value: 'vertical', label: '纵排' },
+]
+
+export function ruleWallOptionsForOrientation(orientation: RuleOrientation, spaceKey?: string): ReadonlyArray<{ value: RuleWallMode; label: string }> {
+  if (spaceKey === 'staff') {
+    if (orientation === 'horizontal') {
+      return [
+        { value: 'both', label: '都靠墙' },
+        { value: 'first', label: '左靠墙' },
+        { value: 'second', label: '右靠墙' },
+      ]
+    }
+    return [
+      { value: 'both', label: '都靠墙' },
+      { value: 'first', label: '上靠墙' },
+      { value: 'second', label: '下靠墙' },
+    ]
+  }
+  if (orientation === 'horizontal') {
+    return [
+      { value: 'both', label: '都靠墙' },
+      { value: 'first', label: '上靠墙' },
+      { value: 'second', label: '下靠墙' },
+    ]
+  }
+  return [
+    { value: 'both', label: '都靠墙' },
+    { value: 'first', label: '左靠墙' },
+    { value: 'second', label: '右靠墙' },
+  ]
+}
+
+export function ruleWallSidesForOrientation(orientation: RuleOrientation, wallMode: RuleWallMode = 'both', spaceKey?: string): RuleWallSide[] {
+  if (spaceKey === 'staff') {
+    if (orientation === 'horizontal') {
+      if (wallMode === 'first') return ['left']
+      if (wallMode === 'second') return ['right']
+      return ['left', 'right']
+    }
+    if (wallMode === 'first') return ['top']
+    if (wallMode === 'second') return ['bottom']
+    return ['top', 'bottom']
+  }
+  if (orientation === 'horizontal') {
+    if (wallMode === 'first') return ['top']
+    if (wallMode === 'second') return ['bottom']
+    return ['top', 'bottom']
+  }
+  if (wallMode === 'first') return ['left']
+  if (wallMode === 'second') return ['right']
+  return ['left', 'right']
+}
+
 export interface AutoLayoutSpaceRule {
   key: string
   label: string

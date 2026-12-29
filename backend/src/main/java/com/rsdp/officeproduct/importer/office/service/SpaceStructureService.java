@@ -128,11 +128,13 @@ public class SpaceStructureService {
             throw new BusinessException("同一节点不能同时保存和删除");
         }
 
+        Map<String, Set<String>> deleteCanvasZonesByFloor = new LinkedHashMap<>();
         for (OfficeProjectSpace existing : existingSpaces) {
-            if (!deleteSpaceIds.contains(existing.getSpaceId()) || deleteFloorIds.contains(existing.getFloorId())) continue;
-            if (StringUtils.hasText(existing.getCanvasZoneId())) {
-                throw new BusinessException(409, "空间「" + existing.getName() + "」已绑定画布，请先在画布中删除该空间");
-            }
+            if (!deleteSpaceIds.contains(existing.getSpaceId())) continue;
+            if (!StringUtils.hasText(existing.getCanvasZoneId())) continue;
+            if (deleteFloorIds.contains(existing.getFloorId())) continue;
+            deleteCanvasZonesByFloor.computeIfAbsent(existing.getFloorId(), ignored -> new HashSet<>())
+                .add(existing.getCanvasZoneId());
         }
         try {
             if (request.newFunctionalZoneNames() != null) {
@@ -153,6 +155,8 @@ public class SpaceStructureService {
                 .flatMap(floor -> Stream.concat(floor.ungroupedSpaces().stream(), floor.zones().stream().flatMap(zone -> zone.spaces().stream())))
                 .anyMatch(space -> archived.contains(space.functionalZone()));
             if (usesArchived) throw new BusinessException(409, "功能分区已停用，请刷新后重新选择");
+            LocalDateTime now = LocalDateTime.now();
+            deleteCanvasZonesByFloor.forEach((floorId, zoneIds) -> canvasSynchronizer.deleteCanvasZones(floorId, zoneIds, now));
             applyChanges(projectId, normalizedFloors, floorById, zoneById, spaceById, deleteFloorIds, deleteZoneIds, deleteSpaceIds);
         } catch (DuplicateKeyException error) {
             throw new BusinessException("楼层、功能分区或空间名称与保留节点重复，请刷新后检查名称", error);
