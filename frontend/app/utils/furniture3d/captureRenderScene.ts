@@ -11,6 +11,7 @@ import { disposeObjectTree } from './modelLoader'
 import { planRoomDecor, roomDecorThemes } from './roomDecorPlan'
 import { buildRoomDecorMeshes } from './roomDecorMeshes'
 import type { CameraViewSnapshot } from './cameraView'
+import { captureInstanceProjection } from './captureInstanceProjection'
 
 const WIDTH = 1536
 const HEIGHT = 1024
@@ -23,12 +24,17 @@ export function captureRenderScene(zone: ZoneObject, furniture: FurnitureObject[
   return renderCapture(zone, furniture, decoration, outlineDesks, undefined)
 }
 
-/** decor-products 专用：按已保存 3D 机位（缺省回退默认机位）渲染装修底图，并输出同机位标签像素锚点。 */
-export function captureRenderSceneFromCamera(zone: ZoneObject, furniture: FurnitureObject[], decoration: RenderDecoration, cameraView: CameraViewSnapshot | null): RenderSceneReference | null {
-  return renderCapture(zone, furniture, decoration, false, cameraView)
+/** 按已保存 3D 机位（缺省回退默认机位）渲染透视图；不传装修风格时用于白模视角预览。 */
+export function captureCameraViewReference(zone: ZoneObject, furniture: FurnitureObject[], cameraView: CameraViewSnapshot | null, decoration?: RenderDecoration, projectInstances = false): RenderSceneReference | null {
+  return renderCapture(zone, furniture, decoration, false, cameraView, projectInstances)
 }
 
-function renderCapture(zone: ZoneObject, furniture: FurnitureObject[], decoration: RenderDecoration | undefined, outlineDesks: boolean, cameraView: CameraViewSnapshot | null | undefined): RenderSceneReference | null {
+/** decor-products 专用：按已保存 3D 机位（缺省回退默认机位）渲染装修底图，并输出同机位标签像素锚点。 */
+export function captureRenderSceneFromCamera(zone: ZoneObject, furniture: FurnitureObject[], decoration: RenderDecoration, cameraView: CameraViewSnapshot | null, projectInstances = false): RenderSceneReference | null {
+  return captureCameraViewReference(zone, furniture, cameraView, decoration, projectInstances)
+}
+
+function renderCapture(zone: ZoneObject, furniture: FurnitureObject[], decoration: RenderDecoration | undefined, outlineDesks: boolean, cameraView: CameraViewSnapshot | null | undefined, projectInstances = false): RenderSceneReference | null {
   const perspectiveMode = cameraView !== undefined
   const data = buildWhiteModelScene(zone, [...furniture].sort((a,b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
   const scene = new THREE.Scene()
@@ -72,6 +78,7 @@ function renderCapture(zone: ZoneObject, furniture: FurnitureObject[], decoratio
     for (const window of data.windows) root.add(buildWindowModel(window))
     for (const door of data.doors) root.add(buildDoorModel(door))
     const items = new Map(furniture.map(item => [item.id, item]))
+    const instances = new Map<string, THREE.Object3D>()
     const productGroups = new Map<string, number>()
     const colorCounts = new Map<string, number>()
     let volumeMaterial: THREE.Material | undefined
@@ -88,7 +95,9 @@ function renderCapture(zone: ZoneObject, furniture: FurnitureObject[], decoratio
         colorCounts.set(group, position + 1)
       }
       const model = volume.source === 'furniture' ? buildWhiteModelFurniture(item, volume, data, false, outlineDesks, desktopColor) : null
-      root.add(model ?? buildWhiteModelVolume(volume, volumeMaterial ??= material(0xd1d4cf)))
+      const object = model ?? buildWhiteModelVolume(volume, volumeMaterial ??= material(0xd1d4cf))
+      root.add(object)
+      if (projectInstances && volume.source === 'furniture') instances.set(volume.id, object)
     }
     // Companion seating in the editor is decorative. Use only saved furniture instances for AI.
     const center = new THREE.Box3().setFromObject(root).getCenter(new THREE.Vector3())
@@ -116,7 +125,8 @@ function renderCapture(zone: ZoneObject, furniture: FurnitureObject[], decoratio
       }).filter(point => Number.isFinite(point.x) && Number.isFinite(point.y))
       const png = renderer.domElement.toDataURL('image/png')
       if (png.length > MAX_DATA_URL_LENGTH || !png.startsWith(PNG_PREFIX)) return null
-      return { png, frame, labelPoints }
+      const instanceProjections = projectInstances ? captureInstanceProjection(renderer, scene, perspective, instances, WIDTH, HEIGHT) : undefined
+      return { png, frame, labelPoints, instanceProjections }
     }
     renderer.render(scene, orthoCamera)
     const png = renderer.domElement.toDataURL('image/png')

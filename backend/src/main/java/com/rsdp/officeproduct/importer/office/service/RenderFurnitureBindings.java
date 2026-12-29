@@ -27,18 +27,19 @@ public final class RenderFurnitureBindings {
             for (Binding item:items) if(item.selected()) groups.computeIfAbsent(item.productReferenceId(),key->new ArrayList<>()).add(item);
             return groups;
         }
-        public String prompt() {
-            StringBuilder text=new StringBuilder("\n家具身份与商品映射：图1和图2是无文字的固定空间结构参考，下列每个F编号通过坐标指向唯一家具块体；后续商品参考板使用P编号标识商品组。共").append(items.size()).append("件家具，不得增加、删除、合并、复制或移动。\n");
-            selectedProducts().forEach((product,furniture)->text.append(product).append("仅提供外观，使用数量为").append(furniture.size()).append("件，对应")
-                .append(String.join("、",furniture.stream().map(Binding::referenceId).toList())).append("；商品照片数量不代表家具数量。\n"));
-            for(Binding item:items) {
-                text.append(item.referenceId()).append("（位于").append(item.location()).append("的").append(item.type()).append("）→ ");
-                if(!item.productReferenceId().isBlank()) text.append(item.productReferenceId()).append("，仅将原F块体替换为该商品外观");
-                else text.append("未绑定商品，仅按该家具类型表达");
-                text.append("，保持原位置、朝向和占地比例。\n");
+        String prompt(boolean technical, boolean labeled) {
+            var text = new StringBuilder();
+            if (!technical) selectedProducts().forEach((product, group) -> text.append(product).append("外观使用数量为")
+                .append(group.size()).append("件，仅应用于")
+                .append(String.join("、", group.stream().map(item -> label(item, labeled)).toList())).append("。\n"));
+            for (var item : items) if (!item.selected()) {
+                text.append(label(item, labeled)).append("未选款，保留中性色的通用外观。\n");
             }
-            text.append("同一P可以应用到多个F，不得按照商品照片数量改变家具数量。未绑定商品的家具不得套用其他家具的商品外观。F/P编号均不是场景实体，不得出现在最终图片中。\n");
             return text.toString();
+        }
+
+        private static String label(Binding item, boolean labeled) {
+            return item.referenceId() + "（" + (labeled ? "" : "位于" + item.location() + "的") + item.type() + "）";
         }
         public ArrayNode manifest() {
             ArrayNode result=JsonNodeFactory.instance.arrayNode();

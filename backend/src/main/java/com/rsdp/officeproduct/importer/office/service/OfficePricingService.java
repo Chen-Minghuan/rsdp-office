@@ -192,6 +192,22 @@ public class OfficePricingService {
             """, String.class, floorId, floorId));
     }
 
+    Map<String, String> selectedParents(String floorId) {
+        return jdbc.query("""
+            with latest as (
+                select objects_json from office_canvas where project_id = ?
+                order by created_at desc, canvas_id desc limit 1
+            )
+            select item ->> 'productId', item #>> '{productSelection,product,rspuId}' from latest
+            cross join lateral jsonb_array_elements(
+                case when jsonb_typeof(objects_json) = 'array' then objects_json else '[]'::jsonb end
+            ) item where item ->> 'kind' = 'furniture'
+                and item ->> 'productId' = item #>> '{productSelection,product,id}'
+                and item #>> '{productSelection,product,rspuId}' is not null
+            """, (row, index) -> Map.entry(row.getString(1), row.getString(2)), floorId).stream()
+            .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue, (first, other) -> first));
+    }
+
     /** 确认时锁定目录、经销区以及当前项目，防止重算后到保存前价格被替换。 */
     void lockForConfirmation(String workspaceId, String projectId) {
         if (workspaceId == null || !current.authEnabled()) return;

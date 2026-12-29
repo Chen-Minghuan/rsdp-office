@@ -37,9 +37,21 @@ class RenderPreviewDownloads {
     private record Download(RenderImageModel client, RenderPreview entry) {}
 
     RenderPreview persistDownloadPending(RenderPreview submitted, String url, Consumer<RenderPreview> audit) {
+        return persistDownload(submitted,url,null,audit);
+    }
+
+    RenderPreview persistPolledDownload(RenderPreview polled, String url, long pollStartedAt, Consumer<RenderPreview> audit) {
+        return persistDownload(polled,url,pollStartedAt,audit);
+    }
+
+    private RenderPreview persistDownload(RenderPreview submitted, String url, Long pollStartedAt, Consumer<RenderPreview> audit) {
         RenderPreview saved = transactions.execute(transaction -> {
             var current = previews.lock(submitted.getProjectId(), submitted.getPreviewId());
-            if (current == null || !"SUBMITTING".equals(current.getStatus())) return current;
+            if (current == null) return null;
+            if (pollStartedAt!=null) {
+                if (!"POLLING".equals(current.getStatus()) || snapshot(current)
+                    .at("/renderProductReferences/generationTiming/lastPollStartedAt").asLong()!=pollStartedAt) return current;
+            } else if (!"SUBMITTING".equals(current.getStatus())) return current;
             current.setProviderRequestId(submitted.getProviderRequestId());
             current.setProviderImageUrl(url);
             current.setSnapshotJson(submitted.getSnapshotJson());
@@ -125,8 +137,11 @@ class RenderPreviewDownloads {
         }
         RenderImageModel client;
         try {
-            var route = snapshot(current).at("/renderProductReferences/modelRoute");
-            client = models.download(current.getModel(), current.getProviderBaseUrl(), route);
+            var references = snapshot(current).path("renderProductReferences");
+            var route = references.path("modelRoute");
+            client = current.getProviderTaskId()!=null && "v1".equals(references.path("decorWorkflow").asText())
+                ? models.polling(current.getModel(),current.getProviderBaseUrl(),route)
+                : models.download(current.getModel(), current.getProviderBaseUrl(), route);
         } catch (BusinessException invalid) {
             fail(current, "请核对生图模型和下载配置。");
             return null;

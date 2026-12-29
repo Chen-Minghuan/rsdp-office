@@ -25,13 +25,14 @@ class MiniMaxImageModelTest {
 
     @AfterEach void close() { client.close(); }
 
-    @Test void editsImagesUsingTheOfficialEndpointAndSeparateKey() {
+    @Test void editsImagesUsingTheOfficialEndpointAndSeparateKey() throws Exception {
         try (var missing = model(client.base(), "");
              var wrong = model("https://example.com/v1", "test-minimax")) {
             assertThrows(BusinessException.class, missing::requireConfigured);
             assertThrows(BusinessException.class, wrong::requireConfigured);
         }
-        var request=client.request(List.of(new byte[]{1,2,3}),"保持家具位置");
+        var request=client.request(List.of(new byte[]{1,2,3})," 保持家具位置\n");
+        assertEquals(" 保持家具位置\n", RenderImageHttpClientTest.body(request).path("prompt").asText());
         assertEquals("https://api.minimax.cn/v1/images/edits",request.uri().toString());
         assertEquals("POST",request.method());
         assertEquals("Bearer test-minimax",request.headers().firstValue("Authorization").orElseThrow());

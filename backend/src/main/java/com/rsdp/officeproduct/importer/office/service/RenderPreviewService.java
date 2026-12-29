@@ -5,6 +5,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.rsdp.officeproduct.importer.common.BusinessException;
+import com.rsdp.officeproduct.importer.common.AccessDeniedException;
+import com.rsdp.officeproduct.importer.util.CurrentUserContext;
 import com.rsdp.officeproduct.importer.office.dto.RenderPreviewRequest;
 import com.rsdp.officeproduct.importer.office.entity.RenderPreview;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeWorkspaceLockMapper;
@@ -25,16 +27,13 @@ import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
+import static com.rsdp.officeproduct.importer.office.service.RenderGenerationImages.ImageRole.*;
 
 @Service
 @RequiredArgsConstructor
 @Slf4j
 public class RenderPreviewService {
     private static final String QUEUE_TIMEOUT = "等待生成超时，请重新生成";
-    private static final String DECOR_PROMPT = com.rsdp.officeproduct.importer.service.prompt.PromptResources
-        .load("prompts/render/decor-single-image.md").strip();
-    private static final String PRESERVE_PROMPT = com.rsdp.officeproduct.importer.service.prompt.PromptResources
-        .load("prompts/render/preserve-layout.md").strip();
     private final OfficeService office;
     private final RenderProductReferences productReferences;
     private final RenderProductAuditService productAudit;
@@ -51,6 +50,8 @@ public class RenderPreviewService {
     private final OfficeProposalConfirmationService confirmations;
     private final OfficeProjectAccessService access;
     private final TransactionOperations transactions;
+    private final VisionTaskExecutors visionTasks;
+    private final RenderProductLocationService productLocation;
     private final Set<String> reviewingInstances=java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     public RenderImageModelResolver.Options modelOptions() { return models.options(); }
@@ -62,14 +63,21 @@ public class RenderPreviewService {
         String model=models.requestedId(request.getModel());
         boolean preserve=request.isPreserveLayout();
         var options = RenderGenerationPolicy.requested(request);
-        var capture=RenderSceneReference.decode(request.getSceneReference());
         long requestStartedAt=System.currentTimeMillis();
+        var capture=RenderSceneReference.decode(request.getSceneReference());
         JsonNode expected=RenderPreviewScene.canonical(request.getExpectedSnapshot());
         Map<String,Object> content=new LinkedHashMap<>();content.put("snapshot",expected);content.put("style",request.getStyle());content.put("view",request.getView());content.put("instructions",request.getInstructions());content.put("model",model);
         if(capture!=null)content.put("sceneReference",Map.of("sha256",capture.imageHash(),"frame",request.getSceneReference().frame()));
         if(capture!=null && request.getSceneReference().labelPoints()!=null)content.put("sceneLabelPoints",request.getSceneReference().labelPoints());
+        if(capture!=null && request.getSceneReference().instanceProjections()!=null)content.put("instanceProjections",request.getSceneReference().instanceProjections());
         if(preserve)content.put("preserveLayout",true);
         if(request.getDecoration()!=null)content.put("decoration",request.getDecoration());
+        if (request.getDecoration()!=null && request.getExpectedDecorationRegions()!=null) {
+            if (!request.getExpectedDecorationRegions().isArray() || encode(request.getExpectedDecorationRegions()).length()>1_000_000) {
+                throw new BusinessException("软装避让区数据无效");
+            }
+            content.put("decorationRegions",RenderPreviewScene.canonical(request.getExpectedDecorationRegions()));
+        }
         if(options.explicit())content.put("generation",options.manifest());
         if(request.getConfirmationId()!=null)content.put("confirmationId",request.getConfirmationId());
         String currentHash=contentHash(content);
@@ -90,11 +98,15 @@ public class RenderPreviewService {
         var capabilities = binding.capabilities();
         boolean local = binding.option().executionMode() == ExecutionMode.LOCAL_SYNC;
         var plan = RenderGenerationPolicy.resolve(binding, request, options);
-        PreparedSubmission prepared=prepareSubmission(projectId,request,selection,plan,requestStartedAt,binding,capture);
+        var initial = initialEntry(projectId,request,selection,plan,binding,capture);
+        initial.setContentHash(currentHash);
+        if (request.getDecoration() != null) {
+            return reserveDecor(initial,request,selection,plan,binding,capture,content,requestStartedAt);
+        }
+        PreparedSubmission prepared=prepareSubmission(initial,request,selection,plan,requestStartedAt,binding,capture);
         if (prepared.referenceImages().size() > capabilities.maxReferences()) {
             throw new BusinessException("当前模型最多支持 " + capabilities.maxReferences() + " 张参考图，请减少商品或更换模型");
         }
-        prepared.entry().setContentHash(currentHash);
         Reservation reservation=inTransaction(()->{
             workspaceLocks.lockWorkspace(projectId);
             RenderPreview previous=previews.byChange(projectId,request.getClientChangeId());
@@ -119,6 +131,11 @@ public class RenderPreviewService {
         if (!local) {
             return response(submit(entry, binding, prepared.referenceImages(), parameters));
         }
+        return enqueue(entry,parameters);
+    }
+
+    private ObjectNode enqueue(RenderPreview entry, GenerationParameters parameters) {
+        String projectId = entry.getProjectId(), model = entry.getModel();
         ObjectNode reserved = response(entry);
         String previewId = entry.getPreviewId();
         long deadline = reserved.at("/generationTiming/queueDeadlineAt").asLong();
@@ -131,13 +148,59 @@ public class RenderPreviewService {
         return response(rejected);
     }
 
+    private ObjectNode reserveDecor(RenderPreview entry, RenderPreviewRequest request, SceneSelection selection,
+                                    RenderGenerationPolicy.Plan plan, RenderImageModel binding, RenderSceneReference capture,
+                                    Map<String,Object> content, long started) {
+        String floor = entry.getProjectId();
+        access.requireFloorPermission(floor, OfficeProjectPermission.EDIT);
+        var stored = (ObjectNode)decode(entry.getSnapshotJson());
+        var references = (ObjectNode)stored.path("renderProductReferences");
+        recordDecoration(references,selection,request);
+        references.put("decorWorkflow","v1").put("sourceType","decoratedThreeScene").put("submissionState","SUBMITTING");
+        references.putArray("items");
+        references.putArray("sheetUrls");
+        if (plan.mode()==RenderPromptMode.DECOR_PRODUCTS) references.set("generationExperiment",plan.manifest(binding.settings()));
+        var input = references.putObject("decorInput").put("username",CurrentUserContext.currentUsername())
+            .put("userId",access.currentUserId()).put("sha256",capture.imageHash());
+        var scene = request.getSceneReference();
+        input.set("camera",json.valueToTree(new RenderPreviewRequest.SceneReference(null,scene.frame(),scene.labelPoints(),scene.instanceProjections())));
+        entry.setPrompt("");
+        var reservation = inTransaction(() -> {
+            workspaceLocks.lockWorkspace(floor);
+            var previous = previews.byChange(floor,request.getClientChangeId());
+            if (previous!=null) {
+                requireSameRequest(previous,request,content);
+                return new Reservation(previous,false);
+            }
+            requireDecorCurrent(floor,request,selection);
+            references.put("guideUrl",files.reference(entry.getPreviewId()+"-decor-guide",capture.png()));
+            long now = System.currentTimeMillis(), deadline = scheduler.deadline(now);
+            references.putObject("generationTiming").put("requestStartedAt",started).put("guideMs",now-started)
+                .put("queuedAt",now).put("queueDeadlineAt",deadline).put("deadlineAt",deadline);
+            entry.setSnapshotJson(encode(stored));
+            previews.insert(entry);
+            return new Reservation(entry,true);
+        });
+        return reservation.created() ? enqueue(entry,plan.parameters()) : response(reservation.entry());
+    }
+
+    private void requireDecorCurrent(String floor, RenderPreviewRequest request, SceneSelection expected) {
+        try {
+            var current = currentScene(floor,request,false);
+            if (current.decorationRegions().equals(expected.decorationRegions())) return;
+        } catch (BusinessException changed) {
+            log.info("Decor design no longer current for floor {}",floor);
+        }
+        throw new BusinessException("空间或方案已变化，请按最新设计重新生成");
+    }
+
     private JsonNode submissionReferences(RenderPreview entry) {
         if (entry == null || !"SUBMITTING".equals(entry.getStatus())) return com.fasterxml.jackson.databind.node.MissingNode.getInstance();
         return decode(entry.getSnapshotJson()).path("renderProductReferences");
     }
 
     private boolean waiting(JsonNode timing) {
-        return timing.has("queueDeadlineAt") && !timing.has("executionStartedAt");
+        return timing.has("queueDeadlineAt") && !timing.has("executionStartedAt") && !timing.has("preparationStartedAt");
     }
 
     private void rejectBackground(String projectId, String previewId, RejectionReason reason) {
@@ -168,12 +231,19 @@ public class RenderPreviewService {
                 failWaiting(current, QUEUE_TIMEOUT);
                 return null;
             }
-            updateTiming(current, timing -> timing.put("executionStartedAt", now)
-                .put("queueWaitMs", Math.max(0, now - timing.path("queuedAt").asLong())));
+            updateTiming(current, timing -> {
+                if (queued.has("deadlineAt")) timing.put("preparationStartedAt",now).put("deadlineAt",now+TimeUnit.MINUTES.toMillis(15));
+                else timing.put("executionStartedAt", now);
+                timing.put("queueWaitMs", Math.max(0, now - timing.path("queuedAt").asLong()));
+            });
             current.setUpdatedAt(LocalDateTime.now());
             return previews.updateSnapshot(current) == 1 ? current : null;
         });
         if (entry == null) return;
+        if (submissionReferences(entry).has("decorInput")) {
+            runDecor(entry);
+            return;
+        }
         var client = models.resolve(model);
         List<byte[]> references;
         try {
@@ -187,6 +257,86 @@ public class RenderPreviewService {
         var timing = submissionReferences(current).path("generationTiming");
         if (!timing.has("executionStartedAt") || !submissionLeaseActive(current, timing)) return;
         submit(entry, client, references, parameters);
+    }
+
+    private void requireActor(String floor, JsonNode input) {
+        if (!Objects.equals(input.path("userId").asText(null),access.currentUserId())) {
+            throw new AccessDeniedException("生成账号已变化");
+        }
+        access.requireFloorPermission(floor, OfficeProjectPermission.EDIT);
+    }
+
+    private void runDecor(RenderPreview reserved) {
+        String floor = reserved.getProjectId(), id = reserved.getPreviewId();
+        String previous = CurrentUserContext.currentUsername();
+        try {
+            var entry = new RenderPreview();
+            org.springframework.beans.BeanUtils.copyProperties(reserved,entry);
+            var scene = (ObjectNode)decode(entry.getSnapshotJson());
+            var references = (ObjectNode)scene.remove("renderProductReferences");
+            var input = references.path("decorInput");
+            CurrentUserContext.set(input.path("username").asText());
+            requireActor(floor,input);
+            var client = models.resolve(entry.getModel());
+            var request = new RenderPreviewRequest();
+            request.setZoneId(entry.getZoneId());
+            request.setConfirmationId(entry.getConfirmationId());
+            request.setView(entry.getView());
+            request.setExpectedSnapshot(scene);
+            request.setDecoration(json.convertValue(references.path("decoration"),RenderPreviewRequest.Decoration.class));
+            request.setSceneReference(json.convertValue(input.path("camera"),RenderPreviewRequest.SceneReference.class));
+            if (references.has("generationExperiment")) {
+                request.setPromptMode("CONCISE_V11");
+                request.setReferenceMode("GUIDE_PRODUCT");
+            }
+            var selection = new SceneSelection(scene,entry.getCanvasRevision(),(ArrayNode)references.path("decorationRegions"),null);
+            requireDecorCurrent(floor,request,selection);
+            var plan = RenderGenerationPolicy.resolve(client,request,RenderGenerationPolicy.requested(request));
+            var png = files.read(references.path("guideUrl").asText());
+            if (!VisionImagePreparer.sha256(png).equals(input.path("sha256").asText())) {
+                throw new BusinessException("装修底图与提交快照不一致，请重新生成");
+            }
+            var capture = RenderSceneReference.fromPng(request.getSceneReference(),png);
+            long started = references.at("/generationTiming/requestStartedAt").asLong();
+            var prepared = prepareSubmission(entry,request,selection,plan,started,client,capture);
+            if (prepared.referenceImages().size()>client.capabilities().maxReferences()) {
+                throw new BusinessException("参考图数量超出当前模型限制，请减少商品或更换模型");
+            }
+            if (entry.getConfirmationId()!=null) office.checkProposalCatalog(floor);
+            else if (plan.mode()==RenderPromptMode.DECOR_PRODUCTS) productReferences.recheckProducts(scene);
+            boolean claimed = inTransaction(() -> {
+                workspaceLocks.lockWorkspace(floor);
+                requireActor(floor,input);
+                requireDecorCurrent(floor,request,selection);
+                var current = previews.lock(floor,id);
+                var active = submissionReferences(current);
+                if (!active.has("decorInput")) return false;
+                long now = System.currentTimeMillis();
+                if (now >= active.at("/generationTiming/deadlineAt").asLong()) throw new BusinessException("软装准备超时，请重新生成");
+                var stored = (ObjectNode)decode(entry.getSnapshotJson());
+                var ready = (ObjectNode)stored.path("renderProductReferences");
+                ready.remove("decorInput");
+                ready.withObject("/generationTiming").put("executionStartedAt",now).put("submitStartedAt",now)
+                    .put("deadlineAt",now+TimeUnit.MINUTES.toMillis(client.leaseMinutes()));
+                entry.setSnapshotJson(encode(stored));
+                entry.setUpdatedAt(LocalDateTime.now());
+                return previews.finishPreparation(entry)==1;
+            });
+            if (claimed) submit(entry,client,prepared.referenceImages(),plan.parameters());
+        } catch (RuntimeException failure) {
+            log.warn("Decor task {} failed ({})",id,failure.getClass().getSimpleName());
+            inTransaction(() -> {
+                var current = previews.lock(floor,id);
+                if (submissionReferences(current).has("decorInput")) {
+                    failWaiting(current,failure instanceof AccessDeniedException ? "账号或项目权限已变化，请重新登录后核对"
+                        : failure instanceof BusinessException ? failure.getMessage() : "软装准备失败，请重试");
+                }
+                return null;
+            });
+        } finally {
+            CurrentUserContext.clear();
+            if (!"system".equals(previous)) CurrentUserContext.set(previous);
+        }
     }
 
     private List<byte[]> loadReferences(RenderPreview entry, int maxReferences) {
@@ -208,7 +358,8 @@ public class RenderPreviewService {
     private RenderPreview submit(RenderPreview entry, RenderImageModel client, List<byte[]> references, GenerationParameters parameters) {
         String downloadUrl = null;
         try {
-            var input = new RenderImageModel.Request(references, entry.getPrompt(), parameters);
+            String negativePrompt = submissionReferences(entry).at("/promptMetadata/negativePrompt").asText(null);
+            var input = new RenderImageModel.Request(references, entry.getPrompt(), negativePrompt, parameters);
             boolean local = client.option().executionMode() == ExecutionMode.LOCAL_SYNC;
             if (local) updateTiming(entry,timing->timing.put("submittedAt",System.currentTimeMillis()));
             var result = client.submit(input);
@@ -249,54 +400,122 @@ public class RenderPreviewService {
     }
 
     private SceneSelection currentScene(String projectId,RenderPreviewRequest request) {
+        return currentScene(projectId,request,request.getDecoration()==null || request.getExpectedDecorationRegions()==null);
+    }
+
+    private SceneSelection currentScene(String projectId,RenderPreviewRequest request,boolean requireRevision) {
         var canvas=office.getCanvas(projectId);
-        if(canvas==null||!Objects.equals(canvas.getRevision(),request.getCanvasRevision()))throw new BusinessException("排版版本已变化，请保存当前布局后重新生成");
+        if (canvas==null || canvas.getRevision()==null || (requireRevision && !Objects.equals(canvas.getRevision(),request.getCanvasRevision()))
+            || (request.getCanvasRevision()!=null && request.getCanvasRevision()>canvas.getRevision())) {
+            throw new BusinessException("排版版本已变化，请保存当前布局后重新生成");
+        }
         JsonNode expected=RenderPreviewScene.canonical(request.getExpectedSnapshot());
         RenderPreviewScene.removeProductPrices(expected);
         JsonNode objects=json.valueToTree(canvas.getObjects());
         JsonNode scene=RenderPreviewScene.snapshot(objects,request.getZoneId());
         if(!scene.equals(expected))throw new BusinessException("当前保存的空间或家具已变化，请重新读取后生成");
         if(request.getConfirmationId()!=null) {
-            scene=confirmations.requireRenderScene(projectId,request.getZoneId(),request.getConfirmationId());
+            scene=request.getDecoration()==null ? confirmations.requireRenderScene(projectId,request.getZoneId(),request.getConfirmationId())
+                : confirmations.requireConfirmedScene(projectId,request.getZoneId(),request.getConfirmationId());
             if(!scene.equals(expected))throw new BusinessException("当前房间与已确认方案不一致，请重新确认");
         }
         RenderPreviewScene.validate(scene);
         var decorationRegions=request.getDecoration()==null ? null : RenderPreviewScene.decorationRegions(objects,request.getZoneId());
+        if (decorationRegions!=null && request.getExpectedDecorationRegions()!=null &&
+            !decorationRegions.equals(RenderPreviewScene.canonical(request.getExpectedDecorationRegions()))) {
+            throw new BusinessException("软装避让区已变化，请按最新设计重新生成");
+        }
         return new SceneSelection(scene,canvas.getRevision(),decorationRegions,null);
     }
 
-    private PreparedSubmission prepareSubmission(String projectId,RenderPreviewRequest request,SceneSelection selection,
-                                                  RenderGenerationPolicy.Plan plan,long requestStartedAt,RenderImageModel binding,RenderSceneReference capture) {
-        var options = plan.options();
-        boolean preserve=request.isPreserveLayout();
-        boolean sceneReference=plan.sceneReference();
+    private RenderPreview initialEntry(String projectId,RenderPreviewRequest request,SceneSelection selection,
+                                       RenderGenerationPolicy.Plan plan,RenderImageModel binding,RenderSceneReference capture) {
         JsonNode scene=selection.scene();
         var bindings=RenderFurnitureBindings.from(scene);
-        var spatial=RenderSpatialControl.prepare(scene,bindings,capture==null?null:capture.frame());
-        if(capture!=null)capture.requireFrameFor(spatial);
-        if(capture!=null && request.getSceneReference().labelPoints()!=null)capture.requireLabelPointsFor(spatial);
+        if (capture != null && request.getDecoration()!=null) {
+            validateCapture(request,capture,RenderSpatialControl.prepare(scene,bindings,capture.frame()));
+        }
         RenderPreview entry=new RenderPreview();
         entry.setPreviewId("RPRE-"+UUID.randomUUID());entry.setProjectId(projectId);entry.setZoneId(request.getZoneId());
         if(request.getConfirmationId()!=null) { entry.setPurpose("CONFIRMED_SCHEME");entry.setConfirmationId(request.getConfirmationId()); }
         entry.setZoneName(scene.path("zone").path("name").asText("未命名空间"));entry.setCanvasRevision(selection.canvasRevision());
-        entry.setClientChangeId(request.getClientChangeId());entry.setSnapshotJson(encode(scene));
+        entry.setClientChangeId(request.getClientChangeId());
         entry.setStyle(request.getStyle());entry.setView(request.getView());entry.setInstructions(request.getInstructions());
         entry.setModel(binding.option().id());entry.setProviderBaseUrl(binding.settings().connection().baseUrl());entry.setStatus("SUBMITTING");
         ObjectNode storedScene=scene.deepCopy();
         ObjectNode references=storedScene.putObject("renderProductReferences");
+        if (capture != null && request.getSceneReference().instanceProjections() != null) {
+            if (!plan.decorOrientationPlan() || request.getSceneReference().labelPoints() == null) {
+                throw new BusinessException("商品定位需要 Gemini 装修底图＋已选商品的同机位参考");
+            }
+            references.set("productHotspots", RenderProductHotspotService.prepare(bindings, request.getSceneReference().instanceProjections()));
+        }
         references.putObject("modelRoute").put("format", binding.option().format()).put("modelName", binding.settings().modelName());
         references.set("modelOption", json.valueToTree(RenderImageModelResolver.ModelOption.from(binding.option())));
         entry.setCreatedAt(LocalDateTime.now());entry.setUpdatedAt(entry.getCreatedAt());
-        boolean decorated=request.getDecoration()!=null;
-        if(decorated && request.getReferenceMode()==null) return prepareDecoration(entry,selection,request,capture,requestStartedAt,storedScene);
-        var physicalContext=layoutContext.prepare(projectId,scene);
-        var products=productReferences.prepare(scene,bindings);
-        if(decorated && products.images().isEmpty()) throw new BusinessException("请先绑定至少一款有参考图的商品，或选择单图软装预览");
-        String prompt = RenderPromptCompiler.compile(scene,entry.getStyle(),entry.getInstructions(),bindings,physicalContext,products,spatial,options,entry.getView(),sceneReference,decorated,preserve);
-        entry.setPrompt(preserve ? PRESERVE_PROMPT + "\n" + prompt : prompt);
-        var planGuide=RenderPlanGuide.render(spatial,sceneReference,sceneReference);
+        entry.setSnapshotJson(encode(storedScene));
+        return entry;
+    }
+
+    private void validateCapture(RenderPreviewRequest request, RenderSceneReference capture, RenderSpatialControl.Prepared spatial) {
+        capture.requireFrameFor(spatial);
+        if(request.getSceneReference().labelPoints()!=null)capture.requireLabelPointsFor(spatial);
+    }
+
+    private PreparedSubmission prepareSubmission(RenderPreview entry,RenderPreviewRequest request,SceneSelection selection,
+                                                  RenderGenerationPolicy.Plan plan,long requestStartedAt,RenderImageModel binding,RenderSceneReference capture) {
+        JsonNode scene=selection.scene();
+        var storedScene=(ObjectNode)decode(entry.getSnapshotJson());
+        var references=(ObjectNode)storedScene.path("renderProductReferences");
+        var timing=references.withObject("/generationTiming");
+        long drawingStarted=System.currentTimeMillis();
+        var images = new RenderGenerationImages();
+        var protocol = binding.settings().promptProtocol();
+        RenderPromptContext context;
+        if (plan.mode() == RenderPromptMode.DECOR_SINGLE) {
+            prepareDecoration(entry, selection, request, capture, references, images);
+            context = RenderPromptContext.decoration(scene, entry.getInstructions(), images.references(), protocol, plan.policy());
+        } else {
+            var bindings=RenderFurnitureBindings.from(scene);
+            var spatial=RenderSpatialControl.prepare(scene,bindings,capture==null?null:capture.frame());
+            if(capture!=null && request.getDecoration()==null)validateCapture(request,capture,spatial);
+            var physical = layoutContext.prepare(entry.getProjectId(), scene);
+            var products = prepareSceneImages(entry, selection, request, capture, plan, bindings, spatial, references, images);
+            context = new RenderPromptContext(plan.mode(), entry.getView(), entry.getStyle(), entry.getInstructions(),
+                scene, bindings, physical, products, spatial, images.references(), protocol, plan.policy());
+            references.set("layoutContext", physical.facts());
+            references.set("generationExperiment", plan.manifest(binding.settings()));
+            references.withObject("/spatialControl/renderPolicy").put("lockCamera", context.lockCamera());
+        }
+        long compiling=System.currentTimeMillis();
+        var compiled = RenderPromptCompiler.compile(context);
+        if (request.getDecoration()!=null) {
+            timing.put("drawingMs",Math.max(0,compiling-drawingStarted-timing.path("collectionMs").asLong()-timing.path("understandingMs").asLong()));
+            timing.put("compilationMs",System.currentTimeMillis()-compiling);
+        }
+        entry.setPrompt(compiled.prompt());
+        var metadata = references.putObject("promptMetadata").put("mode", context.mode().name()).put("version", CompiledRenderPrompt.VERSION);
+        if (compiled.negativePrompt() != null) metadata.put("negativePrompt", compiled.negativePrompt());
+        references.set("generationImages", images.manifest());
+        timing.put("requestStartedAt",requestStartedAt).put("submitStartedAt",System.currentTimeMillis());
+        entry.setSnapshotJson(encode(storedScene));
+        return new PreparedSubmission(entry, images.bytes());
+    }
+
+    private RenderProductReferences.Prepared prepareSceneImages(RenderPreview entry, SceneSelection selection,
+            RenderPreviewRequest request, RenderSceneReference capture, RenderGenerationPolicy.Plan plan,
+            RenderFurnitureBindings.Prepared bindings, RenderSpatialControl.Prepared spatial,
+            ObjectNode references, RenderGenerationImages images) {
+        var scene = selection.scene();
+        var options = plan.options();
+        boolean preserve = plan.mode() == RenderPromptMode.PRESERVE_LAYOUT;
+        boolean decorated = plan.mode() == RenderPromptMode.DECOR_PRODUCTS;
+        boolean sceneReference = plan.sceneReference();
+        var products=decorated ? productReferences.prepareDecor(scene,bindings,references.withObject("/generationTiming"))
+            : productReferences.prepare(scene,bindings);
+        if(decorated && products.boards().isEmpty()) throw new BusinessException("请先绑定至少一款有参考图的商品，或选择单图软装预览");
+        var planGuide=RenderPlanGuide.render(spatial,sceneReference,sceneReference,plan.decorOrientationPlan());
         entry.setReferenceUrl(files.reference(entry.getPreviewId()+"-plan",planGuide.image()));
-        var referenceImages=new ArrayList<byte[]>();
         references.put("sourceType",decorated?"decoratedThreeScene":capture==null?"spaceGuide":"sharedThreeScene");
         references.put("bindingVersion","furniture-product-v2");references.put("submissionState","SUBMITTING");
         if(preserve)references.put("preserveLayout",true);
@@ -307,59 +526,49 @@ public class RenderPreviewService {
         if(capture==null)bindingGuide=RenderSceneGuide.render(spatial,true,sceneReference);
         else if(request.getSceneReference().labelPoints()!=null)bindingGuide=RenderSceneGuide.annotate(capture,spatial,request.getSceneReference().labelPoints());
         else bindingGuide=RenderSceneGuide.annotate(capture,spatial);
-        String guideUrl=files.reference(entry.getPreviewId()+"-space-guide",generationGuide);
+        String guideUrl=decorated ? references.path("guideUrl").asText() : files.reference(entry.getPreviewId()+"-space-guide",generationGuide);
         String bindingGuideUrl=files.reference(entry.getPreviewId()+"-space-binding-guide",bindingGuide.image());
-        referenceImages.add(generationGuide);references.put("guideUrl",guideUrl);references.put("bindingGuideUrl",bindingGuideUrl);
-        byte[] instanceGuide=preserve?RenderPlanGuide.instanceGuide(bindingGuide.image(),planGuide.image()):null;
-        if(preserve) referenceImages.add(instanceGuide);
-        else if(decorated) referenceImages.add(bindingGuide.image());
-        else if(options.includePlan()) referenceImages.add(planGuide.image());
+        references.put("guideUrl",guideUrl);references.put("bindingGuideUrl",bindingGuideUrl);
+        images.add(decorated ? DECORATED_THREE_SCENE : capture == null ? CLEAN_GUIDE : THREE_SCENE, guideUrl, generationGuide);
+        if (preserve) {
+            byte[] instanceGuide = RenderPlanGuide.instanceGuide(bindingGuide.image(), planGuide.image());
+            images.add(INSTANCE_LAYOUT_GUIDE, files.reference(entry.getPreviewId()+"-instance-guide", instanceGuide), instanceGuide);
+        } else if (decorated) {
+            images.add(FURNITURE_BINDING_GUIDE, bindingGuideUrl, bindingGuide.image());
+        } else if (options.includePlan()) {
+            images.add(sceneReference ? SEMANTIC_PLAN : CLEAN_PLAN, entry.getReferenceUrl(), planGuide.image());
+        }
         references.put("planGuideUrl",entry.getReferenceUrl());
         var sceneManifest=spatial.manifest();
         sceneManifest.put("sceneId",entry.getPreviewId());
         if(selection.canvasRevision()!=null)sceneManifest.put("layoutRevision",selection.canvasRevision());
         sceneManifest.putObject("renderPolicy").put("lockArchitecture",true).put("lockFurnitureLayout",true)
-            .put("lockSelectedProducts",true).put("lockCamera",sceneReference||!RenderPreviewScene.AUTOMATIC_VIEW.equals(entry.getView()));
+            .put("lockSelectedProducts",true);
         references.set("spatialControl",sceneManifest);
         var guideLabels=references.putArray("guideLabels");
         for(var label:bindingGuide.labels())guideLabels.addObject().put("referenceId",label.referenceId()).put("furnitureId",label.furnitureId()).put("x",label.x()).put("y",label.y());
-        referenceImages.addAll(products.images());references.set("layoutContext",physicalContext.facts());
         references.put("version",options.concise()||options.promptExtend()?RenderGenerationOptions.EXPERIMENT_VERSION:RenderProductReferences.VERSION);
-        references.set("generationExperiment", plan.manifest(binding.settings()));
-        references.putObject("generationTiming").put("requestStartedAt",requestStartedAt).put("submitStartedAt",System.currentTimeMillis());
         references.set("items",products.manifest());references.set("productUnderstanding",products.understanding());
         var urls=references.putArray("sheetUrls");
-        for(int i=0;i<products.images().size();i++)urls.add(files.reference(entry.getPreviewId()+"-products-"+(i+1),products.images().get(i)));
-        var generationImages=references.putArray("generationImages");
-        generationImages.addObject().put("role",decorated?"DECORATED_THREE_SCENE":capture==null?"CLEAN_GUIDE":"THREE_SCENE")
-            .put("url",guideUrl).put("sha256",VisionImagePreparer.sha256(generationGuide));
-        if(preserve) generationImages.addObject().put("role","INSTANCE_LAYOUT_GUIDE")
-            .put("url",files.reference(entry.getPreviewId()+"-instance-guide",instanceGuide)).put("sha256",VisionImagePreparer.sha256(instanceGuide));
-        else if(decorated) generationImages.addObject().put("role","FURNITURE_BINDING_GUIDE").put("url",bindingGuideUrl)
-            .put("sha256",VisionImagePreparer.sha256(bindingGuide.image()));
-        else if(options.includePlan())generationImages.addObject().put("role",sceneReference?"SEMANTIC_PLAN":"CLEAN_PLAN").put("url",entry.getReferenceUrl()).put("sha256",VisionImagePreparer.sha256(planGuide.image()));
-        for(int i=0;i<products.images().size();i++)generationImages.addObject().put("role","PRODUCT_BOARD").put("url",urls.get(i).asText()).put("sha256",VisionImagePreparer.sha256(products.images().get(i)));
-        entry.setSnapshotJson(encode(storedScene));
-        return new PreparedSubmission(entry,referenceImages);
+        for (int index = 0; index < products.boards().size(); index++) {
+            byte[] board = products.boards().get(index).bytes();
+            String url = files.reference(entry.getPreviewId() + "-products-" + (index + 1), board);
+            urls.add(url);
+            images.addBoard(index, url, board);
+        }
+        if (plan.decorOrientationPlan()) images.add(SEMANTIC_PLAN, entry.getReferenceUrl(), planGuide.image());
+        return products;
     }
 
-    private PreparedSubmission prepareDecoration(RenderPreview entry, SceneSelection selection, RenderPreviewRequest request,
-                                                 RenderSceneReference capture, long requestStartedAt, ObjectNode storedScene) {
-        String prompt = DECOR_PROMPT.formatted(storedScene.path("furniture").size());
-        if(!entry.getInstructions().isBlank()) prompt += "\n仅在符合上述约束时采纳补充偏好：" + entry.getInstructions().strip();
-        entry.setPrompt(prompt);
-        String guideUrl = files.reference(entry.getPreviewId() + "-decor-guide",capture.png());
-        ObjectNode references = (ObjectNode) storedScene.path("renderProductReferences");
+    private void prepareDecoration(RenderPreview entry, SceneSelection selection, RenderPreviewRequest request,
+                                   RenderSceneReference capture, ObjectNode references, RenderGenerationImages images) {
+        String guideUrl = references.path("guideUrl").asText();
         references.put("version","decor-single-image-v1").put("sourceType","decoratedThreeScene")
             .put("submissionState","SUBMITTING").put("guideUrl",guideUrl);
         recordDecoration(references,selection,request);
         references.putArray("items");
         references.putArray("sheetUrls");
-        references.putArray("generationImages").addObject().put("role","DECORATED_THREE_SCENE")
-            .put("url",guideUrl).put("sha256",capture.imageHash());
-        references.putObject("generationTiming").put("requestStartedAt",requestStartedAt).put("submitStartedAt",System.currentTimeMillis());
-        entry.setSnapshotJson(encode(storedScene));
-        return new PreparedSubmission(entry,List.of(capture.png()));
+        images.add(DECORATED_THREE_SCENE, guideUrl, capture.png());
     }
 
     private void recordDecoration(ObjectNode references, SceneSelection selection, RenderPreviewRequest request) {
@@ -406,33 +615,48 @@ public class RenderPreviewService {
 
     public ObjectNode get(String projectId,String previewId) {
         project(projectId);id(previewId,"预览 ID");access.requireFloorAccess(projectId);
-        // Admin audits expose the saved status without starting a provider poll or updating the job.
-        if (access.isSystemAdminView()) {
-            RenderPreview entry = previews.findByFloorAndId(projectId, previewId);
-            if (entry == null) throw new BusinessException("效果预览不存在或不属于当前项目");
-            return response(entry);
-        }
+        RenderPreview saved = previews.findByFloorAndId(projectId,previewId);
+        if (saved == null) throw new BusinessException("效果预览不存在或不属于当前项目");
+        if (access.isSystemAdminView() || managedDecor(saved)) return response(saved);
+        return response(advance(projectId,previewId));
+    }
+
+    private boolean managedDecor(RenderPreview entry) {
+        return "v1".equals(decode(entry.getSnapshotJson()).at("/renderProductReferences/decorWorkflow").asText());
+    }
+
+    void advanceDecor(String projectId,String previewId) {
+        var saved = previews.findByFloorAndId(projectId,previewId);
+        if (saved != null && managedDecor(saved)) advance(projectId,previewId);
+    }
+
+    private RenderPreview advance(String projectId, String previewId) {
         PollStart start=inTransaction(()->beginPoll(projectId,previewId));
         RenderPreview entry=start.entry();
-        if(!start.poll())return response(downloads.resumeDownloadIfDue(entry, false, this::auditResult));
+        if(!start.poll())return downloads.resumeDownloadIfDue(entry, false, this::auditResult);
 
         try {
             var route = decode(entry.getSnapshotJson()).path("renderProductReferences").path("modelRoute");
             var client = models.polling(entry.getModel(), entry.getProviderBaseUrl(), route);
             var result = client.poll(entry.getProviderTaskId());
-            applyResult(entry, client, result, true);
             if (result.requestId()!=null) entry.setProviderRequestId(result.requestId());
-        } catch(RuntimeException error) { restorePoll(projectId,previewId,start.previousStatus());throw error; }
+            if (result.deliveryType()==DeliveryType.REMOTE_URL && managedDecor(entry)) {
+                updateTiming(entry,timing->timing.put("providerCompletedAt",System.currentTimeMillis()));
+                return downloads.persistPolledDownload(entry,result.imageUrl(),start.startedAt(),this::auditResult);
+            }
+            applyResult(entry, client, result, true);
+        } catch(RuntimeException error) { restorePoll(projectId,previewId,start);throw error; }
         entry.setUpdatedAt(LocalDateTime.now());
         RenderPreview finished=inTransaction(()->{
             RenderPreview current=previews.lock(projectId,previewId);
             if(current==null)throw new BusinessException("效果预览不存在或不属于当前项目");
+            if (current!=entry && !ownsPoll(current,start)) return current;
             current.setStatus(entry.getStatus());current.setImageUrl(entry.getImageUrl());current.setErrorMessage(entry.getErrorMessage());
             current.setProviderRequestId(entry.getProviderRequestId());current.setSnapshotJson(entry.getSnapshotJson());current.setUpdatedAt(entry.getUpdatedAt());
             previews.update(current);return current;
         });
-        if("SUCCEEDED".equals(finished.getStatus()))auditResult(finished);
-        return response(finished);
+        if("SUCCEEDED".equals(finished.getStatus()) && ownsToken(finished,start))auditResult(finished);
+        return finished;
     }
 
     private void applyResult(RenderPreview entry, RenderImageModel client, RenderImageModel.Result result, boolean poll) {
@@ -480,6 +704,9 @@ public class RenderPreviewService {
                 failWaiting(entry, QUEUE_TIMEOUT);
             }
             return new PollStart(entry,false,null);
+        } else if (references.has("decorInput")) {
+            if (System.currentTimeMillis() >= timing.path("deadlineAt").asLong()) failWaiting(entry,"软装准备超时，请重新生成");
+            return new PollStart(entry,false,null);
         } else if ("SUBMITTING".equals(references.path("submissionState").asText()) && submissionLeaseActive(entry, timing)) {
             return new PollStart(entry,false,null);
         } else if(entry.getProviderTaskId()==null) {
@@ -487,9 +714,11 @@ public class RenderPreviewService {
             failSubmission(entry,"提交结果未知，请核对"+platform+"请求记录后重试");
         } else {
             String previousStatus="POLLING".equals(status)?"RUNNING":status;
-            entry.setStatus("POLLING");updateTiming(entry,values->values.put("lastPollStartedAt",System.currentTimeMillis()));
+            entry.setStatus("POLLING");
+            long started=System.currentTimeMillis();
+            updateTiming(entry,values->values.put("lastPollStartedAt",started));
             entry.setUpdatedAt(LocalDateTime.now());previews.update(entry);
-            return new PollStart(entry,true,previousStatus);
+            return new PollStart(entry,true,previousStatus,started);
         }
         entry.setUpdatedAt(LocalDateTime.now());previews.update(entry);return new PollStart(entry,false,null);
     }
@@ -501,10 +730,18 @@ public class RenderPreviewService {
         return reservedAt!=null&&reservedAt.isAfter(LocalDateTime.now().minusMinutes(models.leaseMinutes(entry.getModel())));
     }
 
-    private void restorePoll(String projectId,String previewId,String previousStatus) {
+    private boolean ownsToken(RenderPreview current,PollStart start) {
+        return decode(current.getSnapshotJson()).at("/renderProductReferences/generationTiming/lastPollStartedAt").asLong()==start.startedAt();
+    }
+
+    private boolean ownsPoll(RenderPreview current,PollStart start) {
+        return current!=null && "POLLING".equals(current.getStatus()) && ownsToken(current,start);
+    }
+
+    private void restorePoll(String projectId,String previewId,PollStart start) {
         inTransaction(()->{
             RenderPreview current=previews.lock(projectId,previewId);
-            if(current!=null) { current.setStatus(previousStatus);current.setUpdatedAt(LocalDateTime.now());previews.update(current); }
+            if(ownsPoll(current,start)) { current.setStatus(start.previousStatus());current.setUpdatedAt(LocalDateTime.now());previews.update(current); }
             return null;
         });
     }
@@ -533,6 +770,18 @@ public class RenderPreviewService {
         ObjectNode result=json.valueToTree(entry);
         ObjectNode snapshot=(ObjectNode)decode(entry.getSnapshotJson());
         JsonNode references=snapshot.remove("renderProductReferences");
+        if (references instanceof ObjectNode visible) {
+            if (supportsLocation(entry, references)) result.put("canRetryLocation", true);
+            if ("v1".equals(visible.path("decorWorkflow").asText())) {
+                var timing = visible.path("generationTiming");
+                switch (entry.getStatus()) {
+                    case "SUBMITTING" -> result.put("generationStage",waiting(timing) ? "QUEUED" : visible.has("decorInput") ? "PREPARING" : "GENERATING");
+                    case "PENDING","RUNNING","POLLING" -> result.put("generationStage","GENERATING");
+                    case "DOWNLOAD_PENDING","DOWNLOADING" -> result.put("generationStage","SAVING");
+                }
+            }
+            visible.remove(List.of("promptMetadata","decorInput"));
+        }
         if ("FAILED".equals(entry.getStatus()) && references != null
             && "DOWNLOAD".equals(references.at("/generationTiming/failureStage").asText())) result.put("failureStage", "DOWNLOAD");
         RenderPreviewScene.removeProductPrices(snapshot);
@@ -551,9 +800,24 @@ public class RenderPreviewService {
         if(references!=null&&references.has("decoration")) result.set("decoration",references.path("decoration"));
         JsonNode option = historicalOption(entry, references);
         if (!option.isNull()) result.set("modelOption", option);
-        if((option.path("capabilities").path("background").asBoolean()||result.path("preserveLayout").asBoolean())&&"SUCCEEDED".equals(entry.getStatus())
-            &&references!=null&&needsAudit(entry,references)&&entry.getUpdatedAt()!=null
-            &&entry.getUpdatedAt().isAfter(LocalDateTime.now().minusMinutes(11))) result.put("auditPending",true);
+        if ("SUCCEEDED".equals(entry.getStatus()) && references instanceof ObjectNode visible) {
+            boolean recent = entry.getUpdatedAt() != null && entry.getUpdatedAt().isAfter(LocalDateTime.now().minusMinutes(11));
+            if (visible.has("qualityRun")) {
+                if (active(visible.path("qualityRun"))) result.put("auditPending", true);
+                else result.set("qualityAudit", productAudit.unavailable());
+            } else if (!"product-hotspots-v2".equals(visible.at("/productHotspots/version").asText())
+                && (option.at("/capabilities/background").asBoolean() || result.path("preserveLayout").asBoolean() || visible.has("productHotspots"))
+                && recent && !visible.has("locationRun") && !visible.has("locationError") && needsAudit(entry, visible)) result.put("auditPending", true);
+            boolean pending = "PENDING".equals(visible.at("/productHotspots/status").asText());
+            if (active(visible.path("locationRun")) || !visible.has("locationRun") && pending && recent) {
+                result.put("locationPending", true);
+                if (!visible.has("locationRun") && pending && !visible.has("qualityAudit") && !visible.has("qualityRun")) result.put("auditPending", true);
+            }
+            else if (pending || visible.has("locationRun")) {
+                if (pending) visible.set("productHotspots", RenderProductHotspotService.unavailable((ObjectNode)visible.get("productHotspots"), "TIMEOUT"));
+                result.put("locationError", "TIMEOUT");
+            } else if (visible.has("locationError")) result.set("locationError", visible.get("locationError"));
+        }
         boolean stale=true;
         try {
             var canvas=office.getCanvas(entry.getProjectId());
@@ -574,11 +838,155 @@ public class RenderPreviewService {
         return json.valueToTree(models.historicalOption(entry.getModel()));
     }
 
+    private record VisionRun(String projectId, String previewId, String imageUrl, String contentHash, String locationGatewayId,
+                             String id, long deadline, ObjectNode stored, ObjectNode references, ObjectNode pending) {}
+
+    private static boolean active(JsonNode run) {
+        return run.path("deadline").asLong() > System.currentTimeMillis();
+    }
+
+    private static boolean supportsLocation(RenderPreview entry, JsonNode references) {
+        return "SUCCEEDED".equals(entry.getStatus()) && entry.getImageUrl() != null && !entry.getImageUrl().isBlank()
+            && "gemini-nano-banana-3".equals(references.at("/modelRoute/modelName").asText())
+            && "DECOR_PRODUCTS".equals(references.at("/promptMetadata/mode").asText())
+            && !references.path("bindingGuideUrl").asText("").isBlank() && references.path("furnitureBindings").isArray()
+            && !references.path("furnitureBindings").isEmpty() && !references.hasNonNull("layoutSafeImageUrl");
+    }
+
+    public ObjectNode retryLocation(String projectId, String previewId) {
+        project(projectId); id(previewId, "预览 ID");
+        access.requireFloorPermission(projectId, OfficeProjectPermission.EDIT);
+        startVision(projectId, previewId, null);
+        return response(previews.findByFloorAndId(projectId, previewId));
+    }
+
+    private ObjectNode retryTargets(ObjectNode stored, ObjectNode references) {
+        var bindings = RenderFurnitureBindings.from(stored);
+        var saved = references.path("furnitureBindings");
+        var invalid = new BusinessException("原家具绑定不完整，无法重新定位");
+        if (bindings.items().size() != saved.size() || bindings.selectedProducts().isEmpty()) throw invalid;
+        var projections = new HashMap<String,JsonNode>();
+        for (var item : references.at("/productHotspots/items")) {
+            if (item.hasNonNull("projectedBbox1000")) projections.put(item.path("furnitureId").asText(), item.get("projectedBbox1000"));
+        }
+        var inputs = new ArrayList<RenderPreviewRequest.SceneReference.InstanceProjection>();
+        for (int index = 0; index < saved.size(); index++) {
+            var binding = bindings.items().get(index);
+            var original = saved.get(index);
+            if (!binding.furnitureId().equals(original.path("furnitureId").asText()) || !binding.referenceId().equals(original.path("referenceId").asText())
+                || !binding.productId().equals(original.path("productId").asText()) || !binding.productReferenceId().equals(original.path("productReferenceId").asText())) throw invalid;
+            var box = projections.get(binding.furnitureId());
+            inputs.add(new RenderPreviewRequest.SceneReference.InstanceProjection(binding.furnitureId(), box == null ? "NOT_VISIBLE" : "VISIBLE", box));
+        }
+        return RenderProductHotspotService.prepare(bindings, inputs);
+    }
+
+    private void startVision(String projectId, String previewId, RenderPreview initial) {
+        var task = inTransaction(() -> {
+            var current = previews.lock(projectId, previewId);
+            if (current == null) throw new BusinessException("效果预览不存在或不属于当前项目");
+            var stored = (ObjectNode)decode(current.getSnapshotJson());
+            if (!(stored.get("renderProductReferences") instanceof ObjectNode references) || !supportsLocation(current, references))
+                throw new BusinessException("该效果图缺少原始资料或不支持重新定位");
+            ObjectNode pending;
+            if (initial != null) {
+                if (!Objects.equals(current.getImageUrl(), initial.getImageUrl()) || !Objects.equals(current.getContentHash(), initial.getContentHash())
+                    || references.has("locationRun") || !"PENDING".equals(references.at("/productHotspots/status").asText())) return null;
+                pending = (ObjectNode)references.get("productHotspots");
+            } else {
+                if (active(references.path("locationRun")) || !references.has("locationRun") && "PENDING".equals(references.at("/productHotspots/status").asText())
+                    && current.getUpdatedAt() != null && current.getUpdatedAt().isAfter(LocalDateTime.now().minusMinutes(11)))
+                    throw new BusinessException(409, "商品正在定位，请稍后刷新记录");
+                pending = retryTargets(stored, references);
+                if (!references.has("productHotspots") || "PENDING".equals(references.at("/productHotspots/status").asText())) references.set("productHotspots", pending);
+            }
+            String batch = UUID.randomUUID().toString();
+            long deadline = System.currentTimeMillis() + TimeUnit.MINUTES.toMillis(11);
+            var run = references.putObject("locationRun").put("id", batch).put("deadline", deadline);
+            if (initial != null && !references.has("qualityAudit")) references.set("qualityRun", run.deepCopy());
+            references.remove("locationError");
+            current.setSnapshotJson(encode(stored));
+            current.setUpdatedAt(LocalDateTime.now());
+            previews.updateSnapshot(current);
+            var route = references.path("modelRoute");
+            String format = route.path("format").asText(route.path("protocol").asText());
+            String gatewayId = "ttapi".equalsIgnoreCase(format) || "gemini".equalsIgnoreCase(format)
+                ? route.path("modelName").asText() : current.getModel();
+            return new VisionRun(projectId, previewId, current.getImageUrl(), current.getContentHash(), gatewayId,
+                batch, deadline, stored, references, pending);
+        });
+        if (task == null) return;
+        enqueueVision(task, true);
+        if (initial != null && task.references().has("qualityRun")) enqueueVision(task, false);
+    }
+
+    private void enqueueVision(VisionRun task, boolean location) {
+        try {
+            visionTasks.executeJob(() -> {
+                if (System.currentTimeMillis() >= task.deadline()) return;
+                ObjectNode result;
+                try {
+                    var references = task.references();
+                    var image = files.read(task.imageUrl());
+                    var guide = files.read(references.path("bindingGuideUrl").asText());
+                    if (location) result = productLocation.locate(task.pending(), image, guide, task.deadline(), task.locationGatewayId());
+                    else {
+                        List<byte[]> boards = new ArrayList<>();
+                        for (var url : references.path("sheetUrls")) boards.add(files.read(url.asText()));
+                        result = productAudit.audit(image, guide, boards, RenderFurnitureBindings.from(task.stored()),
+                            (ArrayNode)references.path("items"), references.path("layoutContext"), false);
+                    }
+                } catch (RuntimeException failure) {
+                    log.warn("{} unavailable for {} ({})", location ? "Location" : "Audit", task.previewId(), failure.getClass().getSimpleName());
+                    result = location ? RenderProductHotspotService.unavailable(task.pending(), "UNAVAILABLE") : productAudit.unavailable();
+                }
+                saveVision(task, location, result);
+            });
+        } catch (java.util.concurrent.RejectedExecutionException rejected) {
+            saveVision(task, location, location ? RenderProductHotspotService.unavailable(task.pending(), "QUEUE_FULL") : productAudit.unavailable());
+        }
+    }
+
+    private void saveVision(VisionRun task, boolean location, ObjectNode outcome) {
+        inTransaction(() -> {
+            var current = previews.lock(task.projectId(), task.previewId());
+            if (current == null || !"SUCCEEDED".equals(current.getStatus()) || !Objects.equals(current.getImageUrl(), task.imageUrl())
+                || !Objects.equals(current.getContentHash(), task.contentHash())) return null;
+            var latest = (ObjectNode)decode(current.getSnapshotJson());
+            String key = location ? "locationRun" : "qualityRun";
+            if (!(latest.get("renderProductReferences") instanceof ObjectNode target) || !task.id().equals(target.path(key).path("id").asText())
+                || !active(target.path(key))) return null;
+            target.remove(key);
+            if (!location) target.set("qualityAudit", outcome);
+            else {
+                var old = target.path("productHotspots");
+                boolean retain = old.path("locatedCount").asInt() + old.path("candidateCount").asInt() > 0;
+                outcome.put("batchId", task.id());
+                if ("UNAVAILABLE".equals(outcome.path("status").asText())) {
+                    target.put("locationError", outcome.path("reason").asText("NO_BOXES"));
+                    target.set(retain ? "failedLocation" : "productHotspots", outcome);
+                } else {
+                    if (retain) target.set("previousProductHotspots", old);
+                    target.set("productHotspots", outcome);
+                    target.remove("failedLocation");
+                }
+            }
+            current.setSnapshotJson(encode(latest));
+            current.setUpdatedAt(LocalDateTime.now());
+            previews.updateSnapshot(current);
+            return null;
+        });
+    }
+
     private void auditResult(RenderPreview entry) {
         ObjectNode stored=(ObjectNode)decode(entry.getSnapshotJson());
         JsonNode referencesNode=stored.path("renderProductReferences");
         if(!(referencesNode instanceof ObjectNode references))return;
         if(!needsAudit(entry,references)) return;
+        if (references.get("productHotspots") instanceof ObjectNode pending && "PENDING".equals(pending.path("status").asText())) {
+            if ("product-hotspots-v2".equals(pending.path("version").asText())) startVision(entry.getProjectId(), entry.getPreviewId(), entry);
+            return;
+        }
         boolean automatic=RenderPreviewScene.AUTOMATIC_VIEW.equals(entry.getView());
         boolean preserve=references.path("preserveLayout").asBoolean();
         boolean freeCamera=automatic && !preserve && !references.has("decoration");
@@ -657,7 +1065,9 @@ public class RenderPreviewService {
     private record SceneSelection(JsonNode scene,Integer canvasRevision,ArrayNode decorationRegions,RenderPreview previous) { }
     private record PreparedSubmission(RenderPreview entry,List<byte[]> referenceImages) { }
     private record Reservation(RenderPreview entry,boolean created) { }
-    private record PollStart(RenderPreview entry,boolean poll,String previousStatus) { }
+    private record PollStart(RenderPreview entry,boolean poll,String previousStatus,long startedAt) {
+        PollStart(RenderPreview entry,boolean poll,String previousStatus) { this(entry,poll,previousStatus,0); }
+    }
 
     private void validateRequest(RenderPreviewRequest request) {
         if (request==null) throw new BusinessException("请提供当前空间和生成参数");

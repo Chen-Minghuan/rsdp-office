@@ -17,11 +17,11 @@ public class RenderImageModelResolver {
     private final RenderImageModelRegistry registry;
 
     public record Options(List<String> models, List<ModelOption> options) {}
-    public record ModelCapabilities(@JsonUnwrapped Capabilities features, boolean background) {}
+    public record ModelCapabilities(@JsonUnwrapped Capabilities features, boolean background, boolean decorOrientationPlan) {}
     public record ModelOption(String id, String label, String format, String alternateFormat, ModelCapabilities capabilities) {
         public static ModelOption from(Option option) {
             return new ModelOption(option.id(), option.label(), option.format(), option.alternateFormat(),
-                new ModelCapabilities(option.capabilities(), option.executionMode() == ExecutionMode.LOCAL_SYNC));
+                new ModelCapabilities(option.capabilities(), option.executionMode() == ExecutionMode.LOCAL_SYNC, option.decorOrientationPlan()));
         }
     }
 

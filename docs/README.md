@@ -22,6 +22,7 @@
 | [本机 Office 库清理](tasks/DB-003-local-office-cleanup.md) | 本机 24 张业务表、旧排版归档及备份恢复验证 |
 | [Office 读取性能](tasks/PERF-001-office-read-performance.md) | 项目预算异步加载、商品详情去重、选品目录回源合并和实测口径 |
 | [Office 批量查价和商品库分页](tasks/PERF-002-batch-prices-catalog-pagination.md) | 预算冷读、商品库分页、报价和权限验证 |
+| [效果图家具核价](tasks/PERF-005-render-prices.md) | 已选商品独立查价、前台恢复静默核验、公共商品并发核价 |
 | [款式推荐加载与本地运行恢复](tasks/PERF-003-recommendation-loading.md) | 运行 JAR 隔离、画布重复保存合并及超时重试 |
 | [楼层加载与商品目录并行](tasks/PERF-004-canvas-catalog-loading.md) | 画布先显示、目录失败重试、楼层隔离和首屏实测 |
 | [Office 角色、主号名额与授权设计](tasks/TENANT-004-office-role-model.md) | 表关系、20 个主号上限、主号逐人授权和存量迁移 |
@@ -32,6 +33,16 @@
 | [提示词 A/B/C/D 实验](tasks/RENDER-012-prompt-ab-experiment.md) | 完整/精简提示词、平面图贡献与 Prompt Extend 的对照实验 |
 | [MiniMax H3 空间效果图](tasks/RENDER-015-minimax-h3-image.md) | 多图生图、后台任务、历史记录兼容和本机验证 |
 | [TTAPI gemini-nano-banana-3 效果图](tasks/RENDER-019-ttapi-nano-banana-3.md) | 生图模型选择、参考图、异步任务与联调记录 |
+| [统一效果图提示词编译与提交](tasks/RENDER-030-unified-prompt-compiler.md) | 六种模式、图号与实际图片同源、正负向文本保存及协议透传 |
+| [Gemini 装修选品朝向核对](tasks/RENDER-031-decor-orientation.md) | 图4平面核对图、逐件使用朝向与历史三图兼容 |
+| [Gemini 装修选品软装引导](tasks/RENDER-032-gemini-soft-decor.md) | 绿植、墙饰、线性灯按勾选追加提示词，保留布局和商品约束 |
+| [Gemini 装修选品固定风格](tasks/RENDER-033-gemini-decor-style.md) | 浅灰商务、暖木自然的材质、色彩、光照及商品还原边界 |
+| [六模式结构化生图提示词](tasks/RENDER-034-structured-render-prompts.md) | 机位和前墙、饰面与软装策略、座椅逐件回退及真实配对初筛门槛 |
+| [Gemini 装修选品效果图商品框](tasks/RENDER-035-product-hotspots.md) | 同机位家具投影、成图定位审核、交互画布与商品快照 |
+| [商品定位与外观审核解耦](tasks/RENDER-036-product-location.md) | 独立定位、密集场景补查、分级展示与历史成图重新定位 |
+| [Gemini 4 Hydrogen 商品定位](tasks/RENDER-037-gemini-product-location.md) | 复用 Nano Banana 3 的 OpenAI 连接，独立识别商品位置 |
+| [效果图商品圆点与价格卡片](tasks/RENDER-038-product-markers.md) | 家具信息开关、悬停预览与点击锁定定位框、右键查看商品详情及标记避让 |
+| [软装预览即时反馈与后台生成](tasks/RENDER-039-background-decor.md) | 站内离页、后台备图与编译、自动查询和保存、收费前复核 |
 | [生图执行、交付与生成策略解耦](tasks/RENDER-028-generation-policy.md) | 协议声明、同步 URL 补下载、生成策略与历史快照兼容 |
 | [OpenAI 结果补下载](tasks/RENDER-027-openai-download-recovery.md) | 结果地址持久化、查询时补下载、次数和计费边界 |
 | [后台生图共享调度器](tasks/RENDER-026-shared-render-scheduler.md) | 单 JVM 并发、按模型限额、有界等待和超时处理 |
@@ -191,7 +202,7 @@ pnpm dev --port 3001
 |---|---|---|---|
 | 1 | 项目工作台 | `/workspace/project-bench`、`?view=overview&floorId=…` | 分别进入项目列表和当前楼层总览；带楼层 `floorId` 的旧 `?floorId=…`、`?view=drawing` 地址重定向到对应楼层总览，仅 `?view=drawing` 回到项目列表。CAD/PDF/PNG 在总览逐层上传，默认手动点击「识别图纸」，PDF 可选页 |
 | 2 | 空间编辑 | `/canvas?floorId=…` | 空间核对、毫米编辑、比例校准、空间模板及排版入口；楼层图纸识别进行中只显示识别状态，不显示画布；产品选型复用 `/canvas?mode=design&view=products&floorId=…&zoneId=…` |
-| 3 | 产品画布 | `/product-canvas?floorId=…&zoneId=…` | 内联复用交互式 3D 白模，支持视角、装修预览、家具编辑、选品、AI 概念效果图及返回 2D 定位；沿用空间复核和只读门禁 |
+| 3 | 产品画布 | `/product-canvas?floorId=…&zoneId=…` | 默认进入 3D 编辑，确认视角后切至 `render=concept`；产品选型的正式生成与记录进入 `render=formal`，可带 `previewId` 定位历史图。刷新保留预览，沿用空间复核和只读限制 |
 | 4 | 提案册 | `/proposal-book?floorId=…` | 查看当前楼层方案与提案内容 |
 | 5 | 全案清单 | `/proposal?floorId=…` | 查看当前楼层的家具配置、数量与报价，核对选品后确认方案 |
 

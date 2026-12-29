@@ -24,6 +24,11 @@ export function serializeCameraViewSnapshot(snapshot: CameraViewSnapshot): strin
   return JSON.stringify({ position: [...snapshot.position], target: [...snapshot.target], savedAt: new Date().toISOString() })
 }
 
+/** 只包含机位本身的稳定签名，用于判断视角截图是否对应当前相机。 */
+export function cameraViewSnapshotKey(snapshot: CameraViewSnapshot): string {
+  return JSON.stringify([snapshot.position, snapshot.target])
+}
+
 export function parseCameraViewSnapshot(raw: string | null | undefined): CameraViewSnapshot | null {
   if (!raw) return null
   try {

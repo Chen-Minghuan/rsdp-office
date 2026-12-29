@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process'
 import { createServer } from 'node:net'
 import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright'
+import { createReviewConfirmMock, fulfillReviewConfirm } from './helpers/review-confirm-mock.mjs'
 
 const cwd = fileURLToPath(new URL('../', import.meta.url))
 const reservation = createServer()
@@ -83,7 +84,9 @@ try {
   await context.route('**/api/auth/me', route => route.fulfill({ json: {
     code: 200, data: { userId: 'TEST-USER', username: 'test', displayName: 'Alice', role: 'DEALER' },
   } }))
+  const reviewMock = createReviewConfirmMock()
   await context.route('**/api/v1/**', async route => {
+    if (fulfillReviewConfirm(reviewMock, route)) return
     const request = route.request()
     const path = new URL(request.url()).pathname
     const method = request.method()
@@ -444,8 +447,8 @@ try {
   const schemeAccent = await backgroundOf(page.getByRole('button', { name: '选择', exact: true }))
   assert.equal(schemeAccent, spaceAccent, '两个设计页的选中工具应使用同一颜色')
   const schemeOutput = page.locator('.scheme-output')
-  await schemeOutput.getByRole('button', { name: '3D 白模', exact: true }).waitFor()
-  await schemeOutput.getByRole('button', { name: 'AI 效果图', exact: true }).waitFor()
+  await schemeOutput.getByRole('button', { name: '生成记录', exact: true }).waitFor()
+  assert.equal(await schemeOutput.getByRole('button', { name: /^(3D 白模|AI 效果图)$/ }).count(), 0)
   const schemeOutputLayout = await schemeOutput.evaluate(output => {
     const body = output.parentElement
     const board = body?.querySelector('.scheme-board')
@@ -472,20 +475,21 @@ try {
   }, '侧栏应位于 scheme-body 右侧并贯穿全部高度，footer 应与 scheme-board 等宽')
   assert.equal(await page.locator('.scheme-board').getByRole('button', { name: '3D 白模', exact: true }).count(), 0, '产品选型顶部不重复显示 3D 白模')
   assert.equal(await page.locator('.scheme-board').getByRole('button', { name: 'AI 效果图', exact: true }).count(), 0, '产品选型顶部不重复显示 AI 效果图')
-  // 方案确认前：AI 效果图打开概念预览，而不是被正式方案门禁拦住
-  await schemeOutput.getByRole('button', { name: 'AI 效果图', exact: true }).click()
-  const conceptDialog = page.getByRole('dialog', { name: '单空间效果预览' })
+  await page.getByRole('link', { name: '产品画布', exact: true }).click()
+  await page.getByTestId('white-model-confirm-view').click()
+  const conceptDialog = page.getByRole('region', { name: '单空间效果预览' })
   await conceptDialog.waitFor()
-  await conceptDialog.getByRole('combobox', { name: '生成模型' }).locator('option[value="qwen-image-3.0"]').waitFor({ state: 'attached' })
+  await conceptDialog.getByLabel('生成模型').selectOption('qwen-image-3.0')
   const conceptGenerate = conceptDialog.getByRole('button', { name: '生成效果预览', exact: true })
   assert.equal(await conceptGenerate.isDisabled(), false, '方案确认前概念预览应可生成')
   await conceptGenerate.click()
   await conceptDialog.getByText('测试供应商响应', { exact: true }).waitFor()
   assert.ok(conceptSubmitted, '方案确认前应提交概念预览请求')
   assert.equal(conceptSubmitted.confirmationId, undefined, '概念预览请求不能携带确认 ID')
-  await conceptDialog.getByRole('button', { name: '关闭效果预览' }).click()
-  await conceptDialog.waitFor({ state: 'hidden' })
-  const currentNav = page.getByRole('link', { name: '产品选型', exact: true })
+  await conceptDialog.getByRole('button', { name: '返回调整视角' }).click()
+  await page.getByRole('button', { name: '关闭 3D 预览' }).click()
+  await schemeOutput.waitFor()
+  const currentNav = page.getByTestId('tab-product-selection')
   const templateIdAfterReentry = await page.evaluate(() => {
     const app = document.querySelector('#__nuxt').__vue_app__
     const store = app.config.globalProperties.$pinia._s.get('office')
@@ -511,13 +515,14 @@ try {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     return store.syncState === 'saved'
   })
-  const templateAfterRefreshGeometryEdit = await page.evaluate(() => {
+  const templateAfterRefreshGeometryEdit = await page.evaluate(async () => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     // 模拟刷新后模板尚未恢复：模板为空时直接修改空间轮廓
     store.spaceTemplate = null
-    store.updateZonePolygon('ROOM', [[0, 0], [6000, 0], [6000, 3000], [0, 3000]])
-    store.confirmZone('ROOM')
-    store.enterDesign('ROOM')
+    const problem = await store.updateZonePolygon('ROOM', [[0, 0], [6000, 0], [6000, 3000], [0, 3000]])
+    if (problem) throw new Error(problem)
+    await store.confirmSpaceReview('ROOM')
+    if (!store.enterDesign('ROOM')) throw new Error(store.zoneEntryBlocker('ROOM'))
     return store.zones.find(item => item.id === 'ROOM')?.spaceTemplateId
   })
   assert.notEqual(templateAfterRefreshGeometryEdit, idAfterRealDelete, '刷新后模板尚未恢复时进行的几何编辑也必须轮换 spaceTemplateId')
@@ -525,8 +530,11 @@ try {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     return store.syncState === 'saved'
   })
+  await page.evaluate(url => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$router.push(url), schemeUrl.slice(baseUrl.length))
+  await schemeOutput.waitFor()
   assert.equal(await page.getByTestId('tab-style-recommendation').count(), 0, '产品方案不再显示顶级款式推荐页签')
   assert.equal((await page.getByTestId('tab-product-selection').innerText()).trim(), '手动布局', '产品选型页签改名为手动布局')
+  await page.getByTestId('tab-product-selection').click()
   assert.equal(await page.getByRole('button', { name: '自动选品', exact: true }).count(), 0, '自动选品按钮由排版步骤取代')
   const stepLayout = page.getByTestId('scheme-step-layout')
   const stepSelect = page.getByTestId('scheme-step-select')
@@ -623,7 +631,7 @@ try {
   await schemeBundles.waitFor()
   await schemeBundles.getByTestId('bundle-card').filter({ hasText: '主管办公室组合' }).waitFor()
   assert.deepEqual(await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('product-bundles').pendingIds), [], '只读面板不应产生待保存内容')
-  const schemeSourceAccent = await backgroundOf(currentNav)
+  const schemeSourceAccent = await backgroundOf(page.getByRole('button', { name: '项目选品库', exact: true }))
   await page.waitForFunction(expected => getComputedStyle(document.querySelector('[data-testid="tab-product-selection"]')).backgroundColor === expected, schemeSourceAccent)
   if (process.env.SCHEME_SCREENSHOT_DIR) await page.screenshot({ path: process.env.SCHEME_SCREENSHOT_DIR + '/scheme-bundles.png' })
   assert.equal(await page.getByText('产品选型 · 手动排版', { exact: false }).count(), 0, '项目选品库不再显示家具手动排版')
@@ -1085,23 +1093,23 @@ try {
   await csvSuccessDialog.waitFor({ state: 'hidden' })
   await page.goto(schemeUrl)
   await page.getByRole('button', { name: '生成方案效果图', exact: true }).click()
-  const render = page.getByRole('dialog', { name: '方案效果图' })
+  const render = page.getByRole('region', { name: '方案效果图' })
   await render.waitFor()
+  await render.getByLabel('生成模型').selectOption('qwen-image-3.0')
   assert.equal(await render.getByLabel('效果图风格').count(), 0)
   await render.getByRole('button', { name: '生成方案效果图', exact: true }).click()
   await render.getByText('测试供应商响应', { exact: true }).waitFor()
   assert.equal(submitted.confirmationId, confirmation.confirmationId)
   assert.equal(submitted.view, 'AUTO')
   assert.equal(submitted.style, undefined)
-  await render.getByRole('button', { name: '关闭效果预览' }).click()
+  await render.getByRole('button', { name: '返回空间编辑' }).click()
+  await schemeOutput.waitFor()
   // 未摆家具的房间也应能打开 3D 白模：3D 只依赖已校准房间，不依赖家具数量
   await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     store.objects = store.objects.filter(item => item.kind === 'zone')
   })
-  const whiteModelButton = page.locator('.scheme-output').getByRole('button', { name: '3D 白模', exact: true })
-  assert.equal(await whiteModelButton.isDisabled(), false, '空房间不应禁用 3D 白模')
-  await whiteModelButton.click()
+  await page.getByRole('link', { name: '产品画布', exact: true }).click()
   const whiteModel = page.getByTestId('white-model-preview')
   await whiteModel.waitFor()
   assert.equal(await whiteModel.getAttribute('data-furniture'), '0', '空房间白模应显示 0 件家具')
@@ -1111,6 +1119,7 @@ try {
   if (process.env.SCHEME_SCREENSHOT_DIR) await page.screenshot({ path: process.env.SCHEME_SCREENSHOT_DIR + '/scheme-desktop.png' })
   await page.goto(schemeUrl)
   await page.getByTestId('product-scheme').waitFor()
+  await page.getByTestId('tab-product-selection').click()
   // 后端保留失效商品名称时也必须显示失效，不提供正常详情链接。
   bundles.set('BUNDLE-INVALID', { bundleId: 'BUNDLE-INVALID', name: '含失效商品', revision: 1,
     items: [{ rspuId: 'GONE', variantId: 'GONE-V', quantity: 1, name: '保留名称的旧商品', variant: '历史规格', available: false }] })
@@ -1202,9 +1211,10 @@ try {
   const recordsBox = await recordsButton.boundingBox()
   assert.ok(recordsBox && recordsBox.y >= 0 && recordsBox.y + recordsBox.height <= 860, '窄屏滚动后应能看到完整生成记录按钮')
   await recordsButton.click()
-  const narrowRecords = page.getByRole('dialog', { name: '方案效果图' })
+  const narrowRecords = page.getByRole('region', { name: '方案效果图' })
   await narrowRecords.waitFor()
-  await narrowRecords.getByRole('button', { name: '关闭效果预览' }).click()
+  assert.equal(await narrowRecords.evaluate(element => element.scrollWidth > element.clientWidth), false)
+  await narrowRecords.getByRole('button', { name: '返回空间编辑' }).click()
   await narrowRecords.waitFor({ state: 'hidden' })
   if (process.env.SCHEME_SCREENSHOT_DIR) await page.screenshot({ path: process.env.SCHEME_SCREENSHOT_DIR + '/scheme-narrow.png' })
 

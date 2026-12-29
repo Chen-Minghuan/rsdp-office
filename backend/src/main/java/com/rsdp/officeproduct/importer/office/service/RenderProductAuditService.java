@@ -48,8 +48,7 @@ public class RenderProductAuditService {
             """.formatted(bindings.items().size(),bindings.manifest().toString(),auditProducts(products).toString(),layoutFacts==null?"{}":layoutFacts.toString());
         if(automaticView)prompt+="\n成图可采用独立摄影机位。按实际空间关系核对，透视差异不表示家具移位。若只是部分家具被遮挡、无法确定总数，请返回UNCERTAIN。";
         else prompt+="\n成图应沿用图2的机位。先在图1定位图2每个F对应的桌面或座位，检查相邻关系、行列和朝向，再看商品外观。相似颜色的商品必须对照支撑、抽屉和柜体结构区分。仅看见同款出现在其他位置不能给通过。位置或关键结构看不清时给UNCERTAIN。";
-        JsonNode raw=vision.auditRender(prompt,images);
-        return normalize(raw,bindings,layoutFacts,automaticView);
+        return normalize(vision.auditRender(prompt,images),bindings,layoutFacts,automaticView);
     }
 
     private static ArrayNode auditProducts(ArrayNode products) {
@@ -117,7 +116,11 @@ public class RenderProductAuditService {
         Set<String> boundFurniture=new HashSet<>();for(var binding:bindings.items())if(!binding.productId().isBlank())boundFurniture.add(binding.referenceId());
         if(raw.path("items").isArray())for(JsonNode item:raw.path("items")) {
             JsonNode furnitureId=item.path("furnitureReferenceId");
-            if(!furnitureId.isTextual()||!boundFurniture.contains(furnitureId.asText())||returned.put(furnitureId.asText(),item)!=null)itemsIncomplete=true;
+            if(!furnitureId.isTextual()||!boundFurniture.contains(furnitureId.asText())) itemsIncomplete=true;
+            else if (returned.put(furnitureId.asText(), item) != null) {
+                itemsIncomplete = true;
+                returned.put(furnitureId.asText(), JsonNodeFactory.instance.nullNode());
+            }
         }
         ArrayNode items=result.putArray("items");
         for(var binding:bindings.items()) {

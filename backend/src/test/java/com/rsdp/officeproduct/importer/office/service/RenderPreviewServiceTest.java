@@ -3,6 +3,7 @@ package com.rsdp.officeproduct.importer.office.service;
 import com.fasterxml.jackson.databind.*;
 import com.fasterxml.jackson.databind.node.*;
 import com.rsdp.officeproduct.importer.common.BusinessException;
+import com.rsdp.officeproduct.importer.util.CurrentUserContext;
 import com.rsdp.officeproduct.importer.config.RenderProperties;
 import com.rsdp.officeproduct.importer.office.dto.*;
 import com.rsdp.officeproduct.importer.office.entity.RenderPreview;
@@ -14,8 +15,14 @@ import com.rsdp.officeproduct.importer.service.render.RenderImageModel.Result;
 import org.mockito.ArgumentCaptor;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.transaction.support.TransactionCallback;
 import org.springframework.transaction.support.TransactionOperations;
+import org.springframework.http.MediaType;
+import org.springframework.mock.http.client.MockClientHttpRequest;
+import org.springframework.test.web.client.MockRestServiceServer;
+import org.springframework.web.client.RestTemplate;
 import javax.imageio.ImageIO;
 import java.io.ByteArrayInputStream;
 import java.time.LocalDateTime;
@@ -54,6 +61,8 @@ class RenderPreviewServiceTest {
     private final OfficeProposalConfirmationService confirmations=mock(OfficeProposalConfirmationService.class);
     private final OfficeProjectAccessService access=mock(OfficeProjectAccessService.class);
     private final TransactionOperations transactions=mock(TransactionOperations.class);
+    private final VisionTaskExecutors visionTasks=mock(VisionTaskExecutors.class);
+    private final RenderProductLocationService location=mock(RenderProductLocationService.class);
     private RenderPreviewService service;
     private RenderImageModelResolver resolver;
     private CanvasDto canvas;
@@ -63,6 +72,7 @@ class RenderPreviewServiceTest {
         public String format() { return factory.format(); }
         public RenderImageModel.ExecutionMode executionMode() { return factory.executionMode(); }
         public boolean supportsDeferredDownload() { return factory.supportsDeferredDownload(); }
+        public RenderImageModel.PromptProtocol promptProtocol() { return factory.promptProtocol(); }
         public RenderImageModel.Capabilities supported() { return factory.supported(); }
         public RenderImageModel create(RenderImageModel.Settings settings) {
             when(client.settings()).thenReturn(settings);
@@ -94,6 +104,20 @@ class RenderPreviewServiceTest {
         return capture.getValue();
     }
 
+    private void assertBaseline(String expected, String prompt) {
+        assertEquals(expected, VisionImagePreparer.sha256(prompt.replace("\r\n", "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+    }
+
+    private RenderProductReferences.Prepared selectedProduct(byte[] board, JsonNode product) {
+        ((ObjectNode)product).put("usedImageCount", 1);
+        return new RenderProductReferences.Prepared(List.of(new RenderProductReferences.ProductBoard(board, List.of(product))), json.createObjectNode());
+    }
+
+    private void assertNoProductBoard(String prompt) {
+        assertFalse(prompt.contains("商品参考板") || prompt.contains("商品照片") || prompt.contains("P编号") || prompt.contains("F/P") || prompt.contains("\"P\":"));
+        assertTrue(prompt.contains("未选款，保留中性色的通用外观"));
+    }
+
     @BeforeEach void setup() throws Exception {
         var properties=new RenderProperties();
         var registry=new RenderImageModelRegistry(properties,List.of(
@@ -113,6 +137,7 @@ class RenderPreviewServiceTest {
              {"id":"F1","kind":"furniture","zoneId":"ROOM","label":"办公桌","x":-5500,"y":-3500,"w":1200,"h":600,"rotation":90,"productId":""}]
             """);
         when(products.prepare(any(),any(RenderFurnitureBindings.Prepared.class))).thenReturn(RenderProductReferences.Prepared.empty());
+        when(products.prepareDecor(any(),any(),any())).thenAnswer(call -> products.prepare(call.getArgument(0),call.<RenderFurnitureBindings.Prepared>getArgument(1)));
         canvas=new CanvasDto(); canvas.setRevision(3); sync();
         when(office.getCanvas("PROJECT")).thenAnswer(call->canvas);
         when(projects.lockWorkspace("PROJECT")).thenReturn(1);
@@ -136,13 +161,22 @@ class RenderPreviewServiceTest {
         when(mapper.lock(eq("PROJECT"),anyString())).thenAnswer(call->records.get(call.getArgument(1)));
         when(mapper.findByFloorAndId(eq("PROJECT"),anyString())).thenAnswer(call->records.get(call.getArgument(1)));
         when(mapper.updateSnapshot(any())).thenReturn(1);
+        when(mapper.finishPreparation(any())).thenAnswer(call -> {
+            RenderPreview prepared = call.getArgument(0);
+            var target = records.get(prepared.getPreviewId());
+            assertEquals("",target.getPrompt());
+            target.setPrompt(prepared.getPrompt());
+            target.setReferenceUrl(prepared.getReferenceUrl());
+            target.setSnapshotJson(prepared.getSnapshotJson());
+            return 1;
+        });
         when(mapper.update(any())).thenReturn(1);
     }
 
     private RenderPreviewService newService(RenderImageModelResolver models) {
         var downloads = new RenderPreviewDownloads(mapper, models, scheduler, files, json, transactions);
         return new RenderPreviewService(office,products,productAudit,geometryAudit,instanceAudit,physicalContext,projects,mapper,
-            models,scheduler,downloads,files,json,confirmations,access,transactions);
+            models,scheduler,downloads,files,json,confirmations,access,transactions,visionTasks,location);
     }
     private void sync() { canvas.setObjects(json.convertValue(objects,new com.fasterxml.jackson.core.type.TypeReference<List<Object>>(){})); }
 
@@ -266,13 +300,31 @@ class RenderPreviewServiceTest {
         r.setExpectedSnapshot(RenderPreviewScene.snapshot(objects,"ROOM")); r.setStyle("现代简约"); r.setView("ISOMETRIC"); r.setInstructions(""); return r;
     }
 
-    @Test void generatesWithoutProductsAndMakesRepeatedRequestsIdempotent() {
+    @Test void generatesWithoutProductsAndMakesRepeatedRequestsIdempotent() throws Exception {
         var first=service.create("PROJECT",request());
         var repeated=service.create("PROJECT",request());
         assertEquals(first.path("previewId"),repeated.path("previewId")); assertEquals("CONCEPT_PREVIEW",first.path("purpose").asText());
         assertFalse(first.path("stale").asBoolean()); assertFalse(first.has("snapshotJson")); assertFalse(first.has("prompt"));
         assertEquals(6,first.path("snapshot").path("zone").path("polygon").size());
-        assertFalse(submitted(provider,QWEN).prompt().contains("图3为带P编号"));
+        var input = submitted(provider,QWEN);
+        assertFalse(input.prompt().contains("图3为带P编号"));
+        assertNoProductBoard(input.prompt());
+        assertTrue(input.prompt().contains("保持原有剖视表达"));
+        assertBaseline("1a13d2790b3e995f55a15e66e8eeec276230a79b578ad1f93f44a31465bd4904", input.prompt());
+        var saved = records.get(first.path("previewId").asText());
+        assertEquals("fbcccb02320766c9c959d14ed8b48afa7e4bb2eb8968b42022d1f8b5d0a963ae", saved.getContentHash());
+        var metadata = json.readTree(saved.getSnapshotJson()).at("/renderProductReferences/promptMetadata");
+        assertEquals("TECHNICAL", metadata.path("mode").asText());
+        assertEquals("render-prompt-v2", metadata.path("version").asText());
+        assertEquals(saved.getPrompt(), input.prompt());
+        assertTrue(input.negativePrompt().contains("低清晰度"));
+        assertEquals(metadata.path("negativePrompt").asText(), input.negativePrompt());
+        when(mapper.list("PROJECT", "ROOM")).thenReturn(List.of(saved));
+        for (var response : List.of(first, repeated, service.list("PROJECT", "ROOM").getFirst(), service.get("PROJECT", saved.getPreviewId()))) {
+            assertNull(response.findValue("promptMetadata"));
+            assertFalse(response.toString().contains("低清晰度"));
+        }
+        verify(products).prepare(any(), any(RenderFurnitureBindings.Prepared.class));
         assertEquals("dashscope",first.at("/productReferences/modelRoute/format").asText());
         assertFalse(first.at("/productReferences/modelRoute").has("protocol"));
         var changed=request(); changed.setStyle("工业风"); assertThrows(BusinessException.class,()->service.create("PROJECT",changed));
@@ -289,6 +341,10 @@ class RenderPreviewServiceTest {
         var input=submitted(provider,QWEN);
         assertEquals(2,input.references().size());
         String prompt=input.prompt();
+        assertNoProductBoard(prompt);
+        assertTrue(prompt.contains("成图按实体建筑墙面表现"));
+        assertBaseline("3498ceee45be5976f5d306a909dd4f3e588b63e5979aca8cbe497a5108549aef", prompt);
+        assertEquals("f49c28024a4f37bf1b88521c568d24b214e83a1394b1d058852fe93a88ceed54", records.get(id).getContentHash());
         assertTrue(prompt.contains("自行选择装修风格")&&prompt.contains("室内摄影机位")&&prompt.contains("柔和自然光")
                 &&prompt.contains("家具数量")&&prompt.contains("worldGroundPolygon")
                 &&!prompt.contains("决定最终相机")&&!prompt.contains("guidePolygon1000"));
@@ -299,6 +355,45 @@ class RenderPreviewServiceTest {
         assertFalse(done.has("geometryAudit"));
         verify(productAudit).audit(any(),any(),anyList(),any(),any(),any(),eq(true));
         verifyNoInteractions(geometryAudit);
+    }
+
+    @Test void dashScopeHttpBodyMatchesInsertedTextAndOrderedImageSnapshot() {
+        var http = new RestTemplate();
+        var server = MockRestServiceServer.bindTo(http).build();
+        var adapter = new DashScopeImageModel(http, provider.settings());
+        when(provider.submit(any())).thenAnswer(call -> adapter.submit(call.getArgument(0)));
+        server.expect(request -> {
+            var body = json.readTree(((MockClientHttpRequest)request).getBodyAsBytes());
+            var stored = records.values().iterator().next();
+            var references = json.readTree(stored.getSnapshotJson()).path("renderProductReferences");
+            var images = references.path("generationImages");
+            var content = body.at("/input/messages/0/content");
+            assertEquals(images.size() + 1, content.size());
+            for (int index = 0; index < images.size(); index++) {
+                String uri = content.get(index).path("image").asText();
+                byte[] bytes = Base64.getDecoder().decode(uri.substring("data:image/png;base64,".length()));
+                assertEquals(images.get(index).path("sha256").asText(), VisionImagePreparer.sha256(bytes));
+            }
+            assertEquals(stored.getPrompt(), content.get(images.size()).path("text").asText());
+            assertEquals(references.at("/promptMetadata/negativePrompt"), body.at("/parameters/negative_prompt"));
+        }).andRespond(org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess(
+            "{\"output\":{\"task_id\":\"task-http\"}}", MediaType.APPLICATION_JSON));
+        var input = request();
+        input.setInstructions("图1与图2保持一致\n柔和灯光");
+        service.create("PROJECT", input);
+        server.verify();
+    }
+
+    @Test void backgroundSubmissionUsesStoredTextWithoutCompilingAgain() {
+        var created = service.create("PROJECT", request(CHAT));
+        String id = created.path("previewId").asText();
+        String persisted = " 已存文本，保留空格及换行\n";
+        records.get(id).setPrompt(persisted);
+        when(openAi.submit(any())).thenReturn(Result.generated("stored", new byte[]{1}, null));
+        when(files.savePngResult(anyString(), any())).thenReturn("/uploads/render-previews/stored.png");
+        scheduledTask(id).run();
+        assertEquals(persisted, submitted(openAi, CHAT).prompt());
+        verify(products).prepare(any(), any(RenderFurnitureBindings.Prepared.class));
     }
 
     @Test void miniMaxUsesSameSnapshotAndSavesTheImageFromExactlyOneBackgroundCall() {
@@ -324,7 +419,11 @@ class RenderPreviewServiceTest {
         assertEquals("/uploads/render-previews/h3.png",saved.path("imageUrl").textValue());
         assertEquals(created.path("snapshot"),saved.path("snapshot"));
         assertEquals("PASS",saved.path("geometryAudit").path("status").textValue());
-        assertEquals(2,submitted(miniMax,MINI).references().size());
+        var input = submitted(miniMax,MINI);
+        assertEquals(2,input.references().size());
+        assertNoProductBoard(input.prompt());
+        assertTrue(input.prompt().contains("保持原有剖视表达"));
+        assertBaseline("3f9409947d3594f98e51c245805120769b405e331457d66f97270c65950c657c", input.prompt());
         verifyNoInteractions(provider);
     }
 
@@ -344,6 +443,9 @@ class RenderPreviewServiceTest {
         var input=submitted(provider,QWEN);
         assertArrayEquals(png,input.references().getFirst());
         assertTrue(input.prompt().contains("各自的桌腿")&&input.prompt().contains("沿用图1的机位"));
+        assertNoProductBoard(input.prompt());
+        assertEquals("preserve-layout-v2-structured", created.at("/generationExperiment/promptVersion").asText());
+        assertFalse(input.prompt().contains("图3"));
         assertFalse(input.options().promptExtend());
         var done=service.get("PROJECT",created.path("previewId").asText());
         assertEquals("SUCCEEDED",done.path("status").asText());
@@ -435,7 +537,9 @@ class RenderPreviewServiceTest {
         assertEquals(BooleanNode.TRUE, catalog.at("/options/1/capabilities/background"));
         assertEquals(BooleanNode.TRUE, catalog.at("/options/2/capabilities/background"));
         assertEquals("AUTOMATIC", catalog.at("/options/1/capabilities/promptExtend").asText());
-        assertEquals(9, catalog.at("/options/1/capabilities").size());
+        assertEquals(10, catalog.at("/options/1/capabilities").size());
+        assertEquals(BooleanNode.FALSE, catalog.at("/options/1/capabilities/decorOrientationPlan"));
+        assertEquals(BooleanNode.FALSE, catalog.at("/options/2/capabilities/decorOrientationPlan"));
         assertFalse(catalog.toString().contains("executionMode"));
         assertFalse(catalog.toString().contains("supportsDeferredDownload"));
         var created = service.create("PROJECT", request(MINI));
@@ -507,7 +611,17 @@ class RenderPreviewServiceTest {
         assertFalse(result.path("auditPending").asBoolean());
         assertEquals("PASS",result.path("qualityAudit").path("status").asText());
         assertEquals(id,service.create("PROJECT",request).path("previewId").asText());
-        assertFalse(submitted(openAi,CHAT).options().promptExtend());
+        var input = submitted(openAi,CHAT);
+        assertFalse(input.options().promptExtend());
+        assertEquals(records.get(id).getPrompt(), input.prompt());
+        assertTrue(input.prompt().endsWith("\n输出画面比例：横向 3:2。"));
+        assertNull(input.negativePrompt());
+        assertNull(result.findValue("promptMetadata"));
+        var manifest = result.at("/productReferences/generationImages");
+        assertEquals(input.references().size(), manifest.size());
+        for (int index = 0; index < manifest.size(); index++) {
+            assertEquals(manifest.get(index).path("sha256").asText(), VisionImagePreparer.sha256(input.references().get(index)));
+        }
         verify(openAi,never()).poll(anyString());
         verifyNoInteractions(provider,miniMax,gemini);
     }
@@ -516,6 +630,7 @@ class RenderPreviewServiceTest {
         var studio = mock(RenderImageModel.class);
         var factory = mock(RenderImageModel.Factory.class);
         when(factory.format()).thenReturn("studio");
+        when(factory.promptProtocol()).thenCallRealMethod();
         when(factory.executionMode()).thenReturn(RenderImageModel.ExecutionMode.LOCAL_SYNC);
         when(factory.supportsDeferredDownload()).thenReturn(deferred);
         when(factory.supported()).thenReturn(new RenderImageModel.Capabilities(true, false, false, false, false,
@@ -831,18 +946,165 @@ class RenderPreviewServiceTest {
         verifyNoInteractions(gemini);
     }
 
+    @Test void decorChecksOriginalOperatorAndRoomBeforeBilling() {
+        var request = decorationRequest();
+        when(access.currentUserId()).thenReturn("original-id");
+        CurrentUserContext.set("original-actor");
+        ObjectNode accepted;
+        try { accepted = service.create("PROJECT",request); }
+        finally { CurrentUserContext.clear(); }
+        assertFalse(accepted.toString().contains("original-"));
+        assertFalse(accepted.toString().contains("decorInput"));
+        String id=accepted.path("previewId").asText();
+        assertEquals("QUEUED",accepted.path("generationStage").asText());
+        assertEquals(id,service.create("PROJECT",request).path("previewId").asText());
+        assertEquals("",records.get(id).getPrompt());
+        when(access.currentUserId()).thenAnswer(call -> {
+            assertEquals("original-actor",CurrentUserContext.currentUsername());
+            return "original-id";
+        });
+        ((ObjectNode)objects.get(1)).put("x",-5400);
+        sync();
+        var task=scheduledTask(id);
+        task.run();
+        task.run();
+        assertEquals("system",CurrentUserContext.currentUsername());
+        assertEquals("FAILED",records.get(id).getStatus());
+        assertTrue(records.get(id).getErrorMessage().contains("空间或方案已变化"));
+        verify(gemini,never()).submit(any());
+    }
+
+    @Test void acceptedDecorChecksVisibleRegionsEvenWhenRoomSnapshotDoesNotChange() {
+        var request = decorationRequest();
+        request.setExpectedDecorationRegions(json.createArrayNode());
+        canvas.setRevision(4);
+        var id=service.create("PROJECT",request).path("previewId").asText();
+        var polygon=((ObjectNode)objects.get(0)).putArray("layoutRegions").addObject().put("enabled",true).putArray("polygonMm");
+        polygon.addArray().add(0).add(0);
+        polygon.addArray().add(100).add(0);
+        polygon.addArray().add(100).add(100);
+        sync();
+        scheduledTask(id).run();
+        assertEquals("FAILED",records.get(id).getStatus());
+        assertTrue(service.get("PROJECT",id).path("stale").asBoolean());
+        request.setClientChangeId("NEW-ID");
+        assertThrows(BusinessException.class,()->service.create("PROJECT",request));
+        verify(gemini,never()).submit(any());
+    }
+
+    @Test void timedOutPreparationCannotBillWhenWorkerReturns() throws Exception {
+        var id=service.create("PROJECT",decorationRequest()).path("previewId").asText();
+        var row=records.get(id);
+        var snapshot=(ObjectNode)json.readTree(row.getSnapshotJson());
+        snapshot.withObject("/renderProductReferences/generationTiming").put("preparationStartedAt",1).put("deadlineAt",2);
+        row.setSnapshotJson(snapshot.toString());
+        service.advanceDecor("PROJECT",id);
+        scheduledTask(id).run();
+        assertEquals("FAILED",row.getStatus());
+        assertTrue(row.getErrorMessage().contains("准备超时"));
+        verify(gemini,never()).submit(any());
+    }
+
+    @Test void revokedAccountCannotGenerateQueuedDecor() {
+        when(access.currentUserId()).thenReturn("actor");
+        var id=service.create("PROJECT",decorationRequest()).path("previewId").asText();
+        when(access.currentUserId()).thenReturn("replacement");
+        scheduledTask(id).run();
+        assertEquals("FAILED",records.get(id).getStatus());
+        verify(gemini,never()).submit(any());
+    }
+
+    @Test void decorChecksProductsAgainAfterPreparingAndKeepsGuideOnFailure() {
+        ((ObjectNode)objects.get(1)).put("productId","SKU-1");
+        sync();
+        var request=decorationRequest();
+        request.setModel(MINI);
+        request.setPromptMode("CONCISE_V11");
+        request.setReferenceMode("GUIDE_PRODUCT");
+        var accepted=service.create("PROJECT",request);
+        var id=accepted.path("previewId").asText();
+        verifyNoInteractions(products);
+        doAnswer(call -> {
+            assertEquals("PREPARING",service.get("PROJECT",id).path("generationStage").asText());
+            var product=json.createObjectNode().put("productId","SKU-1").put("referenceId","P1").put("name","办公桌");
+            return selectedProduct(new byte[]{1,2,3},product);
+        }).when(products).prepareDecor(any(),any(),any());
+        doThrow(new BusinessException("商品失效")).when(products).recheckProducts(any());
+        scheduledTask(id).run();
+        var failed=service.get("PROJECT",id);
+        assertEquals("商品失效",failed.path("errorMessage").asText());
+        assertEquals(accepted.get("layoutGuideUrl"),failed.get("layoutGuideUrl"));
+        verify(miniMax,never()).submit(any());
+    }
+
+    @Test void monitorCompletesRemoteDecorWithoutBrowserEvenAfterUnrelatedRevision() throws Exception {
+        var accepted=service.create("PROJECT",decorationRequest());
+        String id=accepted.path("previewId").asText();
+        canvas.setRevision(4);
+        when(gemini.submit(any())).thenReturn(Result.accepted("async-task","async-id"));
+        when(gemini.poll("async-task")).thenThrow(new BusinessException("temporary"))
+            .thenReturn(Result.polled("SUCCEEDED",null,"https://example.test/render.png"));
+        when(files.publishDownload(anyString(),eq(id))).thenReturn("/uploads/render-previews/final.png");
+        var task=scheduledTask(id);
+        task.run();
+        task.run();
+        var row=records.get(id);
+        assertEquals("PENDING",row.getStatus());
+        assertThrows(BusinessException.class,()->service.advanceDecor("PROJECT",id));
+        assertEquals("PENDING",row.getStatus());
+        when(mapper.dueDecor(anyLong(),any())).thenReturn(List.of(row));
+        var monitor=new DecorRenderMonitor(mapper,service);
+        var done=new CountDownLatch(1);
+        when(mapper.update(any())).thenAnswer(call->{
+            if ("SUCCEEDED".equals(row.getStatus())) done.countDown();
+            return 1;
+        });
+        try {
+            monitor.check();
+            assertTrue(done.await(5,TimeUnit.SECONDS));
+            assertEquals("/uploads/render-previews/final.png",row.getImageUrl());
+            verify(gemini).submit(any());
+            verify(gemini,times(2)).poll(any());
+            verify(gemini).download(any(),any(),any());
+        } finally { monitor.stop(); }
+    }
+
+    @Test void remoteDecorRetriesOnlyDownloadWithNoBrowser() {
+        String id=service.create("PROJECT",decorationRequest()).path("previewId").asText();
+        when(gemini.submit(any())).thenReturn(Result.accepted("decor-retry","req"));
+        when(gemini.poll("decor-retry")).thenReturn(Result.polled("SUCCEEDED",null,SIGNED_RESULT));
+        when(gemini.download(same(files),anyString(),eq(SIGNED_RESULT)))
+            .thenThrow(new RenderPreviewFiles.DownloadFailure(true,"timeout")).thenReturn("downloaded");
+        when(files.publishDownload(anyString(),eq(id))).thenReturn("/uploads/render-previews/final.png");
+        scheduledTask(id).run();
+        service.advanceDecor("PROJECT",id);
+        var pending=service.get("PROJECT",id);
+        assertEquals("SAVING",pending.path("generationStage").asText());
+        assertFalse(pending.toString().contains("private-download-signature"));
+        records.get(id).setNextDownloadAt(LocalDateTime.now().minusSeconds(1));
+        service.advanceDecor("PROJECT",id);
+        var jobs=ArgumentCaptor.forClass(Runnable.class);
+        verify(scheduler,times(2)).schedule(anyString(),eq(id),anyLong(),jobs.capture(),any());
+        jobs.getAllValues().getLast().run();
+        assertEquals("SUCCEEDED",records.get(id).getStatus());
+        verify(gemini).submit(any());
+        verify(gemini).poll(any());
+        verify(gemini,times(2)).download(any(),any(),any());
+    }
+
     @Test void decorationUsesOnlyTheCapturedImageAndRemainsBoundToTheConfirmedScheme() {
         var request=decorationRequest();
         request.setConfirmationId("PROP-A");
         request.setInstructions("柔和自然光");
-        when(confirmations.requireRenderScene("PROJECT","ROOM","PROP-A")).thenThrow(new BusinessException("方案已过期"));
+        when(confirmations.requireConfirmedScene("PROJECT","ROOM","PROP-A")).thenThrow(new BusinessException("方案已过期"));
         assertThrows(BusinessException.class,()->service.create("PROJECT",request));
         verifyNoInteractions(gemini,files);
-        doReturn(request.getExpectedSnapshot()).when(confirmations).requireRenderScene("PROJECT","ROOM","PROP-A");
+        doReturn(request.getExpectedSnapshot()).when(confirmations).requireConfirmedScene("PROJECT","ROOM","PROP-A");
         var now=LocalDateTime.now();
         when(confirmations.latest("PROJECT")).thenReturn(new OfficeProposalConfirmationService.Status("PROP-A",3,now,true));
         when(gemini.submit(any())).thenReturn(Result.accepted("decor-job","decor-request"));
         String imageUrl="https://cloudflarer2.ttapi.io/decor.jpg";
+        when(files.publishDownload(anyString(),anyString())).thenReturn("/uploads/render-previews/decor.png");
         when(gemini.poll("decor-job")).thenReturn(Result.polled("SUCCEEDED",null,imageUrl));
         when(gemini.download(same(files),anyString(),eq(imageUrl))).thenReturn("/uploads/render-previews/decor.png");
 
@@ -854,6 +1116,11 @@ class RenderPreviewServiceTest {
         assertEquals("oak",created.path("decoration").path("theme").asText());
         assertFalse(created.path("productImagesUsed").asBoolean());
         assertFalse(created.has("planGuideUrl"));
+        verify(gemini,never()).submit(any());
+        scheduledTask(id).run();
+        created = service.get("PROJECT",id);
+        verify(office).checkProposalCatalog("PROJECT");
+        verify(gemini,never()).poll(any());
         var references=created.path("productReferences");
         assertEquals("DECORATED_THREE_SCENE",references.path("generationImages").get(0).path("role").asText());
         assertEquals(1,references.path("generationImages").size());
@@ -862,12 +1129,15 @@ class RenderPreviewServiceTest {
         assertEquals(1,input.references().size());
         assertArrayEquals(png,input.references().getFirst());
         String prompt=input.prompt();
-        assertTrue(prompt.contains("保持图中 1 件家具") && prompt.contains("柔和自然光") && prompt.length()<210);
+        assertTrue(prompt.contains("场景严格保持1件家具") && prompt.contains("柔和自然光") && prompt.contains("底图主题为「暖木自然」"));
+        assertFalse(prompt.contains("商品") || prompt.contains("3500K"));
+        assertBaseline("b9a471ecfce0d032ebe6a7e475354ce008fe9a465faeb897a1450faa0e3a51ce", prompt);
 
         assertEquals(id,service.create("PROJECT",request).path("previewId").asText());
         request.setDecoration(new RenderPreviewRequest.Decoration("oak",false,true,false));
         assertThrows(BusinessException.class,()->service.create("PROJECT",request));
         when(confirmations.latest("PROJECT")).thenReturn(new OfficeProposalConfirmationService.Status("PROP-A",3,now,false));
+        service.advanceDecor("PROJECT",id);
         var result=service.get("PROJECT",id);
         assertEquals("SUCCEEDED",result.path("status").asText());
         assertTrue(result.path("stale").asBoolean());
@@ -899,11 +1169,37 @@ class RenderPreviewServiceTest {
         var input=submitted(miniMax,request.getModel());
         assertEquals(1,input.references().size());
         assertArrayEquals(png,input.references().getFirst());
-        assertTrue(input.prompt().contains("保持图中 1 件家具"));
+        assertTrue(input.prompt().contains("场景严格保持1件家具"));
         var result=service.get("PROJECT",created.path("previewId").asText());
         assertEquals("SUCCEEDED",result.path("status").asText());
         assertEquals("/uploads/render-previews/decor-h3.png",result.path("imageUrl").asText());
         verifyNoInteractions(gemini,openAi,products,productAudit,geometryAudit);
+    }
+
+    @Test void noFadedWallInCaptureDoesNotImplyACutaway() throws Exception {
+        var request = decorationRequest();
+        var image = new java.awt.image.BufferedImage(1536,1024,java.awt.image.BufferedImage.TYPE_INT_RGB);
+        var graphics = image.createGraphics();
+        try {
+            graphics.setColor(java.awt.Color.LIGHT_GRAY);
+            graphics.fillRect(0,0,1536,720);
+            graphics.setColor(java.awt.Color.WHITE);
+            graphics.fillRect(0,720,1536,304);
+            graphics.setColor(java.awt.Color.DARK_GRAY);
+            graphics.fillRect(400,500,780,60);
+            graphics.fillRect(400,560,50,300);
+            graphics.fillRect(1130,560,50,300);
+        } finally { graphics.dispose(); }
+        var bytes = new java.io.ByteArrayOutputStream();
+        ImageIO.write(image,"png",bytes);
+        request.setSceneReference(new RenderPreviewRequest.SceneReference("data:image/png;base64," + Base64.getEncoder().encodeToString(bytes.toByteArray()),request.getSceneReference().frame()));
+        when(gemini.submit(any())).thenReturn(Result.accepted("opaque","req"));
+        scheduledTask(service.create("PROJECT",request).path("previewId").asText()).run();
+        var input = submitted(gemini,NATIVE);
+        assertArrayEquals(bytes.toByteArray(),input.references().getFirst());
+        assertTrue(input.prompt().contains("仅对输入底图中已经淡化的近侧墙"));
+        assertTrue(input.prompt().contains("如果底图不存在淡化墙，不得自行增加剖切或透明效果"));
+        assertFalse(input.prompt().contains("成图按实体"));
     }
 
     @Test void decorationWithProductsSendsTheDecoratedBaseAnAlignedBindingGuideAndTheSelectedProductBoard() {
@@ -919,18 +1215,17 @@ class RenderPreviewServiceTest {
         productsManifest.addObject().put("productId","SKU-1").put("referenceId","P1")
             .put("name","浅橡木职员桌").put("variant","白色侧柜");
         when(products.prepare(any(),any(RenderFurnitureBindings.Prepared.class)))
-            .thenReturn(new RenderProductReferences.Prepared(List.of(board),productsManifest,""));
+            .thenReturn(selectedProduct(board, productsManifest.get(0)));
         when(miniMax.submit(any())).thenReturn(Result.generated("decor-products",base,null));
         when(files.savePngResult(anyString(),same(base))).thenReturn("/uploads/render-previews/decor-products.png");
-        var task=org.mockito.ArgumentCaptor.forClass(Runnable.class);
-
         var created=service.create("PROJECT",request);
+        var id=created.path("previewId").asText();
+        scheduledTask(id).run();
+        created=service.get("PROJECT",id);
         assertTrue(created.path("productImagesUsed").asBoolean());
         assertEquals("oak",created.path("decoration").path("theme").asText());
         var inputs=created.path("productReferences").path("generationImages");
         assertEquals(List.of("DECORATED_THREE_SCENE","FURNITURE_BINDING_GUIDE","PRODUCT_BOARD"),inputs.findValuesAsText("role"));
-        verify(scheduler).schedule(eq(MINI),anyString(),anyLong(),task.capture(),any());
-        task.getValue().run();
         var input=submitted(miniMax,request.getModel());
         var images=input.references();
         assertEquals(3,images.size());
@@ -938,10 +1233,278 @@ class RenderPreviewServiceTest {
         assertFalse(Arrays.equals(base,images.get(1)));
         assertArrayEquals(board,images.get(2));
         String prompt=input.prompt();
+        assertEquals("decor-products-v2-structured", created.at("/generationExperiment/promptVersion").asText());
+        assertTrue(prompt.contains("底图缺失的项目不得补画") && prompt.contains("底图主题为「暖木自然」"));
         assertTrue(prompt.contains("图2与图1使用相同机位") && prompt.contains("图3为商品参考板")
                 && prompt.contains("浅橡木职员桌（白色侧柜）") && prompt.contains("P1外观使用数量为1件")
                 && !prompt.contains("空间左侧后侧的"));
         verify(productAudit).audit(any(),any(),anyList(),any(),any(),any(),eq(false));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "slate,false,false,false", "slate,true,false,false", "slate,false,true,false", "slate,false,false,true",
+        "slate,true,true,false", "slate,true,false,true", "slate,false,true,true", "slate,true,true,true",
+        "oak,false,false,false", "oak,true,false,false", "oak,false,true,false", "oak,false,false,true",
+        "oak,true,true,false", "oak,true,false,true", "oak,false,true,true", "oak,true,true,true"
+    })
+    void geminiDecorProductsKeepsFourImagesAndBearingsWithSelectedStyleAndSoftDecor(
+            String theme, boolean plant, boolean wallAccent, boolean linearLights) throws Exception {
+        var properties = new RenderProperties();
+        var factory = register(properties.getOpenAi(),openAi,new OpenAiImageModel.Factory(json),"studio",OPENAI_BASE);
+        properties.getOpenAi().getFirst().setModelName(CHAT);
+        service = newService(new RenderImageModelResolver(new RenderImageModelRegistry(properties,List.of(factory))));
+        when(openAi.available()).thenReturn(true);
+        assertTrue(service.modelOptions().options().getFirst().capabilities().decorOrientationPlan());
+        ((ObjectNode)objects.get(1)).put("productId","SKU-1").put("furnitureTemplateId","desk-straight");
+        objects.addObject().put("id","seat").put("kind","furniture").put("zoneId","ROOM").put("label","办公椅")
+            .put("x",-3200).put("y",-3500).put("w",600).put("h",600).put("rotation",0).put("furnitureTemplateId","chair-office");
+        sync();
+        var request = decorationRequest();
+        request.setModel("studio");
+        request.setDecoration(new RenderPreviewRequest.Decoration(theme, plant, wallAccent, linearLights));
+        boolean oak = theme.equals("oak");
+        String preference = oak ? "灰色地毯" : "深色实木地板";
+        request.setInstructions(preference);
+        request.setPromptMode("CONCISE_V11");
+        request.setReferenceMode("GUIDE_PRODUCT");
+        byte[] base = RenderSceneReference.decode(request.getSceneReference()).png();
+        byte[] board = {9,8,7};
+        var product = json.createObjectNode().put("productId","SKU-1").put("referenceId","P1").put("name","办公桌");
+        when(products.prepare(any(),any(RenderFurnitureBindings.Prepared.class))).thenReturn(selectedProduct(board,product));
+        when(openAi.submit(any())).thenReturn(Result.generated("decor-products",base,null));
+        when(files.savePngResult(anyString(),same(base))).thenReturn("/uploads/render-previews/decor-products.png");
+        var created = service.create("PROJECT",request);
+        var previewId = created.path("previewId").asText();
+        scheduledTask(previewId).run();
+        created=service.get("PROJECT",previewId);
+        var manifest = created.at("/productReferences/generationImages");
+        assertEquals(List.of("DECORATED_THREE_SCENE","FURNITURE_BINDING_GUIDE","PRODUCT_BOARD","SEMANTIC_PLAN"),manifest.findValuesAsText("role"));
+        assertEquals(created.get("planGuideUrl"),manifest.get(3).get("url"));
+        var input = submitted(openAi,"studio");
+        assertEquals(4,input.references().size());
+        assertArrayEquals(base,input.references().getFirst());
+        assertArrayEquals(board,input.references().get(2));
+        for (int index = 0; index < manifest.size(); index++) {
+            assertEquals(manifest.get(index).path("sha256").asText(), VisionImagePreparer.sha256(input.references().get(index)));
+        }
+        var image = javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(input.references().getLast()));
+        var scene = request.getExpectedSnapshot();
+        var frame = RenderSpatialControl.prepare(scene,RenderFurnitureBindings.from(scene)).planFrame();
+        var center = frame.pixel(new java.awt.geom.Point2D.Double(-2900,-3200));
+        assertEquals(new java.awt.Color(190,58,14).getRGB(),image.getRGB((int)center.x,(int)center.y-15));
+        assertTrue(input.prompt().contains("图4是当前空间的俯视平面核对图"));
+        assertTrue(input.prompt().contains("F1：办公桌，坐人侧朝左（270°）"));
+        assertTrue(input.prompt().contains("F2：办公椅，正面朝上（0°）"));
+        String prompt = input.prompt();
+        assertEquals(records.get(created.path("previewId").asText()).getPrompt(), prompt);
+        assertTrue(prompt.contains("P1外观使用数量为1件，仅应用于F1（办公桌）"));
+        boolean selected = plant || wallAccent || linearLights;
+        assertEquals("decor-orientation-v4-structured", created.at("/generationExperiment/promptVersion").asText());
+        assertEquals(theme, created.at("/decoration/theme").asText());
+        assertTrue(prompt.contains(oak ? "暖木自然：" : "浅灰商务："));
+        assertTrue(prompt.contains("当前空间为「L形办公室」。"));
+        assertEquals(oak, prompt.contains("浅橡木色木地板"));
+        assertEquals(oak, prompt.contains("暖白色哑光乳胶漆"));
+        assertEquals(oak, prompt.contains("3500K"));
+        assertEquals(!oak, prompt.contains("中浅灰色商业方块地毯"));
+        assertEquals(!oak, prompt.contains("浅灰白色哑光乳胶漆"));
+        assertEquals(!oak, prompt.contains("4000K"));
+        assertTrue(prompt.contains("按指定主题重设"));
+        assertFalse(prompt.contains("保留底图已有墙地材质") || prompt.contains("沿用装修底图的风格"));
+        assertTrue(prompt.contains("商品外观以对应商品参考板为准"));
+        assertEquals(plant ? 1 : 0, prompt.split("绿植：适当点缀少量自然、舒展的绿植", -1).length - 1);
+        assertEquals(wallAccent ? 1 : 0, prompt.split("墙饰：在适宜的空白墙面上", -1).length - 1);
+        assertEquals(linearLights ? 1 : 0, prompt.split("线性灯：适当融入简洁、流畅的线性灯具", -1).length - 1);
+        assertEquals(selected, prompt.contains("仅在空间允许时少量补充"));
+        assertDecoration(prompt, request, true);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"ready", "unavailable", "replaced", "auditFailed", "rejected"})
+    void geminiHotspotsUsePostDownloadSnapshotAndNeverReplaceNewerResults(String scenario) throws Exception {
+        var properties = new RenderProperties();
+        var factory = register(properties.getOpenAi(),openAi,new OpenAiImageModel.Factory(json),"studio",OPENAI_BASE);
+        properties.getOpenAi().getFirst().setModelName(CHAT);
+        service = newService(new RenderImageModelResolver(new RenderImageModelRegistry(properties,List.of(factory))));
+        when(openAi.available()).thenReturn(true);
+        ((ObjectNode)objects.get(1)).put("productId","SKU-1");
+        sync();
+        var request = decorationRequest();
+        request.setModel("studio");
+        request.setPromptMode("CONCISE_V11");
+        request.setReferenceMode("GUIDE_PRODUCT");
+        var scene = request.getSceneReference();
+        var projected = new RenderPreviewRequest.SceneReference.InstanceProjection("F1","VISIBLE",json.readTree("[100,200,400,700]"));
+        var labels = List.of(new RenderPreviewRequest.SceneReference.LabelPoint("F1",220,300));
+        request.setSceneReference(new RenderPreviewRequest.SceneReference(scene.png(),scene.frame(),labels,List.of(projected)));
+        var product = json.createObjectNode().put("productId","SKU-1").put("referenceId","P1").put("name","办公桌");
+        when(products.prepare(any(),any(RenderFurnitureBindings.Prepared.class))).thenReturn(selectedProduct(new byte[]{9,8,7},product));
+        var base = RenderSceneReference.decode(scene).png();
+        when(openAi.submit(any())).thenReturn(Result.generated("decor-products",base,null));
+        when(files.savePngResult(anyString(),same(base))).thenReturn("/uploads/render-previews/decor-products.png");
+        var created = service.create("PROJECT", json.readValue(json.writeValueAsBytes(request), RenderPreviewRequest.class));
+        String id = created.path("previewId").asText();
+        if (scenario.equals("rejected")) doThrow(new java.util.concurrent.RejectedExecutionException()).when(visionTasks).executeJob(any());
+        scheduledTask(id).run();
+        var saved = service.get("PROJECT",id);
+        assertEquals("SUCCEEDED",saved.path("status").asText());
+        if (scenario.equals("rejected")) {
+            assertEquals("QUEUE_FULL", saved.path("locationError").asText());
+            assertEquals("UNAVAILABLE", saved.at("/qualityAudit/status").asText());
+            return;
+        }
+        assertTrue(saved.path("locationPending").asBoolean());
+        assertTrue(saved.path("auditPending").asBoolean());
+        assertEquals("PENDING",saved.at("/productReferences/productHotspots/status").asText());
+        var task = ArgumentCaptor.forClass(Runnable.class);
+        verify(visionTasks,times(2)).executeJob(task.capture());
+        var audit = json.createObjectNode().put("status","PASS");
+        audit.putObject("composition").put("status","PASS");
+        audit.putArray("items").addObject().put("furnitureReferenceId","F1").put("observedProductReferenceId","P1")
+            .put("identityStatus","CONFIRMED").put("visibility","VISIBLE").set("resultBbox1000",json.readTree("[110,210,405,705]"));
+        var call = when(location.locate(any(),any(),any(),anyLong(),eq("studio")));
+        if (scenario.equals("unavailable")) call.thenThrow(new BusinessException("视觉服务不可用"));
+        else call.thenAnswer(invocation -> new RenderProductHotspotService(properties).resolve(invocation.getArgument(0), audit));
+        if (scenario.equals("auditFailed")) when(productAudit.audit(any(),any(),anyList(),any(),any(),any(),eq(false))).thenThrow(new BusinessException("商品板缺失"));
+        var latest = json.readTree(records.get(id).getSnapshotJson());
+        ((ObjectNode)latest.path("renderProductReferences")).put("otherReview","kept");
+        records.get(id).setSnapshotJson(latest.toString());
+        if (scenario.equals("replaced")) records.get(id).setContentHash("newer");
+        var tasks = task.getAllValues();
+        int first = scenario.equals("ready") ? 0 : 1;
+        tasks.get(first).run();
+        if (!scenario.equals("replaced")) {
+            var partial = service.get("PROJECT", id);
+            assertEquals(first == 0, partial.path("auditPending").asBoolean());
+            assertEquals(first == 1, partial.path("locationPending").asBoolean());
+        }
+        tasks.get(1-first).run();
+        var completed = service.get("PROJECT",id);
+        assertEquals("kept",completed.at("/productReferences/otherReview").asText());
+        assertEquals("SUCCEEDED",completed.path("status").asText());
+        var locations = completed.at("/productReferences/productHotspots");
+        assertEquals(switch (scenario) { case "ready", "auditFailed" -> "READY"; case "replaced" -> "PENDING"; default -> "UNAVAILABLE"; },locations.path("status").asText());
+        if (scenario.equals("ready") || scenario.equals("auditFailed")) assertEquals(110, locations.at("/items/0/resultBbox1000/0").asInt());
+        else assertFalse(locations.at("/items/0").has("resultBbox1000"));
+        if (scenario.equals("auditFailed")) assertEquals("UNAVAILABLE", completed.at("/qualityAudit/status").asText());
+        if (scenario.equals("ready")) {
+            clearInvocations(visionTasks, productAudit);
+            var previous = (ObjectNode)json.readTree(records.get(id).getSnapshotJson());
+            ((ObjectNode)previous.at("/renderProductReferences/productHotspots")).put("version", "product-hotspots-v1");
+            records.get(id).setSnapshotJson(previous.toString());
+            var waiting = service.retryLocation("PROJECT", id);
+            assertTrue(waiting.path("locationPending").asBoolean());
+            assertThrows(BusinessException.class, () -> service.retryLocation("PROJECT", id));
+            verify(visionTasks).executeJob(task.capture());
+            task.getValue().run();
+            var retry = service.get("PROJECT", id);
+            assertEquals("product-hotspots-v1", retry.at("/productReferences/previousProductHotspots/version").asText());
+            assertEquals("product-hotspots-v2", retry.at("/productReferences/productHotspots/version").asText());
+            verify(location, times(2)).locate(any(),any(),any(),anyLong(),eq("studio"));
+            doAnswer(invocation -> RenderProductHotspotService.unavailable(invocation.getArgument(0), "TOKEN_LIMIT"))
+                .when(location).locate(any(),any(),any(),anyLong(),eq("studio"));
+            service.retryLocation("PROJECT", id);
+            verify(visionTasks, times(2)).executeJob(task.capture());
+            task.getValue().run();
+            var failure = service.get("PROJECT", id);
+            assertEquals("TOKEN_LIMIT", failure.path("locationError").asText());
+            assertEquals("TOKEN_LIMIT", failure.at("/productReferences/failedLocation/reason").asText());
+            assertEquals(retry.at("/productReferences/productHotspots"), failure.at("/productReferences/productHotspots"));
+            verifyNoInteractions(productAudit);
+            var historical = (ObjectNode)json.readTree(records.get(id).getSnapshotJson());
+            var references = (ObjectNode)historical.path("renderProductReferences");
+            references.remove(List.of("productHotspots", "previousProductHotspots", "failedLocation", "qualityAudit"));
+            records.get(id).setSnapshotJson(historical.toString());
+            clearInvocations(visionTasks);
+            doAnswer(invocation -> new RenderProductHotspotService(properties).resolve(invocation.getArgument(0), audit))
+                .when(location).locate(any(),any(),any(),anyLong(),eq("studio"));
+            service.retryLocation("PROJECT", id);
+            verify(visionTasks).executeJob(task.capture());
+            var late = task.getValue();
+            var expired = (ObjectNode)json.readTree(records.get(id).getSnapshotJson());
+            ((ObjectNode)expired.at("/renderProductReferences/locationRun")).put("deadline", 0);
+            records.get(id).setSnapshotJson(expired.toString());
+            assertEquals("TIMEOUT", service.get("PROJECT",id).path("locationError").asText());
+            service.retryLocation("PROJECT", id);
+            late.run();
+            assertTrue(service.get("PROJECT",id).path("locationPending").asBoolean());
+            verify(visionTasks, times(2)).executeJob(task.capture());
+            task.getValue().run();
+            var noProjection = service.get("PROJECT",id);
+            assertEquals("CANDIDATE", noProjection.at("/productReferences/productHotspots/items/0/status").asText());
+            assertFalse(noProjection.path("auditPending").asBoolean());
+            verifyNoInteractions(productAudit);
+        }
+        request.setSceneReference(new RenderPreviewRequest.SceneReference(scene.png(),scene.frame(),labels,List.of()));
+        assertThrows(BusinessException.class, () -> service.create("PROJECT",request));
+    }
+
+    @Test void retryLocationRequiresEditBeforeLockingOrSubmitting() {
+        doThrow(new BusinessException("只读")).when(access).requireFloorPermission("PROJECT", OfficeProjectPermission.EDIT);
+        assertThrows(BusinessException.class, () -> service.retryLocation("PROJECT", "RPRE-1"));
+        verify(mapper, never()).lock(anyString(),anyString());
+        verifyNoInteractions(visionTasks, location);
+    }
+
+    static java.util.stream.Stream<org.junit.jupiter.params.provider.Arguments> keepFinishesCases() {
+        return java.util.stream.IntStream.range(0, 32).mapToObj(mask -> org.junit.jupiter.params.provider.Arguments.of(
+            (mask & 16) != 0, new RenderPreviewRequest.Decoration((mask & 8) == 0 ? "oak" : "slate",
+                (mask & 4) != 0, (mask & 2) != 0, (mask & 1) != 0)));
+    }
+
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.MethodSource("keepFinishesCases")
+    void decoratedSingleAndThreeImageKeepOnlyExistingFinishes(boolean withProducts, RenderPreviewRequest.Decoration decor) {
+        if (withProducts) {
+            ((ObjectNode)objects.get(1)).put("productId", "SKU-1");
+            sync();
+            var product = json.createObjectNode().put("productId","SKU-1").put("referenceId","P1").put("name","办公桌");
+            when(products.prepare(any(),any(RenderFurnitureBindings.Prepared.class))).thenReturn(selectedProduct(new byte[]{9,8,7},product));
+        }
+        var request = decorationRequest();
+        request.setModel(MINI);
+        request.setDecoration(decor);
+        request.setInstructions("图1改布局，额外加椅子🌿");
+        if (withProducts) {
+            request.setPromptMode("CONCISE_V11");
+            request.setReferenceMode("GUIDE_PRODUCT");
+        }
+        var base = RenderSceneReference.decode(request.getSceneReference()).png();
+        when(miniMax.submit(any())).thenReturn(Result.generated("decor",base,null));
+        when(files.savePngResult(anyString(),same(base))).thenReturn("/uploads/render-previews/decor.png");
+        var created = service.create("PROJECT", request);
+        var id = created.path("previewId").asText();
+        scheduledTask(id).run();
+        var input = submitted(miniMax, MINI);
+        assertEquals(withProducts ? 3 : 1, input.references().size());
+        String prompt = input.prompt();
+        assertEquals(records.get(id).getPrompt(), prompt);
+        assertTrue(prompt.contains(decor.theme().equals("oak") ? "底图主题为「暖木自然」" : "底图主题为「浅灰商务」"));
+        assertTrue(prompt.contains("保留底图已有墙地材质"));
+        assertFalse(prompt.contains("按指定主题重设") || prompt.contains("3500K") || prompt.contains("4000K") || prompt.contains("少量补充"));
+        assertEquals(decor.plant() || decor.wallAccent() || decor.linearLights(), prompt.contains("底图缺失的项目不得补画"));
+        assertEquals(withProducts, prompt.contains("商品外观以对应商品参考板为准"));
+        assertDecoration(prompt, request, withProducts);
+    }
+
+    private static void assertDecoration(String prompt, RenderPreviewRequest request, boolean withProducts) {
+        var decor = request.getDecoration();
+        var allowed = new StringJoiner("、").setEmptyValue("无");
+        var excluded = new StringJoiner("、").setEmptyValue("无");
+        (decor.plant() ? allowed : excluded).add("绿植");
+        (decor.wallAccent() ? allowed : excluded).add("墙饰");
+        (decor.linearLights() ? allowed : excluded).add("线性灯");
+        assertTrue(prompt.contains("勾选：" + allowed + "。未勾选：" + excluded + "。"));
+        assertEquals(!decor.plant() && !decor.wallAccent() && !decor.linearLights(), prompt.contains("禁止新增任何软装"));
+        assertTrue(prompt.contains("未勾选及清单外的软装不得新增") && prompt.contains("已有软装保持原位"));
+        assertTrue(prompt.contains("冲突部分忽略") && prompt.contains("【用户补充偏好】\n" + request.getInstructions()));
+        assertTrue(prompt.contains("保持原有剖视表达") && prompt.contains("不得自行增加剖切或透明效果"));
+        assertFalse(prompt.contains("成图按实体") || prompt.contains("近侧短墙"));
+        var sections = new ArrayList<>(List.of("任务", "输入图片职责", "不可变约束"));
+        if (withProducts) sections.addAll(List.of("空间与布局事实", "家具实例与商品绑定"));
+        sections.addAll(List.of("可编辑内容及优先级", "当前装修风格", "本次允许的软装", "用户补充偏好", "输出要求"));
+        assertEquals(sections, prompt.lines().filter(line -> line.startsWith("【")).map(line -> line.substring(1, line.length()-1)).toList());
     }
 
     @Test void decorProductsWithCustomCameraDrawsFLabelAtGivenPixelAnchorOnSecondImage() throws Exception {
@@ -960,12 +1523,13 @@ class RenderPreviewServiceTest {
         productsManifest.addObject().put("productId","SKU-1").put("referenceId","P1")
             .put("name","浅橡木职员桌").put("variant","白色侧柜");
         when(products.prepare(any(),any(RenderFurnitureBindings.Prepared.class)))
-            .thenReturn(new RenderProductReferences.Prepared(List.of(board),productsManifest,""));
+            .thenReturn(selectedProduct(board, productsManifest.get(0)));
         when(miniMax.submit(any())).thenReturn(Result.generated("decor-products-custom",base,null));
         when(files.savePngResult(anyString(),same(base))).thenReturn("/uploads/render-previews/decor-products-custom.png");
-        var task=org.mockito.ArgumentCaptor.forClass(Runnable.class);
-
         var created=service.create("PROJECT",request);
+        var id=created.path("previewId").asText();
+        scheduledTask(id).run();
+        created=service.get("PROJECT",id);
         assertEquals(List.of("DECORATED_THREE_SCENE","FURNITURE_BINDING_GUIDE","PRODUCT_BOARD"),created.path("productReferences").path("generationImages").findValuesAsText("role"));
         var guideLabels=created.path("productReferences").path("guideLabels");
         assertEquals(1,guideLabels.size());
@@ -973,8 +1537,6 @@ class RenderPreviewServiceTest {
         assertEquals(300.0,guideLabels.get(0).path("x").asDouble(),0.001);
         assertEquals(240.0,guideLabels.get(0).path("y").asDouble(),0.001);
 
-        verify(scheduler).schedule(eq(MINI),anyString(),anyLong(),task.capture(),any());
-        task.getValue().run();
         var input=submitted(miniMax,request.getModel());
         var images=input.references();
         assertEquals(3,images.size());
@@ -1111,7 +1673,7 @@ class RenderPreviewServiceTest {
         furniture.putObject("productSelection").putObject("product").put("id", "SKU-1").put("price", 980);
         sync();
         ArrayNode manifest=json.createArrayNode(); manifest.addObject().put("productId","SKU-1").put("referenceId","P1");
-        when(products.prepare(any(),any(RenderFurnitureBindings.Prepared.class))).thenReturn(new RenderProductReferences.Prepared(List.of(new byte[]{9,8,7}),manifest,"P1 对应家具1，保留商品外观"));
+        when(products.prepare(any(),any(RenderFurnitureBindings.Prepared.class))).thenReturn(selectedProduct(new byte[]{9,8,7}, manifest.get(0)));
         var legacyRequest = request();
         var clientProduct = (ObjectNode) legacyRequest.getExpectedSnapshot().path("furniture").get(0).path("productSelection").path("product");
         clientProduct.put("price", 750);
@@ -1123,7 +1685,7 @@ class RenderPreviewServiceTest {
         var input=submitted(provider,QWEN);
         assertEquals(3,input.references().size());
         assertArrayEquals(new byte[]{9,8,7},input.references().get(2));
-        assertTrue(input.prompt().contains("P1 对应家具1"));
+        assertTrue(input.prompt().contains("图3第1个商品组") && input.prompt().contains("该商品组 → F1→P1"));
         String stored=records.values().iterator().next().getSnapshotJson();
         assertTrue(stored.contains("renderProductReferences"));
         assertTrue(stored.contains("guideUrl"));
@@ -1237,7 +1799,7 @@ class RenderPreviewServiceTest {
         assertArrayEquals(guide,RenderSceneGuide.png(scene,"INTERIOR"),"v9 keeps one fixed isometric control camera");
         String guideExample=System.getProperty("rsdp.render.guideExample");
         if(guideExample!=null) java.nio.file.Files.write(java.nio.file.Path.of(guideExample),guide);
-        String prompt=RenderPreviewScene.prompt(scene,"现代简约","INTERIOR","");
+        String prompt=RenderPromptCompilerTest.compileScene(scene, RenderPromptMode.TECHNICAL,"ISOMETRIC","");
         assertTrue(prompt.contains("照片级写实的3D室内效果图"));assertTrue(prompt.contains("材质真实细腻"));assertTrue(prompt.contains("不输出文字、标注、图表或拼贴"));assertTrue(prompt.contains("只输出一个完整空间画面"));assertFalse(prompt.contains("商品清单"));
     }
     @Test void overlappingFurnitureIsRejectedAndForeignProjectCannotReadTasks() {
@@ -1258,8 +1820,13 @@ class RenderPreviewServiceTest {
 
     @Test void storesProductUnderstandingAndCompilesAgentTextBehindDeterministicRules() {
         ObjectNode understanding=json.createObjectNode().put("status","PARTIAL").put("agentModel","qwen3-vl-max").put("cacheHits",1).put("generatedCount",0);
-        ArrayNode manifest=JsonNodeFactory.instance.arrayNode();manifest.addObject().put("agentStatus","CACHE_HIT").putObject("visualProfile").put("appearancePrompt","商品视觉描述");
-        when(products.prepare(any(),any(RenderFurnitureBindings.Prepared.class))).thenReturn(new RenderProductReferences.Prepared(List.of(),manifest,"商品视觉描述",understanding));
+        ((ObjectNode)objects.get(1)).put("productId","SKU-1");
+        sync();
+        var product = json.createObjectNode().put("referenceId","P1").put("productId","SKU-1").put("agentStatus","CACHE_HIT");
+        product.put("usedImageCount", 1);
+        product.putObject("visualProfile").put("appearancePrompt","商品视觉描述");
+        var board = new RenderProductReferences.ProductBoard(new byte[]{1}, List.of(product));
+        when(products.prepare(any(),any(RenderFurnitureBindings.Prepared.class))).thenReturn(new RenderProductReferences.Prepared(List.of(board),understanding));
         var result=service.create("PROJECT",request());
         assertEquals("PARTIAL",result.path("agentStatus").asText());
         assertEquals("qwen3-vl-max",result.path("productUnderstanding").path("agentModel").asText());
@@ -1289,6 +1856,9 @@ class RenderPreviewServiceTest {
         assertEquals(1,result.path("productReferences").path("generationImages").size());assertEquals("CLEAN_GUIDE",result.path("productReferences").path("generationImages").get(0).path("role").asText());
         var input=submitted(provider,QWEN);
         assertTrue(!input.prompt().contains("SPATIAL_CONTROL_V1")&&input.prompt().contains("场景严格保持1件家具"));
+        assertNoProductBoard(input.prompt());
+        assertEquals("3258fb9197ebeeac5336ae281682caf0a1842936d1cf3b98d7c7cddf00c32708",records.get(result.path("previewId").asText()).getContentHash());
+        assertBaseline("d5a676df9d4beb79c9944152cfb3012bf59ed4a91269727f9ae5e85052a9d627", input.prompt());
         assertEquals(1,input.references().size());
         var collision=request();collision.setPromptMode("CONCISE_V11");assertThrows(BusinessException.class,()->service.create("PROJECT",collision));
     }    @Test void legacyScreenshotsAndInteriorRequestsAreRejectedBeforeBilling() throws Exception {

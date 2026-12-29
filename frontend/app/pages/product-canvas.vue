@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { productCanvasRoute, productSchemeRoute } from '~/utils/projectBenchRoutes'
+
 const store = useOfficeStore()
 const workspace = useWorkspaceStore()
 const route = useRoute()
@@ -7,31 +9,24 @@ const { floorReady } = useWorkspaceNavigation()
 
 const activeZoneId = ref('')
 const entryError = ref('')
-const showPreview = ref(true)
-const showRenderPreview = ref(false)
 const readOnly = computed(() => !store.canEditCurrentFloor)
 const requestedZoneId = computed(() => typeof route.query.zoneId === 'string' ? route.query.zoneId : '')
+const formal = computed(() => route.query.render === 'formal')
+const previewId = computed(() => formal.value && typeof route.query.previewId === 'string' ? route.query.previewId : undefined)
+const currentConfirmation = useCurrentProposalConfirmation(computed(() =>
+  formal.value && floorReady.value && !!activeZoneId.value && !readOnly.value))
 
 function designRoute(furnitureId?: string) {
-  return {
-    path: '/canvas',
-    query: {
-      floorId: workspace.currentFloorId || store.workspaceId || undefined,
-      mode: 'design',
-      view: 'products',
-      zoneId: activeZoneId.value,
-      furnitureId: furnitureId || undefined,
-    },
-  }
+  const target = productSchemeRoute(store.workspaceId, activeZoneId.value, route.query)
+  return { ...target, query: { ...target.query, furnitureId } }
 }
 
-function returnToDesign() {
-  void router.push(designRoute())
+function openConcept() {
+  void router.push(productCanvasRoute(store.workspaceId, activeZoneId.value, route.query, 'concept'))
 }
 
-function onPreviewShow(value: boolean) {
-  showPreview.value = value
-  if (!value) returnToDesign()
+function leaveRender() {
+  void router.push(formal.value ? designRoute() : productCanvasRoute(store.workspaceId, activeZoneId.value, route.query))
 }
 
 watch([floorReady, requestedZoneId, () => store.workspaceId], ([ready]) => {
@@ -49,7 +44,6 @@ watch([floorReady, requestedZoneId, () => store.workspaceId], ([ready]) => {
     if (blocker) {
       activeZoneId.value = ''
       entryError.value = blocker
-      showRenderPreview.value = false
       return
     }
   } else {
@@ -60,7 +54,6 @@ watch([floorReady, requestedZoneId, () => store.workspaceId], ([ready]) => {
       entryError.value = store.zones.length
         ? '当前楼层暂无可进入产品画布的空间，请先完成图纸比例校准与空间复核。'
         : '当前楼层还没有空间，请先返回空间编辑识别或创建空间。'
-      showRenderPreview.value = false
       return
     }
   }
@@ -68,11 +61,9 @@ watch([floorReady, requestedZoneId, () => store.workspaceId], ([ready]) => {
   if ((store.canvasMode !== 'design' || store.designZoneId !== targetZoneId) && !store.enterDesign(targetZoneId)) {
     activeZoneId.value = ''
     entryError.value = store.zoneEntryBlocker(targetZoneId) || '无法进入所选空间，请返回空间编辑重试。'
-    showRenderPreview.value = false
     return
   }
 
-  if (activeZoneId.value !== targetZoneId) showRenderPreview.value = false
   activeZoneId.value = targetZoneId
   entryError.value = ''
   if (requestedZoneId.value !== targetZoneId || typeof route.query.floorId !== 'string') {
@@ -81,7 +72,7 @@ watch([floorReady, requestedZoneId, () => store.workspaceId], ([ready]) => {
       query: { ...route.query, floorId: workspace.currentFloorId || store.workspaceId, zoneId: targetZoneId },
     })
   }
-}, { immediate: true, flush: 'post' })
+}, { immediate: true })
 </script>
 
 <template>
@@ -96,24 +87,25 @@ watch([floorReady, requestedZoneId, () => store.workspaceId], ([ready]) => {
       <p role="alert">{{ entryError }}</p>
       <NuxtLink :to="{ path: '/canvas', query: { floorId: workspace.currentFloorId || undefined } }">返回空间编辑</NuxtLink>
     </div>
+    <OfficeCanvasRenderPreview
+      v-else-if="activeZoneId && (formal || route.query.render === 'concept')"
+      :key="JSON.stringify([store.workspaceId, activeZoneId, formal, previewId])"
+      :formal="formal"
+      :can-generate="!readOnly"
+      :confirmation-id="currentConfirmation"
+      :initial-preview-id="previewId"
+      @back="leaveRender"
+    />
     <OfficeCanvasWhiteModelPreview
       v-else-if="activeZoneId"
-      :show="showPreview"
       :zone-id="activeZoneId"
       :readonly="readOnly"
-      :show-ai-action="true"
       default-finish="slate"
       default-photo-view="eye"
       persist-camera-view
-      inline
-      @update:show="onPreviewShow"
-      @ai-render="showRenderPreview = true"
+      @close="router.push(designRoute())"
+      @confirm-view="openConcept"
       @locate="router.push(designRoute($event))"
-    />
-    <OfficeCanvasRenderPreviewDialog
-      v-if="activeZoneId"
-      v-model:show="showRenderPreview"
-      :can-generate="!readOnly"
     />
   </section>
 </template>

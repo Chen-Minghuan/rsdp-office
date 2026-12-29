@@ -1,0 +1,115 @@
+package com.rsdp.officeproduct.importer.office.service;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.rsdp.officeproduct.importer.config.RenderProperties;
+import com.rsdp.officeproduct.importer.office.service.RenderProductHotspotService.Box;
+import com.rsdp.officeproduct.importer.service.GeminiVisionClient;
+import com.rsdp.officeproduct.importer.service.GeminiVisionClient.LocationFailure;
+import com.rsdp.officeproduct.importer.service.GeminiVisionClient.Scope;
+import com.rsdp.officeproduct.importer.service.prompt.PromptResources;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Service;
+import javax.imageio.ImageIO;
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.util.*;
+
+@Service
+@Slf4j
+final class RenderProductLocationService {
+    private final GeminiVisionClient vision;
+    private final RenderProductHotspotService hotspots;
+    private final RenderProperties.ProductHotspots limits;
+
+    RenderProductLocationService(GeminiVisionClient vision, RenderProductHotspotService hotspots, RenderProperties properties) {
+        this.vision = vision;
+        this.hotspots = hotspots;
+        limits = properties.getProductHotspots();
+    }
+
+    ObjectNode locate(ObjectNode pending, byte[] image, byte[] guide, long deadline, String gatewayId) {
+        var targets = pending.path("items");
+        ObjectNode result;
+        try {
+            result = hotspots.resolve(pending, request(gatewayId, targets, image, guide, Scope.VISION_FULL));
+        } catch (LocationFailure failure) {
+            result = RenderProductHotspotService.unavailable(pending, failure.report().path("reason").asText());
+            result.putArray("requests").add(failure.report());
+            return result;
+        }
+        if (targets.size() >= limits.getDenseThreshold() && limits.getMaxRegionRequests() > 0) {
+            var groups = regions(targets, result.path("items"));
+            if (!groups.isEmpty()) supplement(result, groups, image, guide, deadline, gatewayId);
+        }
+        log.info("Location raw={}, valid={}, recovered={}, located={}, candidates={}, reasons={}", result.get("rawBoxCount"),
+            result.get("validBoxCount"), result.get("recoveredCount"), result.get("locatedCount"), result.get("candidateCount"), result.get("reasonCounts"));
+        return result;
+    }
+
+    private JsonNode request(String gatewayId, JsonNode targets, byte[] image, byte[] guide, Scope scope) {
+        var manifest = JsonNodeFactory.instance.arrayNode();
+        for (var item : targets) manifest.addObject().put("furnitureReferenceId", item.path("furnitureReferenceId").asText())
+            .put("type", item.path("type").asText());
+        var prompt = PromptResources.load("prompts/render/product-hotspots.md") + "\n本次目标清单：" + manifest;
+        return vision.locateProducts(gatewayId, prompt, List.of(image, guide), scope, targets.size());
+    }
+
+    private List<Map.Entry<Integer,ArrayNode>> regions(JsonNode targets, JsonNode items) {
+        var groups = new TreeMap<Integer,ArrayNode>();
+        for (int index = 0; index < items.size(); index++) {
+            var item = items.get(index);
+            var box = Box.read(item.get("projectedBbox1000"));
+            if (box == null || "LOCATED".equals(item.path("status").asText()) || "POSITION_MISMATCH".equals(item.path("reason").asText())) continue;
+            int quadrant = (box.left() + box.right() >= 1000 ? 1 : 0) + (box.top() + box.bottom() >= 1000 ? 2 : 0);
+            groups.computeIfAbsent(quadrant, key -> JsonNodeFactory.instance.arrayNode()).add(targets.get(index));
+        }
+        return groups.entrySet().stream().sorted(Comparator.comparingInt(entry -> -entry.getValue().size()))
+            .limit(Math.min(2, limits.getMaxRegionRequests())).toList();
+    }
+
+    private Box region(int quadrant, ArrayNode targets) {
+        int left = (quadrant % 2) * 500, top = (quadrant / 2) * 500;
+        int right = left + 500, bottom = top + 500;
+        for (var item : targets) {
+            var box = Box.read(item.get("projectedBbox1000"));
+            left = Math.min(left, box.left()); top = Math.min(top, box.top());
+            right = Math.max(right, box.right()); bottom = Math.max(bottom, box.bottom());
+        }
+        double padding = Math.clamp(limits.getRegionPadding(), 0, 1);
+        int horizontal = (int)Math.ceil((right - left) * padding), vertical = (int)Math.ceil((bottom - top) * padding);
+        return new Box(Math.max(0, left - horizontal), Math.max(0, top - vertical), Math.min(1000, right + horizontal), Math.min(1000, bottom + vertical));
+    }
+
+    private void supplement(ObjectNode result, List<Map.Entry<Integer,ArrayNode>> groups, byte[] image, byte[] guide,
+                            long deadline, String gatewayId) {
+        try {
+            var full = ImageIO.read(new ByteArrayInputStream(image));
+            var labels = ImageIO.read(new ByteArrayInputStream(guide));
+            if (full == null || labels == null) throw new IOException();
+            for (var group : groups) {
+                if (System.currentTimeMillis() >= deadline) break;
+                var targets = group.getValue();
+                var region = region(group.getKey(), targets);
+                var crop = RenderLocationCrop.of(full, region);
+                var report = result.withArray("requests").addObject().put("source", "VISION_REGION");
+                report.putArray("cropPixels").add(crop.left()).add(crop.top()).add(crop.right()).add(crop.bottom());
+                report.putArray("imageSize").add(crop.width()).add(crop.height());
+                var ids = report.putArray("targets");
+                targets.forEach(item -> ids.add(item.path("furnitureReferenceId")));
+                try {
+                    var raw = request(gatewayId, targets, crop.png(full), RenderLocationCrop.of(labels, region).png(labels), Scope.VISION_REGION);
+                    hotspots.supplement(result, targets, raw, report, crop);
+                } catch (LocationFailure failure) {
+                    report.setAll(failure.report());
+                } catch (IOException | RuntimeException failure) {
+                    report.put("reason", "UNAVAILABLE");
+                }
+            }
+        } catch (IOException | RuntimeException failure) {
+            result.put("regionFailure", "UNAVAILABLE");
+        }
+    }
+}

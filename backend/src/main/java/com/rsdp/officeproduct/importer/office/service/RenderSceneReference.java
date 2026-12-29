@@ -30,7 +30,13 @@ record RenderSceneReference(byte[] png, BufferedImage image, RenderSpatialContro
             throw invalidReference();
         }
         try {
-            byte[] bytes=Base64.getDecoder().decode(encoded.substring(PREFIX.length()));
+            return fromPng(input, Base64.getDecoder().decode(encoded.substring(PREFIX.length())));
+        } catch (IllegalArgumentException malformed) { throw invalidReference(); }
+    }
+
+    static RenderSceneReference fromPng(RenderPreviewRequest.SceneReference input, byte[] bytes) {
+        var coordinates = input.frame();
+        try {
             if(bytes.length>MAX_BYTES)throw invalidReference();
             try(var stream=ImageIO.createImageInputStream(new ByteArrayInputStream(bytes))) {
                 var readers=ImageIO.getImageReaders(stream);

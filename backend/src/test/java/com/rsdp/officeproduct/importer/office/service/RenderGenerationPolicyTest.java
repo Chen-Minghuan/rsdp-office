@@ -8,6 +8,7 @@ import com.rsdp.officeproduct.importer.service.MiniMaxImageModel;
 import com.rsdp.officeproduct.importer.service.render.OpenAiImageModel;
 import com.rsdp.officeproduct.importer.service.render.RenderImageModel;
 import com.rsdp.officeproduct.importer.service.render.RenderImageModelRegistry;
+import com.rsdp.officeproduct.importer.service.render.TtapiImageModel;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -30,6 +31,7 @@ class RenderGenerationPolicyTest {
     }
 
     private RenderGenerationPolicy.Plan resolve(RenderImageModel model) {
+        if (request.getView() == null) request.setView("AUTO");
         return RenderGenerationPolicy.resolve(model, request, RenderGenerationPolicy.requested(request));
     }
 
@@ -46,6 +48,9 @@ class RenderGenerationPolicyTest {
         var plan = resolve(direct);
         var manifest = plan.manifest(direct.settings());
         assertEquals(group, manifest.path("sampleGroup").asText());
+        assertEquals("AE".contains(group) ? "technical-v11-structured" : "visual-task-v3-structured", manifest.path("promptVersion").asText());
+        assertEquals("AE".contains(group) ? "technical-v10" : "visual-task-v1", plan.options().manifest().path("promptVersion").asText());
+        assertEquals("AE".contains(group) ? RenderPromptMode.TECHNICAL : RenderPromptMode.CONCISE, plan.mode());
         assertEquals(7, manifest.path("sampleIndex").asInt());
         assertEquals(new RenderImageModel.GenerationParameters(extend == null || extend, 42L), plan.parameters());
         assertFalse(plan.sceneReference());
@@ -60,6 +65,7 @@ class RenderGenerationPolicyTest {
         var original = RenderGenerationPolicy.requested(request);
         var plan = RenderGenerationPolicy.resolve(direct, request, original);
         assertEquals(RenderGenerationOptions.baseline(), original);
+        assertEquals(RenderPromptMode.PRESERVE_LAYOUT, plan.mode());
         assertTrue(plan.sceneReference());
         assertTrue(plan.options().concise());
         assertTrue(plan.options().includePlan());
@@ -75,12 +81,13 @@ class RenderGenerationPolicyTest {
         var automatic = model(new MiniMaxImageModel.Factory(null), "custom");
         var none = model(new OpenAiImageModel.Factory(null), null);
         var plan = resolve(automatic);
+        assertEquals(RenderPromptMode.FIXED_SCENE, plan.mode());
         assertTrue(plan.options().concise());
         assertTrue(plan.parameters().promptExtend());
         var manifest = plan.manifest(automatic.settings());
         assertEquals("custom", manifest.path("sampleGroup").asText());
         assertEquals("automatic", manifest.path("promptExtendMode").asText());
-        assertEquals("visual-task-v2-instance-scene", manifest.path("promptVersion").asText());
+        assertEquals("fixed-scene-v3-structured", manifest.path("promptVersion").asText());
         assertFalse(resolve(none).parameters().promptExtend());
         request.setPromptExtend(false);
         assertThrows(BusinessException.class, () -> resolve(automatic));
@@ -91,6 +98,26 @@ class RenderGenerationPolicyTest {
         assertThrows(BusinessException.class, () -> resolve(none));
     }
 
+    @Test void ttapiGeminiNeedsFourSlotsOnlyForDecorProducts() {
+        var config = new RenderProperties.ModelConfig();
+        config.setModelName("gemini-nano-banana-3");
+        config.setModelId("custom-instance");
+        var factory = new TtapiImageModel.Factory(null);
+        var model = mock(RenderImageModel.class);
+        when(model.settings()).thenAnswer(call -> RenderImageModelRegistry.settings(factory, config));
+        when(model.capabilities()).thenAnswer(call -> model.settings().option().capabilities());
+        request.setView("AUTO");
+        request.setSceneReference(new RenderPreviewRequest.SceneReference("capture", null));
+        assertFalse(resolve(model).decorOrientationPlan());
+        request.setDecoration(new RenderPreviewRequest.Decoration("oak",true,false,false));
+        assertFalse(resolve(model).decorOrientationPlan());
+        request.setPromptMode("CONCISE_V11");
+        request.setReferenceMode("GUIDE_PRODUCT");
+        assertTrue(resolve(model).decorOrientationPlan());
+        config.setMaxReferences(3);
+        assertTrue(assertThrows(BusinessException.class, () -> resolve(model)).getMessage().contains("4 张参考图"));
+    }
+
     @Test void decorationRequiresFixedCaptureAndAcceptsSingleOrProductModesOnly() {
         var fixed = model(new OpenAiImageModel.Factory(null), null);
         request.setView("AUTO");
@@ -98,10 +125,12 @@ class RenderGenerationPolicyTest {
         assertThrows(BusinessException.class, () -> resolve(fixed));
         request.setSceneReference(new RenderPreviewRequest.SceneReference("capture", null));
         assertTrue(resolve(fixed).sceneReference());
+        assertEquals(RenderPromptMode.DECOR_SINGLE, resolve(fixed).mode());
         request.setPromptMode("CONCISE_V11");
         assertThrows(BusinessException.class, () -> resolve(fixed));
         request.setReferenceMode("GUIDE_PRODUCT");
         assertFalse(resolve(fixed).options().includePlan());
+        assertEquals(RenderPromptMode.DECOR_PRODUCTS, resolve(fixed).mode());
         request.setSampleIndex(1);
         assertThrows(BusinessException.class, () -> resolve(fixed));
     }

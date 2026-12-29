@@ -69,11 +69,14 @@ public final class RenderImageModelRegistry implements DisposableBean {
         String label = Objects.requireNonNullElse(definition.getModelLabel(), name).strip();
         String alternate = definition.getAlternateFormat();
         if (alternate != null) alternate = migratedFormat(alternate);
+        var capabilities = restrict(definition, factory.supported());
         var option = new Option(id, label.isEmpty() ? name : label, canonicalFormat(factory.format()), alternate,
-            restrict(definition, factory.supported()), Objects.requireNonNull(factory.executionMode()), factory.supportsDeferredDownload());
+            capabilities, Objects.requireNonNull(factory.executionMode()), factory.supportsDeferredDownload(),
+            capabilities.decorProducts() && "gemini-nano-banana-3".equals(name));
         var hosts = definition.getAllowedImageHosts().stream().map(RenderImageModelRegistry::exactHost)
             .collect(Collectors.toUnmodifiableSet());
-        return new Settings(option, name, definition.connection(), definition.isEnabled(), definition.getSampleGroup(), hosts);
+        return new Settings(option, name, definition.connection(), definition.isEnabled(), definition.getSampleGroup(), hosts,
+            Objects.requireNonNull(factory.promptProtocol()));
     }
 
     private static String exactHost(String value) {

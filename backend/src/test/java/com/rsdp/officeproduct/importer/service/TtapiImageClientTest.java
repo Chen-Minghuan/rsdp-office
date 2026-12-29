@@ -16,13 +16,14 @@ import static org.mockito.Mockito.*;
 class TtapiImageClientTest {
     @Test void usesOnlyTtapiHeadersAndAsynchronousFields() throws Exception {
         try (var client = new TtapiImageClient(new Connection("https://relay.test/proxy/", " test "), new ObjectMapper())) {
-            var request = client.submitRequest("shared", List.of(new byte[]{1}), "保持布局");
+            var request = client.submitRequest("shared", List.of(new byte[]{1}), " 保持布局\n");
             assertEquals("https://relay.test/proxy/gemini/image/generate", request.uri().toString());
             assertEquals(35, request.timeout().orElseThrow().toSeconds());
             assertEquals("POST", request.method());
             assertEquals("test", request.headers().firstValue("TT-API-KEY").orElseThrow());
             assertTrue(request.headers().firstValue("Authorization").isEmpty());
             var body = RenderImageHttpClientTest.body(request);
+            assertEquals(" 保持布局\n", body.path("prompt").asText());
             assertFalse(body.has("messages"));
             assertEquals("shared", body.path("model").asText());
             assertEquals("data:image/png;base64,AQ==", body.at("/refer_images/0").asText());

@@ -15,7 +15,7 @@ import java.util.*;
 public class RenderLayoutContext {
     private final FloorPlanService floorPlans;
     private record Rect(double x,double y,double w,double h) {}
-    public record Prepared(ObjectNode facts,String prompt) {}
+    public record Prepared(ObjectNode facts) {}
 
     public Prepared prepare(String projectId,JsonNode scene) {
         ObjectNode facts=measure(scene);
@@ -38,7 +38,7 @@ public class RenderLayoutContext {
                 if(room.getPolygon()!=null) for(var point:room.getPolygon()) {var p=original.addArray();point.forEach(p::add);}
             } catch (BusinessException unavailable) {source.put("reason","原户型来源未能可靠对应，使用当前空间设计轮廓");}
         }
-        return new Prepared(facts,describe(facts));
+        return new Prepared(facts);
     }
 
     private static Rect footprint(JsonNode item) {
@@ -119,14 +119,9 @@ public class RenderLayoutContext {
         ArrayList<Double> centers=new ArrayList<>();
         rects.stream().map(r->x?r.x+r.w/2:r.y+r.h/2).sorted().forEach(value->{if(centers.isEmpty()||Math.abs(centers.get(centers.size()-1)-value)>1)centers.add(value);});return centers.size();
     }
-    public static String describe(JsonNode facts) {
-        StringBuilder prompt=new StringBuilder("\n空间一致性约束：严格保持图1中的空间长宽比例、凹凸轮廓、家具离墙关系、组间距离、排列方式和通道留白，不重新规划布局。组内相接的家具保持紧贴，镜像和朝向以结构参考为准，已预留区域保持空白。");
-        return prompt.append(describeArchitecture(facts)).append("不增加主要家具。\n").toString();
-    }
-
-    static String describeArchitecture(JsonNode facts) {
-        StringBuilder prompt=new StringBuilder("图1的房间沿平面轮廓由完整墙体围合，半透明墙面仅用于展示内部家具。成图按实体墙表现这些墙面，保留墙角、转折和门窗洞口。");
-        if(facts.path("openingsKnown").asBoolean()) prompt.append("图1已按人工标注画出门窗洞口：必须保留在同一墙面、同一墙内位置和相同数量，不得删除、移动或另增门窗。门窗高度为渲染示意值，不得据此声称实测高度。");
+    static String describeArchitecture(JsonNode facts, String guide) {
+        StringBuilder prompt=new StringBuilder();
+        if(facts.path("openingsKnown").asBoolean()) prompt.append(guide).append("已按人工标注画出门窗洞口：必须保留在同一墙面、同一墙内位置和相同数量，不得删除、移动或另增门窗。门窗高度为渲染示意值，不得据此声称实测高度。");
         else prompt.append("没有可靠依据的门窗和层高不作精确假设。");
         if(facts.path("unresolvedOpeningIds").size()>0) prompt.append("另有门窗净空标注未能可靠贴墙，不得在任意墙面猜测补洞。");
         return prompt.toString();

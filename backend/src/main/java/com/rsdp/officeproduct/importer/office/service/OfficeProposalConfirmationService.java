@@ -93,11 +93,16 @@ public class OfficeProposalConfirmationService {
 
     /** Caller holds the floor lock. Rendering requires a current confirmation and still-valid product selections. */
     public JsonNode requireRenderScene(String floorId, String zoneId, String confirmationId) {
+        var scene = requireConfirmedScene(floorId,zoneId,confirmationId);
+        office.checkProposalCatalog(floorId);
+        return scene;
+    }
+
+    JsonNode requireConfirmedScene(String floorId, String zoneId, String confirmationId) {
         Status latest = latest(floorId);
         if (latest == null || !latest.current() || !latest.confirmationId().equals(confirmationId)) {
             throw new BusinessException("请在全案清单确认当前方案后重新生成效果图");
         }
-        office.checkProposalCatalog(floorId);
         var row = confirmations.latest(floorId);
         try {
             JsonNode scene = json.readTree(row.snapshotJson()).path("rooms").path(zoneId).path("scene");

@@ -101,6 +101,8 @@ Office 系统管理员标记存于 `office_user.is_system_admin`，PostgreSQL �
 
 `GET /api/v1/office/products` 无楼层时返回目录售价。指定 `floorId` 后，服务端先校验项目访问权，复制目录结果，再按项目和身份填写 `price`。经销区项目的 `projectPriced=true` 表示采用项目口径，缺价保持待补。内部人员看到出厂价乘生效系数，厂家业务员仅获取已选款的出厂价。业务员查询已选公共规格时，以项目所属区的公共库开关、绑定工厂和同款覆盖为准。本人独立浏览商品库时继续使用所属工厂范围。目录和详情优先使用规格售价，未设置时使用款式售价。画布读取及效果图快照去除选品旧价。经销区报价试算、确认与草稿导出由服务端重新取价和核对提交值，历史报价保留确认时的快照。
 
+2026-12-29 PERF-005：`GET /api/v1/office/products?floorId={floorId}&selectedOnly=true` 先执行同一楼层 `READ` 权限校验；只按服务端画布选品和购物车规格返回当前有效商品及项目价格，不接受调用方传入待查商品 ID。商品规格批量接口缺失时按已选款式回退，不扫描全部商品变体。与规格加载共享授权范围和来源拦截。项目计价按款式去重，并发上限 8；上游出厂价不跨核价调用缓存。完整目录契约不变，见 [PERF-005](tasks/PERF-005-render-prices.md)。
+
 [公共商品报价](tasks/TENANT-010-rsku-price-validity.md) 通过 `GET /api/v1/products/{rspuId}/rsku` 读取，目录缓存不复用出厂价。同一次核价按款式合并读取，在返回的同款同规格报价中，仅接受 `status=active`、`currencyCode=CNY`、已授权的正数金额，并按 `Asia/Shanghai` 当日校验 `effectiveFrom`、`effectiveTo` 的闭区间。日期格式为 `yyyy-MM-dd`，显式 `null` 表示该端无界。缺字段或值无效则剔除该行，合格记录取最低出厂价。无有效报价时保留选品和方案、预算待核价，确认和草稿导出被阻止。楼层清单跨日、恢复前台及重新进入时刷新价格，快照仅补商品资料。
 
 2026-12-12 [PROJECT-006 项目动态与时间线](tasks/PROJECT-006-project-activity.md) 将业务里程碑保存在 `office_project_activity`，随项目保留。创建和分工变更由项目服务在事务内写入，阶段、图纸识别、方案和报价由各自的持久化状态采集。动态查询重新核对项目访问权及监管范围，按时间和事件 ID 分页，可使用上海时区自然日过滤。
@@ -220,11 +222,11 @@ Y 轴方向、平移、缩放、旋转使用明确可逆变换处理，不能各
 2026-10-15 新增用户明确要求的单空间二维**概念效果预览**，作为排版后的辅助入口，允许未确认排版/未选商品，不替代下述正式方案效果图契约。
 后端以保存画布中的空间和家具投影生成不可变 `CONCEPT_PREVIEW` 快照与 PNG 参考图，调用 Qwen-Image-3.0 原生异步接口；独立 `office_render_preview` 表和本地图片目录保存结果。
 前后端比较当前空间的轮廓、家具位置/尺寸/旋转、商品与目录快照，旧图标记历史，不写回当前画布；仅视图和其他空间变化不影响此预览。
-接口、配置、幂等、失败恢复与窗口轮询的时限见 [生图配置](render-configuration.md)。楼层确认后的效果图继续使用此任务管线，详见 [FLOW-007](tasks/FLOW-007-product-scheme.md)。
+接口、配置、幂等、失败恢复与预览页轮询的时限见 [生图配置](render-configuration.md)。楼层确认后的效果图继续使用此任务管线，详见 [FLOW-007](tasks/FLOW-007-product-scheme.md)。
 
 2026-12-04 [MiniMax H3 接入](tasks/RENDER-015-minimax-h3-image.md) 复用不可变的排版和选品快照。MiniMax 图片编辑请求由独立后台线程执行，PNG 保存后将同一预览记录更新为成功，视觉核对再补写结果。任务按实际模型记录。百炼历史任务继续通过原任务 ID 查询。
 
-效果图弹窗使用 `view=AUTO`，模型依据空间用途和可选补充偏好决定材质、配色与光照。`gemini-nano-banana-3` 与 MiniMax H3 的常规任务以立体场景图约束机位，Qwen 的自动构图由模型选择机位。自动模式沿用画面核对。历史固定投影任务继续使用中心偏移和 IoU 指标。
+产品画布的页内效果预览使用 `view=AUTO`，模型依据空间用途和可选补充偏好决定材质、配色与光照。`gemini-nano-banana-3` 与 MiniMax H3 的常规任务以立体场景图约束机位，Qwen 的自动构图由模型选择机位。自动模式沿用画面核对。历史固定投影任务继续使用中心偏移和 IoU 指标。
 
 [RENDER-025](tasks/RENDER-025-image-protocols.md) 延续 [RENDER-024](tasks/RENDER-024-image-model-instances.md) 的独立实例。`rsdp.render` 按 `dashscope`、`minimax`、`ttapi`、`open-ai` 分组。每种协议的 Factory 按列表项创建独立 `RenderImageModel`，注册表以全局唯一的 `model-id` 索引。模型绑定上游名称、地址、凭据与能力，业务层显式选 ID，生成请求只传参考图、提示词和参数。`ttapi`、`dashscope` 提交远程任务并轮询，`open-ai`、`minimax` 在本地后台执行同步请求。统一结果经图片校验后落盘并补写审核。
 
@@ -232,13 +234,15 @@ Y 轴方向、平移、缩放、旋转使用明确可逆变换处理，不能各
 
 [RENDER-028](tasks/RENDER-028-generation-policy.md) 将协议执行方式与模型能力分开。Factory 声明 `LOCAL_SYNC` 或 `REMOTE_ASYNC`，以及是否支持延期下载；每次成功结果按实际内容区分内联 PNG 和远程 URL。目录和快照的 `capabilities.background` 由执行方式派生，兼容前端和历史审核，不用于调度。`RenderGenerationPolicy` 在幂等核对后按模型能力计算保留排版、固定机位、软装、提示词及参考图模式，生成实验清单。协议请求只接收图片、提示词和 `GenerationParameters(promptExtend, seed)`，不依赖业务实验参数。
 
+[RENDER-030](tasks/RENDER-030-unified-prompt-compiler.md) 在 `Plan` 上确定唯一内部 `RenderPromptMode`，不改变请求中的实验模式。`RenderGenerationImages` 按实际提交顺序派生字节、清单和编号；每张商品板携带自己的有序商品组。事实模块负责场景与商品数据，`RenderPromptCompiler.compile(RenderPromptContext)` 统一组装文本、应用工厂声明的 `PromptProtocol` 并检查最终长度。`RenderPreviewService` 在入库前保存编译结果，提交时从任务读取正向及可选负向文本，协议层按原生字段发送，不改写。私有存储及历史边界见[提示词保存](render-configuration.md#提示词编译与保存)。
+
 [RENDER-027](tasks/RENDER-027-openai-download-recovery.md) 的下载恢复仅用于支持延期下载的本地同步协议返回的 URL（当前为 OpenAI）。`RenderPreviewDownloads` 先提交 `DOWNLOAD_PENDING` 和私有结果地址，再领取 `DOWNLOADING`。成员详情查询可按退避时间重新领取，不调用供应商提交或远程任务查询。事务外下载到令牌命名的临时文件；行锁内核验令牌和租约后发布 PNG，提交 `SUCCEEDED` 后才审核。始终沿用原任务、模型路由和设计快照。详见[下载恢复规则](render-configuration.md#openai-结果补下载)。
 
 `OpenAiImageClient` 与 `TtapiImageClient` 独立处理请求、鉴权和解析，共用 `RenderImageHttpClient` 的限长 HTTP 与 `RenderImageCodec` 的图片校验和转换。下载由实例提供域名规则，`RenderPreviewFiles` 不持有供应商凭据。默认 Nano Banana 走 OpenAI 兼容中转，不是 Google Gemini 原生协议。
 
 任务记录保存模型 ID 和提交地址，快照保存 `modelOption`、`modelRoute.format` 和 `modelRoute.modelName`，不保存密钥。轮询核对地址、格式和实际请求名；旧快照缺少请求名时按原 ID 校验，兼容 `protocol`，旧 `gemini` 实为 `ttapi`。配置变化不会触发自动重发。详见[迁移说明](render-configuration.md#后端配置)。
 
-`gemini-nano-banana-3` 和 MiniMax H3 可用同一固定机位导出的装修底图生成效果图。Three.js 从保存场景放置可用软装，后端验证画布及方案快照、PNG 和机位，复用任务表、轮询与图片文件。单图模式只向模型发送底图与短提示词。「装修底图＋已选商品」依次发送装修底图、同机位家具编号图和商品板。按编号绑定款式，平面图用于结果核对，质量检查按固定机位检查实例位置及款式。任务记录包含装修设置、实际发送输入图的摘要、机位及用于软装避让的布置区。正式方案入口也保留方案快照校验。详见 [RENDER-021](tasks/RENDER-021-decor-render.md)。
+`gemini-nano-banana-3` 和 MiniMax H3 可用同一固定机位导出的装修底图生成效果图。Three.js 从保存场景放置可用软装，后端验证画布及方案快照、PNG 和机位，复用任务表、轮询与图片文件。单图模式只向模型发送底图与短提示词。「装修底图＋已选商品」依次发送装修底图、同机位家具编号图和商品板。Gemini 追加带 F 编号和使用朝向的平面核对图，MiniMax 的平面图仅用于核对。质量检查按固定机位检查实例位置及款式。任务记录包含装修设置、实际发送输入图的摘要、机位及用于软装避让的布置区。正式方案入口也保留方案快照校验。详见 [RENDER-021](tasks/RENDER-021-decor-render.md) 和 [RENDER-031](tasks/RENDER-031-decor-orientation.md)。
 
 生图准备按房间快照的 `rspuId` 和规格 ID 核验已选商品。同一规格合并一次读取。公共规格的有效核验缓存为 30 秒，工作区的公共库权限及同款覆盖按请求核对，本地规格实时查询。商品名称等显示内容沿用快照，公共主图在绑定提交后后台预取，缓存中的参考图经已选规格校验后用于生成。详见 [RENDER-020](tasks/RENDER-020-selected-product-input-cache.md)。
 
@@ -258,6 +262,8 @@ MiniMax 常规请求由浏览器用 Three.js 共用几何在独立场景中导�
 
 布局依赖场景/空间几何版本；推荐依赖已确认布局版本与商品可用性；
 方案快照包含空间、排版、商品和变体等选择信息，效果图依赖该快照。价格由报价快照保存，单独调价不使空间方案失效。
+
+[RENDER-039](tasks/RENDER-039-background-decor.md)：单图软装和装修选品从点击到服务端受理由应用级 Pinia 任务托管，绑定会话、楼层、空间和用途。保存画布与 Three.js 导出并行，后端按目标空间、有效可见避让区毫米多边形和正式确认校验。任务先存原始装修底图与快照，再在共享调度器内按原账号准备参考图、编译提示词。收费前重新核对商品、权限、设计和确认版本，锁定任务后一次写入最终提示词和图像清单；提交后的变更只将旧结果标记为历史。新版软装详情只读，由后台扫描推进远程查询与补下载。接口、租约及重启边界见[生图配置](render-configuration.md#软装后台任务)。
 回包带输入版本，收到结果时比较当前版本；过期结果进入历史，不覆盖当前编辑状态。
 
 当前公有库商品通过 RSDP 授权账号建档，单条录入与 Excel 新建均由 RSDP 保存。Office 通过目录读取角色获得授权商品，保留旧录入页面跳转和历史批次查询。旧商品下架后退出新推荐，现有方案保留选择快照，方案确认时再校验可用性。
@@ -511,6 +517,28 @@ RENDER-010 2026-11-24 更新：新生图任务的首图、页面核对和生成�
 ## 三图空间控制与位置几何审核（RENDER-011，实验）
 
 v9 曾将带F的图1/图2送入生图；真实样本出现编号和椅子复制后，v10 改为无F编号的45°结构图和平面控制图，带F白模只供审核，图3仍为带P商品板。`RenderSpatialControl` 统一世界毫米、`z=0`地面轮廓和两套`0～1000`投影坐标；`RenderLayoutSemantics` 从坐标生成两排直线、顺序、间距、旋转和头尾关系，视觉智能体不得决定这些事实。`RenderGeometryAuditService` 不再向观测模型提供预期数量或坐标，只要求其从结果图穷举实例；随后由 `RenderGeometryMetrics` 独立进行一对一匹配，计算中心偏移和地面IoU，类别不覆盖几何。所有输入、映射和审核保存在原任务快照，不新增映射表，不自动重试收费生图。详见 [RENDER-011](tasks/RENDER-011-spatial-layout-control.md)。
+
+## Gemini 装修选品商品框（RENDER-035 / RENDER-036）
+
+自 [RENDER-037](tasks/RENDER-037-gemini-product-location.md) 起，整图、区域补查与手动重定位由独立的 `GeminiVisionClient` 调用 `gemini-4-hydrogen`。客户端仅读取 [OpenAI 连接配置](render-configuration.md)，不调用生图客户端或注册生图选项。质量审核仍由 Qwen 执行。
+
+定位客户端对整图、局部分别设输出预算，仅接收正常结束且正文可解析为带 `items` 数组的 JSON 对象。每次调用在 `requests` 保存来源、目标数、预算、请求推理强度、耗时和可用的模型、请求 ID、HTTP 状态、结束原因与 Token 统计，失败附 `reason`。整图失败经 `locationError` 返回，已有有效框时诊断写入 `failedLocation`；补查失败只在对应补查记录报告。诊断不保存请求正文、原始响应或推理文本，不增加数据库列。
+
+仅 Gemini nano-banana-3 的 `DECOR_PRODUCTS` 新任务在现有装修底图 Three.js 导出中，采用与生图一致的透视相机额外离屏绘制家具 instance ID mask，输出完整家具清单的 `VISIBLE / NOT_VISIBLE` 及 0～1000 归一化预估矩形。家具实例 ID 由权威已保存场景验证，框不作为设计几何或商品绑定事实。后台快照在 `productHotspots` 保存商品绑定和预计矩形。
+
+生成 PNG 后，有投影清单的新任务在有界 `VisionTaskExecutors` 分别执行质量审核和定位。审核看结果图、F 图与商品板；定位仅看结果图、F 图及实例类型清单。`product-hotspots-v2` 中的 `VISION_FULL / VISION_REGION` 均来自实际成图，`identityStatus` 只表示 F 实例对应关系，不代表款式通过。IoU、中心偏移和面积比用于区分 `LOCATED` 与 `CANDIDATE`，不能用投影替代观察。密集场景按未解决目标所在象限补查，按裁切实际像素边界回映到 `IMAGE_1000`。无框、非法框与最终冲突只进清单。原始观察、请求统计和未展示原因见 [RENDER-036](tasks/RENDER-036-product-location.md)。
+
+`qualityRun / locationRun` 分别保存批次和截止时间，独立返回 `auditPending / locationPending`。任务写入按楼层、任务 ID 加锁，核对成功状态、结果地址、内容哈希、对应批次和截止时间，读取最新版 `snapshotJson` 后合并。手动重定位使用原任务的图片、F 编号图与家具绑定，成功后保留 `previousProductHotspots`，无新框时保留旧结果并记录失败原因。旧版 `VISION_VERIFIED` 照常可读。无定位快照的历史任务不自动计算。
+
+图片与定位框 SVG 共用 viewport 和 zoom/pan transform。按家具实例 ID 锁定的框优先于悬停预览，独立于商品详情面板。圆点按成图观察框换算为屏幕像素，在框内避让。每个可见圆点默认附带一张价格卡片，跟随圆点移动并在可见区域内避让；隐藏卡片不改变圆点与定位框。均不换算为无限画布毫米，不写回项目和下游确认。无定位快照的历史任务与其他生图模式不渲染标记。
+
+[RENDER-038](tasks/RENDER-038-product-markers.md) 的名称、变体、图片和 mm 尺寸仍取自成图快照。右键圆点或卡片与商品清单共用同一快照详情面板。卡片单价仅按定位项的 `productId` 精确匹配当前楼层已加载的授权目录 `Product.id`，读取 `price`，不是生图时的历史价格。直接进入效果图优先按楼层选品和购物车执行 `selectedOnly=true`，底部家具栏与价格卡片使用同一份核价目录；离开效果图时按需补齐完整目录。浏览器恢复前台保留已显示价格并静默核价，上海跨日立即撤掉前日价格和在途响应，核验失败后显示待报价而非旧价。监管视图、楼层切换中、规格缺失或无有效单价时显示「待报价」，首次查询时显示「核价中」。
+
+## 六模式提示词契约（RENDER-034）
+
+2026-12-27 [RENDER-034](tasks/RENDER-034-structured-render-prompts.md) 更新历史实验实现：`RenderGenerationPolicy` 按请求、模型能力和有效选项确定模式及 `RenderPromptPolicy`；`RenderImagePrompt` 核对实际底图来源、平面图角色及商品板映射。`RenderPromptCompiler` 统一编译最终文本，`RenderVisualTaskPrompt` 负责环境与软装。自动构图按实体墙表现；锁定机位时只保留输入已有剖视。装修上下文不等同于四图能力。
+
+技术与精简文本共用 `RenderSpatialControl` 的逐件布局事实。只有唯一归属且几何支持时才输出桌椅关系，其他座椅按房间平面外框左上角的毫米偏移和布局旋转描述。语义不反写设计几何。请求内容哈希保留原 `RenderGenerationOptions.manifest()`，实际版本由 `Plan.manifest()` 落库；单图不生成实验记录。私有 `promptMetadata` 与正向正文一并保存，后台不按新模板重编译历史任务。见[生图配置](render-configuration.md#提示词编译与保存)。
 
 ## 提示词与参考图对照实验（RENDER-012，实验）
 

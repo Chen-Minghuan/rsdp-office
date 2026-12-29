@@ -12,6 +12,7 @@ import com.rsdp.officeproduct.importer.office.product.LocalProductService;
 import com.rsdp.officeproduct.importer.service.RenderInputCache;
 import com.rsdp.officeproduct.importer.service.RsdpCatalogGateway;
 import com.rsdp.officeproduct.importer.service.VisionImagePreparer;
+import com.rsdp.officeproduct.importer.util.CurrentUserContext;
 import jakarta.annotation.PreDestroy;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
@@ -29,6 +30,9 @@ import java.time.Duration;
 import java.util.*;
 import java.util.List;
 import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
@@ -52,10 +56,21 @@ public class RenderProductReferences {
             photo -> photo.source().png().length + photo.image().getWidth() * photo.image().getHeight() * 4);
     private final ThreadPoolExecutor warmups = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS,
         new ArrayBlockingQueue<>(8), Thread.ofVirtual().name("render-reference-").factory(), new ThreadPoolExecutor.DiscardPolicy());
+    private final ThreadPoolExecutor collectors = new ThreadPoolExecutor(4,4,0,TimeUnit.SECONDS,
+        new ArrayBlockingQueue<>(72),Thread.ofVirtual().name("decor-photos-",1).factory());
 
-    public record Prepared(List<byte[]> images, ArrayNode manifest, String prompt,ObjectNode understanding) {
-        public Prepared(List<byte[]> images,ArrayNode manifest,String prompt) { this(images,manifest,prompt,emptyUnderstanding()); }
-        public static Prepared empty() { return new Prepared(List.of(), JsonNodeFactory.instance.arrayNode(), "",emptyUnderstanding()); }
+    public record ProductBoard(byte[] bytes, List<JsonNode> groups) {
+        public ProductBoard { groups = List.copyOf(groups); }
+    }
+    public record Prepared(List<ProductBoard> boards, ObjectNode understanding) {
+        public Prepared { boards = List.copyOf(boards); }
+        public static Prepared empty() { return new Prepared(List.of(), emptyUnderstanding()); }
+        public List<byte[]> images() { return boards.stream().map(ProductBoard::bytes).toList(); }
+        public ArrayNode manifest() {
+            var items = JsonNodeFactory.instance.arrayNode();
+            boards.forEach(board -> items.addAll(board.groups()));
+            return items;
+        }
         private static ObjectNode emptyUnderstanding() { return JsonNodeFactory.instance.objectNode().put("status","NOT_REQUIRED"); }
     }
     private record CandidateImage(ProductVisualUnderstandingService.SourceImage source,BufferedImage image) { }
@@ -73,6 +88,10 @@ public class RenderProductReferences {
     public Prepared prepare(JsonNode scene, boolean guided) { return prepare(scene); }
 
     public Prepared prepare(JsonNode scene, RenderFurnitureBindings.Prepared bindings) {
+        return prepareDecor(scene,bindings,null);
+    }
+
+    Prepared prepareDecor(JsonNode scene, RenderFurnitureBindings.Prepared bindings, ObjectNode timing) {
         Map<String,JsonNode> furnitureById=new LinkedHashMap<>();
         Map<String,Integer> furnitureNumbers=new LinkedHashMap<>();
         int furnitureIndex=0;
@@ -99,17 +118,15 @@ public class RenderProductReferences {
         }
         if(chosen.isEmpty()) return Prepared.empty();
         if(chosen.size()>12) throw new BusinessException("三图空间控制模式单次最多支持 12 种商品，请分空间生成");
-        List<CandidateProduct> candidates=new ArrayList<>();
-        for(var choice:chosen.entrySet()) candidates.add(candidates(choice.getKey(),choice.getValue(),selections.get(choice.getKey())));
+        long collectionStarted=System.currentTimeMillis();
+        var candidates=collect(chosen,selections,timing!=null);
+        long collected=System.currentTimeMillis();
         var batch=understanding.understandAll(candidates.stream().map(this::request).toList());
+        if (timing!=null) timing.put("collectionMs",collected-collectionStarted).put("understandingMs",System.currentTimeMillis()-collected);
 
-        ArrayNode manifest=JsonNodeFactory.instance.arrayNode();
+        List<JsonNode> groups = new ArrayList<>();
         List<ProductGroupImage> photos=new ArrayList<>();
-        StringBuilder prompt=new StringBuilder("\n商品外观约束：图1和图2只负责空间与布局；图3为带P编号的所选商品外观参考板，不提供数量、位置或房间设计。参考板中的商品组按从左到右、从上到下排列；每件商品可能包含多视角照片，所有视角属于同一个商品，不得按照片数增加家具。主视角决定整体轮廓，其他角度补充侧面、背面及细节。按照片保留各商品的轮廓、桌腿/扶手/屏风结构、柜体位置、颜色和材质，不得用通用家具或装修风格替换所选款式。不要把参考板、编号、商品文字或照片背景绘入成品。未绑定商品的模块仍按类型表达。\n"
-            + "多视角与家具结构约束：参考板中图片的左右位置、大小和排列顺序不表示家具的正面、背面或侧面。参考所有视角理解同一件家具的完整外观，根据成图机位和参考布局中的家具朝向，只自然呈现当前可见的一侧；不可见部分不得翻到可见面，不得同时暴露商品所有方向，不得把多张参考照片拼贴或融合成一件扭曲家具。优先生成结构完整、稳定、可正常使用的家具，再赋予商品外观特征。每件家具必须是一个连贯的三维实体，各部件具有合理的连接和支撑关系；水平受力面保持连续和平稳，竖向支撑合理连接；柜体、挡板、开放格、桌腿或扶手只能位于其所属面。不得出现部件重复、交叉、悬空、断裂、翻面或正反结构叠加。\n");
-        int productIndex=0;
         for(CandidateProduct candidate:candidates) {
-            int imageNumber=3,groupNumber=productIndex+1;productIndex++;
             OfficeProductDto product=candidate.product();String referenceId=candidate.referenceId();
             var agentResult=batch.forProduct(product.getId());
             if(agentResult!=null && "INVALID_RESPONSE".equals(agentResult.status()))
@@ -127,7 +144,8 @@ public class RenderProductReferences {
             photos.add(new ProductGroupImage(referenceId,candidate.bindings().stream().map(RenderFurnitureBindings.Binding::referenceId).toList(),
                 productViews(views.stream().map(PreparedView::image).toList())));
 
-            ObjectNode entry=manifest.addObject();
+            ObjectNode entry=JsonNodeFactory.instance.objectNode();
+            groups.add(entry);
             entry.put("referenceId",referenceId).put("productId",product.getId()).put("name",candidate.name()).put("variant",candidate.variant());
             entry.put("agentStatus",agentResult==null?"UNAVAILABLE":agentResult.status());
             if(profile!=null) entry.set("visualProfile",profile);
@@ -142,14 +160,13 @@ public class RenderProductReferences {
             entry.put("quantity",candidate.bindings().size());
             var numbers=entry.putArray("furnitureNumbers");candidate.bindings().forEach(binding->numbers.add(furnitureNumbers.get(binding.furnitureId())));
             var furnitureReferences=entry.putArray("furnitureReferenceIds");candidate.bindings().forEach(binding->furnitureReferences.add(binding.referenceId()));
-            String furnitureDescriptions=candidate.bindings().stream().map(binding->binding.referenceId()+"→"+binding.productReferenceId()+"（位于"+binding.location()+"的"+binding.type()+"）").collect(Collectors.joining("、"));
-            prompt.append("图").append(imageNumber).append("第").append(groupNumber).append("个商品组包含 ").append(views.size()).append(" 个同款商品视角（不代表多件家具），该商品外观使用数量为").append(candidate.bindings().size()).append("件。");
-            prompt.append("该商品组 → ").append(furnitureDescriptions).append("；这些家具必须使用此商品组，不得替换为通用家具或应用到其他家具；参考其整体轮廓、颜色、材质和部件结构。\n");
-            RenderPromptCompiler.appendVisualProfile(prompt,profile);
         }
-        List<byte[]> images=new ArrayList<>();
-        for(int start=0;start<photos.size();start+=12) images.add(sheet(photos.subList(start,Math.min(start+12,photos.size()))));
-        return new Prepared(images,manifest,prompt.toString(),batch.manifest(understanding.maxNewProductsPerRender()));
+        List<ProductBoard> boards = new ArrayList<>();
+        for (int start = 0; start < photos.size(); start += 12) {
+            int end = Math.min(start + 12, photos.size());
+            boards.add(new ProductBoard(sheet(photos.subList(start, end)), groups.subList(start, end)));
+        }
+        return new Prepared(boards, batch.manifest(understanding.maxNewProductsPerRender()));
     }
 
     private CandidateProduct candidates(String productId,List<RenderFurnitureBindings.Binding> bindings,JsonNode selected) {
@@ -191,13 +208,46 @@ public class RenderProductReferences {
         return new CandidateProduct(product,name,variant,referenceId,bindings,images,warnings,urls.size());
     }
 
+    private List<CandidateProduct> collect(Map<String,List<RenderFurnitureBindings.Binding>> chosen,
+                                           Map<String,JsonNode> selections,boolean parallel) {
+        if (!parallel) return chosen.entrySet().stream()
+            .map(choice->candidates(choice.getKey(),choice.getValue(),selections.get(choice.getKey()))).toList();
+        String actor=CurrentUserContext.currentUsername();
+        try {
+            var tasks=chosen.entrySet().stream().map(choice->CompletableFuture.supplyAsync(()->{
+                CurrentUserContext.set(actor);
+                try { return candidates(choice.getKey(),choice.getValue(),selections.get(choice.getKey())); }
+                finally { CurrentUserContext.clear(); }
+            },collectors)).toList();
+            return tasks.stream().map(CompletableFuture::join).toList();
+        } catch (CompletionException failure) {
+            if (failure.getCause() instanceof RuntimeException cause) throw cause;
+            throw failure;
+        } catch (RejectedExecutionException busy) {
+            throw new BusinessException("商品图片准备任务较多，请稍后重试");
+        }
+    }
+
+    void recheckProducts(JsonNode scene) {
+        Set<String> checked = new HashSet<>();
+        for (var item : scene.path("furniture")) {
+            String id = item.path("productId").asText("");
+            if (!id.isBlank() && checked.add(id)) checkedProduct(id,item.at("/productSelection/product"),true);
+        }
+    }
+
     private OfficeProductDto checkedProduct(String productId, JsonNode selected) {
+        return checkedProduct(productId,selected,false);
+    }
+
+    private OfficeProductDto checkedProduct(String productId, JsonNode selected, boolean refresh) {
         String description=selected.path("name").asText(productId);
         String variant=selected.path("variant").asText("");
         if(!variant.isBlank()) description+="（"+variant+"）";
         OfficeProductDto product;
         try {
-            product=office.renderProductVariant(selected.path("rspuId").asText(null),productId);
+            String parent=selected.path("rspuId").asText(null);
+            product=refresh ? office.renderProductVariant(parent,productId,true) : office.renderProductVariant(parent,productId);
         } catch(AccessDeniedException denied) {
             throw new BusinessException(403,"当前工作区无权使用所选商品："+description);
         } catch(BusinessException unavailable) {
@@ -242,7 +292,7 @@ public class RenderProductReferences {
         });
     }
 
-    @PreDestroy void stopWarmups() { warmups.shutdownNow(); }
+    @PreDestroy void stopWarmups() { warmups.shutdownNow(); collectors.shutdown(); }
 
     private ProductVisualUnderstandingService.Request request(CandidateProduct candidate) {
         OfficeProductDto product=candidate.product();

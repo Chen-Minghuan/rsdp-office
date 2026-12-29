@@ -7,7 +7,9 @@ import { buildWhiteModelScene, facilityKindLabel, obstacleKindLabel, WHITE_MODEL
 import { furnitureById } from '~/utils/manualFurniture'
 import { reconcileSelection, shouldStartDrag } from '~/utils/furniture3d/selection'
 import { cameraKeyboardDelta, furnitureKeyboardDelta } from '~/utils/furniture3d/keyboard'
-import { cameraViewStorageKey, parseCameraViewSnapshot, serializeCameraViewSnapshot, type CameraViewSnapshot } from '~/utils/furniture3d/cameraView'
+import { cameraViewSnapshotKey, cameraViewStorageKey, parseCameraViewSnapshot, serializeCameraViewSnapshot, type CameraViewSnapshot } from '~/utils/furniture3d/cameraView'
+import { deleteCameraViewImage, pngDataUrlToBlob, saveCameraViewImage } from '~/utils/furniture3d/cameraViewImageStorage'
+import { renderPreviewSnapshot, renderSnapshotKey } from '~/utils/renderPreview'
 import { computeModelScale, resolveFurnitureModel } from '~/utils/furniture3d/modelRegistry'
 import { disposeObjectTree, loadFurnitureModel, releaseFurnitureModelCache } from '~/utils/furniture3d/modelLoader'
 import { buildProceduralFurniture, furnitureSeed, setGroupEmissive } from '~/utils/furniture3d/procedural'
@@ -29,21 +31,15 @@ const props = withDefaults(defineProps<{
   zoneId?: string
   /** 只读：可选中查看属性，禁止拖动/旋转/替换（方案确认页）。 */
   readonly?: boolean
-  /** 内联嵌入（方案页标签页）；缺省为全屏浮层。 */
-  inline?: boolean
-  /** 内联产品画布也提供 AI 概念效果图；提案册内联只读视图保持隐藏。 */
-  showAiAction?: boolean
   /** 每次打开时的默认装修风格；其他复用页面仍默认原始白模。 */
   defaultFinish?: 'model' | RoomDecorTheme
   /** 每次打开时的默认取景；没有可用取景点时仍降级为俯视。 */
   defaultPhotoView?: 'overview' | 'eye'
   /** 是否提供「确认视角/重置」并把当前 3D 机位持久化到 localStorage（产品画布开启）。 */
   persistCameraView?: boolean
-}>(), { zoneId: '', readonly: false, inline: false, showAiAction: false, defaultFinish: 'model', defaultPhotoView: 'overview', persistCameraView: false })
+}>(), { zoneId: '', readonly: false, defaultFinish: 'model', defaultPhotoView: 'overview', persistCameraView: false })
 
-const show = defineModel<boolean>('show', { default: false })
-/** 生图弹窗负责保存布局并使用固定机位导出参考图。 */
-const emit = defineEmits<{ (event: 'ai-render'): void; (event: 'locate', id: string): void }>()
+const emit = defineEmits<{ close: []; 'confirm-view': []; locate: [id: string] }>()
 
 const store = useOfficeStore()
 
@@ -65,6 +61,7 @@ const showProductSelector = ref(false)
 const finish = ref<'model' | RoomDecorTheme>(props.defaultFinish)
 const photoView = ref<'overview' | 'eye'>(props.defaultPhotoView)
 const hasSavedCameraView = ref(false)
+const savingCameraView = ref(false)
 const decorated = computed(() => finish.value !== 'model')
 const inspectionOnly = computed(() => props.readonly || decorated.value)
 const decorPlan = computed(() => {
@@ -75,21 +72,21 @@ const decorPlan = computed(() => {
 })
 
 const selectedItem = computed(() => furniture.value.find(item => item.id === selectedId.value) || null)
-// 列表按模块与布局规格合并职员桌，商品绑定/排版来源不拆行；属性仍读取实际选中实例。
+// 列表按显示类型、图例形态与布局规格合并所有家具；商品绑定/排版来源不拆行，属性仍读取实际选中实例。
 const furnitureRows = computed(() => {
   const rows: Array<{ item: FurnitureObject; ids: string[]; label: string }> = []
   const groups = new Map<string, typeof rows[number]>()
   for (const item of furniture.value) {
     const template = item.furnitureTemplateId ? furnitureById.get(item.furnitureTemplateId) : undefined
-    const staffDesk = (item.moduleSnapshot?.category || template?.category) === '职员桌'
-    const key = staffDesk ? JSON.stringify([
-      item.furnitureTemplateId || item.moduleSnapshot?.id, item.moduleSnapshot?.kind, item.moduleSnapshot?.glyphTemplateId,
+    const label = item.moduleSnapshot?.name || template?.name || item.label || '家具'
+    const key = JSON.stringify([
+      label, item.moduleSnapshot?.kind || template?.kind, item.moduleSnapshot?.glyphTemplateId,
       item.w, item.h, item.heightMm, item.wingWidthMm,
-    ]) : item.id
+    ])
     const existing = groups.get(key)
     if (existing) existing.ids.push(item.id)
     else {
-      const row = { item, ids: [item.id], label: staffDesk ? item.moduleSnapshot?.name || template?.name || item.label || '职员桌' : item.label || '家具' }
+      const row = { item, ids: [item.id], label }
       groups.set(key, row)
       rows.push(row)
     }
@@ -567,23 +564,44 @@ function restoreSavedCameraView(): boolean {
   return true
 }
 
-function confirmCameraView() {
-  if (!props.persistCameraView || !camera || !controls || !activeZoneId.value) return
+async function confirmCameraView() {
+  if (!props.persistCameraView || !camera || !controls || !activeZoneId.value || savingCameraView.value) return
+  const snapshot: CameraViewSnapshot = {
+    position: [camera.position.x, camera.position.y, camera.position.z],
+    target: [controls.target.x, controls.target.y, controls.target.z],
+  }
   try {
-    const snapshot: CameraViewSnapshot = {
-      position: [camera.position.x, camera.position.y, camera.position.z],
-      target: [controls.target.x, controls.target.y, controls.target.z],
-    }
     localStorage.setItem(cameraViewStorageKey(store.workspaceId || '', activeZoneId.value), serializeCameraViewSnapshot(snapshot))
     hasSavedCameraView.value = true
     notice.value = '已保存当前空间视角，刷新或重新进入后将恢复到此位置'
   } catch {
     notice.value = '浏览器本地存储不可用，无法保存当前视角'
+    return
   }
+  savingCameraView.value = true
+  try {
+    const room = store.objects.find(item => item.kind === 'zone' && item.id === activeZoneId.value)
+    if (room?.kind === 'zone' && room.polygon && room.polygon.length >= 3) {
+      const { captureCameraViewReference } = await import('~/utils/furniture3d/captureRenderScene')
+      const items = store.objects.filter((item): item is FurnitureObject => item.kind === 'furniture' && item.zoneId === room.id)
+      const reference = captureCameraViewReference(room, items, snapshot)
+      if (reference?.png) {
+        await saveCameraViewImage({
+          workspaceId: store.workspaceId || '',
+          zoneId: activeZoneId.value,
+          png: pngDataUrlToBlob(reference.png),
+          sceneKey: renderSnapshotKey(renderPreviewSnapshot(store.objects, activeZoneId.value)),
+          cameraKey: cameraViewSnapshotKey(snapshot),
+        })
+      }
+    }
+  } catch { /* 机位已保存；截图失败时由效果图页按保存机位重新生成。 */ }
+  finally { savingCameraView.value = false }
+  emit('confirm-view')
 }
 
-function resetCameraView() {
-  if (!props.persistCameraView) return
+async function resetCameraView() {
+  if (!props.persistCameraView || savingCameraView.value) return
   try {
     localStorage.removeItem(cameraViewStorageKey(store.workspaceId || '', activeZoneId.value))
     hasSavedCameraView.value = false
@@ -594,7 +612,11 @@ function resetCameraView() {
     }
   } catch {
     notice.value = '清除本地视角数据失败，请检查浏览器存储设置'
+    return
   }
+  savingCameraView.value = true
+  try { await deleteCameraViewImage(store.workspaceId || '', activeZoneId.value) }
+  finally { savingCameraView.value = false }
 }
 
 function changeFinish() {
@@ -700,7 +722,7 @@ function commitDrag(id: string, originX: number, originZ: number) {
 }
 
 async function onKeydown(event: KeyboardEvent) {
-  if (event.defaultPrevented || !show.value || !ready3d.value || !camera || !controls
+  if (event.defaultPrevented || !ready3d.value || !camera || !controls
     || dragging || pointerDown || showProductSelector.value) return
   const target = event.target instanceof HTMLElement ? event.target : null
   if (target?.isContentEditable || target?.closest('input, textarea, select, [role="textbox"], [role="combobox"], [role="spinbutton"]')) return
@@ -771,10 +793,6 @@ function locateSelected() {
   emit('locate', item.id)
 }
 
-function openAiRender() {
-  emit('ai-render')
-}
-
 /** 选中视觉：材质提亮/自发光 + 占地轮廓框 + 底部选中标记（均不写回设计数据）。 */
 function syncSelectionVisuals(rebuildGeometry = true) {
   for (const [meshId, mesh] of furnitureMeshes) {
@@ -816,7 +834,7 @@ function syncGroundMarker(rebuildGeometry = false) {
   selectionFrame.rotation.y = mesh.rotation.y
 }
 
-async function init() {
+function init() {
   if (!host.value || renderer) return
   try {
     renderer = new THREE.WebGLRenderer({ antialias: true })
@@ -940,20 +958,7 @@ function dispose() {
   furnitureMeshes.clear(); dragging = null; pointerDown = null; ready3d.value = false
 }
 
-watch(show, async value => {
-  if (value) {
-    initError.value = ''; notice.value = ''; selectedId.value = ''
-    finish.value = props.defaultFinish; photoView.value = props.defaultPhotoView
-    framedFloorKey = ''
-    hasSavedCameraView.value = false
-    await nextTick()
-    await init()
-    // 重开时 changeFinish 可能先恢复俯视；初始化完成后再次应用页面指定的默认取景。
-    photoView.value = props.defaultPhotoView
-    await nextTick()
-    restoreSavedCameraView()
-  } else dispose()
-}, { immediate: true })
+onMounted(init)
 
 watch(sceneKey, () => { if (ready3d.value) rebuild() })
 watch(finish, changeFinish)
@@ -982,10 +987,7 @@ const legend = [
 </script>
 
 <template>
-  <Teleport to="body" :disabled="inline">
-    <div v-if="show" :class="inline
-      ? 'relative flex h-full min-h-[320px] w-full flex-col bg-[#faf8f5]'
-      : 'fixed inset-0 z-[90] flex flex-col bg-[#faf8f5]'"
+    <div class="relative flex h-full min-h-[320px] w-full flex-col bg-[#faf8f5]"
       data-testid="white-model-preview"
       @keydown="onKeydown"
       :data-ready="ready3d || undefined"
@@ -1004,7 +1006,7 @@ const legend = [
       <header class="flex flex-none flex-wrap items-center justify-between gap-2 border-b border-line bg-white px-4 py-2.5">
         <div>
           <h2 class="text-sm font-bold">3D 空间预览 · {{ zone?.name || '当前空间' }}<span v-if="readonly" class="ml-2 text-[10px] font-normal text-muted">只读</span></h2>
-          <p class="text-xs text-muted">{{ decorated ? '装修预览 · 沿用当前排版。缺少商品模型时显示类别示意。' : readonly ? '自由旋转/缩放视角；点选家具查看真实业务属性；修改请前往设计模式' : '自由旋转/缩放视角；点选家具可拖动、W/A/S/D 微调、旋转和替换，改动实时同步 2D 排版' }}</p>
+          <p v-if="!decorated" class="text-xs text-muted">{{ readonly ? '自由旋转/缩放视角；点选家具查看真实业务属性；修改请前往设计模式' : '自由旋转/缩放视角；点选家具可拖动、W/A/S/D 微调、旋转和替换，改动实时同步 2D 排版' }}</p>
         </div>
         <div class="flex flex-wrap items-center gap-2">
           <label class="flex items-center gap-1.5 text-xs text-muted">
@@ -1018,8 +1020,6 @@ const legend = [
             <button type="button" class="rounded-l-lg px-2.5 py-1.5 text-xs" :class="photoView === 'overview' ? 'bg-cream font-semibold' : 'text-muted'" :aria-pressed="photoView === 'overview'" @click="photoView = 'overview'">俯视</button>
             <button type="button" class="rounded-r-lg px-2.5 py-1.5 text-xs disabled:opacity-40" :class="photoView === 'eye' ? 'bg-cream font-semibold' : 'text-muted'" :aria-pressed="photoView === 'eye'" :disabled="!decorPlan?.eye" :title="decorPlan?.eye ? undefined : '空间内没有找到合适的取景点'" @click="photoView = 'eye'">人眼视角</button>
           </div>
-          <button v-if="!inline || showAiAction" class="rounded-lg border border-line px-3 py-1.5 text-xs text-muted hover:bg-cream" :disabled="!ready3d" @click="openAiRender">AI 概念效果图</button>
-          <button class="rounded-lg border border-line px-3 py-1.5 text-xs" aria-label="关闭 3D 预览" @click="show = false">✕ 关闭</button>
         </div>
       </header>
       <div class="relative flex min-h-0 flex-1">
@@ -1032,49 +1032,50 @@ const legend = [
             <span v-for="[color, label] in legend" :key="label" class="flex items-center gap-1"><i class="inline-block h-2.5 w-2.5 rounded-sm border border-line" :style="{ background: color }"></i>{{ label }}</span>
           </div>
         </div>
-        <aside class="flex w-80 flex-none flex-col gap-3 overflow-y-auto border-l border-line bg-white p-3 text-xs max-md:absolute max-md:inset-x-0 max-md:bottom-0 max-md:max-h-[48%] max-md:border-l-0 max-md:border-t max-md:shadow-lg">
-          <div>
-            <h3 class="mb-1 font-semibold text-ink">家具（{{ furnitureRows.length }} 项 · {{ furniture.length }} 件）</h3>
-            <ul class="space-y-1">
-              <li v-for="row in furnitureRows" :key="row.item.id" data-testid="white-model-furniture-row" :data-count="row.ids.length">
-                <button class="w-full rounded-lg border px-2.5 py-1.5 text-left transition"
-                  :class="row.ids.includes(selectedId) ? 'border-bronze bg-[#f7f0e6] text-ink' : 'border-line text-muted hover:bg-cream'"
-                  :aria-pressed="row.ids.includes(selectedId)"
-                  :data-testid="'white-model-select-' + row.item.id" @click="selectFurnitureRow(row)">
-                  {{ row.ids.length > 1 ? row.label : row.item.label || '家具' }} · {{ Math.round(row.item.w) }}×{{ Math.round(row.item.h) }}mm<span v-if="row.ids.length > 1"> · {{ row.ids.length }} 件</span>
-                  <span v-if="sceneData?.workstationSeats.some(seat => row.ids.includes(seat.deskId))"> · 桌椅配套</span>
-                </button>
-              </li>
-            </ul>
+        <aside class="flex w-80 flex-none flex-col overflow-hidden border-l border-line bg-white p-3 text-xs max-md:absolute max-md:inset-x-0 max-md:bottom-0 max-md:max-h-[48%] max-md:border-l-0 max-md:border-t max-md:shadow-lg">
+          <div class="min-h-0 flex-1 space-y-3 overflow-y-auto" data-testid="white-model-sidebar-content">
+            <div>
+              <h3 class="mb-1 font-semibold text-ink">家具（{{ furnitureRows.length }} 项 · {{ furniture.length }} 件）</h3>
+              <ul class="space-y-1">
+                <li v-for="row in furnitureRows" :key="row.item.id" data-testid="white-model-furniture-row" :data-count="row.ids.length">
+                  <button class="w-full rounded-lg border px-2.5 py-1.5 text-left transition"
+                    :class="row.ids.includes(selectedId) ? 'border-bronze bg-[#f7f0e6] text-ink' : 'border-line text-muted hover:bg-cream'"
+                    :aria-pressed="row.ids.includes(selectedId)"
+                    :data-testid="'white-model-select-' + row.item.id" @click="selectFurnitureRow(row)">
+                    {{ row.ids.length > 1 ? row.label : row.item.label || '家具' }} · {{ Math.round(row.item.w) }}×{{ Math.round(row.item.h) }}mm<span v-if="row.ids.length > 1"> · {{ row.ids.length }} 件</span>
+                    <span v-if="sceneData?.workstationSeats.some(seat => row.ids.includes(seat.deskId))"> · 桌椅配套</span>
+                  </button>
+                </li>
+              </ul>
+            </div>
+            <OfficeCanvasSelectedFurniturePanel
+              :item="selectedItem" :zone="zone" :readonly="inspectionOnly"
+              :products="store.products" :catalog-status="store.catalogStatus" @retry-catalog="store.loadProductCatalog()"
+              @rotate="rotateSelected" @replace-module="replaceModule"
+              @change-product="showProductSelector = true" @locate="locateSelected" />
+            <p v-if="selectedWorkstationSeat" class="text-[11px] text-muted" data-testid="white-model-paired-seat">{{ selectedWorkstationSeat.existingChairId ? '桌椅配套 · 已有独立座椅' : '默认配套办公椅 · 随工位一起移动、旋转' }}</p>
+            <p v-if="!selectedItem || inspectionOnly" class="text-[11px] leading-relaxed text-muted" data-testid="white-model-camera-help">W/A/S/D 按当前视角水平移动 100 mm · Shift 500 mm · Alt 10 mm</p>
+            <p v-else class="text-[11px] leading-relaxed text-muted" data-testid="white-model-keyboard-help">W/A/S/D 按当前视角移动家具 10 mm · Shift 100 mm · Alt 1 mm · Ctrl/⌘+Z 撤销；点击空白后 W/A/S/D 平移视角</p>
+            <div>
+              <h3 class="mb-1 font-semibold text-ink">设施标注（{{ sceneData?.facilities.length || 0 }}）</h3>
+              <ul class="space-y-1 text-muted">
+                <li v-for="f in sceneData?.facilities || []" :key="f.id" class="flex items-center gap-1.5">
+                  <i class="inline-block h-2.5 w-2.5 rounded-full" :style="{ background: '#' + (FACILITY_COLORS[f.kind] ?? 0x9a938a).toString(16).padStart(6, '0') }"></i>
+                  {{ f.label }}<span class="text-[10px]">{{ facilityKindLabel[f.kind] }}<template v-if="f.clearanceMm"> · 净空 {{ f.clearanceMm }}mm</template></span>
+                </li>
+                <li v-if="!sceneData?.facilities.length" class="text-muted">当前空间没有设施标注</li>
+              </ul>
+            </div>
+            <p v-if="notice" class="rounded-lg bg-[#eef5ee] px-2.5 py-2 text-[#3c6b3c]" data-testid="white-model-notice">{{ notice }}</p>
           </div>
-          <OfficeCanvasSelectedFurniturePanel
-            :item="selectedItem" :zone="zone" :readonly="inspectionOnly"
-            :products="store.products" :catalog-status="store.catalogStatus" @retry-catalog="store.loadProductCatalog()"
-            @rotate="rotateSelected" @replace-module="replaceModule"
-            @change-product="showProductSelector = true" @locate="locateSelected" />
-          <p v-if="selectedWorkstationSeat" class="text-[11px] text-muted" data-testid="white-model-paired-seat">{{ selectedWorkstationSeat.existingChairId ? '桌椅配套 · 已有独立座椅' : '默认配套办公椅 · 随工位一起移动、旋转' }}</p>
-          <p v-if="!selectedItem || inspectionOnly" class="text-[11px] leading-relaxed text-muted" data-testid="white-model-camera-help">W/A/S/D 按当前视角水平移动 100 mm · Shift 500 mm · Alt 10 mm</p>
-          <p v-else class="text-[11px] leading-relaxed text-muted" data-testid="white-model-keyboard-help">W/A/S/D 按当前视角移动家具 10 mm · Shift 100 mm · Alt 1 mm · Ctrl/⌘+Z 撤销；点击空白后 W/A/S/D 平移视角</p>
-          <div>
-            <h3 class="mb-1 font-semibold text-ink">设施标注（{{ sceneData?.facilities.length || 0 }}）</h3>
-            <ul class="space-y-1 text-muted">
-              <li v-for="f in sceneData?.facilities || []" :key="f.id" class="flex items-center gap-1.5">
-                <i class="inline-block h-2.5 w-2.5 rounded-full" :style="{ background: '#' + (FACILITY_COLORS[f.kind] ?? 0x9a938a).toString(16).padStart(6, '0') }"></i>
-                {{ f.label }}<span class="text-[10px]">{{ facilityKindLabel[f.kind] }}<template v-if="f.clearanceMm"> · 净空 {{ f.clearanceMm }}mm</template></span>
-              </li>
-              <li v-if="!sceneData?.facilities.length" class="text-muted">当前空间没有设施标注</li>
-            </ul>
-          </div>
-          <p v-if="notice" class="rounded-lg bg-[#eef5ee] px-2.5 py-2 text-[#3c6b3c]" data-testid="white-model-notice">{{ notice }}</p>
-          <div v-if="persistCameraView" class="mt-auto flex flex-none items-center gap-2 border-t border-line pt-3" data-testid="white-model-camera-view-actions">
+          <div v-if="persistCameraView" class="mt-3 flex flex-none items-center gap-2 border-t border-line pt-3" data-testid="white-model-camera-view-actions">
             <button type="button" class="flex-1 rounded-lg bg-bronze px-3 py-2 text-xs font-semibold text-white hover:bg-bronze-dark disabled:opacity-45"
-              data-testid="white-model-confirm-view" :disabled="!ready3d" @click="confirmCameraView">确认视角</button>
+              data-testid="white-model-confirm-view" :disabled="!ready3d || savingCameraView" @click="confirmCameraView">{{ savingCameraView ? '正在保存视角…' : '确认视角' }}</button>
             <button v-if="hasSavedCameraView" type="button" class="rounded-lg border border-line bg-white px-3 py-2 text-xs text-ink hover:bg-cream disabled:opacity-45"
-              data-testid="white-model-reset-view" :disabled="!ready3d" @click="resetCameraView">重置</button>
+              data-testid="white-model-reset-view" :disabled="!ready3d || savingCameraView" @click="resetCameraView">重置</button>
           </div>
         </aside>
       </div>
       <OfficeCanvasFurnitureProductSelector v-if="!inspectionOnly && selectedItem" v-model:show="showProductSelector" :zone-id="activeZoneId" :item="selectedItem" @applied="onProductApplied" />
     </div>
-  </Teleport>
 </template>

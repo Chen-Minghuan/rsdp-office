@@ -112,7 +112,18 @@ try {
   })
   await page.goto(baseUrl + '/canvas?mode=design&zoneId=Z1&floorId=OFFICE-PROJECT-001', { waitUntil: 'networkidle' })
 
-  await page.getByRole('button', { name: '3D 白模', exact: true }).click()
+  assert.equal(await page.getByRole('button', { name: /^(3D 白模|AI 效果图)$/ }).count(), 0)
+  const enterModel = async () => {
+    await page.getByRole('link', { name: '产品画布', exact: true }).click()
+    await page.locator('[data-testid="white-model-preview"][data-ready="true"]').waitFor()
+    await page.getByLabel('装修预览风格').selectOption('model')
+    await page.locator('[data-testid="white-model-preview"][data-finish="model"]').waitFor()
+  }
+  const closeModel = async () => {
+    await page.getByRole('button', { name: '关闭 3D 预览', exact: true }).click()
+    await page.getByTestId('product-scheme').waitFor()
+  }
+  await enterModel()
   const dialog = page.getByTestId('white-model-preview')
   await dialog.waitFor()
   await page.waitForFunction(() => document.querySelector('[data-testid="white-model-preview"]')?.dataset.ready === 'true', undefined, { timeout: 15000 })
@@ -308,6 +319,7 @@ try {
   }
   assert.ok(keyboardBlocked, '键盘无法越界或穿过已有家具/禁放区')
   assert.equal(await dialog.getAttribute('data-selected'), 'A', '连续移动保持实例选中')
+  await closeModel()
 
   // 统一排版的 16 张同规格职员桌只显示一行，场景实例和逐件属性仍保留。
   await page.evaluate(() => {
@@ -323,7 +335,7 @@ try {
     store.enterDesign('GROUP')
   })
   await page.waitForURL(/zoneId=GROUP/)
-  await page.getByRole('button', { name: '3D 白模', exact: true }).click()
+  await enterModel()
   await page.waitForFunction(() => document.querySelector('[data-testid="white-model-preview"]')?.dataset.ready === 'true', undefined, { timeout: 15000 })
   await page.waitForFunction(() => document.querySelector('[data-testid="white-model-preview"]')?.dataset.furniture === '16')
   assert.equal(await dialog.getAttribute('data-default-seats'), '16', '16 个工位默认都有办公椅')
@@ -365,8 +377,10 @@ try {
     store.objects.find(item => item.id === 'G2').productId = 'P1'
     store.objects.push({ id: 'GC1', kind: 'furniture', zoneId: 'GROUP', furnitureTemplateId: 'chair-office', label: '独立椅子', x: 18000, y: 500, w: 650, h: 650, rotation: 0, productId: '' }, { id: 'GC2', kind: 'furniture', zoneId: 'GROUP', furnitureTemplateId: 'chair-office', label: '独立椅子', x: 18000, y: 2000, w: 650, h: 650, rotation: 0, productId: '' })
   })
-  assert.equal(await groupRow.count(), 4, '只按不同模块规格拆分职员桌，普通家具逐件保留')
+  assert.equal(await groupRow.count(), 3, '所有家具均按类型与尺寸合并，不同尺寸仍拆行')
   assert.equal(await groupRow.filter({ hasText: '15 件' }).count(), 1)
+  assert.equal(await groupRow.filter({ hasText: '办公转椅' }).count(), 1, '同类型同尺寸普通椅子也合并')
+  assert.match(await groupRow.filter({ hasText: '办公转椅' }).innerText(), /650×650mm.*2 件/)
   assert.equal(await dialog.getAttribute('data-furniture'), '18', '聚合不减少场景实例数')
   await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
@@ -389,11 +403,13 @@ try {
   await page.screenshot({ path: '/tmp/rsdp-uniform-wall-height.png', animations: 'disabled' })
   await page.screenshot({ path: '/tmp/rsdp-door-low-angle.png', animations: 'disabled' })
 
-  // AI 入口与工具栏一致，按保存的排版自动构图。
-  await page.getByRole('button', { name: 'AI 概念效果图' }).click()
-  const renderDialog = page.getByRole('dialog', { name: '单空间效果预览' })
+  await page.getByTestId('white-model-confirm-view').click()
+  const renderDialog = page.getByRole('region', { name: '单空间效果预览' })
   await renderDialog.waitFor()
+  assert.equal(await dialog.count(), 0)
+  assert.equal(renderSubmissions.length, 0)
   await renderDialog.getByRole('combobox', { name: '生成模型' }).locator('option[value="qwen-image-3.0"]').waitFor({ state: 'attached' })
+  await renderDialog.getByRole('combobox', { name: '生成模型' }).selectOption('qwen-image-3.0')
   assert.equal(await page.getByTestId('render-view-image').count(), 0)
   assert.equal(await renderDialog.getByText(/观察视角/).count(), 0)
   await page.getByRole('button', { name: '生成效果预览', exact: true }).click()
@@ -407,7 +423,7 @@ try {
   await page.keyboard.press('Escape')
   await renderDialog.waitFor({ state: 'hidden' })
 
-  await page.getByRole('button', { name: '关闭 3D 预览', exact: true }).click()
+  await closeModel()
   const closedObjects = await page.evaluate(() => JSON.stringify(document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').objects))
   await page.keyboard.press('KeyD')
   assert.equal(await page.evaluate(() => JSON.stringify(document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').objects)), closedObjects, '关闭 3D 后快捷键不残留')
@@ -427,7 +443,8 @@ try {
     return store.enterDesign('DECOR')
   })
   assert.ok(decorEntered, '无重叠且已复核的装修样例空间应可进入排版')
-  await page.getByRole('button', { name: '3D 白模', exact: true }).click()
+  await page.waitForURL(/zoneId=DECOR/)
+  await enterModel()
   await page.waitForFunction(() => document.querySelector('[data-testid="white-model-preview"]')?.dataset.ready === 'true')
   const originalScene = await page.evaluate(() => JSON.stringify(document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').objects))
   const finish = page.getByRole('combobox', { name: '装修预览风格' })
@@ -458,7 +475,7 @@ try {
   assert.ok(await project('seat:D0'), '原始白模继续展示默认示意椅')
 
   // 已确认排版回到自动布局时无需重新保存，白模拖动后则须重新校验通道。
-  await dialog.getByRole('button', { name: '关闭 3D 预览' }).click()
+  await closeModel()
   await page.evaluate(state => {
     const zone = state.objects.find(item => item.id === 'Z1')
     zone.layoutPreferences = { channels: [{ id: 'WHITE-MODEL-AISLE', orientation: 'horizontal', offsetMm: 1300, widthMm: 800 }] }
@@ -477,7 +494,7 @@ try {
   assert.equal(await readRevision(), confirmedRevision, '进入款式推荐不重复写入排版确认')
   await autoTab.click()
 
-  await page.getByRole('button', { name: '3D 白模', exact: true }).click()
+  await enterModel()
   await page.locator('[data-testid="white-model-preview"][data-ready="true"]').waitFor()
   const aisleDragStart = await project('A')
   const aisleTarget = await project('point:2000,1800')
@@ -488,7 +505,8 @@ try {
   await dialog.getByTestId('white-model-notice').filter({ hasText: '已移动' }).waitFor()
   assert.equal((await readObject('A')).layoutConfirmed, false, '白模拖动使当前家具确认失效')
   assert.equal((await readObject('B')).layoutConfirmed, false, '白模拖动使同空间其他家具确认失效')
-  await dialog.getByRole('button', { name: '关闭 3D 预览' }).click()
+  await page.goBack()
+  await autoTab.click()
   assert.equal(await recommend.innerText(), '确认排版并进入款式推荐')
   await recommend.click()
   const channelConflict = page.getByTestId('auto-layout-next-actions').getByRole('status').filter({ hasText: '家具压占通道' })
@@ -532,12 +550,7 @@ try {
   await page.keyboard.press('Control+z')
   assert.deepEqual(await readObject('A'), productBeforeRotate, '产品画布撤销恢复家具与排版确认')
 
-  await productPreview.getByRole('button', { name: 'AI 概念效果图', exact: true }).click()
-  const productRenderDialog = page.getByRole('dialog', { name: '单空间效果预览' })
-  await productRenderDialog.waitFor()
-  await productRenderDialog.getByRole('combobox', { name: '生成模型' }).locator('option[value="qwen-image-3.0"]').waitFor({ state: 'attached' })
-  await page.keyboard.press('Escape')
-  await productRenderDialog.waitFor({ state: 'hidden' })
+  assert.equal(await productPreview.getByRole('button', { name: 'AI 概念效果图', exact: true }).count(), 0)
 
   await page.evaluate(() => {
     const pinia = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia
@@ -568,10 +581,27 @@ try {
   await productPreview.locator('canvas').focus()
   await page.keyboard.press('KeyD')
   await page.keyboard.press('Shift+KeyW')
-  await confirmViewButton.click()
-  assert.equal(await resetViewButton.count(), 1, '确认视角后显示重置按钮')
   const savedCamera = await readCamera()
-  const savedStorage = await page.evaluate(() => Object.entries(localStorage).filter(([key]) => key.startsWith('rsdp-office:product-canvas-camera-view:')))
+  const beforeConfirm = renderSubmissions.length
+  await confirmViewButton.click()
+  await renderDialog.waitFor()
+  assert.equal(new URL(page.url()).searchParams.get('render'), 'concept')
+  assert.equal(await page.getByTestId('product-canvas-page').getByTestId('render-preview').count(), 1)
+  assert.equal(await page.locator('.render-backdrop, [aria-modal="true"], [data-testid="white-model-preview"]').count(), 0)
+  const resultBox = await renderDialog.locator('.render-result').boundingBox()
+  const settingsBox = await renderDialog.locator('.render-settings').boundingBox()
+  assert.ok(resultBox && settingsBox && settingsBox.x >= resultBox.x + resultBox.width - 1 && settingsBox.width === 300)
+  const originalViewport = page.viewportSize()
+  await page.setViewportSize({ width: 390, height: 844 })
+  const narrowResult = await renderDialog.locator('.render-result').boundingBox()
+  const narrowSettings = await renderDialog.locator('.render-settings').boundingBox()
+  assert.ok(narrowResult && narrowSettings && narrowSettings.y >= narrowResult.y + narrowResult.height - 1)
+  assert.ok(narrowSettings.x + narrowSettings.width <= 390)
+  await page.setViewportSize(originalViewport)
+  await page.reload({ waitUntil: 'networkidle' })
+  await renderDialog.getByLabel('生成模型').locator('option[value="qwen-image-3.0"]').waitFor({ state: 'attached' })
+  assert.equal(renderSubmissions.length, beforeConfirm, '确认视角与刷新均不自动生图')
+  const savedStorage = await page.evaluate(() => Object.entries(localStorage).filter(([key]) => key.startsWith('rsdp-office:product-canvas-camera-view:') && key.endsWith(':Z1')))
   assert.equal(savedStorage.length, 1, '确认视角按当前空间写入一条 localStorage 记录')
   const assertCameraClose = (actual, expected, message) => {
     for (const field of ['position', 'target']) {
@@ -579,6 +609,15 @@ try {
     }
   }
   assertCameraClose(JSON.parse(savedStorage[0][1]), savedCamera, 'localStorage 保存当前相机位置与目标点')
+  await page.goBack()
+  await productPreview.waitFor()
+  await page.goForward()
+  await renderDialog.waitFor()
+  await renderDialog.getByRole('button', { name: '返回调整视角' }).click()
+  await page.locator('[data-testid="white-model-preview"][data-ready="true"]').waitFor()
+  await resetViewButton.waitFor()
+  assertCameraClose(await readCamera(), savedCamera, '从效果预览返回后恢复已确认机位')
+  await productPreview.locator('canvas').focus()
   await page.keyboard.press('KeyD')
   assert.ok(Math.hypot(...(await readCamera()).position.map((value, index) => value - savedCamera.position[index])) > 50, '保存后又移动了视角')
   await page.reload({ waitUntil: 'networkidle' })
@@ -595,9 +634,41 @@ try {
   assertCameraClose(await readCamera(), savedCamera, '离开页面后重新进入恢复已确认视角')
   await resetViewButton.click()
   assert.equal(await resetViewButton.count(), 0, '重置后隐藏重置按钮')
-  assert.equal(await page.evaluate(() => Object.keys(localStorage).filter(key => key.startsWith('rsdp-office:product-canvas-camera-view:')).length), 0, '重置清除当前空间 localStorage 视角数据')
+  assert.equal(await page.evaluate(key => localStorage.getItem(key), savedStorage[0][0]), null, '重置清除当前空间 localStorage 视角数据')
+  assert.ok(await page.evaluate(() => Object.keys(localStorage).some(key => key.startsWith('rsdp-office:product-canvas-camera-view:') && key.endsWith(':GROUP'))), '重置不影响其他空间的机位')
   await productPreview.getByRole('combobox', { name: '装修预览风格' }).selectOption('model')
   await page.waitForFunction(() => document.querySelector('[data-testid="white-model-preview"]')?.dataset.finish === 'model')
+
+  // 长家具列表只滚动内容区，底部视角操作的位置不随条目数量或滚动位置变化。
+  const sidebarContent = productPreview.getByTestId('white-model-sidebar-content')
+  const cameraActions = productPreview.getByTestId('white-model-camera-view-actions')
+  const actionBoxBefore = await cameraActions.boundingBox()
+  assert.ok(actionBoxBefore, '视角操作应始终可见')
+  await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    for (let i = 0; i < 24; i++) store.objects.push({
+      id: `SIDEBAR-${i}`, kind: 'furniture', zoneId: 'Z1', furnitureTemplateId: 'cabinet-low', label: '底抽柜',
+      x: 300 + (i % 6) * 700, y: 3000 + Math.floor(i / 6) * 500, w: 400 + i * 10, h: 400, heightMm: 400, rotation: 0, productId: '',
+    })
+  })
+  await page.waitForFunction(() => {
+    const content = document.querySelector('[data-testid="white-model-sidebar-content"]')
+    return content && content.scrollHeight > content.clientHeight
+  })
+  assert.ok(await productPreview.getByTestId('white-model-furniture-row').count() > 20, '不同尺寸家具形成足够长的列表')
+  const actionBoxWithLongList = await cameraActions.boundingBox()
+  assert.ok(actionBoxWithLongList && Math.abs(actionBoxWithLongList.y - actionBoxBefore.y) < 1, '家具增多后视角操作保持原位置')
+  await sidebarContent.evaluate(element => { element.scrollTop = element.scrollHeight })
+  const actionBoxAfterScroll = await cameraActions.boundingBox()
+  assert.ok(actionBoxAfterScroll && Math.abs(actionBoxAfterScroll.y - actionBoxBefore.y) < 1, '内容滚动后视角操作仍固定')
+  await productPreview.screenshot({ path: '/tmp/rsdp-white-model-fixed-camera-actions.png', animations: 'disabled' })
+  const asideBox = await productPreview.locator('aside').boundingBox()
+  assert.ok(asideBox && actionBoxAfterScroll.y + actionBoxAfterScroll.height <= asideBox.y + asideBox.height + 1, '视角操作始终位于侧栏可见范围内')
+  await page.evaluate(() => {
+    const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
+    store.objects = store.objects.filter(item => !item.id.startsWith('SIDEBAR-'))
+  })
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid="white-model-furniture-row"]').length === 3)
 
   await productPreview.getByTestId('white-model-select-A').click()
   await productPreview.getByTestId('white-model-locate').click()

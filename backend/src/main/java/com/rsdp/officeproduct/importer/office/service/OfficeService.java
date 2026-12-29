@@ -520,6 +520,10 @@ public class OfficeService {
         return projectService.floorProducts(floorId, external ? List.of() : listOfficeProducts(), false);
     }
 
+    public List<OfficeProductDto> listSelectedFloorProducts(String floorId) {
+        return projectService.selectedFloorProducts(floorId);
+    }
+
     void priceCandidates(String floorId, List<ModuleRecommendationDto.Candidate> candidates, boolean selection) {
         if (candidates.isEmpty() || !accessService.enforcementEnabled()) return;
         var byId = projectService.floorProducts(floorId, candidates.stream()
@@ -706,6 +710,10 @@ public class OfficeService {
     }
 
     OfficeProductDto renderProductVariant(String rspuId, String variantId) {
+        return renderProductVariant(rspuId,variantId,false);
+    }
+
+    OfficeProductDto renderProductVariant(String rspuId, String variantId, boolean refresh) {
         if (LocalProductReference.isLocal(variantId)) {
             var local = currentLocalProductVariant(variantId);
             return local != null && (rspuId == null || rspuId.equals(local.getRspuId())) ? local : null;
@@ -716,7 +724,8 @@ public class OfficeService {
         String parent = StringUtils.hasText(rspuId) ? rspuId : rsdpCatalogGateway.renderVariantParent(variantId);
         if (parent == null) return null;
         links.requirePublicProduct(parent);
-        return rsdpCatalogGateway.renderVariant(viewMode, parent, variantId);
+        return refresh ? rsdpCatalogGateway.refreshRenderVariant(viewMode,parent,variantId)
+            : rsdpCatalogGateway.renderVariant(viewMode, parent, variantId);
     }
 
     OfficeProductDto currentLocalProductVariant(String variantId) {

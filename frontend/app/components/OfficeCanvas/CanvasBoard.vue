@@ -3281,7 +3281,7 @@ function onWindowBlur() {
 
 function onPolygonHistoryShortcut(e: KeyboardEvent) {
   if (!sketchActive.value || annotationLocked.value || !e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || e.key.toLowerCase() !== 'z') return
-  if (e.defaultPrevented || store.canvasCartBusy || props.updatingScheme || props.readOnly || document.querySelector('[aria-modal="true"], dialog:modal, [data-testid="white-model-preview"]')) return
+  if (e.defaultPrevented || store.canvasCartBusy || props.updatingScheme || props.readOnly || document.querySelector('[aria-modal="true"], dialog:modal')) return
   const target = e.target instanceof HTMLElement ? e.target : null
   if (target?.isContentEditable || target?.closest('input, textarea, select, [contenteditable], [role="textbox"], [role="combobox"], [role="spinbutton"]')) return
   // 工具栏在 window 冒泡阶段执行全局撤销；草稿 Ctrl+Z 须先拦截，只撤回上一个点。
