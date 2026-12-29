@@ -402,7 +402,6 @@ try {
   })
   await open()
   await renderModel.selectOption('qwen-image-3.0')
-  await page.getByTestId('render-selected-products').waitFor()
   await furnitureFooter.getByText('目录新名称', { exact: true }).waitFor()
   await furnitureFooter.getByText('¥14,800', { exact: true }).waitFor()
   await page.getByLabel('生图实验组', { exact: true }).selectOption('E')

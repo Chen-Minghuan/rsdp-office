@@ -30,6 +30,10 @@ const furnitureSlots = computed(() => zoneId.value
   ? catalogSelectionSlots(store.furnitureForZone(zoneId.value), pricedProducts.value)
   : [])
 const selectedProductCount = computed(() => new Set(snapshot.value?.furniture.map(item => item.productId).filter(Boolean)).size)
+const allFurnitureHaveProducts = computed(() => {
+  const furniture = snapshot.value?.furniture ?? []
+  return furniture.length > 0 && furniture.every(item => !!item.productId)
+})
 const currentKey = computed(() => renderSnapshotKey(snapshot.value))
 const instructions = ref('')
 const modelOptions = ref<RenderModelOptions | null>(null)
@@ -45,7 +49,7 @@ const orderedModels = (models: string[]) => {
 const modelIds = computed(() => orderedModels(modelOptions.value?.models || []))
 const jobOption = (job: RenderPreview) => job.modelOption ?? modelOption(job.model)
 const capabilities = computed(() => modelOption(selectedModel.value)?.capabilities)
-const renderMode = ref<'standard' | 'decor' | 'decor-products'>('standard')
+const renderMode = ref<'standard' | 'decor' | 'decor-products'>(allFurnitureHaveProducts.value ? 'decor-products' : 'standard')
 const decoration = ref<RenderDecoration>({ theme: 'slate', plant: false, wallAccent: false, linearLights: false })
 const decorOptions = { plant: '绿植', wallAccent: '墙饰', linearLights: '线性灯' } as const
 const cameraMode = ref<'auto' | 'preserve'>('auto')
@@ -475,7 +479,7 @@ onBeforeUnmount(() => {
         </header>
         <div class="render-content">
           <aside class="render-settings">
-            <div class="render-concept">{{ props.formal ? '生成绑定所确认的方案版本，请对照排版和商品核对图片。' : '概念效果图，用于查看空间氛围，家具数量、位置和款式需对照排版核对。' }}</div>
+            <div v-if="props.formal" class="render-concept">生成绑定所确认的方案版本，请对照排版和商品核对图片。</div>
             <p v-if="snapshot?.zone.evidenceKind === 'DEMO'" class="render-hint">当前为演示空间，生成结果也保留演示来源。</p>
             <label v-if="props.canGenerate">生成模型
               <select v-model="selectedModel" aria-label="生成模型" :disabled="submitting || !modelOptions?.models.length">
@@ -524,8 +528,6 @@ onBeforeUnmount(() => {
               <template v-if="capabilities?.decorOrientationPlan"><br>图4：平面核对图，确定每件家具的实际摆放朝向。</template>
             </p>
             <p v-else-if="useDecoration" class="render-hint">使用一张固定机位的装修底图。可布置的位置不足时略过相应软装。家具外观以底图中的示意模型为参考。</p>
-            <p v-else class="render-hint">按当前空间轮廓和 {{ snapshot?.furniture.length || 0 }} 个家具模块生成。结构图和平面图提供排布，商品图提供外观，模块净距由后端从已保存排版计算。</p>
-            <p v-if="selectedProductCount && (!useDecoration || useDecorProducts)" class="render-hint" data-testid="render-selected-products">已绑定 {{ selectedProductCount }} 款商品。候选图片单款最多 4 张；启用商品理解时，程序按识别结果选择 1–2 张，不可用时按静态规则参考外观。</p>
             <button class="rounded-lg border border-line px-3 py-2 text-xs disabled:opacity-50" :disabled="!ready || measuringSpacing" @click="measureSpacing">{{ measuringSpacing ? '正在测量…' : '测量已保存的家具间距' }}</button>
             <p v-if="spacingError" role="status" class="render-hint">{{ spacingError }}</p>
             <OfficeCanvasRenderFurnitureSpacing v-if="measuredSpacing" :spacing="measuredSpacing" data-testid="render-current-spacing" />
