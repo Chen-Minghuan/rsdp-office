@@ -7,7 +7,9 @@ import { buildWhiteModelScene, facilityKindLabel, obstacleKindLabel, WHITE_MODEL
 import { furnitureById } from '~/utils/manualFurniture'
 import { reconcileSelection, shouldStartDrag } from '~/utils/furniture3d/selection'
 import { cameraKeyboardDelta, furnitureKeyboardDelta } from '~/utils/furniture3d/keyboard'
-import { cameraViewStorageKey, parseCameraViewSnapshot, serializeCameraViewSnapshot, type CameraViewSnapshot } from '~/utils/furniture3d/cameraView'
+import { cameraViewSnapshotKey, cameraViewStorageKey, parseCameraViewSnapshot, serializeCameraViewSnapshot, type CameraViewSnapshot } from '~/utils/furniture3d/cameraView'
+import { deleteCameraViewImage, pngDataUrlToBlob, saveCameraViewImage } from '~/utils/furniture3d/cameraViewImageStorage'
+import { renderPreviewSnapshot, renderSnapshotKey } from '~/utils/renderPreview'
 import { computeModelScale, resolveFurnitureModel } from '~/utils/furniture3d/modelRegistry'
 import { disposeObjectTree, loadFurnitureModel, releaseFurnitureModelCache } from '~/utils/furniture3d/modelLoader'
 import { buildProceduralFurniture, furnitureSeed, setGroupEmissive } from '~/utils/furniture3d/procedural'
@@ -59,6 +61,7 @@ const showProductSelector = ref(false)
 const finish = ref<'model' | RoomDecorTheme>(props.defaultFinish)
 const photoView = ref<'overview' | 'eye'>(props.defaultPhotoView)
 const hasSavedCameraView = ref(false)
+const savingCameraView = ref(false)
 const decorated = computed(() => finish.value !== 'model')
 const inspectionOnly = computed(() => props.readonly || decorated.value)
 const decorPlan = computed(() => {
@@ -561,13 +564,13 @@ function restoreSavedCameraView(): boolean {
   return true
 }
 
-function confirmCameraView() {
-  if (!props.persistCameraView || !camera || !controls || !activeZoneId.value) return
+async function confirmCameraView() {
+  if (!props.persistCameraView || !camera || !controls || !activeZoneId.value || savingCameraView.value) return
+  const snapshot: CameraViewSnapshot = {
+    position: [camera.position.x, camera.position.y, camera.position.z],
+    target: [controls.target.x, controls.target.y, controls.target.z],
+  }
   try {
-    const snapshot: CameraViewSnapshot = {
-      position: [camera.position.x, camera.position.y, camera.position.z],
-      target: [controls.target.x, controls.target.y, controls.target.z],
-    }
     localStorage.setItem(cameraViewStorageKey(store.workspaceId || '', activeZoneId.value), serializeCameraViewSnapshot(snapshot))
     hasSavedCameraView.value = true
     notice.value = '已保存当前空间视角，刷新或重新进入后将恢复到此位置'
@@ -575,11 +578,30 @@ function confirmCameraView() {
     notice.value = '浏览器本地存储不可用，无法保存当前视角'
     return
   }
+  savingCameraView.value = true
+  try {
+    const room = store.objects.find(item => item.kind === 'zone' && item.id === activeZoneId.value)
+    if (room?.kind === 'zone' && room.polygon && room.polygon.length >= 3) {
+      const { captureCameraViewReference } = await import('~/utils/furniture3d/captureRenderScene')
+      const items = store.objects.filter((item): item is FurnitureObject => item.kind === 'furniture' && item.zoneId === room.id)
+      const reference = captureCameraViewReference(room, items, snapshot)
+      if (reference?.png) {
+        await saveCameraViewImage({
+          workspaceId: store.workspaceId || '',
+          zoneId: activeZoneId.value,
+          png: pngDataUrlToBlob(reference.png),
+          sceneKey: renderSnapshotKey(renderPreviewSnapshot(store.objects, activeZoneId.value)),
+          cameraKey: cameraViewSnapshotKey(snapshot),
+        })
+      }
+    }
+  } catch { /* 机位已保存；截图失败时由效果图页按保存机位重新生成。 */ }
+  finally { savingCameraView.value = false }
   emit('confirm-view')
 }
 
-function resetCameraView() {
-  if (!props.persistCameraView) return
+async function resetCameraView() {
+  if (!props.persistCameraView || savingCameraView.value) return
   try {
     localStorage.removeItem(cameraViewStorageKey(store.workspaceId || '', activeZoneId.value))
     hasSavedCameraView.value = false
@@ -590,7 +612,11 @@ function resetCameraView() {
     }
   } catch {
     notice.value = '清除本地视角数据失败，请检查浏览器存储设置'
+    return
   }
+  savingCameraView.value = true
+  try { await deleteCameraViewImage(store.workspaceId || '', activeZoneId.value) }
+  finally { savingCameraView.value = false }
 }
 
 function changeFinish() {
@@ -1044,9 +1070,9 @@ const legend = [
           </div>
           <div v-if="persistCameraView" class="mt-3 flex flex-none items-center gap-2 border-t border-line pt-3" data-testid="white-model-camera-view-actions">
             <button type="button" class="flex-1 rounded-lg bg-bronze px-3 py-2 text-xs font-semibold text-white hover:bg-bronze-dark disabled:opacity-45"
-              data-testid="white-model-confirm-view" :disabled="!ready3d" @click="confirmCameraView">确认视角</button>
+              data-testid="white-model-confirm-view" :disabled="!ready3d || savingCameraView" @click="confirmCameraView">{{ savingCameraView ? '正在保存视角…' : '确认视角' }}</button>
             <button v-if="hasSavedCameraView" type="button" class="rounded-lg border border-line bg-white px-3 py-2 text-xs text-ink hover:bg-cream disabled:opacity-45"
-              data-testid="white-model-reset-view" :disabled="!ready3d" @click="resetCameraView">重置</button>
+              data-testid="white-model-reset-view" :disabled="!ready3d || savingCameraView" @click="resetCameraView">重置</button>
           </div>
         </aside>
       </div>

@@ -275,6 +275,7 @@ try {
   catalogReads.length = 0
   catalogPrice = 14800
   await page.goto(canvasUrl + '&render=concept', { waitUntil: 'networkidle' })
+  await page.getByTestId('render-view-preview').getByText(/尚未保存 3D 视角/).waitFor()
   assert.deepEqual(catalogReads, ['selected'], '直接打开效果图不加载完整目录')
   await page.evaluate(url => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$router.replace(url), canvasUrl.slice(baseUrl.length))
   await page.getByTestId('white-model-preview').waitFor()
@@ -283,6 +284,16 @@ try {
   await open()
   await page.getByText('尚无效果预览', { exact: true }).waitFor()
   assert.equal(catalogReads.length, 2, '同楼层重进效果图应复用目录')
+  const viewPreviewImage = page.getByTestId('render-view-preview-image')
+  await viewPreviewImage.waitFor()
+  const firstViewImage = await viewPreviewImage.getAttribute('src')
+  assert.match(firstViewImage || '', /^blob:/, '确认视角后侧边栏显示已保存的白模视角截图')
+  assert.equal(await viewPreviewImage.evaluate(image => image.decode().then(() => image.naturalWidth > 0 && image.naturalHeight > 0)), true, '视角截图可正常解码')
+  assert.equal(await page.evaluate(() => {
+    const figure = document.querySelector('[data-testid="render-view-preview"]')
+    const modelLabel = [...document.querySelectorAll('.render-settings label')].find(label => label.textContent?.includes('生成模型'))
+    return !!figure && !!modelLabel && !!(figure.compareDocumentPosition(modelLabel) & Node.DOCUMENT_POSITION_FOLLOWING)
+  }), true, '视角图位于生成模型上方')
   await page.evaluate(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
     const first = store.objects.find(item => item.id === 'F1')
@@ -292,6 +303,11 @@ try {
       { ...copy, id: 'F2-WIDE', w: 1400, x: first.x + 2600 },
     )
   })
+  await page.waitForFunction(previous => {
+    const image = document.querySelector('[data-testid="render-view-preview-image"]')
+    return !!image && image.getAttribute('src') !== previous
+  }, firstViewImage)
+  assert.notEqual(await viewPreviewImage.getAttribute('src'), firstViewImage, '布局变化后视角图重新生成，不复用旧截图')
   const furnitureFooter = page.getByTestId('render-furniture-footer')
   await furnitureFooter.getByText('2 类 · 3 件', { exact: true }).waitFor()
   assert.equal(await furnitureFooter.locator('article').count(), 2, '同款同尺寸合并，不同尺寸单独显示')

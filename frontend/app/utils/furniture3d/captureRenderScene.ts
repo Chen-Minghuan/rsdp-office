@@ -24,9 +24,14 @@ export function captureRenderScene(zone: ZoneObject, furniture: FurnitureObject[
   return renderCapture(zone, furniture, decoration, outlineDesks, undefined)
 }
 
+/** 按已保存 3D 机位（缺省回退默认机位）渲染透视图；不传装修风格时用于白模视角预览。 */
+export function captureCameraViewReference(zone: ZoneObject, furniture: FurnitureObject[], cameraView: CameraViewSnapshot | null, decoration?: RenderDecoration, projectInstances = false): RenderSceneReference | null {
+  return renderCapture(zone, furniture, decoration, false, cameraView, projectInstances)
+}
+
 /** decor-products 专用：按已保存 3D 机位（缺省回退默认机位）渲染装修底图，并输出同机位标签像素锚点。 */
 export function captureRenderSceneFromCamera(zone: ZoneObject, furniture: FurnitureObject[], decoration: RenderDecoration, cameraView: CameraViewSnapshot | null, projectInstances = false): RenderSceneReference | null {
-  return renderCapture(zone, furniture, decoration, false, cameraView, projectInstances)
+  return captureCameraViewReference(zone, furniture, cameraView, decoration, projectInstances)
 }
 
 function renderCapture(zone: ZoneObject, furniture: FurnitureObject[], decoration: RenderDecoration | undefined, outlineDesks: boolean, cameraView: CameraViewSnapshot | null | undefined, projectInstances = false): RenderSceneReference | null {

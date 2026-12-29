@@ -12,7 +12,8 @@ async function moduleUrl(path, dependencies = {}) {
 const registry = await import(await moduleUrl('../app/utils/furniture3d/modelRegistry.ts'))
 const selection = await import(await moduleUrl('../app/utils/furniture3d/selection.ts'))
 const { furnitureKeyboardDelta, cameraKeyboardDelta } = await import(await moduleUrl('../app/utils/furniture3d/keyboard.ts'))
-const { cameraViewStorageKey, parseCameraViewSnapshot, serializeCameraViewSnapshot } = await import(await moduleUrl('../app/utils/furniture3d/cameraView.ts'))
+const { cameraViewStorageKey, parseCameraViewSnapshot, serializeCameraViewSnapshot, cameraViewSnapshotKey } = await import(await moduleUrl('../app/utils/furniture3d/cameraView.ts'))
+const { cameraViewImageMatches, cameraViewImageStorageId } = await import(await moduleUrl('../app/utils/furniture3d/cameraViewImageStorage.ts'))
 const threeUrl = new URL('../node_modules/three/build/three.module.js', import.meta.url).href
 const roundedBoxUrl = new URL('../node_modules/three/examples/jsm/geometries/RoundedBoxGeometry.js', import.meta.url).href
 const procedural = await import(await moduleUrl('../app/utils/furniture3d/procedural.ts', {
@@ -302,4 +303,15 @@ assert.equal(parseCameraViewSnapshot('{"position":[1e12,0,0],"target":[0,0,0]}')
 assert.equal(parseCameraViewSnapshot('{"position":[10,20,30],"target":[10,20,30]}'), null, '相机与目标重合拒绝')
 assert.equal(parseCameraViewSnapshot('{"position":[10,20,30],"target":[10,20,31]}'), null, '目标距离过近拒绝')
 
-console.log('PASS: 家具 3D 模型注册/解析回退/缩放 + 选中/拖动 + 示意模型占地/朝向/提亮 + 窗洞贯通/墙垛/窗楣/立体窗斜墙对齐 + 产品画布视角存储校验')
+// 视角截图仅在相同工作区/空间、布局与机位下复用，布局或机位变化即视为失效
+const viewImageRecord = { workspaceId: 'W1', zoneId: 'Z1', sceneKey: 'scene-a', cameraKey: cameraViewSnapshotKey(snapshot) }
+const viewImageExpected = { workspaceId: 'W1', zoneId: 'Z1', sceneKey: 'scene-a', camera: snapshot }
+assert.equal(cameraViewImageMatches(viewImageRecord, viewImageExpected, cameraViewSnapshotKey), true, '匹配的视角截图可复用')
+assert.equal(cameraViewImageMatches({ ...viewImageRecord, sceneKey: 'scene-b' }, viewImageExpected, cameraViewSnapshotKey), false, '布局变化后视角截图失效')
+assert.equal(cameraViewImageMatches(viewImageRecord, { ...viewImageExpected, camera: { ...snapshot, target: [0, 0, 0] } }, cameraViewSnapshotKey), false, '机位变化后视角截图失效')
+assert.equal(cameraViewImageMatches(viewImageRecord, { ...viewImageExpected, zoneId: 'Z2' }, cameraViewSnapshotKey), false, '跨空间不复用视角截图')
+assert.equal(cameraViewImageMatches(viewImageRecord, { ...viewImageExpected, workspaceId: 'W2' }, cameraViewSnapshotKey), false, '跨工作区不复用视角截图')
+assert.equal(cameraViewImageMatches({ ...viewImageRecord, workspaceId: 'default' }, { ...viewImageExpected, workspaceId: '' }, cameraViewSnapshotKey), true, '空工作区按 default 归一')
+assert.notEqual(cameraViewImageStorageId('W1', 'Z1'), cameraViewImageStorageId('W2', 'Z1'), '不同工作区视角截图键隔离')
+
+console.log('PASS: 家具 3D 模型注册/解析回退/缩放 + 选中/拖动 + 示意模型占地/朝向/提亮 + 窗洞贯通/墙垛/窗楣/立体窗斜墙对齐 + 产品画布视角存储与截图匹配校验')

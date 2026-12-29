@@ -6,7 +6,8 @@ import { renderPreviewSnapshot, renderSnapshotKey, renderPreviewActive } from '~
 import { catalogSelectionSlots, type CatalogSelectionSlot } from '~/utils/catalogSelection'
 import { createUuid } from '~/utils/uuid'
 import { roomDecorThemes } from '~/utils/furniture3d/roomDecorPlan'
-import { cameraViewStorageKey, parseCameraViewSnapshot, type CameraViewSnapshot } from '~/utils/furniture3d/cameraView'
+import { cameraViewSnapshotKey, cameraViewStorageKey, parseCameraViewSnapshot, type CameraViewSnapshot } from '~/utils/furniture3d/cameraView'
+import { cameraViewImageMatches, loadCameraViewImage, pngDataUrlToBlob, saveCameraViewImage } from '~/utils/furniture3d/cameraViewImageStorage'
 
 const emit = defineEmits<{ back: [] }>()
 const props = defineProps<{ formal?: boolean; canGenerate: boolean; confirmationId?: string; initialPreviewId?: string }>()
@@ -65,6 +66,61 @@ function readSavedCameraView(): CameraViewSnapshot | null {
   try {
     return parseCameraViewSnapshot(localStorage.getItem(cameraViewStorageKey(store.workspaceId || '', zoneId.value)))
   } catch { return null }
+}
+const viewPreviewUrl = ref('')
+const viewPreviewState = ref<'idle' | 'loading' | 'ready' | 'missing' | 'error'>('idle')
+let viewPreviewSequence = 0
+let viewPreviewObjectUrl = ''
+function releaseViewPreviewUrl() {
+  if (viewPreviewObjectUrl) URL.revokeObjectURL(viewPreviewObjectUrl)
+  viewPreviewObjectUrl = ''
+  viewPreviewUrl.value = ''
+}
+function showViewPreview(png: Blob) {
+  releaseViewPreviewUrl()
+  viewPreviewObjectUrl = URL.createObjectURL(png)
+  viewPreviewUrl.value = viewPreviewObjectUrl
+  viewPreviewState.value = 'ready'
+}
+async function refreshViewPreview() {
+  const ticket = ++viewPreviewSequence
+  releaseViewPreviewUrl()
+  const cameraView = readSavedCameraView()
+  hasSavedCameraView.value = !!cameraView
+  if (!cameraView || !zoneId.value) {
+    viewPreviewState.value = cameraView ? 'error' : 'missing'
+    return
+  }
+  viewPreviewState.value = 'loading'
+  const sceneKey = currentKey.value
+  try {
+    const workspaceId = store.workspaceId || ''
+    const stored = await loadCameraViewImage(workspaceId, zoneId.value)
+    if (ticket !== viewPreviewSequence) return
+    if (stored && cameraViewImageMatches(stored, { workspaceId, zoneId: zoneId.value, sceneKey, camera: cameraView }, cameraViewSnapshotKey)) {
+      showViewPreview(stored.png)
+      return
+    }
+    const room = store.objects.find(item => item.kind === 'zone' && item.id === zoneId.value)
+    if (!room || room.kind !== 'zone' || !room.polygon || room.polygon.length < 3) {
+      viewPreviewState.value = 'error'
+      return
+    }
+    const { captureCameraViewReference } = await import('~/utils/furniture3d/captureRenderScene')
+    const items = store.objects.filter((item): item is FurnitureObject => item.kind === 'furniture' && item.zoneId === room.id)
+    const reference = captureCameraViewReference(room, items, cameraView)
+    if (ticket !== viewPreviewSequence) return
+    if (!reference?.png) {
+      viewPreviewState.value = 'error'
+      return
+    }
+    const png = pngDataUrlToBlob(reference.png)
+    await saveCameraViewImage({ workspaceId, zoneId: zoneId.value, png, sceneKey, cameraKey: cameraViewSnapshotKey(cameraView) })
+    if (ticket !== viewPreviewSequence) return
+    showViewPreview(png)
+  } catch {
+    if (ticket === viewPreviewSequence) viewPreviewState.value = 'error'
+  }
 }
 const modelLabel = (model?: string) => modelOption(model)?.label ?? model ?? ''
 const modelReady = computed(() => modelOptions.value?.models.includes(selectedModel.value) ?? false)
@@ -459,14 +515,18 @@ function handleEscape(event: KeyboardEvent) {
   emit('back')
 }
 watch(() => props.canGenerate, load)
+watch([() => store.workspaceId, zoneId, currentKey], () => { if (import.meta.client) void refreshViewPreview() })
 onMounted(() => {
   void load()
+  void refreshViewPreview()
   clockTimer = setInterval(() => { clock.value = Date.now() }, 1000)
   window.addEventListener('keydown', handleEscape)
 })
 onBeforeUnmount(() => {
   sequence++
   spacingRequestId++
+  viewPreviewSequence++
+  releaseViewPreviewUrl()
   clearTimeout(timer)
   clearInterval(clockTimer)
   window.removeEventListener('keydown', handleEscape)
@@ -486,6 +546,13 @@ onBeforeUnmount(() => {
           <aside class="render-settings">
             <div v-if="props.formal" class="render-concept">生成绑定所确认的方案版本，请对照排版和商品核对图片。</div>
             <p v-if="snapshot?.zone.evidenceKind === 'DEMO'" class="render-hint">当前为演示空间，生成结果也保留演示来源。</p>
+            <figure class="render-view-preview" data-testid="render-view-preview">
+              <img v-if="viewPreviewState === 'ready' && viewPreviewUrl" :src="viewPreviewUrl" alt="已确认的 3D 白模视角图" data-testid="render-view-preview-image">
+              <div v-else-if="viewPreviewState === 'loading'" class="render-view-preview-empty" role="status">正在生成 3D 视角图…</div>
+              <div v-else-if="viewPreviewState === 'error'" class="render-view-preview-empty" role="status">3D 视角图暂不可用，不影响生成；将以已保存机位为准。</div>
+              <div v-else class="render-view-preview-empty">尚未保存 3D 视角，将使用默认机位<template v-if="props.canGenerate">；可在 3D 白模右侧点击「确认视角」保存</template>。</div>
+              <figcaption>{{ viewPreviewState === 'ready' ? '已确认的 3D 视角' : '3D 视角' }}</figcaption>
+            </figure>
             <label v-if="props.canGenerate">生成模型
               <select v-model="selectedModel" aria-label="生成模型" :disabled="submitting || !modelOptions?.models.length">
                 <option value="" disabled>{{ loadingModels ? '正在读取模型…' : modelOptions?.models.length ? '请选择模型' : '暂无可用模型' }}</option>
@@ -703,6 +770,10 @@ onBeforeUnmount(() => {
 .render-settings label{display:flex;flex-direction:column;gap:7px;font-size:12px;font-weight:600}
 .render-settings input,.render-settings select,.render-settings textarea{border:1px solid #ded8cf;border-radius:8px;padding:9px;font-size:12px;font-weight:400;background:white;width:100%}
 .render-hint{font-size:11px;line-height:1.8;color:#888075}
+.render-view-preview{margin:0;display:flex;flex-direction:column;gap:6px}
+.render-view-preview img{display:block;width:100%;aspect-ratio:3/2;object-fit:contain;border:1px solid #e9e3db;border-radius:8px;background:#f3f0ea}
+.render-view-preview-empty{display:grid;place-items:center;min-height:110px;padding:12px;border:1px dashed #ded8cf;border-radius:8px;background:#faf8f5;color:#888075;font-size:11px;line-height:1.7;text-align:center}
+.render-view-preview figcaption{font-size:11px;color:#82786b}
 .render-primary{border-radius:9px;background:#9c7047;color:white;padding:11px 14px;font-size:12px;font-weight:600}
 .render-primary:disabled{opacity:.5;cursor:not-allowed}
 .render-history-heading{display:flex;justify-content:space-between;font-size:12px;border-top:1px solid #e9e3db;padding-top:16px}
