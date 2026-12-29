@@ -4,11 +4,13 @@ import type { CatalogSelectionSlot } from '~/utils/catalogSelection'
 import { money } from '~/utils/helpers'
 import CatalogSelectionThumbnail from './CatalogSelectionThumbnail.vue'
 
-const props = defineProps<{ slots: CatalogSelectionSlot[] }>()
+const props = defineProps<{ slots: CatalogSelectionSlot[]; selectedFurnitureId?: string | null }>()
 
 // 同组卡片共用图片失败记录，避免重复请求已失效的商品图。
 const failedImageUrls = reactive(new Set<string>())
 const furnitureCount = computed(() => props.slots.reduce((sum, slot) => sum + slot.items.length, 0))
+const isSelected = (slot: CatalogSelectionSlot) => !!props.selectedFurnitureId
+  && slot.items.some(item => item.id === props.selectedFurnitureId)
 
 function dimensions(slot: CatalogSelectionSlot) {
   const size = `${Math.round(slot.widthMm)}×${Math.round(slot.depthMm)}`
@@ -34,6 +36,8 @@ function selectionLabel(slot: CatalogSelectionSlot) {
       <ul class="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto pb-1" aria-label="家具列表">
         <li v-for="slot in slots" :key="slot.key" class="flex-none">
           <article class="relative flex w-[188px] items-center gap-2.5 border border-line bg-white p-2.5 text-left"
+            :class="{ selected: isSelected(slot) }" :data-selected="isSelected(slot) ? 'true' : undefined"
+            :aria-current="isSelected(slot) ? 'true' : undefined"
             :data-testid="`render-furniture-card-${slot.items[0]?.id}`">
             <span class="absolute right-1 top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-bronze px-1 text-[9px] font-bold text-white"
               :aria-label="`数量 ${slot.items.length} 件`">
@@ -60,3 +64,7 @@ function selectionLabel(slot: CatalogSelectionSlot) {
     </div>
   </footer>
 </template>
+
+<style scoped>
+article.selected { border-color: #7c3aed; background: #f5f3ff; box-shadow: 0 0 0 2px #ddd6fe; }
+</style>

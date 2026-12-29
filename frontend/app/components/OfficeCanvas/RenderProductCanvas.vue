@@ -4,7 +4,7 @@ import { money } from '~/utils/helpers'
 import { fitRenderImage, layoutPriceCards, layoutProductMarkers, locatedProducts, locationReason, snapshotProducts } from '~/utils/renderProductHotspots'
 
 const props = defineProps<{ job: RenderPreview; src: string; alt: string; canRetryLocation: boolean; retryingLocation: boolean }>()
-defineEmits<{ retryLocation: [] }>()
+const emit = defineEmits<{ retryLocation: []; selectFurniture: [furnitureId: string | null] }>()
 const store = useOfficeStore()
 const workspace = useWorkspaceStore()
 const previous = ref(false)
@@ -51,6 +51,7 @@ const pinned = computed(() => located.value.find(product => product.id === pinne
 const hovered = computed(() => pins.value.find(pin => pin.product.id === hoveredId.value)?.product)
 const active = computed(() => pinned.value ?? hovered.value)
 watch(pinned, product => { if (!product) pinnedId.value = null })
+watch(pinnedId, furnitureId => emit('selectFurniture', furnitureId))
 watch(hovered, product => { if (!product) hoveredId.value = null })
 const prices = computed(() => {
   if (workspace.currentProject?.auditView || workspace.switching || workspace.currentFloorId !== store.workspaceId || store.catalogStatus !== 'ready') return
