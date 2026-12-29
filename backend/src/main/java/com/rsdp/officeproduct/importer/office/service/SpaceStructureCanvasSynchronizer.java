@@ -75,6 +75,25 @@ public class SpaceStructureCanvasSynchronizer {
     }
 
     @Transactional
+    public void replaceFloorFromRecognition(String floorId, Set<String> renamedZones) {
+        workspaceLocks.lockWorkspace(floorId);
+        OfficeDesignFloor floor = floorMapper.selectById(floorId);
+        if (floor == null) throw new BusinessException("楼层不存在，无法替换空间结构");
+        if (SpaceFloorModeService.DOCUMENT_MANUAL.equals(floorModeService.modeOf(floorId))) {
+            throw new BusinessException("文档手画楼层不能按识别结果清空结构空间");
+        }
+        List<OfficeCanvas> latestList = canvasMapper.selectLatestByFloorIds(List.of(floorId));
+        List<CanvasZone> canvasZones = latestList.isEmpty() ? List.of()
+            : readCanvasZones(floorId, latestList.get(0).getObjectsJson());
+        if (canvasZones == null || canvasZones.isEmpty() || canvasZones.stream().noneMatch(CanvasZone::recognized)) {
+            throw new BusinessException("当前识别结果没有可替换的空间");
+        }
+        spaceMapper.delete(new QueryWrapper<OfficeProjectSpace>()
+            .eq("project_id", floor.getProjectId()).eq("floor_id", floorId));
+        syncFloorFromCanvas(floorId, true, renamedZones);
+    }
+
+    @Transactional
     public void syncFloorFromCanvas(String floorId, Set<String> renamedZones) {
         if (!StringUtils.hasText(floorId)) return;
         workspaceLocks.lockWorkspace(floorId);

@@ -70,6 +70,7 @@ try {
   let failCartTransaction = false
   let cartTransactions = 0
   const cartTransactionExpected = []
+  const cartTransactionReplaceFlags = []
   await context.route('**/api/v1/**', async route => {
     const request = route.request()
     const url = new URL(request.url())
@@ -82,10 +83,11 @@ try {
       const floorId = floorMatch[1]
       if (path.endsWith('/cart-transaction') && request.method() === 'PUT') {
         cartTransactions++
+        const body = request.postDataJSON()
+        cartTransactionReplaceFlags.push(body.canvas.replaceStructureSpaces === true)
         if (failCartTransaction) {
           return route.fulfill({ json: { code: 500, message: '模拟清空覆盖保存失败', data: null } })
         }
-        const body = request.postDataJSON()
         const currentRevision = canvasRecords.get(floorId)?.revision ?? 1
         cartTransactionExpected.push(body.canvas.expectedCanvasRevision)
         if (body.canvas.expectedCanvasRevision !== currentRevision
@@ -273,8 +275,10 @@ try {
   })
   assert.ok(!clearedZones.includes('旧泡泡') && !clearedZones.includes('OUTLET'), '清空后泡泡图与设施已删除')
   assert.ok(appliedState.undoCount >= 1, '清空覆盖保留撤销快照')
+  assert.deepEqual(cartTransactionReplaceFlags.slice(0, 2), [true, true], '识别覆盖事务必须携带结构替换标记')
   await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').undo())
   await waitUntil(async () => (await storeState()).zones.some(zone => zone.name === '旧会议室'), '撤销未恢复覆盖前空间')
+  assert.equal(cartTransactionReplaceFlags.at(-1), false, '撤销等普通画布保存不得携带结构替换标记')
   const undoneState = await storeState()
   assert.deepEqual(undoneState.furniture, ['OLD-FURNITURE'], '撤销恢复覆盖前家具')
   assert.deepEqual(undoneState.cart, ['CART-OLD'], '撤销恢复覆盖前购物车')

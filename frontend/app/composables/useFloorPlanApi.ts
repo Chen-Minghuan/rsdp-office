@@ -21,7 +21,7 @@ export function useFloorPlanApi() {
     formData.append('projectId', params.floorId)
     if (params.sourceName) formData.append('sourceName', params.sourceName)
     if (params.pageNumber !== undefined) formData.append('pageNumber', String(params.pageNumber))
-    if (params.image) formData.append('background', 'true')
+    formData.append('background', 'true')
 
     return requestOfficeApi<FloorPlanAnalyzeResponse>('POST', '/api/v1/floor-plan/analyze', { body: formData })
   }

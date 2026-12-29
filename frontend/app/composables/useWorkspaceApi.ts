@@ -140,6 +140,13 @@ export function useWorkspaceApi() {
       if (!saved || !Array.isArray(saved.floors)) throw new Error('空间结构响应无效')
       return saved
     },
+    reorderSpaceFloor: async (projectId: string, floorId: string, revision: number, spaceIds: string[]) => {
+      const saved = await requestOfficeApi<SpaceStructure>('PUT', `${spaceStructurePath(projectId)}/floors/${encodeURIComponent(floorId)}/order`, {
+        body: { revision, spaceIds },
+      })
+      if (!saved || !Array.isArray(saved.floors)) throw new Error('空间结构响应无效')
+      return saved
+    },
     inspectSpaceDocument: async (projectId: string, file: File) => {
       const body = new FormData()
       body.append('file', file)
