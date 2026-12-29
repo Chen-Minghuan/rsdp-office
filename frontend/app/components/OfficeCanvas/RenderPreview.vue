@@ -3,7 +3,7 @@ import { locationReason } from '~/utils/renderProductHotspots'
 import type { RenderDecoration, RenderFurnitureSpacing, RenderModelOptions, RenderPreview, RenderPreviewRequest } from '~/types/renderPreview'
 import type { FurnitureObject, OfficeObject } from '~/types/office'
 import { renderPreviewSnapshot, renderSnapshotKey, renderPreviewActive } from '~/utils/renderPreview'
-import { catalogSelectionSlots } from '~/utils/catalogSelection'
+import { catalogSelectionSlots, type CatalogSelectionSlot } from '~/utils/catalogSelection'
 import { createUuid } from '~/utils/uuid'
 import { roomDecorThemes } from '~/utils/furniture3d/roomDecorPlan'
 import { cameraViewStorageKey, parseCameraViewSnapshot, type CameraViewSnapshot } from '~/utils/furniture3d/cameraView'
@@ -83,8 +83,13 @@ function experimentRequestOptions() {
 const jobs = ref<RenderPreview[]>([])
 const selectedId = ref('')
 const selected = computed(() => jobs.value.find(item => item.previewId === selectedId.value) || jobs.value[0])
-const selectedFurnitureId = ref<string | null>(null)
-watch(() => selected.value?.previewId, () => { selectedFurnitureId.value = null })
+const selectedFurnitureIds = ref<string[]>([])
+watch(() => selected.value?.previewId, () => { selectedFurnitureIds.value = [] })
+function selectFooterSlot(slot: CatalogSelectionSlot) {
+  const slotIds = slot.items.map(item => item.id)
+  const selected = new Set(selectedFurnitureIds.value)
+  selectedFurnitureIds.value = slotIds.some(id => selected.has(id)) ? [] : slotIds
+}
 const showProductCanvas = computed(() => {
   const job = selected.value
   const version = job?.productReferences?.productHotspots?.version
@@ -553,7 +558,8 @@ onBeforeUnmount(() => {
                 :prices="prices" :pricing="pricing"
                 :key="selected.previewId" :job="selected" :src="api.imageUrl(selected.imageUrl)" :alt="selected.zoneName + imageKind(selected)"
                 :can-retry-location="canRetryLocation" :retrying-location="retryingLocation" @retry-location="retryLocation(selected)"
-                @select-furniture="selectedFurnitureId = $event"
+                :selected-furniture-ids="selectedFurnitureIds"
+                @select-furniture="selectedFurnitureIds = $event"
               />
               <img v-else-if="selected.status === 'SUCCEEDED' && selected.imageUrl" class="render-image" :src="api.imageUrl(selected.layoutSafeImageUrl || selected.imageUrl)" :alt="selected.zoneName + imageKind(selected)">
               <div v-else-if="renderPreviewActive(selected.status)" class="render-wait" role="status">
@@ -674,7 +680,7 @@ onBeforeUnmount(() => {
             </template>
             <div v-else class="render-empty"><span>空间排版 → 效果预览</span><h3>看看这个空间的立体效果</h3><p>{{ capabilities?.fixedScene ? '机位沿用立体场景图，模型根据空间选择材质和光照。' : '模型会根据空间和家具自行选择风格与取景。' }}</p></div>
             </div>
-            <OfficeCanvasRenderFurnitureFooter v-if="furnitureSlots.length" :slots="furnitureSlots" :pricing="pricing" :selected-furniture-id="selectedFurnitureId" />
+            <OfficeCanvasRenderFurnitureFooter v-if="furnitureSlots.length" :slots="furnitureSlots" :pricing="pricing" :selected-furniture-ids="selectedFurnitureIds" @select="selectFooterSlot" />
           </div>
         </div>
       </section>

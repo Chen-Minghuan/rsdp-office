@@ -3,8 +3,8 @@ import type { RenderPreview } from '~/types/renderPreview'
 import { money } from '~/utils/helpers'
 import { fitRenderImage, layoutPriceCards, layoutProductMarkers, locatedProducts, locationReason, snapshotProducts } from '~/utils/renderProductHotspots'
 
-const props = defineProps<{ job: RenderPreview; src: string; alt: string; canRetryLocation: boolean; retryingLocation: boolean; prices: ReadonlyMap<string, number>; pricing: boolean }>()
-const emit = defineEmits<{ retryLocation: []; selectFurniture: [furnitureId: string | null] }>()
+const props = defineProps<{ job: RenderPreview; src: string; alt: string; canRetryLocation: boolean; retryingLocation: boolean; prices: ReadonlyMap<string, number>; pricing: boolean; selectedFurnitureIds?: string[] }>()
+const emit = defineEmits<{ retryLocation: []; selectFurniture: [furnitureIds: string[]] }>()
 const previous = ref(false)
 const last = computed(() => props.job.productReferences?.previousProductHotspots)
 const current = computed(() => props.job.productReferences?.productHotspots)
@@ -15,15 +15,23 @@ const pending = computed(() => hotspots.value?.status === 'PENDING')
 const selectedId = ref<string | null>(null)
 const selected = computed(() => products.value.find(item => item.id === selectedId.value))
 const hoveredId = ref<string | null>(null)
-const pinnedId = ref<string | null>(null)
 const showFurnitureInfo = ref(true)
 const showLocated = ref(true)
 const showCandidates = ref(true)
 const located = computed(() => locatedProducts(products.value).filter(item => item.candidate ? showCandidates.value : showLocated.value))
+const selectedIds = computed(() => new Set(props.selectedFurnitureIds ?? []))
+const focused = computed(() => selectedIds.value.size > 0)
+const displayed = computed(() => focused.value ? located.value.filter(product => selectedIds.value.has(product.id)) : located.value)
+function selectFurniture(furnitureIds: string[]) {
+  const current = props.selectedFurnitureIds ?? []
+  if (current.length === furnitureIds.length && current.every((id, index) => id === furnitureIds[index])) return
+  emit('selectFurniture', furnitureIds)
+}
 watch(() => current.value?.batchId, () => { previous.value = false })
 watch([previous, () => current.value?.batchId, pending], () => {
-  hoveredId.value = pinnedId.value = selectedId.value = null
+  hoveredId.value = selectedId.value = null
   showLocated.value = showCandidates.value = true
+  if ((props.selectedFurnitureIds ?? []).length) emit('selectFurniture', [])
 })
 const canvas = ref<HTMLElement>()
 const viewport = ref<HTMLDivElement>()
@@ -41,15 +49,13 @@ const layerStyle = computed(() => ({
   width: `${layerWidth.value}px`, height: `${layerHeight.value}px`,
   transform: `translate(${offset.value.left}px, ${offset.value.top}px)`,
 }))
-const markers = computed(() => layoutProductMarkers(located.value, layerWidth.value, layerHeight.value))
+const markers = computed(() => layoutProductMarkers(displayed.value, layerWidth.value, layerHeight.value))
 const pins = computed(() => layoutPriceCards(markers.value, {
   left: -offset.value.left, top: -offset.value.top, width: width.value, height: height.value,
 }))
-const pinned = computed(() => located.value.find(product => product.id === pinnedId.value))
 const hovered = computed(() => pins.value.find(pin => pin.product.id === hoveredId.value)?.product)
-const active = computed(() => pinned.value ?? hovered.value)
-watch(pinned, product => { if (!product) pinnedId.value = null })
-watch(pinnedId, furnitureId => emit('selectFurniture', furnitureId))
+const activeProducts = computed(() => focused.value ? displayed.value : hovered.value ? [hovered.value] : [])
+const activeIds = computed(() => new Set(activeProducts.value.map(product => product.id)))
 watch(hovered, product => { if (!product) hoveredId.value = null })
 
 function priceLabel(productId: string) {
@@ -104,7 +110,7 @@ function move(event: PointerEvent) {
 function end(event: PointerEvent) {
   if (drag?.pointer !== event.pointerId) return
   if (!moving.value && event.type === 'pointerup') {
-    if (drag.pinId) pinnedId.value = drag.pinId
+    if (drag.pinId) selectFurniture([drag.pinId])
     else selectedId.value = null
   }
   drag = undefined
@@ -112,7 +118,10 @@ function end(event: PointerEvent) {
 }
 
 function clearOutside(event: PointerEvent) {
-  if (!canvas.value?.contains(event.target as Node)) pinnedId.value = hoveredId.value = null
+  if (canvas.value?.contains(event.target as Node)) return
+  hoveredId.value = null
+  if ((event.target as Element | null)?.closest?.('[data-testid="render-furniture-footer"]')) return
+  if ((props.selectedFurnitureIds ?? []).length) emit('selectFurniture', [])
 }
 
 onMounted(() => {
@@ -154,20 +163,20 @@ onBeforeUnmount(() => {
         @pointercancel="end" @lostpointercapture="end" @wheel.prevent="wheel">
         <div class="layer" :style="layerStyle">
           <img :src="src" :alt="alt" draggable="false" @load="imageLoaded" @error="failed = true">
-          <svg v-if="aspect && active" viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-label="商品位置">
-            <rect :data-instance="active.id" :x="active.box[0]" :y="active.box[1]"
-              :width="active.box[2] - active.box[0]" :height="active.box[3] - active.box[1]" vector-effect="non-scaling-stroke" />
+          <svg v-if="aspect && activeProducts.length" viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-label="商品位置">
+            <rect v-for="product in activeProducts" :key="product.id" :data-instance="product.id" :x="product.box[0]" :y="product.box[1]"
+              :width="product.box[2] - product.box[0]" :height="product.box[3] - product.box[1]" vector-effect="non-scaling-stroke" />
           </svg>
           <template v-if="aspect">
             <div v-for="{ product, left, top, radius, card } in pins" :key="product.id" class="product-pin" :data-pin="product.id"
-              :class="{ active: active?.id === product.id }"
+              :class="{ active: activeIds.has(product.id) }"
               :style="{ left: `${left}px`, top: `${top}px` }"
               @mouseenter="hoveredId = product.id" @mouseleave="hoveredId = null"
               @contextmenu.prevent.stop="selectedId = product.id">
               <button type="button" class="marker" :class="{ candidate: product.candidate }" :data-instance="product.id"
-                :aria-label="`${product.instance} ${product.name}，${product.location}，锁定定位框`" :aria-pressed="pinnedId === product.id" aria-keyshortcuts="Shift+F10"
+                :aria-label="`${product.instance} ${product.name}，${product.location}，锁定定位框`" :aria-pressed="selectedIds.has(product.id)" aria-keyshortcuts="Shift+F10"
                 :style="{ width: `${radius * 2}px`, height: `${radius * 2}px` }"
-                @click="!$event.detail && (pinnedId = product.id)" @keydown.shift.f10.prevent="selectedId = product.id" />
+                @click="!$event.detail && selectFurniture([product.id])" @keydown.shift.f10.prevent="selectedId = product.id" />
               <div v-if="showFurnitureInfo" class="price-card" :data-product="product.id" :title="product.name"
                 :style="{ left: `${card.left}px`, top: `${card.top}px`, width: `${card.width}px`, height: `${card.height}px` }">
                 <strong>{{ product.name }}</strong>
