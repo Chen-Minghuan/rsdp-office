@@ -83,6 +83,42 @@ public class SpaceStructureService {
     }
 
     @Transactional
+    public void reorderFloorSpaces(String projectId, String floorId, Integer revision, List<String> spaceIds) {
+        if (!StringUtils.hasText(projectId) || !StringUtils.hasText(floorId)) throw new BusinessException("楼层参数无效");
+        accessService.requirePermission(projectId, OfficeProjectPermission.EDIT);
+        workspaceLocks.lockProject(projectId);
+        workspaceLocks.lockWorkspace(floorId);
+        OfficeDesignFloor floor = floorMapper.selectById(floorId);
+        if (floor == null || !projectId.equals(floor.getProjectId())) throw new BusinessException("楼层不属于当前项目");
+        Integer currentRevision = projectMapper.readSpaceStructureRevision(projectId);
+        if (currentRevision == null) throw new BusinessException("项目不存在");
+        if (revision == null || !revision.equals(currentRevision)) {
+            throw new BusinessException(409, "空间结构已更新，请刷新后重试");
+        }
+        List<OfficeProjectSpace> currentSpaces = spaceMapper.selectList(new QueryWrapper<OfficeProjectSpace>()
+            .eq("project_id", projectId).eq("floor_id", floorId)
+            .orderByAsc("sort_order").orderByAsc("space_id")).stream()
+            .filter(space -> projectId.equals(space.getProjectId()) && floorId.equals(space.getFloorId()))
+            .toList();
+        List<String> currentIds = currentSpaces.stream().map(OfficeProjectSpace::getSpaceId).toList();
+        List<String> requestedIds = spaceIds == null ? List.of() : spaceIds.stream().map(SpaceStructureService::cleanId).toList();
+        if (spaceIds == null || requestedIds.stream().anyMatch(java.util.Objects::isNull)
+            || requestedIds.size() != currentIds.size()
+            || new HashSet<>(requestedIds).size() != requestedIds.size()
+            || !new HashSet<>(requestedIds).equals(new HashSet<>(currentIds))) {
+            throw new BusinessException(409, "排序空间与当前楼层不一致，请刷新后重试");
+        }
+        if (requestedIds.equals(currentIds)) return;
+        LocalDateTime now = LocalDateTime.now();
+        for (int index = 0; index < requestedIds.size(); index++) {
+            if (spaceMapper.updateSortOrder(requestedIds.get(index), projectId, floorId, index, now) != 1) {
+                throw new BusinessException("空间排序保存失败");
+            }
+        }
+        projectMapper.bumpSpaceStructureRevision(projectId, now);
+    }
+
+    @Transactional
     public SpaceStructureDto save(String projectId, SpaceStructureDto request) {
         accessService.requirePermission(projectId, OfficeProjectPermission.EDIT);
         if (request == null) {

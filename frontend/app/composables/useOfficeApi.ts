@@ -1,3 +1,4 @@
+import type { CanvasStructureChange, CanvasStructureRestore } from '~/types/workspace'
 import type { ModuleRecommendation, ModuleRecommendationRequest, ModuleProductSelection, ModuleStyleRecommendationRequest } from '~/types/moduleRecommendation'
 import type { LayoutReferenceLegendHint, LayoutReferenceMark, LayoutReferenceSpaceContext } from '~/types/layoutPlanning'
 import type { OfficeObject, CartItem, CustomerComment, Product, ProjectFile, ProjectQuotationPreview, QuotationPricingMode, ProjectQuotationRecord, ProjectQuotationLatest, ProjectQuotationMatch, ConfirmQuotationRequest } from '~/types/office'
@@ -265,6 +266,9 @@ export function useOfficeApi() {
     schemeToken?: string | null
     blank: boolean
     clearCart?: boolean
+    replaceStructureSpaces?: boolean
+    expectedStructureRevision?: number
+    restoreStructure?: CanvasStructureRestore
     expectedCanvasRevision?: number
     expectedCanvasVersion?: string
   }, workspaceId?: string): Promise<CanvasDto | null> {
@@ -289,11 +293,11 @@ export function useOfficeApi() {
   async function saveCanvasAndCart(floorId: string, canvas: Parameters<typeof saveCanvas>[0],
     previousCart: CartItem[], cart: CartItem[]) {
     const toDto = ({ id, productId, zoneId, zoneName, qty }: CartItem): CartDto => ({ lineId: id, productId, zoneId, zoneName, qty })
-    const result = await request<{ canvas: CanvasDto; cart: CartDto[] }>('PUT',
+    const result = await request<{ canvas: CanvasDto; cart: CartDto[]; structureChange?: CanvasStructureChange }>('PUT',
       `/api/v1/office/projects/${encodeURIComponent(floorId)}/canvas/cart-transaction`, {
         canvas, previousCart: previousCart.map(toDto), cart: cart.map(toDto),
       }, undefined, 15_000)
-    return { canvas: result.canvas, cart: result.cart.map(cartItem) }
+    return { ...result, cart: result.cart.map(cartItem) }
   }
 
   function saveCustomerComment(floorId: string, zoneId: string, payload: {

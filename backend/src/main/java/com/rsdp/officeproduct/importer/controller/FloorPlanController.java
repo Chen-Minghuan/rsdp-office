@@ -66,6 +66,9 @@ public class FloorPlanController {
         String baseUrl = ServletUriComponentsBuilder.fromRequestUri(request)
             .replacePath("").toUriString();
         spaceFloorModeService.requireDrawingAllowed(projectId);
+        if (background && cad != null && !cad.isEmpty()) {
+            return Result.ok(floorPlanJobService.startCad(cad, projectId, sourceName, baseUrl));
+        }
         if (background && (cad == null || cad.isEmpty()) && !org.springframework.util.StringUtils.hasText(visionProperties.getUrl())) {
             return Result.ok(floorPlanJobService.start(image, projectId, sourceName, baseUrl, pageNumber));
         }

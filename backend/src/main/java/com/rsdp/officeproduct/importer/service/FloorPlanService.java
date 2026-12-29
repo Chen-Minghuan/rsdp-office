@@ -169,6 +169,22 @@ public class FloorPlanService {
     public record AnalysisWork(String analysisId, Path sourceFile, String filename, String contentType) {}
 
     @Transactional
+    public AnalysisWork beginCadBackground(MultipartFile cad, String projectId, String sourceName, String baseUrl) {
+        if (cad == null || cad.isEmpty()) throw new BusinessException("请上传 CAD 图纸");
+        var work = createWork(null, cad, projectId, sourceName, baseUrl);
+        work.analysis().setRawResult("{\"processing\":{\"stage\":\"QUEUED\"}}");
+        analysisMapper.updateById(work.analysis());
+        Path sourceFile = Paths.get(System.getProperty("user.dir"), UPLOAD_DIR, "cad", work.cadFileKey());
+        return new AnalysisWork(work.analysis().getAnalysisId(), sourceFile, cad.getOriginalFilename(), cad.getContentType());
+    }
+
+    @Transactional
+    public void completeCadBackground(String id, JsonNode raw, String baseUrl) {
+        var analysis = runningAnalysis(id);
+        finishRecognition(analysis, revisionMapper.selectByRevision(id, 1), raw, true, baseUrl);
+    }
+
+    @Transactional
     public AnalysisWork beginBackground(MultipartFile image, String projectId, String sourceName, String baseUrl, int pageNumber) {
         if (image == null || image.isEmpty() || image.getSize() > 50L * 1024 * 1024) throw new BusinessException("请上传不超过 50MB 的图片或 PDF");
         if (pageNumber < 1) throw new BusinessException("PDF 页码必须从 1 开始");
@@ -242,7 +258,7 @@ public class FloorPlanService {
         revisionMapper.updateByRevision(revision);
     }
 
-    private record Work(FloorPlanAnalysis analysis, FloorPlanSceneRevision revision) {}
+    private record Work(FloorPlanAnalysis analysis, FloorPlanSceneRevision revision, String cadFileKey) {}
     private Work createWork(MultipartFile image, MultipartFile cad, String projectId, String sourceName, String baseUrl) {
         requireUploadFloor(projectId);
 
@@ -285,7 +301,7 @@ public class FloorPlanService {
         revision.setCreatedAt(LocalDateTime.now());
         revisionMapper.insert(revision);
 
-        return new Work(analysis, revision);
+        return new Work(analysis, revision, cadObjectKey);
     }
 
     /**
@@ -531,7 +547,9 @@ public class FloorPlanService {
     }
 
     private String saveCadFile(MultipartFile file) {
-        String key = "CAD-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase() + ".dwg";
+        String ext = extension(file.getOriginalFilename());
+        if (!"dwg".equals(ext) && !"dxf".equals(ext)) ext = "dwg";
+        String key = "CAD-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase() + "." + ext;
         Path dir = Paths.get(System.getProperty("user.dir"), UPLOAD_DIR, "cad");
         try {
             if (!Files.exists(dir)) Files.createDirectories(dir);

@@ -4,9 +4,11 @@ import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.rsdp.officeproduct.importer.office.entity.OfficeProjectSpace;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
+import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
 
 import java.time.LocalDateTime;
+import java.util.List;
 
 @Mapper
 public interface OfficeProjectSpaceMapper extends BaseMapper<OfficeProjectSpace> {
@@ -39,6 +41,21 @@ public interface OfficeProjectSpaceMapper extends BaseMapper<OfficeProjectSpace>
     int updateFunctionalZone(@Param("spaceId") String spaceId,
                              @Param("functionalZone") String functionalZone,
                              @Param("updatedAt") LocalDateTime updatedAt);
+
+    @Update("""
+        UPDATE office_project_space
+        SET sort_order = #{sortOrder}, updated_at = #{updatedAt}
+        WHERE space_id = #{spaceId} AND project_id = #{projectId} AND floor_id = #{floorId}
+        """)
+    int updateSortOrder(@Param("spaceId") String spaceId, @Param("projectId") String projectId,
+                        @Param("floorId") String floorId, @Param("sortOrder") int sortOrder,
+                        @Param("updatedAt") LocalDateTime updatedAt);
+
+    @Select("""
+        SELECT zone_id FROM office_project_space_zone
+        WHERE project_id = #{projectId} AND floor_id = #{floorId}
+        """)
+    List<String> legacyZoneIds(@Param("projectId") String projectId, @Param("floorId") String floorId);
 
     @Update("UPDATE office_project_space SET name = #{name} WHERE space_id = #{spaceId}")
     int updateName(@Param("spaceId") String spaceId, @Param("name") String name);

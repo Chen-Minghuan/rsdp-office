@@ -12,11 +12,11 @@
 
 ## 实现
 
-- `SpaceStructureCanvasSynchronizer.syncFloorFromCanvas` 先按 `structureSpaceId`、画布绑定 ID 匹配，再对非文档手画楼层按名称复用未匹配空间（含旧绑定的重识别场景）；删除画布已不存在的旧绑定记录与旧版同名/带序号未绑定副本，保留树内新增的待画规划空间；随后按画布顺序对齐空间名称、功能分区与排序。
+- `SpaceStructureCanvasSynchronizer.syncFloorFromCanvas` 先按 `structureSpaceId`、画布绑定 ID 匹配，再对非文档手画楼层按名称复用未匹配空间（含旧绑定的重识别场景）；删除画布已不存在的旧绑定记录与旧版同名/带序号未绑定副本，保留树内新增的待画规划空间；随后对齐绑定空间的名称与功能分区。
 - 新增 `deleteCanvasZones`：结构树删除已绑定空间时，在最新画布移除对应空间及其中对象、清理或拆分 `office_cart` 共享行，追加画布修订并轮换方案令牌；锁定空间抛出业务错误。
 - `SpaceStructureService.save` 移除“绑定空间必须先到画布删除”的拒绝逻辑，按楼层调用画布删除同步。
 - `SidebarSpacesForFloor` 将任意未绑定结构空间的 `pendingManual` 置为真，结构树删除按钮对所有空间开放并提示画布空间会一起删除；`ProjectSettingsDialog` 在结构保存删除绑定空间后刷新当前画布。
-- 新增启动迁移 `20261222_space_structure_dedupe.sql`：清理非文档手画楼层中与最新画布同名或带 `(N)` 后缀重复的未绑定副本，并安全对齐绑定空间的名称、功能分区与排序。
+- 新增启动迁移 `20261222_space_structure_dedupe.sql`：清理非文档手画楼层中与最新画布同名或带 `(N)` 后缀重复的未绑定副本，并安全对齐绑定空间的名称与功能分区。
 
 ## 验证
 
@@ -24,3 +24,14 @@
 - 前端：`pnpm build`、`node scripts/test-space-structure.mjs`、`node scripts/test-space-categories.mjs`、`e2e:space-structure`、`e2e:functional-zones`、`e2e:space-dialog-interaction` 通过（UI 为模拟 API）。
 - 迁移 SQL 在临时 schema 中验证：删除同名/序号重复副本、对齐绑定空间名称并保留待画空间。
 - 后端全量测试：1,110 项中 1 项环境错误（`LocalCatalogReaderPostgresTest` 删除 `pg_trgm` 被本地 `office` 公共 schema 索引依赖），其余通过；真实后端/数据库联调与人工业务验收未执行。
+
+## PR #143 合并评审修复
+
+- 重识别覆盖在画布与选品事务内检查确认时的项目空间结构版本。版本变化后，确认弹窗列出当前楼层的画布空间和待画空间，重新确认后才应用已有识别结果。首次识别沿用普通同步，保留尚未绘制的规划行。
+- 事务返回替换前后的结构空间快照。撤销与重做检验当前楼层的结构快照，再原子恢复画布、选品与空间行，保留原空间 ID、旧分区绑定、功能分区和排序。期间有新的结构编辑时，撤销或重做返回冲突。
+- 普通画布保存复用既有空间排序，新同步的空间排在已有空间之后。启动清理脚本也沿用用户排序。
+- CAD 任务按账号与楼层记录最新提交，迟到的回执不会改写恢复记录。空间结构的加载和排序回写都核对当前项目，项目切换后的失败不刷新旧项目。
+
+前端生产构建、`test:space-structure` 和 `test:space-categories` 通过。模拟 UI 通过 `e2e:space-tree-reorder`、`e2e:cad-background`、`e2e:overwrite-recognition`、`e2e:overview-upload`、`e2e:vision`、`e2e:space-structure` 与 `e2e:workflows`。隔离 PostgreSQL 上 Java 全量测试共 1,136 项，0 失败、0 错误、7 跳过。未执行真实 CAD 样本、外部识别服务及人工业务验收。
+
+模拟冒烟在进入排版后等待职员桌分类复选框可见时超时，合并前的主线 `83d965e4` 在同一断言复现。

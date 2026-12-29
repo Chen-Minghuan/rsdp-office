@@ -384,11 +384,73 @@ export function sidebarSpacesForFloor(
   const colors = spaceStructureColors(floor, canvasZones).bySpaceId
   const fallback: SpaceColorPair = spaceCategoryColor(DEFAULT_FUNCTIONAL_ZONE)
   const items: SidebarSpaceItem[] = []
-  for (const space of flattenFloorSpaces(floor)) {
+  const ordered = flattenFloorSpaces(floor)
+    .map((space, index) => ({ space, index }))
+    .sort((left, right) => {
+      const leftOrder = left.space.sortOrder
+      const rightOrder = right.space.sortOrder
+      if (leftOrder == null && rightOrder == null) return left.index - right.index
+      if (leftOrder == null) return 1
+      if (rightOrder == null) return -1
+      return leftOrder - rightOrder || left.index - right.index
+    })
+  for (const { space } of ordered) {
     const pair = (space.spaceId ? colors.get(space.spaceId) : undefined) || fallback
     items.push(sidebarItem(space, pair.fill, pair.stroke))
   }
   return items
+}
+
+export function moveSpaceId(
+  order: readonly string[],
+  movingSpaceId: string,
+  targetSpaceId: string,
+  placement: 'before' | 'after',
+): string[] {
+  const next = [...order]
+  if (movingSpaceId === targetSpaceId) return next
+  const fromIndex = next.indexOf(movingSpaceId)
+  const targetIndex = next.indexOf(targetSpaceId)
+  if (fromIndex < 0 || targetIndex < 0) return next
+  next.splice(fromIndex, 1)
+  const nextTargetIndex = next.indexOf(targetSpaceId)
+  next.splice(nextTargetIndex + (placement === 'after' ? 1 : 0), 0, movingSpaceId)
+  return next
+}
+
+export function withFloorSpaceOrder(
+  structure: SpaceStructure,
+  floorId: string,
+  spaceIds: readonly string[],
+): SpaceStructure {
+  const positions = new Map(spaceIds.map((spaceId, index) => [spaceId, index]))
+  const remap = (space: SpaceStructureSpace): SpaceStructureSpace => {
+    const position = space.spaceId ? positions.get(space.spaceId) : undefined
+    return position === undefined ? space : { ...space, sortOrder: position }
+  }
+  return {
+    ...structure,
+    floors: structure.floors.map(floor => floor.floorId !== floorId ? floor : {
+      ...floor,
+      zones: floor.zones.map(zone => ({ ...zone, spaces: zone.spaces.map(remap) })),
+      ungroupedSpaces: floor.ungroupedSpaces.map(remap),
+    }),
+  }
+}
+
+export function orderZonesByStructureFloor<T extends { id: string }>(
+  zones: readonly T[],
+  floor: SpaceStructureFloor | null | undefined,
+): T[] {
+  if (!floor) return [...zones]
+  const ranks = new Map<string, number>()
+  for (const item of sidebarSpacesForFloor(floor)) {
+    if (item.bound && !ranks.has(item.id)) ranks.set(item.id, ranks.size)
+  }
+  return zones
+    .map((zone, index) => ({ zone, index, rank: ranks.get(zone.id) ?? Number.MAX_SAFE_INTEGER }))
+    .sort((left, right) => left.rank - right.rank || left.index - right.index)
+    .map(entry => entry.zone)
 }
 
 function sidebarItem(space: SpaceStructureSpace, color: string, strokeColor: string): SidebarSpaceItem {

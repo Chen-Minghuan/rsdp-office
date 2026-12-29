@@ -11,9 +11,12 @@ export interface StoredRecognitionTask {
   autoApply?: boolean
   overwriteZones?: boolean
   requiresConfirmation?: boolean
+  confirmationMessage?: string
   confirmationRooms?: Array<{ name: string; locked: boolean }>
   /** 用户确认覆盖时的画布内容指纹；期间远端内容变化时须重新确认。 */
   overwriteBaseline?: string
+  /** 用户核对覆盖时读取的项目空间结构版本。 */
+  expectedStructureRevision?: number
   previousAnalysisId?: string
   previousAnalysisPageNumber?: number
   /** 覆盖前画布图纸绑定快照，覆盖成功后用于撤销恢复图纸与识别记录。 */
