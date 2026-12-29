@@ -28,6 +28,47 @@ class RsdpCatalogGatewayTest {
     private final ObjectMapper json = new ObjectMapper();
 
     @Test
+    void selectedProductsRespectHiddenStylesAndReloadRetailWithoutCatalogScan() throws Exception {
+        var client = mock(RsdpClient.class);
+        var gateway = new RsdpCatalogGateway(client, json);
+        String batch = "/api/v1/products/variants/catalog-items?variantId=A&variantId=B";
+        String retail = "/api/v1/products/variants/retail-prices?viewMode=full&variantId=A";
+        when(client.get(batch)).thenReturn(json.readTree("""
+            {"A":{"rspuId":"VISIBLE"},"B":{"rspuId":"HIDDEN"},"C":{"rspuId":"OTHER"}}
+            """));
+        when(client.get(retail)).thenReturn(json.readTree("{\"A\":128}"), json.createObjectNode());
+        var first = gateway.selectedProducts("full", Set.of("A", "B"), Set.of("HIDDEN"), true, Map::of);
+        assertEquals(Set.of("A"), first.keySet());
+        assertEquals(new BigDecimal("128"), first.get("A").getPrice());
+        assertNull(gateway.selectedProducts("full", Set.of("A", "B"), Set.of("HIDDEN"), true, Map::of).get("A").getPrice());
+        verify(client).get(batch);
+        verify(client, times(2)).get(retail);
+        verifyNoMoreInteractions(client);
+    }
+
+    @Test
+    void legacySelectedProductsFetchVariantsOnlyForVisibleSelectedParents() throws Exception {
+        var client = mock(RsdpClient.class);
+        var gateway = new RsdpCatalogGateway(client, json);
+        String parent = "RSPU-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+        String sku = parent + "-V1";
+        String path = "/api/v1/products/variants/catalog-items?variantId=" + sku + "&variantId=V2";
+        when(client.get(path)).thenThrow(new BusinessException(404, "missing"));
+        when(client.get("/api/v1/products?page=1&size=500&viewMode=full&status=active")).thenReturn(json.readTree("""
+            {"total":3,"rows":[{"rspuId":"%s","status":"active"},{"rspuId":"OTHER"},{"rspuId":"OLD"}]}
+            """.formatted(parent)));
+        String variants = "/api/v1/products/" + parent + "/variants";
+        when(client.get(variants)).thenReturn(json.readTree("[{\"variantId\":\"" + sku + "\"},{\"variantId\":\"extra\"}]"));
+        when(client.get("/api/v1/products/OLD/variants")).thenReturn(json.readTree("[{\"variantId\":\"V2\"}]"));
+        var rows = gateway.selectedProducts("full", Set.of(sku, "V2"), Set.of(), false, () -> Map.of("V2", "OLD"));
+        assertEquals(Set.of(sku, "V2"), rows.keySet());
+        assertEquals(1, gateway.selectedProducts("full", Set.of(sku), Set.of(), false, Map::of).size());
+        assertTrue(gateway.selectedProducts("full", Set.of(sku), Set.of(parent), false, Map::of).isEmpty());
+        verify(client).get(variants);
+        verify(client, never()).get("/api/v1/products/OTHER/variants");
+    }
+
+    @Test
     void confirmsLegacyServerBeforeFallingBackFromWrappedBatchError() throws Exception {
         RsdpClient client = mock(RsdpClient.class);
         var gateway = new RsdpCatalogGateway(client, json);

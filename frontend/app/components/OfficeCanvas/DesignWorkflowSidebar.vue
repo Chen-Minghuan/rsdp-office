@@ -7,6 +7,7 @@ import { isCanvasSyncUnsaved, productCanvasEntryBlocker, productCanvasRouteQuery
 const store = useOfficeStore()
 const guard = useRecognitionGuard()
 const router = useRouter()
+const route = useRoute()
 const workspace = useWorkspaceStore()
 
 function enterProductCanvas() {

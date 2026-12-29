@@ -1,3 +1,59 @@
+2026-12-29 [RENDER-039 软装预览即时反馈与后台生成](tasks/RENDER-039-background-decor.md) 两种软装支持点击即站内离页、后台备图和编译、收费前复核及自动查询保存。前端构建、两套效果图模拟 UI、工作流、Java 全量（1299 项，144 跳过）及独立 PostgreSQL 专项通过。冒烟仍停在旧空间编辑文案；未调用真实供应商或进行业务验收。
+
+2026-12-29 [PERF-005 效果图家具核价](tasks/PERF-005-render-prices.md) 已编码待验证：已选规格查询、公共款式并行核价及后台静默更新；真实只读对照响应 701 行缩到 2 行，上游请求 431 次降至 7 次。模拟、构建、Java 完整结果见任务记录。未做登录浏览器联调或生产验收。
+
+2026-12-28 [RENDER-038 当前画布家具 footer](tasks/RENDER-038-product-markers.md#2026-12-28-当前画布家具-footer) 效果图结果区新增固定可见的横向家具栏，复用选品分组与缩略图；同款同尺寸合并并保留数量，不同尺寸分别展示，显示当前选品名称、尺寸与价格。前端构建、家具分组纯函数和效果图完整模拟 UI 回归通过；真实业务画布与后端联调未验收。
+
+2026-12-28 [RENDER-038 效果图商品圆点与价格卡片](tasks/RENDER-038-product-markers.md) 已实现悬停预览、左键锁定与画布外解除、右键查看商品快照详情，工具栏支持重新定位和隐藏或恢复名称与单价。前端构建、效果预览和工作流模拟回归通过；独立冒烟仍在空间编辑旧文案断言失败。未调用付费模型或进行真实业务验收。
+
+2026-12-28 [RENDER-037 Hydrogen 输出截断修复](tasks/RENDER-037-gemini-product-location.md) 已调整预算、推理强度与诊断。三次旧调用均用满 4096 输出 Token，因缺少结束原因不能确认截断。Java 全量 1285 项，1141 通过、144 跳过，0 失败、0 错误；前端构建和效果预览模拟通过。修复后未做真实调用，待验证网关参数和定位效果。
+
+2026-12-28 [RENDER-037 商品定位切换 Gemini 4 Hydrogen](tasks/RENDER-037-gemini-product-location.md) 已实现。整图、局部、历史重定位复用 Nano Banana 3 的 OpenAI 连接，生图与 Qwen 质量审核不变。Java 全量 1269 项，1125 通过、144 跳过、0 失败、0 错误；未用真实成图调用 Hydrogen，待真实样本验收。
+
+2026-12-28 [RENDER-036 商品定位与审核解耦](tasks/RENDER-036-product-location.md) 已实现独立整图定位、密集区域补查、候选分层、诊断统计和历史手动重定位，取代 RENDER-035 的串联核验。Java 全量 1260 项，144 跳过，0 失败、0 错误。前端构建、效果预览及工作流模拟通过；独立冒烟仍在空间编辑旧提示语断言失败。未用真实成图调用付费模型，待真实样本验收。
+
+2026-12-28 [RENDER-035 Gemini 装修选品效果图商品框](tasks/RENDER-035-product-hotspots.md) 已实现同机位投影、成图审核与交互画布。仅绘制通过核验的商品框，未定位实例保留在快照清单。前端构建、3D 单测、效果预览及工作流模拟 UI 通过；独立冒烟在空间编辑旧提示语断言失败。Java 全量复跑 1255 项，144 跳过，0 失败、0 错误。未执行真实计费生图或业务验收。
+
+2026-12-27 [SE-020 产品画布页内效果预览](tasks/SE-020-enter-product-canvas.md#2026-12-27-产品画布页内效果预览) 产品画布确认视角后切换到页内预览，设置与生成记录在右侧，刷新保留预览。移除空间编辑的白模和 AI 快捷入口；正式生成、记录和缩略图跳转到产品画布并复核方案版本。前端构建、路由单测和 8 项模拟 UI 回归通过，未做真实联调、计费生图或业务验收。
+
+2026-12-27 [SE-020 确认视角后打开效果预览](tasks/SE-020-enter-product-canvas.md#2026-12-27-确认视角后打开效果预览) 产品画布右侧「确认视角」保存成功后打开「单空间效果预览」，不自动生图。前端构建和白模模拟 UI 回归通过，未做真实联调或业务验收。
+
+2026-12-27 [RENDER-034 六模式结构化提示词](tasks/RENDER-034-structured-render-prompts.md) 已实现并完成本地契约验证，待真实视觉初筛。固定机位只保留已有剖视，装修分饰面与软装策略，座椅归属存疑时逐件回退。48 组装修模拟提交通过，29 组基线输入配对一致。Java 专项 256 项（1 跳过），全量 1250 项（144 跳过），均 0 失败、0 错误。未执行真实计费生图或业务验收。
+
+2026-12-27 [RENDER-033 Gemini 装修选品固定风格](tasks/RENDER-033-gemini-decor-style.md) 已按空间名称和所选风格追加材质、配色、光照与共同约束，未勾选软装也生效。16 种组合模拟提交通过；Java 全量 1202 项（144 跳过），0 失败、0 错误。未做真实计费生图与视觉验收。
+
+2026-12-27 [RENDER-032 Gemini 装修选品软装动态提示词](tasks/RENDER-032-gemini-soft-decor.md) 已按绿植、墙饰和线性灯勾选项追加软装引导与共用约束。八种组合模拟提交通过；Java 全量 1193 项（144 跳过），0 失败、0 错误。未做真实计费生图与业务验收。
+
+2026-12-27 [RENDER-004 全类型家具聚合与固定视角操作](tasks/RENDER-004-3d-furniture-interaction.md#2026-12-27-全类型家具聚合与固定视角操作) 3D 侧栏合并所有同类型、同图例形态和同尺寸家具，保留逐件选择与属性；内容区独立滚动，产品画布「确认视角 / 重置」固定底部。前端构建、白模与提案册 3D 模拟 UI 回归通过；未做真实后端或业务验收。
+
+2026-12-27 [RENDER-031 Gemini 装修选品朝向核对](tasks/RENDER-031-decor-orientation.md) 已实现四图提交与逐件使用朝向约束。前端构建、效果预览模拟 UI 回归通过；Java 全量 1186 项（144 跳过），0 失败、0 错误。未做真实计费生图与业务验收。
+
+2026-12-27 [RENDER-030 统一效果图提示词编译与提交](tasks/RENDER-030-unified-prompt-compiler.md) 已完成后端重构与本地模拟验证。六种模式统一编译，图号与实际图片同源，保存最终正向文本及私有负向文本。Java 专项 181 项（1 跳过），全量 1175 项（144 跳过），均 0 失败、0 错误。未做真实数据库、供应商联调或业务验收。
+
+2026-12-27 [RENDER-029 已生成效果图下载](tasks/RENDER-029-preview-image-download.md) 已修复本地跨端口下载缺少会话及 401 跨域响应头的问题。Java 专项 11 项、前端构建及模拟 UI 回归通过，待重启后端后用真实登录会话核对。
+
+2026-12-27 [RENDER-028 生图执行、交付与生成策略解耦](tasks/RENDER-028-generation-policy.md) 已完成后端重构和本地模拟验证。协议声明执行方式及补下载支持，生成策略独立，保持前端接口和远程异步流程不变。Java 专项 97 项（1 跳过），全量 1167 项（144 跳过），均 0 失败、0 错误。未做真实数据库、供应商联调或业务验收。
+
+2026-12-27 [RENDER-027 OpenAI 结果补下载](tasks/RENDER-027-openai-download-recovery.md) 已实现并完成本地模拟验证。OpenAI 先保存图片地址，查询时仅补下载，最多 4 次，不重新提交生图。Java 专项 69 项（1 跳过），全量 1155 项（144 跳过），均 0 失败、0 错误。前端构建及模拟效果图 UI 回归通过。未配置 PostgreSQL 测试库，未做真实收费生图、部署或业务验收。
+
+2026-12-26 [RENDER-026 后台生图共享调度器](tasks/RENDER-026-shared-render-scheduler.md) OpenAI、MiniMax 改为单 JVM 共享调度，默认总并发 6、每模型 2、等待 10、排队时限 15 分钟。按行锁领取并核验快照参考图，等待与执行租约分离。专项 66 项通过，Java 全量 1145 项（144 跳过，0 失败、0 错误），两套 Compose 配置检查通过。未做真实生图、生产压测或业务验收。
+
+2026-12-24 [RENDER-021 装修底图＋已选商品使用已保存 3D 机位](tasks/RENDER-021-decor-render.md#2026-12-24-装修底图已选商品改用已保存-3d-机位) MiniMax H3 / `gemini-nano-banana-3` 的 `decor-products` 图1 改为按 localStorage 已存 3D 机位离屏渲染的 Three.js 装修底图（保留装修风格与软装，无保存机位回退默认机位并提示）；图2 由前端传透视像素锚点 `labelPoints`、后端按权威 F 编号绘制为同机位 F 编号图；图3 商品参考板不变。标准多图、单图软装与 Qwen 保留排版不变。`mvn -f backend/pom.xml test` 1119 项（0 失败/0 错误/144 跳过）、前端 `pnpm build`、`pnpm test:furniture3d`、`pnpm e2e:render-preview`（模拟 API + Chromium WebGL，移除脚本内既有失效 `functional-category-workstation` 两行后全流程通过）均通过；真实计费生图与真实账号验收未执行。
+
+2026-12-24 [SE-020 产品画布视角确认与本地记忆](tasks/SE-020-enter-product-canvas.md#2026-12-24-视角确认与本地恢复) `/product-canvas` 右侧边栏底部新增「确认视角」，按工作区+空间键把当前 3D 相机位置与 OrbitControls 目标点写入 localStorage，刷新或离开重进自动恢复；已确认或本地有数据时右侧显示「重置」，点击清除对应缓存、隐藏重置并恢复默认取景。其他复用页面经 `persistCameraView=false` 不受影响。`pnpm test:furniture3d`、`pnpm build`、`pnpm e2e:white-model`、`pnpm e2e:proposal-3d`（均模拟 API）通过，按钮截图已目检；真实账号/后端验收未执行。
+
+2026-12-24 [RENDER-019 适配 OpenAI 接口](tasks/RENDER-019-ttapi-nano-banana-3.md#2026-12-24-适配-openai-接口) 实测 `https://ai2.tokenspace.net.cn` 为 New API 网关（不支持 TTAPI `/gemini/image/*`，key 走 `Bearer` 有效），`gemini-nano-banana-3` 新增 OpenAI `/v1/chat/completions` 后台同步生图模式（`RSDP_RENDER_TTAPI_PROTOCOL=auto` 下非官方 TTAPI 域名默认走 OpenAI，支持多模态数组/Markdown base64/URL 结果转存 PNG 并补写审核），官方 `api.ttapi.org` 保留原异步协议。`mvn -f backend/pom.xml test` 1117 项（0 失败/0 错误/144 跳过）、`pnpm build` 通过；单张合成图真实网关生图成功（12.1s）；读取 `.env` 上传本地商品图的额外多图探针脚本被权限策略拦截未执行，完整浏览器真实账号验收待执行。本机 8082（15:30:11 启动）已加载新类。
+
+2026-12-24 [RENDER-019 TTAPI 请求地址与模型显示名](tasks/RENDER-019-ttapi-nano-banana-3.md#2026-12-24-请求地址改为可配置) 请求基地址默认改为 `https://ai2.tokenspace.net.cn`，新增 `RSDP_RENDER_TTAPI_BASE_URL` 覆盖和 https 校验；`providerBaseUrl` 与结果下载域名使用配置值，界面和错误提示中的模型名改为 `gemini-nano-banana-3`。`mvn -f backend/pom.xml test` 1110 项（0 失败/0 错误/144 跳过）、`pnpm build` 通过；`pnpm e2e:render-preview` 停在既有失效选择器 `functional-category-workstation`，跳过该两行后同一模拟回归通过。真实生图未执行，本地后端未重启。
+
+2026-12-24 [RENDER-004 WASD 替代方向键](tasks/RENDER-004-3d-furniture-interaction.md#2026-12-24-wasd-替代方向键) 3D 视角平移与选中家具微调快捷键由方向键改为 W/A/S/D（Shift 大写键帽同样生效），步长、视角方向换算、输入控件/只读/关闭隔离不变，方向键不再移动。`pnpm test:furniture3d`、`pnpm build`、`pnpm e2e:white-model`、`pnpm e2e:proposal-3d` 通过，UI 为全模拟 API；真实业务验收未执行。
+
+2026-12-23 [RENDER-004 3D 方向键水平移动视角](tasks/RENDER-004-3d-furniture-interaction.md#2026-12-23-方向键水平移动视角) 未选中家具时方向键按当前视角同步平移相机和观察目标，默认/Shift/Alt 为 100/500/10mm；可编辑且选中家具时保留 10/100/1mm 微调，装修预览和只读模式始终平移视角，不写设计数据。`pnpm test:furniture3d`、`pnpm build`、`pnpm e2e:white-model` 通过，UI 为全模拟 API；独立浏览器预览因会话 401 未进入业务页，真实业务验收未执行。
+
+2026-12-23 [SE-020 产品画布默认装修视角](tasks/SE-020-enter-product-canvas.md) `/product-canvas` 打开时默认选择「浅灰商务」与「人眼视角」，无可用取景点时沿用俯视降级；空间编辑和提案册的原始白模默认值不变。前端 `pnpm build`、`pnpm e2e:white-model` 通过，UI 为模拟 API；指定真实空间因会话 401 未做业务验收。
+
+2026-12-23 [SE-020 产品画布接入交互式 3D 白模](tasks/SE-020-enter-product-canvas.md) 独立 `/product-canvas` 内联复用现有 Three.js 白模和同一 Office 画布数据，接通楼层/空间初始化、家具编辑与撤销、选品、AI 概念效果图、只读、关闭返回及 2D 同家具定位；修复画布挂载初始化清除定位选择的竞态。最终前端 `pnpm build`、`e2e:white-model`、`e2e:topbar-nav`、`e2e:workflows` 通过；UI 均为模拟 API。真实预览因会话 401 停留登录页，指定楼层/空间未做真实业务验收，四态入口完整业务区分仍未覆盖。
+
 2026-12-29 合并 PR #143 并修复四项评审问题。覆盖识别核对空间结构版本，撤销恢复被替换的结构行；画布保存沿用空间树排序；CAD 恢复记录只采纳同楼层最新回执；项目切换后屏蔽旧项目排序失败的回写。[SPACE-003 验证记录](tasks/SPACE-003-space-structure-sync.md#pr-143-合并评审修复)。
 
 2026-12-28 PR 分支 `yxj/space-tree-sync-order`（待合并）：① CAD 后台识别对齐 JPG 后台链路（`background=true` 时走 `startCad` 先落盘源文件与 QUEUED 进度再异步调 cad-parser，保留 `.dxf` 后缀与原文件名，任务号在 analyze 返回前切层/离开页面也写入原楼层 sessionStorage 供返回恢复；失败/队列满标记 FAILED）；② 识别覆盖确认时通过画布+选品事务专用 `replaceStructureSpaces` 在同一事务内清空本楼层旧结构空间行并按新画布重建，空间结构树与下方空间规划表只保留本次识别空间（普通保存沿用主线同步规则，不动其他楼层与文档手画楼层）；③ 空间结构树整行鼠标左键拖拽同层排序（5px 阈值区分普通点击、插入位置线、跨层不落点、搜索与只读禁拖），当前楼层下方空间规划表按同一 `sort_order` 联动显示顺序，画布几何与家具不动，排序接口校验 EDIT 权限、结构版本与完整 ID 集合，保存失败回滚。验证：基于最新 `upstream/main`（`83d965e4`）独立隔离，全量 Java **1,135 项通过、0 失败/错误、10 项环境跳过**（全新独立 PostgreSQL 测试库）；`pnpm build`、`test:space-structure` 及模拟 API 的 `e2e:cad-background`、拖拽 e2e、`e2e:overwrite-recognition`、`e2e:space-structure`、`e2e:overview-upload` 通过。`e2e:workflows` 在 `e2e-workflows.mjs:1178`（`project-overview-drawing` 期望 0 实际 1）失败，未改代码的 `upstream/main`（`83d965e4`）基线对照复现完全相同的失败，判定为上游既有基线问题。真实 AI/CAD 外部服务与页面全链路人工联调未执行。
@@ -1582,3 +1638,8 @@ RENDER-011（2026-11-24，实验中）：实现 v9 三图生图输入，F编号�
 ## 2026-12-18 LAYOUT-058 四人桌独立家具模块与图例
 
 - 职员桌目录新增「四人桌（隐藏柜）」2400×1200、「四人桌（不隐藏柜）」2800×1200 与「对桌」1200×1200 三个独立模块（分别计 4/4/2 工位），图例用虚线/实线区分隐藏与外露 400 柜体，四人桌与对桌柜体均用竖边 + 两条折线（隐藏虚线、不隐藏实线），对坐中线避开柜体，画布与白模按实际人数显示座位；对桌图标为左侧对坐虚线与右侧柜体折线条（柜体现改虚线）、不区分柜子是否隐藏，柜体条比例沿用职员直线桌的 24%；四人对桌/对桌续桌被拉开后再贴回相邻桌面会自动重新编组并恢复主续标记。后端匹配识别人位并排除会议桌。四人桌与对桌均只提供左右加号，点击后按实际贴边生成对桌续桌并编入手动组（可连续扩展，组内主续可切换）。手动目录删除「弧形职员L桌」只保留「职员L桌」，旧弧形/圆角 L 模板保留兼容且前端槽位与后端匹配归为同一选品类；职员直线桌上下加号、目录上下贴边放置与拖动贴回重连统一合并为一张对桌模块（进深加倍，行内保留组与主续，独立放置不带组角标；已选品桌保持旧两件单元）；Y 桌三个臂及直线链末端续桌也改为每张单件 1200×1200 对桌模块（沿径向贴边，旧版两张直线桌 Y 链路只读兼容并可从原中心线末端继续扩展）。新增「职员L型对桌」1400×2800 独立模块（两张 L 桌上下镜像拼合、中间虚线接缝、2 工位），扩展沿用职员L桌的上下左右四向与镜像/同向组合，按实际凹形轮廓做占地、碰撞与后端校验；单张 L 桌向上镜像添加、左右镜像拼成横向对桌（2800×1400）、目录贴边或拖动贴回拼成完整轮廓时直接合并为一张职员L型对桌模块，同向并排仍为主续桌（旧版两张 L 桌对桌单元只读兼容），并修复镜像批量左右扩展沿反向局部轴叠回源桌的问题。目录中「对桌」更名「职员直线对桌」，四人桌不再区分隐藏/不隐藏柜只保留一个「职员四人桌」2400×1200（旧不隐藏柜模板保留兼容并隐藏），目录顺序调整为直线对桌排在直线桌下一行、L型对桌排在L桌下一行。选品意图识别与省钱的选品逻辑尚未开始。详见[任务记录](tasks/LAYOUT-058-four-person-desk-module.md)。
+2026-12-26 [RENDER-025 生图协议解耦](tasks/RENDER-025-image-protocols.md) 已完成重构及本地验证。默认 Nano Banana 仅走 OpenAI 兼容中转，TTAPI 专用异步协议独立注册、默认关闭。旧环境变量成组回退，旧 `gemini` 列表和任务映射到 `ttapi`，详见[配置迁移](render-configuration.md#后端配置)。JDK 21 专项 74 项通过，全量 1135 项（0 失败、0 错误、144 跳过）。前端构建、效果图模拟 UI 回归及两套 Compose 校验通过。未执行真实收费生图、账号验收或部署。
+
+2026-12-26 [RENDER-024 生图模型实例](tasks/RENDER-024-image-model-instances.md) 已完成重构及本地验证。`rsdp.render` 按协议分组，每项独立配置 ID、请求名、显示名、地址、密钥和能力。自定义 `providers` 配置需[迁移](render-configuration.md#后端配置)。JDK 21 专项 68 项通过，全量 1129 项（0 失败、0 错误、144 跳过）；前端构建及效果图模拟 UI 回归通过。未做真实收费生图或账号验收。
+
+2026-12-25 [RENDER-023 生图模型统一接入层](tasks/RENDER-023-image-model-adapter.md) 已完成重构和本地验证。`providers.<format>.models` 按格式复用 `RenderImageClient`，模型 ID 同时作为显示名和请求模型名。必须显式选模，不再按域名或旧协议变量切换；原生接口部署需[迁移模型列表与地址](render-configuration.md#后端配置)。保留历史快照读取，补全 OpenAI URL 下载。JDK 21 专项 68 项通过，`mvn -f backend/pom.xml clean test` 1129 项（0 失败、0 错误、144 跳过）。前端构建、`pnpm e2e:render-preview`（模拟 API）与两份 Compose 配置校验通过。未执行真实收费生图、真实账号验收或部署。

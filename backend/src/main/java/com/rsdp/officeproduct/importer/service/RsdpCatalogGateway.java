@@ -33,6 +33,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Set;
 import java.util.StringJoiner;
 import java.util.concurrent.CompletableFuture;
@@ -136,6 +137,51 @@ public class RsdpCatalogGateway {
             }
             return products;
         });
+    }
+
+    public Map<String, OfficeProductDto> selectedProducts(String view, Set<String> ids, Set<String> hidden,
+                                                         boolean retail, Supplier<Map<String, String>> parentHints) {
+        if (ids.isEmpty() || !("full".equals(view) || "managed".equals(view))) return Map.of();
+        return withCatalogCompatibility(true, () -> {
+            var products = loadQuotationProducts(ids);
+            products.values().removeIf(product -> hidden.contains(product.getRspuId()));
+            if ("managed".equals(view)) {
+                products.replaceAll((id, product) -> renderVariant(view, product.getRspuId(), id));
+                products.values().removeIf(java.util.Objects::isNull);
+            }
+            if (retail && !products.isEmpty()) {
+                var prices = loadRetailPrices(view, products.keySet(), true);
+                products.forEach((id, product) -> product.setPrice(prices.get(id)));
+            }
+            return products;
+        }, () -> legacySelectedProducts(view, ids, hidden, retail, parentHints));
+    }
+
+    private Map<String, OfficeProductDto> legacySelectedProducts(String view, Set<String> ids, Set<String> hidden,
+                                                                boolean retail, Supplier<Map<String, String>> parentHints) {
+        var parents = new HashSet<String>();
+        var result = new HashMap<String, OfficeProductDto>();
+        Map<String, String> hints = null;
+        for (String id : ids) {
+            String parent = standardVariantParent(id);
+            if (parent == null) {
+                if (hints == null) hints = parentHints.get();
+                parent = hints.get(id);
+            }
+            if (!StringUtils.hasText(parent) || hidden.contains(parent)) continue;
+            var cached = retail ? null : renderVariants.get(new RenderVariantKey(view, parent, id));
+            if (cached != null) result.put(id, copyProduct(cached));
+            else parents.add(parent);
+        }
+        if (parents.isEmpty()) return result;
+        var summaries = readLegacyProducts(view, true, null).stream()
+            .filter(row -> parents.contains(row.getRspuId())).toList();
+        for (var product : fetchVariants(summaries)) {
+            if (ids.contains(product.getId())) {
+                result.put(product.getId(), rememberRenderVariant(view, product.getRspuId(), product.getId(), product));
+            }
+        }
+        return result;
     }
 
     private Map<String, OfficeProductDto> loadQuotationProducts(Set<String> ids) {
@@ -289,6 +335,11 @@ public class RsdpCatalogGateway {
         if ("none".equals(viewMode) || !StringUtils.hasText(rspuId) || !StringUtils.hasText(variantId)) return null;
         var cached = renderVariants.get(new RenderVariantKey(viewMode, rspuId, variantId));
         if (cached != null) return copyProduct(cached);
+        return refreshRenderVariant(viewMode,rspuId,variantId);
+    }
+
+    public OfficeProductDto refreshRenderVariant(String viewMode, String rspuId, String variantId) {
+        if ("none".equals(viewMode) || !StringUtils.hasText(rspuId) || !StringUtils.hasText(variantId)) return null;
         var products = withCatalogCompatibility(false,
             () -> loadProductPage(viewMode, 1, 1, "", "active", rspuId).rows(),
             () -> readLegacyRenderProduct(viewMode, rspuId));
@@ -314,11 +365,14 @@ public class RsdpCatalogGateway {
     /** Older saved bindings may only carry the SKU. Resolve its parent before scoped validation. */
     public String renderVariantParent(String variantId) {
         if (!StringUtils.hasText(variantId)) return null;
-        if (variantId.matches("RSPU-[0-9a-fA-F-]{36}-V[0-9]+")) {
-            return variantId.substring(0, variantId.lastIndexOf("-V"));
-        }
+        String parent = standardVariantParent(variantId);
+        if (parent != null) return parent;
         var product = loadQuotationProducts(Set.of(variantId)).get(variantId);
         return product == null ? null : product.getRspuId();
+    }
+
+    private String standardVariantParent(String id) {
+        return id != null && id.matches("RSPU-[0-9a-fA-F-]{36}-V[0-9]+") ? id.substring(0, id.lastIndexOf("-V")) : null;
     }
 
     private OfficeProductDto findVariant(List<ProductListItemDto> products, String rspuId, String variantId) {
@@ -345,7 +399,10 @@ public class RsdpCatalogGateway {
     }
 
     private List<OfficeProductDto> fetchOfficeProducts(String viewMode) {
-        List<ProductListItemDto> products = listProducts(viewMode);
+        return fetchVariants(listProducts(viewMode));
+    }
+
+    private List<OfficeProductDto> fetchVariants(List<ProductListItemDto> products) {
         if (products.isEmpty()) {
             return List.of();
         }

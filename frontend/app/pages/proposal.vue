@@ -413,6 +413,9 @@ function latestRender(space: ProposalSpace) {
 function renderStatus(job: RenderPreview | null) {
   if (!job) return '尚未生成'
   if (job.status === 'SUCCEEDED') return '已生成'
+  if (job.status === 'DOWNLOAD_PENDING') return '已生成，等待下载'
+  if (job.status === 'DOWNLOADING') return '已生成，正在下载'
+  if (job.failureStage === 'DOWNLOAD') return '已生成，图片保存失败'
   if (job.status === 'FAILED') return '生成失败'
   return '生成中'
 }
@@ -1003,11 +1006,6 @@ async function saveCustomerComment() {
   }
 }
 
-// 3D 只读查看器的显隐跟随页签；只读，不发起 AI 生图，修改必须回到设计流程
-const modelViewerShow = computed({
-  get: () => selectedDetail.value?.kind === 'render' && renderTab.value === 'model',
-  set: (value: boolean) => { if (!value && renderTab.value === 'model') renderTab.value = 'ai' },
-})
 function onLocateFromProposal() {
   const detail = selectedDetail.value
   if (!detail || detail.kind !== 'render' || !detail.space.zone) return
@@ -1534,7 +1532,7 @@ function detailTitle(detail: Detail | null) {
         </div>
         <template v-if="renderTab === 'model'">
           <div v-if="selectedDetail.space.zone && !selectedDetail.space.preview" class="proposal-3d-host" data-testid="proposal-3d-view">
-            <OfficeCanvasWhiteModelPreview v-model:show="modelViewerShow" :zone-id="selectedDetail.space.zoneId" readonly inline @locate="onLocateFromProposal" />
+            <OfficeCanvasWhiteModelPreview :zone-id="selectedDetail.space.zoneId" readonly @close="renderTab = 'ai'" @locate="onLocateFromProposal" />
           </div>
           <p v-else class="drawer-hint">演示或未绑定空间的条目没有真实设计几何，无法查看交互式 3D 场景。</p>
         </template>

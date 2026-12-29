@@ -8,6 +8,46 @@ export interface RenderPreviewSnapshot {
 export interface RenderSceneReference {
   png: string
   frame: { originX: number; originY: number; scale: number }
+  /** 图1 中各家具标签锚点的像素坐标（1536×1024），供后端按 F 编号绘制同机位编号图。 */
+  labelPoints?: Array<{ furnitureId: string; x: number; y: number }>
+  instanceProjections?: RenderInstanceProjection[]
+}
+
+export type RenderImageBox = [number, number, number, number]
+export type RenderInstanceProjection = { furnitureId: string } & (
+  { visibility: 'VISIBLE'; bbox1000: RenderImageBox } | { visibility: 'NOT_VISIBLE' }
+)
+
+export interface RenderProductHotspots {
+  version: 'product-hotspots-v1' | 'product-hotspots-v2'
+  batchId?: string
+  coordinateSystem: 'IMAGE_1000'
+  status: 'PENDING' | 'READY' | 'PARTIAL' | 'UNAVAILABLE'
+  totalCount: number
+  locatedCount: number
+  candidateCount?: number
+  unlocatedCount?: number
+  rawBoxCount?: number
+  validBoxCount?: number
+  recoveredCount?: number
+  reasonCounts?: Record<string, number>
+  requests?: Array<{ source: 'VISION_FULL' | 'VISION_REGION'; model?: string; providerRequestId?: string; rawBoxCount?: number; validBoxCount?: number; reason?: string }>
+  items: Array<{
+    furnitureId: string
+    furnitureReferenceId: string
+    productReferenceId: string
+    productId: string
+    projectedBbox1000?: RenderImageBox
+    resultBbox1000?: RenderImageBox
+    status: 'PENDING' | 'LOCATED' | 'CANDIDATE' | 'UNLOCATED'
+    source?: 'VISION_VERIFIED' | 'VISION_FULL' | 'VISION_REGION'
+    identityStatus?: 'CONFIRMED' | 'UNCERTAIN'
+    projectionStatus?: 'MATCH' | 'DEVIATION' | 'UNAVAILABLE'
+    iou?: number
+    centerOffset?: number
+    areaRatio?: number
+    reason?: string
+  }>
 }
 
 export interface RenderDecoration {
@@ -28,6 +68,7 @@ export interface RenderPreviewRequest {
   view: 'AUTO' | 'ISOMETRIC' | 'INTERIOR'
   instructions: string
   sceneReference?: RenderSceneReference
+  expectedDecorationRegions?: Array<Array<[number, number]>>
   preserveLayout?: boolean
   decoration?: RenderDecoration
   promptMode?: 'TECHNICAL_V10' | 'CONCISE_V11'
@@ -38,8 +79,27 @@ export interface RenderPreviewRequest {
 }
 
 export interface RenderModelOptions {
-  defaultModel: string | null
   models: string[]
+  options?: RenderModelOption[]
+}
+
+export interface RenderModelOption {
+  id: string
+  label: string
+  format: string
+  alternateFormat?: string | null
+  capabilities: {
+    fixedScene: boolean
+    decoration: boolean
+    decorProducts: boolean
+    decorOrientationPlan?: boolean
+    preserveLayout: boolean
+    instanceAudit: boolean
+    promptExtend: 'DIRECT' | 'AUTOMATIC' | 'NONE'
+    seed: boolean
+    background: boolean
+    maxReferences: number
+  }
 }
 
 export interface RenderQualityAudit {
@@ -126,6 +186,7 @@ export interface RenderProductUnderstanding {
 }
 
 export interface RenderPreview {
+  modelOption?: RenderModelOption
   previewId: string
   zoneId: string
   zoneName: string
@@ -136,7 +197,9 @@ export interface RenderPreview {
   style: string
   view: 'AUTO' | 'ISOMETRIC' | 'INTERIOR'
   instructions: string
-  status: 'SUBMITTING' | 'PENDING' | 'RUNNING' | 'POLLING' | 'SUCCEEDED' | 'FAILED'
+  status: 'SUBMITTING' | 'PENDING' | 'RUNNING' | 'POLLING' | 'DOWNLOAD_PENDING' | 'DOWNLOADING' | 'SUCCEEDED' | 'FAILED'
+  failureStage?: 'DOWNLOAD'
+  generationStage?: 'QUEUED' | 'PREPARING' | 'GENERATING' | 'SAVING'
   decoration?: RenderDecoration
   snapshot: RenderPreviewSnapshot
   stale: boolean
@@ -159,11 +222,16 @@ export interface RenderPreview {
   sourceType?: 'whiteModelView' | 'spaceGuide' | 'sharedThreeScene' | 'decoratedThreeScene'
   viewImageUrl?: string
   productImagesUsed?: boolean
-  generationTiming?: { requestStartedAt: number; submitStartedAt?: number; submittedAt?: number; firstRunningAt?: number; lastPolledAt?: number; providerCompletedAt?: number; readyAt?: number; failedAt?: number; totalMs: number; preparationMs?: number; submitMs?: number; providerMs?: number; downloadMs?: number }
+  generationTiming?: { requestStartedAt: number; submitStartedAt?: number; submittedAt?: number; firstRunningAt?: number; lastPolledAt?: number; providerCompletedAt?: number; readyAt?: number; failedAt?: number; totalMs: number; preparationMs?: number; submitMs?: number; providerMs?: number; downloadMs?: number; guideMs?: number; collectionMs?: number; understandingMs?: number; drawingMs?: number; compilationMs?: number; queueWaitMs?: number }
   generationExperiment?: { promptMode: string; promptVersion: string; referenceMode: string; promptExtend: boolean; promptExtendMode?: string; seed?: number; sampleGroup: string; sampleIndex?: number; planHasInstanceLabels?: boolean }
   auditPending?: boolean
+  locationPending?: boolean
+  locationError?: string
+  canRetryLocation?: boolean
   productReferences?: {
     version: string
+    productHotspots?: RenderProductHotspots
+    previousProductHotspots?: RenderProductHotspots
     furnitureBindings?: Array<{ referenceId: string; furnitureId: string; type: string; location: string; centerX: number; centerY: number; rotation: number; productId: string; productReferenceId: string }>
     items: Array<{
       referenceId: string

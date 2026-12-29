@@ -44,6 +44,7 @@ export function useCatalogSelection() {
       return isCurrent() && await ensureCanvas()
     }
     if (floorId.value && store.initialized && store.workspaceId === floorId.value && store.apiReady) {
+      if (store.catalogStatus === 'idle') void store.loadProductCatalog()
       loadedFloorId.value = floorId.value
       loadError.value = ''
       return true

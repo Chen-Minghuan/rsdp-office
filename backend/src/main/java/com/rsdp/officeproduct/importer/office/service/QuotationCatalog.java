@@ -20,8 +20,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Semaphore;
 import java.util.function.BiFunction;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
@@ -31,6 +33,8 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 class QuotationCatalog {
 
+    private static final int MAX_FLOOR_PRICE_READS = 8;
+    private final Semaphore floorPriceReads = new Semaphore(MAX_FLOOR_PRICE_READS);
     private final RsdpCatalogGateway catalogGateway;
     private final LocalOfficeProductCatalog localCatalog;
     private final OfficeCatalogLinks links;
@@ -67,6 +71,30 @@ class QuotationCatalog {
         };
     }
 
+    List<OfficeProductDto> selectedForFloor(String floorId, String projectId, boolean external) {
+        var selected = pricingService.selectedIds(floorId);
+        if (selected.isEmpty()) return List.of();
+        var rule = pricingService.rules(Set.of(projectId)).get(projectId);
+        if (external && rule == null) return List.of();
+        var visible = new LinkedHashMap<String, OfficeProductDto>();
+        if (external) {
+            localCatalog.selectedForWorkspace(rule.workspaceId(), selected).forEach(row -> visible.put(row.getId(), row));
+        } else {
+            visible.putAll(localCatalog.byVariantReferences(selected));
+        }
+        var sharedIds = new HashSet<>(selected);
+        sharedIds.removeIf(id -> !StringUtils.hasText(id) || LocalProductReference.isLocal(id));
+        if (!sharedIds.isEmpty()) {
+            String view = external ? visibility.externalProjectViewMode(rule.workspaceId()) : visibility.resolveViewMode();
+            if (!"none".equals(view)) {
+                var hidden = external ? links.hiddenForProject(rule.workspaceId()) : links.hiddenRspuIds();
+                visible.putAll(catalogGateway.selectedProducts(view, sharedIds, hidden, rule == null,
+                    () -> pricingService.selectedParents(floorId)));
+            }
+        }
+        return rule == null ? List.copyOf(visible.values()) : floorPrices(rule, visible, visible, external);
+    }
+
     /**
      * 返回独立副本，避免修改上游共享目录缓存。公共库按已选规格核价，避免逐款遍历整库。
      * 厂家业务员只读项目归属区可见的已选规格，公共库开关和同款覆盖均按项目核验。
@@ -99,15 +127,44 @@ class QuotationCatalog {
         }
         var toPrice = new HashMap<>(visible);
         toPrice.keySet().removeIf(id -> !selection && !LocalProductReference.isLocal(id) && !selected.contains(id));
-        var costs = factoryPrices(rule.workspaceId(), toPrice, new HashMap<>());
+        return floorPrices(rule, visible, toPrice, external);
+    }
+
+    private List<OfficeProductDto> floorPrices(OfficePricingService.Rule rule, Map<String, OfficeProductDto> visible,
+                                               Map<String, OfficeProductDto> toPrice, boolean external) {
+        var styles = toPrice.values().stream().map(OfficeProductDto::getRspuId)
+            .filter(id -> StringUtils.hasText(id) && !LocalProductReference.isLocal(id)).distinct().toList();
+        var byProduct = new HashMap<String, Map<String, BigDecimal>>();
+        if (!styles.isEmpty()) {
+            try (var executor = Executors.newFixedThreadPool(MAX_FLOOR_PRICE_READS, Thread.ofVirtual().factory())) {
+                var pending = styles.stream().collect(Collectors.toMap(id -> id,
+                    id -> CompletableFuture.supplyAsync(() -> readFloorStyle(id), executor)));
+                pending.forEach((id, future) -> byProduct.put(id, future.join()));
+            }
+        }
+        var costs = factoryPrices(rule.workspaceId(), toPrice, byProduct);
         return visible.values().stream().map(original -> {
-            OfficeProductDto copy = new OfficeProductDto();
-            BeanUtils.copyProperties(original, copy);
             var cost = costs.get(original.getId());
+            var copy = new OfficeProductDto();
+            BeanUtils.copyProperties(original, copy);
             copy.setPrice(external ? cost : rule.unitPrice(cost));
             copy.setProjectPriced(true);
             return copy;
         }).toList();
+    }
+
+    private Map<String, BigDecimal> readFloorStyle(String rspuId) {
+        try {
+            floorPriceReads.acquire();
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new BusinessException("楼层商品核价中断", interrupted);
+        }
+        try {
+            return factoryPricesForProduct(rspuId);
+        } finally {
+            floorPriceReads.release();
+        }
     }
 
     private Map<String, OfficeProductDto> loadProducts(Set<String> productIds) {

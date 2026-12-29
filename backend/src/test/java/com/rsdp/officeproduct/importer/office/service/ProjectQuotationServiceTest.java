@@ -33,6 +33,11 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -42,6 +47,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -975,6 +981,69 @@ class ProjectQuotationServiceTest {
     }
 
     @Test
+    void selectedCatalogUsesOnlyFloorIdsAndLimitsConcurrentStyleReads() {
+        var rule = new OfficePricingService.Rule("P", "WS", new BigDecimal("1.5"), QuotationPricing.Mode.COEFFICIENT);
+        when(pricing.rules(Set.of("P"))).thenReturn(Map.of("P", rule));
+        var variants = IntStream.range(0, 12).boxed().collect(Collectors.toMap(index -> "V" + index,
+            index -> product("V" + index, "R" + index, "桌", "标准")));
+        variants.put("V12", product("V12", "R0", "桌", "加长"));
+        var local = product("OFFICE-LOCAL-V", "OFFICE-LOCAL-P", "本地桌", "标准");
+        var ids = new java.util.HashSet<>(variants.keySet());
+        ids.add(local.getId());
+        when(pricing.selectedIds("F")).thenReturn(ids);
+        when(localProducts.byVariantReferences(ids)).thenReturn(Map.of(local.getId(), local));
+        when(localProducts.factoryPrices(eq("WS"), any())).thenReturn(Map.of(local.getId(), BigDecimal.TEN));
+        when(visibility.resolveViewMode()).thenReturn("full");
+        when(catalogGateway.selectedProducts(eq("full"), eq(variants.keySet()), eq(Set.of()), eq(false), any())).thenReturn(variants);
+        var active = new AtomicInteger();
+        var peak = new AtomicInteger();
+        var started = new CountDownLatch(8);
+        when(catalogGateway.getFactoryPrices(anyString())).thenAnswer(call -> {
+            peak.accumulateAndGet(active.incrementAndGet(), Math::max);
+            try {
+                assertTrue(Thread.currentThread().isVirtual());
+                started.countDown();
+                assertTrue(started.await(3, TimeUnit.SECONDS));
+                String style = call.getArgument(0);
+                if (style.equals("R1")) throw new BusinessException("单款不可用");
+                return Map.of("V" + style.substring(1), BigDecimal.TEN, "V12", BigDecimal.ONE);
+            } finally {
+                active.decrementAndGet();
+            }
+        });
+        var catalog = new QuotationCatalog(catalogGateway, localProducts, links, visibility, pricing);
+        var rows = catalog.selectedForFloor("F", "P", false).stream().collect(Collectors.toMap(OfficeProductDto::getId, row -> row));
+        assertEquals(ids, rows.keySet());
+        assertEquals(8, peak.get());
+        assertAmount("15", rows.get(local.getId()).getPrice());
+        assertAmount("15", rows.get("V0").getPrice());
+        assertAmount("1.50", rows.get("V12").getPrice());
+        assertNull(rows.get("V1").getPrice());
+        verify(catalogGateway, times(12)).getFactoryPrices(anyString());
+        verify(catalogGateway, never()).listOfficeProducts(anyString());
+        verify(localProducts, never()).list();
+    }
+
+    @Test
+    void selectedCatalogWithoutProjectRuleUsesScopedRetailAndExcludesHiddenProducts() {
+        var catalog = new QuotationCatalog(catalogGateway, localProducts, links, visibility, pricing);
+        when(pricing.selectedIds("F")).thenReturn(Set.of("V", "H"));
+        when(visibility.resolveViewMode()).thenReturn("none", "full");
+        assertTrue(catalog.selectedForFloor("F", "P", false).isEmpty());
+        verifyNoInteractions(catalogGateway);
+        when(links.hiddenRspuIds()).thenReturn(Set.of("HIDDEN"));
+        var desk = product("V", "R", "桌", "标准");
+        desk.setPrice(BigDecimal.TEN);
+        when(catalogGateway.selectedProducts(eq("full"), eq(Set.of("V", "H")), eq(Set.of("HIDDEN")), eq(true), any())).thenReturn(Map.of("V", desk));
+        var rows = catalog.selectedForFloor("F", "P", false);
+        assertEquals(1, rows.size());
+        assertAmount("10", rows.getFirst().getPrice());
+        assertFalse(rows.getFirst().isProjectPriced());
+        assertTrue(catalog.selectedForFloor("F", "P", true).isEmpty());
+        verify(catalogGateway, never()).getFactoryPrices(anyString());
+    }
+
+    @Test
     void externalPublicCostsRequireSelectedVariantAndCurrentDealerCatalogAccess() {
         var rule = new OfficePricingService.Rule("P", "DEALER", new BigDecimal("1.45"), QuotationPricing.Mode.COEFFICIENT);
         when(pricing.rules(Set.of("P"))).thenReturn(Map.of("P", rule));
@@ -999,6 +1068,8 @@ class ProjectQuotationServiceTest {
         var visible = catalog.forFloor("F", "P", List.of(), true, false);
         assertEquals(1, visible.size());
         assertAmount("888", visible.getFirst().getPrice());
+        when(catalogGateway.selectedProducts(eq("full"), eq(Set.of("V")), eq(Set.of()), eq(false), any())).thenReturn(Map.of("V", desk));
+        assertAmount("888", catalog.selectedForFloor("F", "P", true).getFirst().getPrice());
         assertAmount("2250", desk.getPrice());
         verify(visibility, never()).resolveViewMode();
         verify(links, never()).hiddenRspuIds();

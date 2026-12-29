@@ -51,3 +51,18 @@
 「手动空间 9」使用 Nano Banana 3（TTAPI）生成一张「装修底图＋已选商品」。沿用浅灰商务、绿植、墙饰和线性灯。任务 `RPRE-bb14bdbf-bc5b-4231-b2c2-1eea21ba60f7` 保存了装修底图、同机位家具编号图和商品参考板，成图为 1248 × 832 PNG。
 
 以编号图和商品板人工核对，单独横放的 F7 为 P3 双侧柜主管桌，一端是门柜，另一端是三抽柜。F1、F2、F3 保留 P1 浅木桌面、白色单柜和浅色桌腿。F4、F5、F6 保留 P2 深木桌面、深色单抽柜和外露深色桌腿。两排相邻桌面的接缝较浅，但可辨认出各三张职员桌。自动审图也记录了七件商品匹配通过。本次核对覆盖该开放办公区样本的桌型和位置。
+
+## 2026-12-24 装修底图＋已选商品改用已保存 3D 机位
+
+「装修底图＋已选商品」（MiniMax H3 / `gemini-nano-banana-3`，`CONCISE_V11` + `GUIDE_PRODUCT`）的输入改为：
+
+- **图1**：按当前空间 localStorage 中保存的 3D 机位（`cameraView.ts` 的 `rsdp-office:product-canvas-camera-view:<workspace>:<zone>`，仅存相机 `position`/`target`）离屏渲染 Three.js 透视场景（`PerspectiveCamera(45, 1536/1024, 10, 200000)`），仍保留弹窗所选装修风格饰面与绿植/墙饰/线性灯软装。近侧墙按相机与室内中心相对位置做半透明处理，相机在室内（如人眼视角）时不误将后墙透明化。localStorage 没有有效机位时回退 `WhiteModelPreview` 默认取景机位，并在弹窗设置提示与生成后 `notice` 中明确告知。`captureRenderSceneFromCamera` 仅由 `decor-products` 调用；标准多图、单图软装和 Qwen 保留排版仍走原 `captureRenderScene` 固定 45° 正交机位。
+- **图2**：与图1 同机位的 F 编号图。前端用图1 的透视相机把各家具顶面中心投影为 `1536×1024` 像素锚点 `sceneReference.labelPoints`（仅含 `furnitureId`、`x`、`y`），随 `sceneReference` 提交。后端 `RenderPreviewService` 限制该字段仅用于 `decor-products`，校验有限坐标范围、与空间家具一一对应（无未知/重复 ID），F 编号仍由后端 `RenderFurnitureBindings` 权威映射；`RenderSceneGuide.annotate` 新重载按给定像素锚点复用原防重叠徽章与引线绘制。`RenderSceneReference` 对 `labelPoints` 值域的校验前置到 `contentHash` 之前，避免 NaN 触发非业务异常。幂等 `content` 哈希仅在 `labelPoints` 非空时加入该字段，不影响旧请求哈希结构。
+- **图3**：保持 `products.images()` 商品参考板不变；`referenceImages` 顺序与 `generationImages` 角色（`DECORATED_THREE_SCENE`、`FURNITURE_BINDING_GUIDE`、`PRODUCT_BOARD`）不变，历史记录展示和自动核对沿用现有分支。
+
+验证结果（2026-12-24）：
+
+- `mvn -f backend/pom.xml test` 全量 1119 项通过（0 失败、0 错误、144 跳过）；新增测试覆盖给定像素锚点绘制在图2、三图顺序与角色、未知/重复/NaN/超范围/空锚点及非 `decor-products` 模式携带的拒绝。
+- 前端 `pnpm build`、`pnpm test:furniture3d` 通过。
+- `pnpm e2e:render-preview`（构建产物 + 模拟 API，真实 Chromium WebGL 离屏导出）完整通过：覆盖预写 localStorage 机位后 `decor-products` 图1 不同于固定 45° 图、带有效 `labelPoints`，以及清除 localStorage 后回退默认机位并提示。脚本开头原失效的 `functional-category-workstation` 点击与 `apply-layout` 等待两行（当前默认进入混合排版面板，`saved` 已预置家具）一并移除后脚本全流程跑通。
+- 本轮未调用真实 MiniMax / 网关计费生图，未做真实账号端到端业务验收。

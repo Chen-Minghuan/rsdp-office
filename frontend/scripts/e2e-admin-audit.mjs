@@ -317,9 +317,10 @@ try {
     return { x, y, revision: store.canvasRevision }
   })
   const originalFurniture = await readFurniture()
-  await page.getByRole('button', { name: '3D 白模', exact: true }).click()
+  await page.getByRole('link', { name: '产品画布', exact: true }).click()
   const whiteModel = page.getByTestId('white-model-preview')
   await page.locator('[data-testid="white-model-preview"][data-ready="true"]').waitFor()
+  await whiteModel.getByLabel('装修预览风格').selectOption('model')
   assert.equal(await whiteModel.getAttribute('data-readonly'), 'true', '单空间排版中的 3D 白模也必须只读')
   await whiteModel.getByTestId('white-model-select-FURN-AUDIT-1').click()
   assert.equal(await whiteModel.getByTestId('white-model-keyboard-help').count(), 0, '巡查白模不显示移动提示')

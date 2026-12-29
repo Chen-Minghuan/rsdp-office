@@ -3,7 +3,7 @@ server:
 
 spring:
   config:
-    import: optional:file:./.env[.properties],optional:file:../.env[.properties],optional:file:${user.home}/.config/rsdp-office/render-minimax.properties,optional:file:${user.home}/.config/rsdp-office/render-ttapi.properties
+    import: optional:file:./.env[.properties],optional:file:../.env[.properties],optional:file:${user.home}/.config/rsdp-office/render-minimax.properties,optional:file:${user.home}/.config/rsdp-office/render-ttapi.properties,optional:file:${user.home}/.config/rsdp-office/render-openai.properties
   application:
     name: office-product-import
   datasource:
@@ -39,15 +39,52 @@ rsdp:
     bootstrap-username: ${RSDP_BOOTSTRAP_USERNAME:}
     bootstrap-password: ${RSDP_BOOTSTRAP_PASSWORD:}
   render:
-    api-key: ${RSDP_RENDER_API_KEY:${DASHSCOPE_API_KEY:}}
-    base-url: ${RSDP_RENDER_BASE_URL:https://dashscope.aliyuncs.com/api/v1}
-    model: ${RSDP_RENDER_MODEL:qwen-image-3.0}
-    mini-max:
-      api-key: ${RSDP_RENDER_MINIMAX_API_KEY:}
-      base-url: ${RSDP_RENDER_MINIMAX_BASE_URL:https://api.minimax.cn/v1}
-    ttapi:
-      api-key: ${RSDP_RENDER_TTAPI_API_KEY:}
+    scheduler:
+      max-concurrency: ${RSDP_RENDER_MAX_CONCURRENCY:6}
+      default-model-concurrency: ${RSDP_RENDER_MODEL_CONCURRENCY:2}
+      queue-capacity: ${RSDP_RENDER_QUEUE_CAPACITY:10}
+      queue-timeout-seconds: ${RSDP_RENDER_QUEUE_TIMEOUT_SECONDS:900}
+    dashscope:
+      - model-name: qwen-image-3.0
+        base-url: ${RSDP_RENDER_BASE_URL:https://dashscope.aliyuncs.com/api/v1}
+        api-key: ${RSDP_RENDER_API_KEY:${DASHSCOPE_API_KEY:}}
+        sample-group: QWEN
+        preserve-layout: true
+        instance-audit: true
+        max-references: 3
+      - model-name: qwen-image-3.0-pro
+        base-url: ${RSDP_RENDER_BASE_URL:https://dashscope.aliyuncs.com/api/v1}
+        api-key: ${RSDP_RENDER_API_KEY:${DASHSCOPE_API_KEY:}}
+        sample-group: QWEN
+        preserve-layout: true
+        instance-audit: true
+        max-references: 3
+    minimax:
+      - model-name: MiniMax-H3-Image
+        base-url: ${RSDP_RENDER_MINIMAX_BASE_URL:https://api.minimax.cn/v1}
+        api-key: ${RSDP_RENDER_MINIMAX_API_KEY:}
+        sample-group: H3
+        max-references: 3
+      - model-name: MiniMax-H3-Image-Highspeed
+        base-url: ${RSDP_RENDER_MINIMAX_BASE_URL:https://api.minimax.cn/v1}
+        api-key: ${RSDP_RENDER_MINIMAX_API_KEY:}
+        sample-group: H3
+        max-references: 3
+    ttapi: []
+    open-ai:
+      - model-name: gemini-nano-banana-3
+        base-url: ${RSDP_RENDER_OPENAI_BASE_URL:}
+        api-key: ${RSDP_RENDER_OPENAI_API_KEY:}
+        default-base-url: https://ai2.tokenspace.net.cn
+        legacy-connection:
+          base-url: ${RSDP_RENDER_TTAPI_BASE_URL:}
+          api-key: ${RSDP_RENDER_TTAPI_API_KEY:}
+        alternate-format: minimax
+        sample-group: NB3
+        max-references: 16
     storage-directory: ${RSDP_RENDER_STORAGE_DIRECTORY:uploads/render-previews}
+    product-hotspots:
+      reasoning-effort: ${RSDP_RENDER_LOCATION_REASONING_EFFORT:medium}
     product-agent:
       enabled: ${RSDP_RENDER_PRODUCT_AGENT_ENABLED:true}
       max-new-products-per-render: ${RSDP_RENDER_PRODUCT_AGENT_MAX_NEW:4}
@@ -113,3 +150,4 @@ logging:
     com.rsdp.officeproduct.importer: debug
     com.rsdp.officeproduct.importer.office.mapper.OfficeRequirementAttachmentMapper: warn
     com.rsdp.officeproduct.importer.office.mapper.OfficeDesignProjectMapper: warn
+    com.rsdp.officeproduct.importer.office.mapper.RenderPreviewMapper: warn

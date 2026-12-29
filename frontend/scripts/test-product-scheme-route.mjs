@@ -4,7 +4,13 @@ import { stripTypeScriptTypes } from 'node:module'
 
 const source = stripTypeScriptTypes(await readFile(new URL('../app/utils/projectBenchRoutes.ts', import.meta.url), 'utf8'))
 const routes = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'))
-const { productSchemeRoute } = routes
+const { productSchemeRoute, productCanvasRoute } = routes
+const context = { analysisId: 'A', renderExperiment: '1', confirmationId: 'UNTRUSTED', previewId: 'OLD', render: 'formal' }
+const design = { floorId: 'F', zoneId: 'Z', analysisId: 'A', renderExperiment: '1' }
+assert.deepEqual(productCanvasRoute('F', 'Z', context), { path: '/product-canvas', query: design })
+assert.deepEqual(productCanvasRoute('F', 'Z', context, 'concept').query, { ...design, render: 'concept' })
+assert.deepEqual(productCanvasRoute('F', 'Z', context, 'formal', 'P').query, { ...design, render: 'formal', previewId: 'P' })
+assert.deepEqual(productSchemeRoute('F', 'Z', context).query, { ...design, mode: 'design', view: 'products' })
 
 const withContext = productSchemeRoute('FLOOR-1', 'ROOM-1', {
   analysisId: 'ANALYSIS-1',

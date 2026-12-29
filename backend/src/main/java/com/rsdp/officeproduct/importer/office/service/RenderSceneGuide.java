@@ -1,6 +1,7 @@
 package com.rsdp.officeproduct.importer.office.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.rsdp.officeproduct.importer.office.dto.RenderPreviewRequest;
 import javax.imageio.ImageIO;
 import java.awt.*;
 import java.awt.geom.*;
@@ -68,6 +69,19 @@ public final class RenderSceneGuide {
 
     static RenderedGuide annotate(RenderSceneReference capture,RenderSpatialControl.Prepared spatial) {
         return encode(capture.image(),drawLabels(capture.image(),furnitureBlocks(spatial),spatial.guideFrame()));
+    }
+
+    /** Draws F badges at caller-projected pixel anchors on a custom-camera capture, keeping backend F numbering. */
+    static RenderedGuide annotate(RenderSceneReference capture,RenderSpatialControl.Prepared spatial,List<RenderPreviewRequest.SceneReference.LabelPoint> points) {
+        Map<String,Point2D.Double> anchors=new HashMap<>();
+        for(var point:points) anchors.put(point.furnitureId(),new Point2D.Double(point.x(),point.y()));
+        List<Block> blocks=new ArrayList<>();
+        for(var item:spatial.furniture()) {
+            Point2D.Double anchor=anchors.get(item.furnitureId());
+            if(anchor==null)continue;
+            blocks.add(new Block(item.worldGroundPolygon(),item.heightMm(),new Color(221,229,228),item.centerXmm()+item.centerYmm(),item.referenceId(),item.furnitureId(),anchor));
+        }
+        return encode(capture.image(),drawLabels(capture.image(),blocks,new RenderSpatialControl.Frame(1,0,0,false)));
     }
 
     private static List<Block> furnitureBlocks(RenderSpatialControl.Prepared spatial) {

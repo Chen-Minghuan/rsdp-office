@@ -47,14 +47,6 @@ async function mockApi(context, role) {
     if (path === '/api/v1/office/projects') return ok(dataEntry ? [] : [project])
     if (path === '/api/v1/office/projects/budgets') return ok({})
     if (path === '/api/v1/office/projects/FLOOR-NAV/canvas') return ok(route.request().method() === 'GET' ? canvas : null)
-    if (path === '/api/v1/office/floors/FLOOR-NAV/product-canvas') return ok({
-      projectId: 'PROJECT-NAV', projectName: '导航测试项目', floorId: 'FLOOR-NAV', floorName: '1F',
-      zoneId: 'NAV-ROOM', zoneName: '导航测试房间', revision: 5, schemeToken: 'NAV-SCHEME',
-      scheme: { activeSlot: 'A', confirmedSlot: null, confirmed: false, slots: ['A'] },
-      readOnly: false, reviewConfirmed: true, layoutConfirmed: true, blocker: null, canFormalSelect: true,
-      furniture: [{ id: 'NAV-DESK', label: '办公桌', x: 2500, y: 2500, w: 1200, h: 600, rotation: 0,
-        layoutConfirmed: true, productId: null, productName: null, variantName: null, price: null, imageUrl: null }],
-    })
     if (path === '/api/v1/products/capabilities') return ok({ managed: true })
     if (path === '/api/v1/products/page') return ok({ rows: [], total: 0, catalogTotal: 0, activeTotal: 0, page: 1, size: 20 })
     if (path === '/api/v1/products/browse') return ok({ rows: [], total: 0, catalogTotal: 0, localTotal: 0, canManageLocal: dataEntry })
@@ -149,22 +141,20 @@ try {
   await page.getByText('功能敬请期待', { exact: false }).waitFor()
   assert.equal(await bookLink.getAttribute('aria-current'), 'page', '提案册页应高亮提案册入口')
 
-  await productCanvas.click()
-  await page.waitForURL(url => url.pathname === '/product-canvas')
-  await page.getByTestId('product-canvas-page').waitFor()
-  await page.getByRole('heading', { name: '产品画布', exact: true }).waitFor()
-  await page.getByTestId('product-canvas-content').waitFor()
-  assert.equal(await page.getByTestId('product-canvas-room-select').inputValue(), 'NAV-ROOM', '产品画布应带入当前房间')
-  assert.equal(await page.getByText('敬请期待', { exact: false }).count(), 0, '产品画布不再显示占位文案')
-  assert.equal(await productCanvas.getAttribute('aria-current'), 'page', '产品画布页应高亮产品画布入口')
-
   const expectProductCanvas = async entry => {
     await entry.click()
-    await page.waitForURL(url => url.pathname === '/product-canvas' && url.searchParams.get('floorId') === 'FLOOR-NAV')
+    await page.waitForURL(url => url.pathname === '/product-canvas' && url.searchParams.get('floorId') === 'FLOOR-NAV'
+      && url.searchParams.get('zoneId') === 'NAV-ROOM')
     await page.getByTestId('product-canvas-page').waitFor()
-    await page.getByTestId('product-canvas-content').waitFor()
-    assert.equal(new URL(page.url()).searchParams.get('zoneId'), 'NAV-ROOM', '进入产品画布应带入房间上下文')
+    const preview = page.getByTestId('white-model-preview')
+    await preview.waitFor()
+    await page.waitForFunction(() => document.querySelector('[data-testid="white-model-preview"]')?.dataset.ready === 'true', undefined, { timeout: 15000 })
+    assert.equal(await preview.getAttribute('data-furniture'), '1', '产品画布应显示当前空间的真实家具')
+    await page.getByRole('heading', { name: '3D 空间预览 · 导航测试房间', exact: true }).waitFor()
   }
+  await expectProductCanvas(productCanvas)
+  assert.equal(await productCanvas.getAttribute('aria-current'), 'page', '产品画布页应高亮产品画布入口')
+
   await page.goto(baseUrl + '/canvas?floorId=FLOOR-NAV', { waitUntil: 'networkidle' })
   await expectProductCanvas(page.getByTestId('enter-product-canvas'))
   await page.goto(baseUrl + '/canvas?floorId=FLOOR-NAV&mode=design&zoneId=NAV-ROOM&view=products', { waitUntil: 'networkidle' })

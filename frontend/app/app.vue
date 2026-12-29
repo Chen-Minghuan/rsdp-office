@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { projectBenchPath } from '~/utils/projectBenchRoutes'
+import { isRenderPage, projectBenchPath } from '~/utils/projectBenchRoutes'
 import { projectPermissionsFor } from '~/utils/projectPermissions'
 import { authEnabled } from '~/composables/useAuth'
 
-const { isDataEntry, storageScope, user } = useAuth()
+const { isDataEntry, storageScope, sessionGeneration, user } = useAuth()
 const store = useOfficeStore()
 const workspace = useWorkspaceStore()
 const sidebarCollapsed = useState('app-sidebar-collapsed', () => false)
@@ -15,6 +15,7 @@ const isLoginPage = computed(() => route.value.name === 'login')
 const isHomepage = computed(() => route.value.name === 'home')
 const isSpatialWorkbench = computed(() => route.value.path === '/spatial-canvas')
 const isProposalPage = computed(() => route.value.path === '/proposal')
+const renderPage = computed(() => isRenderPage(route.value))
 const isProjectPage = computed(() => isProjectBench.value || isProjectWorkflow.value)
 const pageKey = computed(() => route.value.path === '/proposal' ? '/proposal' : isProjectWorkflow.value ? workspace.currentFloorId : route.value.path)
 const floorPending = computed(() => route.value.path !== '/proposal' && isProjectWorkflow.value &&
@@ -56,21 +57,23 @@ watch(() => route.value.path, path => {
   sidebarCollapsed.value = path === '/proposal'
 }, { immediate: true })
 let priceRefreshTimer: number | undefined
-function refreshPricing() {
+let pricingChanged = false
+function refreshPricing(invalidate = false) {
   window.clearTimeout(priceRefreshTimer)
+  const changed = pricingChanged
+  pricingChanged = false
   if (!store.workspaceId || store.workspaceId !== workspace.currentFloorId) return
-  if (route.value.name === 'proposal' && route.value.query.preview !== '1') void store.loadProductCatalog(true)
-  else void store.refreshProductCatalog()
+  if (invalidate) void store.refreshProductCatalog(renderPage.value)
+  else void store.loadProductCatalog(true, renderPage.value, changed)
 }
 
-function schedulePriceRefresh() {
-  // 合并本页保存、推送和返回前台时相邻的事件。切换账号、楼层或页面后丢弃旧请求。
+function schedulePriceRefresh(event?: Event) {
+  if (event?.type === 'office:pricing-changed') pricingChanged = true
   const scope = storageScope.value
   const floorId = workspace.currentFloorId
-  const path = route.value.fullPath
   window.clearTimeout(priceRefreshTimer)
   priceRefreshTimer = window.setTimeout(() => {
-    if (scope === storageScope.value && floorId === workspace.currentFloorId && path === route.value.fullPath) {
+    if (scope === storageScope.value && floorId === workspace.currentFloorId) {
       refreshPricing()
     }
   }, 80)
@@ -92,10 +95,10 @@ function recheckPricing() {
   if (document.hidden) return
   const crossedMidnight = Date.now() >= nextMidnight
   schedulePriceCheck()
-  if (isLoginPage.value || isDataEntry.value || workspace.switching) return
+  if (isLoginPage.value || isDataEntry.value || (workspace.switching && !crossedMidnight)) return
   // 跨日时必须立即作废昨天仍在途的查询。
-  if (crossedMidnight) refreshPricing()
-  else if (store.catalogStatus !== 'loading') schedulePriceRefresh()
+  if (crossedMidnight) refreshPricing(true)
+  else schedulePriceRefresh()
 }
 onMounted(() => {
   void initializeWorkspace()
@@ -112,7 +115,17 @@ onBeforeUnmount(() => {
   window.removeEventListener('office:pricing-changed', schedulePriceRefresh)
 })
 watch(() => route.value.name === 'proposal' && route.value.query.preview !== '1', entering => {
-  if (entering && floorReady.value) recheckPricing()
+  if (entering && floorReady.value && store.catalogStatus !== 'idle' && store.catalogStatus !== 'loading') recheckPricing()
+})
+watch([storageScope, sessionGeneration, () => workspace.currentFloorId], () => {
+  window.clearTimeout(priceRefreshTimer)
+  pricingChanged = false
+  store.invalidateProductCatalog()
+}, { flush: 'sync' })
+watch([renderPage, isProjectWorkflow, floorReady], ([selectedOnly, workflow, ready]) => {
+  if (!workflow || !ready) return
+  const missing = selectedOnly ? !store.selectedCatalog && store.catalogStatus !== 'ready' : store.catalogStatus === 'idle'
+  if (missing) void store.loadProductCatalog(false, selectedOnly)
 })
 watch([() => route.value.path, isProjectWorkflow], () => { void initializeWorkspace() })
 </script>
