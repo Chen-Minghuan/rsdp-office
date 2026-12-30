@@ -47,7 +47,7 @@ class RenderProductLocationServiceTest {
         when(models.resolve("studio", route)).thenReturn(vision);
         when(vision.settings()).thenReturn(new VisionModel.Settings("studio", "custom-vl", null, "openAI", "https://relay.test", "key", true));
         var image = new byte[120];
-        var missingGuide = service.locate(pending, image, null, Long.MAX_VALUE, "studio", route);
+        var missingGuide = service.locate(pending, () -> image, () -> null, Long.MAX_VALUE, "studio", route);
         assertEquals("REQUEST_REJECTED", missingGuide.path("reason").asText());
         assertEquals("studio", missingGuide.at("/requests/0/modelId").asText());
         assertEquals("openAI", missingGuide.at("/requests/0/protocol").asText());
@@ -63,7 +63,7 @@ class RenderProductLocationServiceTest {
         when(vision.recognize(any())).thenReturn(new VisionResult(content, "custom", "req", json.createObjectNode()));
         for (boolean missing : List.of(true, false)) {
             if (!missing) content.putObject("items");
-            var result = service.locate(pending, image, image, Long.MAX_VALUE, "studio", route);
+            var result = service.locate(pending, () -> image, () -> image, Long.MAX_VALUE, "studio", route);
             assertEquals("INVALID_RESPONSE", result.path("reason").asText());
             assertFalse(result.toString().contains("private"));
             assertEquals("studio", result.at("/requests/0/modelId").asText());
@@ -74,6 +74,28 @@ class RenderProductLocationServiceTest {
         }
     }
 
+    @Test void failedImageReadsKeepKnownDiagnosticsAndNeverInvokeVision() {
+        var pending = json.createObjectNode();
+        pending.putArray("items").addObject().put("furnitureReferenceId","F1");
+        when(models.resolve("studio",route)).thenReturn(vision);
+        when(vision.settings()).thenReturn(new VisionModel.Settings("loc","custom-vl",null,"openAI","https://relay.test","key",true));
+        properties.getProductHotspots().setReasoningEffort(" HIGH ");
+        java.util.function.Supplier<byte[]> broken = () -> { throw new com.rsdp.officeproduct.importer.common.BusinessException("private path"); };
+        for (boolean first : List.of(true,false)) {
+            var result = service.locate(pending,first ? broken : () -> new byte[120],broken,Long.MAX_VALUE,"studio",route);
+            var report = result.at("/requests/0");
+            assertEquals("UNAVAILABLE",report.path("reason").asText());
+            assertEquals("loc",report.path("modelId").asText());
+            assertEquals("custom-vl",report.path("model").asText());
+            assertEquals("high",report.path("reasoningEffort").asText());
+            assertEquals(16384,report.path("maxTokens").asInt());
+            assertTrue(report.has("elapsedMs"));
+            assertFalse(report.has("httpStatus") || report.has("providerRequestId") || report.has("promptTokens"));
+            assertFalse(result.toString().contains("private"));
+        }
+        verify(vision,never()).recognize(any());
+    }
+
     @Test void unknownInstanceFailureRecordsRequestedModelIdInRequests() {
         var pending = json.createObjectNode();
         pending.putArray("items").addObject().put("furnitureReferenceId", "F1");
@@ -81,7 +103,7 @@ class RenderProductLocationServiceTest {
         var realResolver = new RenderLocationModelResolver(properties, new VisionModelResolver(registry));
         properties.getProductHotspots().setModelId("missing-instance");
         var locator = new RenderProductLocationService(realResolver, hotspots, properties);
-        var result = locator.locate(pending, new byte[120], new byte[120], Long.MAX_VALUE, "studio", route);
+        var result = locator.locate(pending, () -> fail("不应读图"), () -> fail("不应读图"), Long.MAX_VALUE, "studio", route);
         assertEquals("UNAVAILABLE", result.path("reason").asText());
         assertEquals("missing-instance", result.at("/requests/0/modelId").asText());
         assertEquals("UNAVAILABLE", result.at("/requests/0/reason").asText());
@@ -138,12 +160,12 @@ class RenderProductLocationServiceTest {
         server.expect(requestTo(url)).andExpect(jsonPath("$.max_tokens").value(8192))
             .andRespond(withStatus(HttpStatus.TOO_MANY_REQUESTS));
         var image = png(1200, 800);
-        var failed = locator.locate(pending, image, image, Long.MAX_VALUE, gateway.getModelName(), route);
+        var failed = locator.locate(pending, () -> image, () -> image, Long.MAX_VALUE, gateway.getModelName(), route);
         assertEquals("TOKEN_LIMIT", failed.path("reason").asText());
         assertEquals(25, failed.at("/reasonCounts/TOKEN_LIMIT").asInt());
         assertEquals("length", failed.at("/requests/0/finishReason").asText());
         assertFalse(failed.toString().contains("private"));
-        var complete = locator.locate(pending, image, image, Long.MAX_VALUE, gateway.getModelName(), route);
+        var complete = locator.locate(pending, () -> image, () -> image, Long.MAX_VALUE, gateway.getModelName(), route);
         assertEquals(gateway.getModelName(), complete.at("/requests/0/modelId").asText());
         assertEquals("openAI", complete.at("/requests/0/protocol").asText());
         assertEquals("gemini-4-hydrogen", complete.at("/requests/0/requestedModel").asText());
@@ -154,7 +176,7 @@ class RenderProductLocationServiceTest {
         for (int index = 0; index < 25; index++) {
             assertEquals(items.get(index).path("projectedBbox1000"), complete.path("items").get(index).path("resultBbox1000"));
         }
-        var partial = locator.locate(pending, image, image, Long.MAX_VALUE, gateway.getModelName(), route);
+        var partial = locator.locate(pending, () -> image, () -> image, Long.MAX_VALUE, gateway.getModelName(), route);
         assertEquals(24, partial.path("locatedCount").asInt());
         assertEquals("RATE_LIMITED", partial.at("/requests/1/reason").asText());
         assertEquals("F25", partial.at("/requests/1/targets/0").asText());
@@ -205,7 +227,9 @@ class RenderProductLocationServiceTest {
             assertEquals(345, ImageIO.read(new ByteArrayInputStream(images.getLast())).getHeight());
             return new VisionResult(region, "gemini-4-hydrogen", "crop", json.createObjectNode());
         }).thenThrow(new IllegalStateException());
-        var result = service.locate(pending, png(2000,1000), png(1200,600), Long.MAX_VALUE, "studio", route);
+        var image = png(2000,1000);
+        var guide = png(1200,600);
+        var result = service.locate(pending, () -> image, () -> guide, Long.MAX_VALUE, "studio", route);
         verify(models).resolve("studio", route);
         verify(vision).recognize(argThat(request -> request.maxTokens() == 16384));
         verify(vision,times(2)).recognize(argThat(request -> request.maxTokens() == 8192));

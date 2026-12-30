@@ -69,7 +69,7 @@ public final class RenderImageModelRegistry implements DisposableBean {
         String label = Objects.requireNonNullElse(definition.getModelLabel(), name).strip();
         String alternate = definition.getAlternateFormat();
         if (alternate != null) alternate = migratedFormat(alternate);
-        var capabilities = restrict(definition, factory.supported());
+        var capabilities = restrict(definition, factory.supported(), id, name);
         var option = new Option(id, label.isEmpty() ? name : label, canonicalFormat(factory.format()), alternate,
             capabilities, Objects.requireNonNull(factory.executionMode()), factory.supportsDeferredDownload(),
             capabilities.decorProducts() && "gemini-nano-banana-3".equals(name));
@@ -97,13 +97,19 @@ public final class RenderImageModelRegistry implements DisposableBean {
         return "openai".equals(format) ? "openAI" : format;
     }
 
-    private static Capabilities restrict(ModelConfig model, Capabilities supported) {
+    private static Capabilities restrict(ModelConfig model, Capabilities supported, String id, String name) {
         int max = Objects.requireNonNullElse(model.getMaxReferences(), supported.maxReferences());
         boolean decoration = Objects.requireNonNullElse(model.getDecoration(), supported.decoration());
         boolean products = Objects.requireNonNullElse(model.getDecorProducts(), decoration && max >= 3 && supported.decorProducts());
         boolean preserve = Objects.requireNonNullElse(model.getPreserveLayout(), supported.preserveLayout());
         boolean instanceAudit = Objects.requireNonNullElse(model.getInstanceAudit(), supported.instanceAudit());
         boolean seed = Objects.requireNonNullElse(model.getSeed(), supported.seed());
+        if (preserve && !instanceAudit) {
+            throw new IllegalArgumentException("生图模型 [" + id + "] 能力配置冲突：preserve-layout=true 要求 instance-audit=true");
+        }
+        if (products && "gemini-nano-banana-3".equals(name) && max < 4) {
+            throw new IllegalArgumentException("生图模型 [" + id + "] 能力配置冲突：decor-products=true 要求 max-references 至少为 4");
+        }
         if (max < 2 || max > supported.maxReferences() || decoration && !supported.decoration()
             || products && (!supported.decorProducts() || !decoration || max < 3)
             || preserve && !supported.preserveLayout() || seed && !supported.seed()) {

@@ -127,6 +127,27 @@ class RenderImageModelRegistryTest {
         assertThrows(IllegalArgumentException.class, () -> new RenderImageModelRegistry(properties, factories));
     }
 
+    @Test void rejectsConflictingCapabilitiesBeforeCreatingClients() {
+        var properties = new RenderProperties();
+        var qwen = model("audit-id", "qwen-image-3.0", "example");
+        properties.getDashscope().add(qwen);
+        qwen.setInstanceAudit(false);
+        var conflict = assertThrows(IllegalArgumentException.class, () -> new RenderImageModelRegistry(properties, factories));
+        assertTrue(conflict.getMessage().contains("audit-id") && conflict.getMessage().contains("instance-audit"));
+        assertFalse(conflict.getMessage().contains("test-secret"));
+        qwen.setPreserveLayout(false);
+        new RenderImageModelRegistry(properties, factories).destroy();
+        qwen.setInstanceAudit(true);
+        new RenderImageModelRegistry(properties, factories).destroy();
+        var banana = model("studio", "gemini-nano-banana-3", "example");
+        properties.getOpenAi().add(banana);
+        banana.setMaxReferences(3);
+        var capacity = assertThrows(IllegalArgumentException.class, () -> new RenderImageModelRegistry(properties, factories));
+        assertTrue(capacity.getMessage().contains("studio") && capacity.getMessage().contains("max-references"));
+        banana.setDecorProducts(false);
+        new RenderImageModelRegistry(properties, factories).destroy();
+    }
+
     @Test void bindsApplicationYamlWithOnlyTestCredentials() throws Exception {
         var environment = new MockEnvironment().withProperty("RSDP_RENDER_API_KEY", "test-qwen")
             .withProperty("RSDP_RENDER_MAX_CONCURRENCY", "8").withProperty("RSDP_RENDER_MODEL_CONCURRENCY", "3")

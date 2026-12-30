@@ -10,7 +10,6 @@ public class RenderPreviewRequest {
     private String zoneId;
     private Integer canvasRevision;
     private String confirmationId;
-    /** Optional model selected in the render dialog. Older callers use the configured default. */
     private String model;
     /** Compared with saved server geometry, never trusted as the source of the render. */
     private JsonNode expectedSnapshot;

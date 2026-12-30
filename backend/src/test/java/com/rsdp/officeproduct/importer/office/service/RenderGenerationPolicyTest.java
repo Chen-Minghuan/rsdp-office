@@ -115,7 +115,7 @@ class RenderGenerationPolicyTest {
         request.setReferenceMode("GUIDE_PRODUCT");
         assertTrue(resolve(model).decorOrientationPlan());
         config.setMaxReferences(3);
-        assertTrue(assertThrows(BusinessException.class, () -> resolve(model)).getMessage().contains("4 张参考图"));
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> resolve(model)).getMessage().contains("max-references"));
     }
 
     @Test void decorationRequiresFixedCaptureAndAcceptsSingleOrProductModesOnly() {

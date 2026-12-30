@@ -24,7 +24,7 @@ final class RenderLocationModelResolver {
 
         String format = route.path("format").asText(route.path("protocol").asText());
         String gatewayId = "ttapi".equalsIgnoreCase(format) || "gemini".equalsIgnoreCase(format)
-            ? route.path("modelName").asText() : renderId;
+            ? route.path("modelName").asText(renderId) : renderId;
         var gateway = properties.getOpenAi().stream()
             .filter(config -> config.getModelName() != null && LEGACY_GATEWAY.equals(config.getModelName().strip()))
             .filter(config -> Objects.requireNonNullElse(config.getModelId(), LEGACY_GATEWAY).strip().equals(gatewayId))

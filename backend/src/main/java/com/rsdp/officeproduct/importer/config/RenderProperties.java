@@ -41,13 +41,7 @@ public class RenderProperties {
         @Override public String toString() { return "Connection[redacted]"; }
 
         public boolean validHttps() {
-            try {
-                var uri = java.net.URI.create(baseUrl);
-                return "https".equals(uri.getScheme()) && uri.getHost() != null && uri.getUserInfo() == null
-                    && uri.getQuery() == null && uri.getFragment() == null;
-            } catch (IllegalArgumentException invalid) {
-                return false;
-            }
+            return ModelEndpoint.validHttps(baseUrl);
         }
     }
 

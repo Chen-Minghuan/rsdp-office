@@ -95,6 +95,7 @@ try {
     if (path.endsWith('/render-previews')) {
       if (req.method() === 'GET') return respond(jobs)
       const body = req.postDataJSON()
+      assert.ok(modelOptions.some(option => option.id === body.model), '每次生图必须提交明确模型实例 ID')
       attemptedIds.push(body.clientChangeId)
       if (byChange.has(body.clientChangeId)) return respond(byChange.get(body.clientChangeId))
       submissions.push(body)
@@ -279,6 +280,24 @@ try {
   assert.match(await priceRow.innerText(), /¥15,300/)
   assert.deepEqual(catalogReads, ['selected', 'selected'], '跨日立即重查，旧结果不得覆盖新价格')
   await checkPrices.close()
+  const legacy = await context.newPage()
+  await legacy.addInitScript(key => sessionStorage.setItem(key, JSON.stringify({ clientChangeId: 'old-unknown' })),
+    `rsdp-render-request:MOCK-USER:${floorId}:${zone.id}`)
+  await legacy.goto(canvasUrl + '&render=concept', { waitUntil: 'networkidle' })
+  await legacy.getByText(/旧请求缺少模型 ID，请先核对历史任务/).waitFor()
+  const legacyModel = legacy.getByLabel('生成模型', { exact: true })
+  assert.equal(await legacyModel.inputValue(), '')
+  const legacySubmit = legacy.getByRole('button', { name: '生成效果预览', exact: true })
+  assert.ok(await legacySubmit.isDisabled())
+  await legacyModel.selectOption('qwen-image-3.0')
+  const cancelNewTask = legacy.waitForEvent('dialog').then(async dialog => {
+    assert.match(dialog.message(), /核对历史任务.*新的收费任务/)
+    await dialog.dismiss()
+  })
+  await legacySubmit.click()
+  await cancelNewTask
+  assert.equal(attemptedIds.length, 0)
+  await legacy.close()
   saved.objects[1] = furniture
   catalogReads.length = 0
   catalogPrice = 14800
@@ -828,6 +847,7 @@ try {
   await checkPlacement()
 
   const retryLocation = async () => {
+    const attemptsBefore = attemptedIds.length
     const confirmLocation = page.waitForEvent('dialog', { timeout: 5000 }).then(async dialog => {
       assert.match(dialog.message(), /可能产生费用.*最多两次局部识别/)
       await dialog.accept()
@@ -839,6 +859,7 @@ try {
     await waiting.waitFor()
     assert.ok(await waiting.isDisabled())
     await marker.waitFor()
+    assert.equal(attemptedIds.length, attemptsBefore, '重新定位历史成图不提交生图')
   }
   await retryLocation()
   const candidate = canvas.locator('.marker.candidate')

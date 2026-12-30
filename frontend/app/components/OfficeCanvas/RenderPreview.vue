@@ -297,6 +297,7 @@ let sequence = 0
 let timer: ReturnType<typeof setTimeout> | undefined
 // Persist an uncertain submission's ID across reopening/reload. Retrying it cannot create a second billed task.
 let pending: RenderPreviewRequest | null = null
+const missingPendingModel = ref(false)
 
 function remember(value: RenderPreviewRequest | null, key = pendingStorageKey()) {
   pending = value
@@ -369,7 +370,7 @@ async function loadModels(ticket = sequence) {
     const models = orderedModels(response.models)
     const restored = [pending?.model, selectedModel.value]
       .find((model): model is string => !!model && models.includes(model))
-    selectedModel.value = restored ?? models[0] ?? ''
+    selectedModel.value = missingPendingModel.value ? '' : restored ?? models[0] ?? ''
   } catch (failure) {
     if (ticket === sequence) modelError.value = message(failure)
   } finally {
@@ -384,6 +385,8 @@ async function load() {
     const raw = sessionStorage.getItem(pendingStorageKey())
     pending = raw ? JSON.parse(raw) : null
   } catch { pending = null }
+  missingPendingModel.value = !!pending && (typeof pending.model !== 'string' || !pending.model.trim())
+  if (missingPendingModel.value) pending = null
   if (pending?.decoration) {
     renderMode.value = pending.referenceMode === 'GUIDE_PRODUCT' ? 'decor-products' : 'decor'
     decoration.value = { ...pending.decoration }
@@ -424,6 +427,11 @@ async function generate() {
   if (!props.canGenerate || loading.value || submitting.value || !ready.value || activeCurrent.value
     || !modelReady.value || (useDecorProducts.value && !selectedProductCount.value)) return
   const ticket = sequence, expectedKey = currentKey.value, storageKey = pendingStorageKey()
+  if (missingPendingModel.value) {
+    if (!window.confirm('旧请求缺少模型 ID，无法查回原请求。请核对历史任务及平台计费记录。确认使用已选模型创建新的收费任务吗？')) return
+    remember(null, storageKey)
+    missingPendingModel.value = false
+  }
   const revision = store.canvasRevision
   const objects: OfficeObject[] = JSON.parse(JSON.stringify(store.objects))
   const room = objects.find(object => object.kind === 'zone' && object.id === zoneId.value)
@@ -636,7 +644,8 @@ onBeforeUnmount(() => {
             <button v-if="props.canGenerate" class="render-primary" :disabled="loading || !ready || submitting || !!activeCurrent || !modelReady || (useDecorProducts && !selectedProductCount)" @click="generate">{{ decorSubmitting ? '生成中，请稍后' : submitting ? '正在理解商品并提交…' : activeCurrent ? (downloading(activeCurrent) ? '正在获取已生成的图片…' : '当前布局正在生成…') : useDecoration ? '生成软装预览' : props.formal ? '生成方案效果图' : '生成效果预览' }}</button>
             <p v-if="!props.canGenerate" class="render-hint">只读成员可查看生成记录。</p>
             <p v-else-if="!ready" class="render-hint">{{ props.formal && !props.confirmationId ? '请到全案清单确认当前楼层方案。' : '请先校准当前空间，并摆放家具。' }}</p>
-            <p v-if="props.canGenerate && pending && !submitting" class="render-hint">上次提交结果可能未知。保持参数重试会查询同一生成请求；改动参数会创建新任务。</p>
+            <p v-if="props.canGenerate && missingPendingModel" role="status" class="render-hint">旧请求缺少模型 ID，请先核对历史任务和平台计费记录。重新选择模型会创建新任务。</p>
+            <p v-else-if="props.canGenerate && pending && !submitting" class="render-hint">上次提交结果可能未知。保持参数重试会查询同一生成请求；改动参数会创建新任务。</p>
             <div class="render-history-heading"><strong>生成记录</strong><button :disabled="loading || submitting" @click="load">刷新记录</button></div>
             <p v-if="loading" role="status" class="render-hint">正在读取记录…</p>
             <p v-else-if="!jobs.length" class="render-hint">尚无效果预览</p>

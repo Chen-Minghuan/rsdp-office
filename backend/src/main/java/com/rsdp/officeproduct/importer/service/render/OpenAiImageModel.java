@@ -21,7 +21,7 @@ public final class OpenAiImageModel implements RenderImageModel {
         public PromptProtocol promptProtocol() { return new PromptProtocol(true, false, 32_000); }
         public Capabilities supported() { return new Capabilities(true, true, true, false, false, Extension.NONE, false, 16); }
         public OpenAiImageModel create(Settings settings) {
-            var client = new OpenAiImageClient(settings.connection(), json);
+            var client = new OpenAiImageClient(settings.connection(), json, settings::allowsGatewayImage);
             try { return new OpenAiImageModel(settings, client); }
             catch (RuntimeException failure) { client.close(); throw failure; }
         }

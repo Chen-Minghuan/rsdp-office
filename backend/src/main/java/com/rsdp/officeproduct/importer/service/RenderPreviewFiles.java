@@ -47,15 +47,22 @@ public class RenderPreviewFiles implements AutoCloseable {
         public boolean retryable() { return retryable; }
     }
 
+    static boolean allowedImageUrl(String url, Predicate<String> allowedHost) {
+        try {
+            URI uri = URI.create(url);
+            return "https".equals(uri.getScheme()) && uri.getHost() != null && uri.getUserInfo() == null
+                && (uri.getPort() == -1 || uri.getPort() == 443) && allowedHost.test(uri.getHost().toLowerCase(Locale.ROOT));
+        } catch (IllegalArgumentException invalid) {
+            return false;
+        }
+    }
+
     public String download(String id, String url, Predicate<String> allowedHost) {
         try {
-            URI uri=URI.create(url);
-            // Only provider-controlled result URLs. The CDN request carries no API credentials.
-            String host=uri.getHost()==null?"":uri.getHost().toLowerCase(Locale.ROOT);
-            if (!"https".equals(uri.getScheme()) || host.isEmpty() || !allowedHost.test(host) || uri.getUserInfo()!=null || (uri.getPort()!=-1 && uri.getPort()!=443)) {
+            if (!allowedImageUrl(url,allowedHost)) {
                 throw new DownloadFailure(false, "生图结果地址无效，请核对下载域名配置");
             }
-            byte[] png = RenderImageCodec.toPng(fetchImage(uri));
+            byte[] png = RenderImageCodec.toPng(fetchImage(URI.create(url)));
             try { return save(id + ".png", png); }
             catch (BusinessException failure) { throw new DownloadFailure(true, failure.getMessage()); }
         } catch (DownloadFailure failure) { throw failure; }
