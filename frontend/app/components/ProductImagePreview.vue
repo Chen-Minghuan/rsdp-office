@@ -9,13 +9,15 @@ const props = withDefaults(defineProps<{
   magnifierSize?: number
   enableLightbox?: boolean
   showZoomHint?: boolean
+  /** 组合缩略图需要打开整组图片时，可关闭单图悬浮预览。 */
+  hoverPreview?: boolean
   // 悬浮框放在缩略图左侧时，右边缘与缩略图左边缘的距离（用于与父容器对齐）
   leftGap?: number
   // 可选：将小图悬浮预览限制在指定容器内；未传时使用整个视口
   previewBoundarySelector?: string
   // 正常尺寸的完整卡片放不下时，不再缩小文字，改为点击打开视口级预览
   clickFallback?: boolean
-}>(), { size: 'large', magnifierSize: 210, leftGap: 16, previewBoundarySelector: undefined, clickFallback: false })
+}>(), { size: 'large', magnifierSize: 210, leftGap: 16, previewBoundarySelector: undefined, clickFallback: false, hoverPreview: true })
 
 // Stored product image URLs may be absolute and tied to another entry point.
 const normalizedSrc = computed(() => props.src ? sameOriginAssetUrl(props.src) : props.src)
@@ -119,6 +121,7 @@ const listPreviewStyle = computed(() => previewBounds.value
   : {})
 
 function showPreview(event: PointerEvent) {
+  if (!props.hoverPreview) { hovering.value = false; return }
   if (event.pointerType === 'touch') {
     if (props.clickFallback) clickPreviewRequired.value = true
     hovering.value = false

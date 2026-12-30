@@ -4,6 +4,7 @@ import com.rsdp.officeproduct.importer.common.Result;
 import com.rsdp.officeproduct.importer.dto.response.ProductListItemDto;
 import com.rsdp.officeproduct.importer.office.dto.OfficeFavoriteFolderDto;
 import com.rsdp.officeproduct.importer.office.service.OfficeFavoriteService;
+import com.rsdp.officeproduct.importer.office.service.OfficeFavoriteTagService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -23,6 +24,7 @@ import java.util.List;
 public class OfficeFavoriteController {
 
     private final OfficeFavoriteService favoriteService;
+    private final OfficeFavoriteTagService favoriteTags;
 
     @GetMapping("/folders")
     public Result<List<OfficeFavoriteFolderDto>> folders(@RequestParam(required = false) String rspuId) {
@@ -32,6 +34,18 @@ public class OfficeFavoriteController {
     @PostMapping("/folders")
     public Result<OfficeFavoriteFolderDto> createFolder(@RequestBody CreateFolderRequest request) {
         return Result.ok(favoriteService.createFolder(request.name()));
+    }
+
+    @PutMapping("/folders/{folderId}")
+    public Result<Void> renameFolder(@PathVariable String folderId, @RequestBody CreateFolderRequest request) {
+        favoriteService.renameFolder(folderId, request.name());
+        return Result.ok(null);
+    }
+
+    @PutMapping("/folders/order")
+    public Result<Void> reorderFolders(@RequestBody ReorderFoldersRequest request) {
+        favoriteService.reorderFolders(request.folderIds());
+        return Result.ok(null);
     }
 
     @DeleteMapping("/folders/{folderId}")
@@ -57,9 +71,25 @@ public class OfficeFavoriteController {
         return Result.ok(favoriteService.listFavoriteItems(folderId));
     }
 
+    @GetMapping("/tags")
+    public Result<List<OfficeFavoriteTagService.FavoriteTags>> favoriteTags() {
+        return Result.ok(favoriteTags.list());
+    }
+
+    @PutMapping("/tags/{itemType}/{itemId}")
+    public Result<OfficeFavoriteTagService.FavoriteTags> saveFavoriteTags(
+        @PathVariable String itemType, @PathVariable String itemId, @RequestBody SaveFavoriteTagsRequest request) {
+        return Result.ok(favoriteTags.save(itemType, itemId, request.tags()));
+    }
+
+    public record SaveFavoriteTagsRequest(List<String> tags) {}
+
     public record CreateFolderRequest(String name) {
     }
 
     public record SaveProductFoldersRequest(List<String> folderIds) {
+    }
+
+    public record ReorderFoldersRequest(List<String> folderIds) {
     }
 }

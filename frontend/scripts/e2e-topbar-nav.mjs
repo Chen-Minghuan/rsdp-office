@@ -217,6 +217,7 @@ try {
   await manageLocalLink.click()
   await entryPage.waitForURL(url => url.pathname === '/products/local')
   assert.equal(await entryProductsLink.getAttribute('aria-current'), 'page', '本地商品管理页仍高亮产品库入口')
+  assert.equal(await entryPage.getByTestId('app-sidebar').count(), 0, '本地商品管理不显示项目工作树')
 
   await entryPage.goto(baseUrl + '/', { waitUntil: 'networkidle' })
   await entryPage.waitForURL(url => url.pathname === '/products')

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { CatalogBrowseFacets, CatalogBrowseRow, CatalogProductFilters, ImportedProduct } from '~/types/imported-products'
+import type { ProductBundle } from '~/types/productScheme'
 import { catalogSelectionKeyword, matchCatalogCategoryOption, type CatalogSelectionSlot } from '~/utils/catalogSelection'
 import { groupSelectionCandidates, formatScore } from '~/utils/catalogRecommendationSelection'
 import { cloneProductFilters, countProductFilters, emptyProductFilters, FILTER_KEYS } from '~/utils/productFilter'
@@ -16,6 +17,7 @@ const catalogTotal = ref(0)
 const catalogFacets = ref<CatalogBrowseFacets | null>(null)
 const facets = computed(() => catalogFacets.value?.advanced ?? null)
 const appliedFilters = ref<CatalogProductFilters>(emptyProductFilters())
+const filtersOpen = ref(false)
 const advancedOpen = ref(false)
 const advancedSaving = ref(false)
 const advancedError = ref('')
@@ -72,6 +74,8 @@ const pageInput = ref(1)
 const pageSizeOptions = CATALOG_PAGE_SIZE_OPTIONS
 const pageSizeSelectValue = computed(() => catalogPageSizeSelectValue(pageSizeMode.value === 'auto', pageSize.value))
 const productGridHost = ref<HTMLElement | null>(null)
+const catalogSplit = ref<HTMLElement | null>(null)
+const catalogViewportHeight = ref(680)
 let autoPageSizeObserver: ResizeObserver | null = null
 let measuredAutoLayout = ''
 interface CatalogListCache {
@@ -195,14 +199,73 @@ const favoriteStatusError = ref<string | null>(null)
 const projectFavoriteStatusError = ref<string | null>(null)
 const favoriteLoading = ref(true)
 const projectFavoriteLoading = ref(false)
-const collectionOpen = ref(false)
 const bundlesAvailable = ref(false)
 const collectionWidth = ref(280)
 const collectionId = useId()
 const collectionPanel = ref<HTMLElement | null>(null)
 const selectedCollection = ref<'project' | 'personal'>()
+const collectionCenterOpen = ref(false)
 const favoriteDialog = ref<{ open: (product: ImportedProduct, section?: 'project' | 'personal') => Promise<void> } | null>(null)
-const bundlePanel = ref<{ addProduct: (product: ImportedProduct) => Promise<void> } | null>(null)
+const bundlePanel = ref<{
+  addProduct: (product: ImportedProduct) => Promise<void>
+  revealBundle: (bundleId: string) => void
+  reloadBundles: () => Promise<void>
+} | null>(null)
+const personalGroupPicker = ref<{ open: (anchor: HTMLElement) => Promise<void>, close: () => void } | null>(null)
+const personalPickerProduct = ref<ImportedProduct | null>(null)
+const personalPickerSaving = ref(false)
+const projectGroupPicker = ref<{ open: (anchor: HTMLElement) => Promise<void>, close: () => void } | null>(null)
+const projectPickerProduct = ref<ImportedProduct | null>(null)
+const projectPickerSaving = ref(false)
+const comboFavoriteBundles = ref<ProductBundle[]>([])
+const filterPanel = ref<HTMLElement | null>(null)
+const filterWidth = ref(220)
+const MIN_CATALOG_MAIN_WIDTH = 320
+
+function catalogTracksGap() {
+  if (!catalogSplit.value) return 0
+  return (parseFloat(getComputedStyle(catalogSplit.value).columnGap) || 0) * 2
+}
+function filterWidthLimit() {
+  if (!catalogSplit.value) return 400
+  return Math.min(400, catalogSplit.value.clientWidth - catalogTracksGap() - collectionWidth.value - MIN_CATALOG_MAIN_WIDTH)
+}
+function collectionWidthLimit() {
+  if (!catalogSplit.value) return 480
+  return Math.min(480, catalogSplit.value.clientWidth - catalogTracksGap() - filterWidth.value - MIN_CATALOG_MAIN_WIDTH)
+}
+const {
+  canResize: canResizeFilter,
+  resizing: resizingFilter,
+  minWidth: filterMinWidth,
+  maxWidth: filterMaxWidth,
+  startResize: startFilterResize,
+  moveResize: moveFilterResize,
+  endResize: endFilterResize,
+  onResizeKeydown: onFilterResizeKeydown,
+} = useHorizontalPanelResize({
+  side: 'left',
+  width: filterWidth,
+  panel: filterPanel,
+  minWidth: () => advancedOpen.value ? 320 : 180,
+  maxWidth: filterWidthLimit,
+})
+const {
+  canResize: canResizeCollection,
+  resizing: resizingCollection,
+  minWidth: collectionMinWidth,
+  maxWidth: collectionMaxWidth,
+  startResize: startCollectionWidthResize,
+  moveResize: moveCollectionWidthResize,
+  endResize: endCollectionWidthResize,
+  onResizeKeydown: onCollectionWidthResizeKeydown,
+} = useHorizontalPanelResize({
+  side: 'right',
+  width: collectionWidth,
+  panel: collectionPanel,
+  minWidth: 280,
+  maxWidth: collectionWidthLimit,
+})
 const {
   requested: selectionRequested,
   active: selectionActive,
@@ -232,9 +295,8 @@ const selectionUnavailable = computed(() => selectionRequested.value
 const recommendationView = computed(() => selectionActive.value && catalogMode.value === 'recommendation' && !selectionUnavailable.value)
 
 function addToBundle(product: ImportedProduct) {
-  collectionOpen.value = true
   void bundlePanel.value?.addProduct(product)
-  nextTick(() => collectionPanel.value?.focus())
+  revealCollection()
 }
 let favoriteIdsRequest = 0
 let favoriteStateVersion = 0
@@ -363,7 +425,10 @@ function syncBrowseFilters() {
   if (selectionActive.value) void setBrowseFilters(category.value, submittedSearch.value)
 }
 
+
 const filtersApplied = computed(() => !!(submittedSearch.value || category.value || color.value || smartSearch.value) || countProductFilters(appliedFilters.value) > 0)
+const visibleFilterCount = computed(() => countProductFilters(appliedFilters.value)
+  + (category.value ? 1 : 0) + (color.value ? 1 : 0) + (submittedSearch.value ? 1 : 0) + (smartSearch.value ? 1 : 0))
 
 function clearSmartSearch() {
   smartRequest++
@@ -419,7 +484,8 @@ async function submitKeyword() {
   const value = search.value.trim()
   const refresh = wasRecommendation || (submittedSearch.value === value && currentPage.value === 1)
   if (selectionActive.value) {
-    // URL 是选品搜索的单一事实来源；同步期间暂停 watcher，完成后只请求一次。
+    if (!wasRecommendation && selectionSearch.value === value && submittedSearch.value === value && currentPage.value === 1) return
+    // URL 是选品搜索的单一事实来源；路由 watcher 刷新完成前都暂停自动加载，只保留这里的显式请求。
     const generation = sessionGeneration.value
     const cacheKey = activeCacheKey()
     syncingSelectionSearch++
@@ -429,12 +495,13 @@ async function submitKeyword() {
       pageInput.value = 1
       await setBrowseFilters(category.value, value)
       await nextTick()
+      if (generation !== sessionGeneration.value || cacheKey !== activeCacheKey()) return
+      void loadProducts()
+      void loadFacets()
+      await nextTick()
     } finally {
       syncingSelectionSearch--
     }
-    if (generation !== sessionGeneration.value || cacheKey !== activeCacheKey()) return
-    void loadProducts()
-    void loadFacets()
     return
   }
   submittedSearch.value = value
@@ -507,6 +574,9 @@ const collectionProducts = computed(() => {
   const ids = collection.value === 'project' ? projectFavoriteProductIds.value : favoriteProductIds.value
   return collectionItems.value.filter(product => ids.has(product.rspuId) && (!localOnly.value || localProductId(product.rspuId)))
 })
+const collectionBundles = computed(() => comboFavoriteBundles.value.filter(bundle => collection.value === 'project'
+  ? !!workspace.currentProjectId && !!bundle.projectFavoriteIds?.includes(workspace.currentProjectId)
+  : !!bundle.personalFavorite))
 const pageCount = computed(() => Math.max(1, Math.ceil(resultTotal.value / pageSize.value)))
 const pageProducts = computed<ImportedProduct[]>(() => serverProducts.value.flatMap(row => {
   if (!row.local) return !localOnly.value && row.shared ? [row.shared] : []
@@ -586,6 +656,7 @@ watch(storageScope, scope => {
   favoriteStateVersion++
   projectFavoriteStateVersion++
   advancedApplyRequest++
+  filtersOpen.value = false
   advancedOpen.value = false
   advancedSaving.value = false
   advancedError.value = ''
@@ -602,6 +673,13 @@ watch(storageScope, scope => {
   removingFavoriteProduct.value = null
   removeFavoriteError.value = ''
   removeFavoriteDialog.value?.close()
+  collectionCenterOpen.value = false
+  personalPickerSaving.value = false
+  projectPickerSaving.value = false
+  personalPickerProduct.value = null
+  projectPickerProduct.value = null
+  personalGroupPicker.value?.close()
+  projectGroupPicker.value?.close()
   actionError.value = null
   actionMessage.value = null
   savingCatalogStatus.value = false
@@ -634,14 +712,15 @@ watch(storageScope, scope => {
 })
 function updateAutoPageSize() {
   // 筛选抽屉临时缩窄列表，打开和取消时保持原分页。
-  if (pageSizeMode.value !== 'auto' || advancedOpen.value || selectionRecommendationMode.value || !catalogStatusReady.value) return
+  if (pageSizeMode.value !== 'auto' || filtersOpen.value || advancedOpen.value || selectionRecommendationMode.value || !catalogStatusReady.value) return
   const grid = productGridHost.value?.querySelector<HTMLElement>('.catalog-grid')
   const firstCard = grid?.querySelector<HTMLElement>('li')
   if (!grid || !firstCard) return
-  const sidebar = collectionPanel.value?.getBoundingClientRect()
   const gridBounds = grid.getBoundingClientRect()
-  // 仅在可用布局尺寸变化后重新测量。搜索结果换了首张卡时保留当前页容量。
-  const layout = `${grid.clientWidth}:${window.innerHeight}:${Math.round(sidebar?.height ?? 0)}`
+  const scroll = productGridHost.value?.closest<HTMLElement>('.catalog-product-scroll')
+  // 外框包含滚动条；垂直容量只在窗口高度变化时重算，搜索提示引起的内容高度变化不重复请求。
+  const layoutWidth = scroll?.getBoundingClientRect().width ?? gridBounds.width
+  const layout = `${Math.round(layoutWidth)}:${window.innerHeight}`
   if (layout === measuredAutoLayout) return
   const columns = getComputedStyle(grid).gridTemplateColumns.split(' ').filter(Boolean).length
   const rowGap = Number.parseFloat(getComputedStyle(grid).rowGap) || 0
@@ -650,11 +729,9 @@ function updateAutoPageSize() {
   const pagination = productGridHost.value?.closest('section')?.querySelector<HTMLElement>('[aria-label="商品分页"]')
   const footerHeight = pagination?.getBoundingClientRect().height || 56
   const gridTop = gridBounds.top
-  const scrollTop = grid.closest('main')?.scrollTop ?? 0
-  const viewportAvailable = window.innerHeight - gridTop - scrollTop - footerHeight - 12
-  const sidebarAvailable = sidebar ? sidebar.bottom - gridTop - footerHeight - 12 : 0
+  const viewportAvailable = scroll?.clientHeight || window.innerHeight - gridTop - footerHeight - 12
   const next = computeCatalogAutoPageSize({
-    columns, cardHeight, rowGap, availableHeight: Math.max(viewportAvailable, sidebarAvailable),
+    columns, cardHeight, rowGap, availableHeight: viewportAvailable,
   })
   measuredAutoLayout = layout
   const cached = activeCache()[activeCacheKey()]
@@ -688,13 +765,15 @@ function observeAutoPageSizeTargets() {
 }
 watch([productGridHost, collectionPanel], observeAutoPageSizeTargets)
 onMounted(() => {
-  window.addEventListener('resize', scheduleAutoPageSize)
-  autoPageSizeObserver = new ResizeObserver(scheduleAutoPageSize)
+  window.addEventListener('resize', handleCatalogResize)
+  autoPageSizeObserver = new ResizeObserver(handleCatalogResize)
+  updateCatalogViewportHeight()
   observeAutoPageSizeTargets()
   scheduleAutoPageSize()
 })
 onBeforeUnmount(() => {
-  window.removeEventListener('resize', scheduleAutoPageSize)
+  stopCollectionResize()
+  window.removeEventListener('resize', handleCatalogResize)
   autoPageSizeObserver?.disconnect()
   autoPageSizeObserver = null
   listRequest++; facetRequest++; statusRequest++; refreshStatusRequest++; smartRequest++; selectionRequest++
@@ -823,6 +902,11 @@ async function applyAdvancedFilters(candidate: CatalogProductFilters) {
   } finally {
     if (request === advancedApplyRequest) advancedSaving.value = false
   }
+}
+
+function toggleFilters() {
+  filtersOpen.value = !filtersOpen.value
+  if (!filtersOpen.value) scheduleAutoPageSize()
 }
 
 function openAdvancedFilters() {
@@ -1100,14 +1184,142 @@ function reloadCollection() {
   return loadFavoriteProductIds()
 }
 
-function toggleCollection() {
-  collectionOpen.value = !collectionOpen.value
-  if (collectionOpen.value) nextTick(() => collectionPanel.value?.focus())
+const comboPanelHeight = ref(280)
+const comboPanelMaxHeight = ref(400)
+const MIN_COLLECTION_PANEL_HEIGHT = 120
+const COLLECTION_SPLITTER_HEIGHT = 10
+let collectionResize: { pointerId: number, startY: number, startHeight: number, separator: HTMLElement } | null = null
+
+function updateComboPanelBounds() {
+  const height = collectionPanel.value?.clientHeight ?? 0
+  comboPanelMaxHeight.value = Math.max(MIN_COLLECTION_PANEL_HEIGHT, height - MIN_COLLECTION_PANEL_HEIGHT - COLLECTION_SPLITTER_HEIGHT)
+  return comboPanelMaxHeight.value
 }
 
-function togglePersonalFavorite(product: ImportedProduct) {
+function setComboPanelHeight(value: number) {
+  const max = updateComboPanelBounds()
+  comboPanelHeight.value = Math.min(max, Math.max(MIN_COLLECTION_PANEL_HEIGHT, value))
+}
+
+function updateCatalogViewportHeight() {
+  if (window.innerWidth <= 1024 || !catalogSplit.value) return
+  const top = catalogSplit.value.getBoundingClientRect().top
+  catalogViewportHeight.value = Math.max(320, Math.floor(window.innerHeight - top - 20))
+}
+
+function handleCatalogResize() {
+  updateCatalogViewportHeight()
+  if (window.innerWidth <= 1024) stopCollectionResize()
+  else setComboPanelHeight(comboPanelHeight.value)
+  scheduleAutoPageSize()
+}
+
+function handleCollectionChanged() {
+  reloadCollection()
+  void bundlePanel.value?.reloadBundles()
+}
+
+function revealCollection() {
+  nextTick(() => {
+    const panel = collectionPanel.value
+    if (!panel) return
+    if (window.innerWidth <= 1024) {
+      const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      panel.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'start' })
+    }
+    panel.focus({ preventScroll: true })
+  })
+}
+
+function startCollectionResize(event: PointerEvent) {
+  if (window.innerWidth <= 1024 || event.button !== 0) return
+  const separator = event.currentTarget as HTMLElement
+  collectionResize = { pointerId: event.pointerId, startY: event.clientY, startHeight: comboPanelHeight.value, separator }
+  separator.setPointerCapture(event.pointerId)
+  event.preventDefault()
+}
+
+function resizeCollectionPanels(event: PointerEvent) {
+  const current = collectionResize
+  if (!current || current.pointerId !== event.pointerId) return
+  setComboPanelHeight(current.startHeight + event.clientY - current.startY)
+}
+
+function stopCollectionResize(event?: PointerEvent) {
+  const current = collectionResize
+  if (!current || (event && current.pointerId !== event.pointerId)) return
+  collectionResize = null
+  if (current.separator.hasPointerCapture(current.pointerId)) current.separator.releasePointerCapture(current.pointerId)
+  scheduleAutoPageSize()
+}
+
+function onCollectionSeparatorKeydown(event: KeyboardEvent) {
+  let next: number | undefined
+  if (event.key === 'ArrowUp') next = comboPanelHeight.value - 16
+  else if (event.key === 'ArrowDown') next = comboPanelHeight.value + 16
+  else if (event.key === 'Home') next = MIN_COLLECTION_PANEL_HEIGHT
+  else if (event.key === 'End') next = updateComboPanelBounds()
+  if (next === undefined) return
+  event.preventDefault()
+  setComboPanelHeight(next)
+  scheduleAutoPageSize()
+}
+
+function togglePersonalFavorite(product: ImportedProduct, anchor: HTMLElement) {
   if (favoriteProductIds.value.has(product.rspuId)) askRemoveFavorite(product)
-  else openFavorites(product, 'personal')
+  else {
+    personalPickerProduct.value = product
+    void personalGroupPicker.value?.open(anchor)
+  }
+}
+
+async function saveProductToPersonalGroup(folderId: string) {
+  const product = personalPickerProduct.value
+  if (!product || personalPickerSaving.value) return
+  const generation = sessionGeneration.value
+  personalPickerSaving.value = true
+  actionError.value = null
+  try {
+    await api.saveProductFavoriteFolders(product.rspuId, [folderId])
+    if (generation !== sessionGeneration.value) return
+    favoriteSaved({ rspuId: product.rspuId, folderIds: [folderId] })
+    personalGroupPicker.value?.close()
+    personalPickerProduct.value = null
+    actionMessage.value = '已加入个人收藏，可在右侧收藏夹中添加标签'
+  } catch (error) {
+    if (generation === sessionGeneration.value) actionError.value = error instanceof Error ? error.message : '加入个人收藏失败'
+  } finally {
+    if (generation === sessionGeneration.value) personalPickerSaving.value = false
+  }
+}
+
+function toggleProjectFavorite(product: ImportedProduct, anchor: HTMLElement) {
+  if (projectFavoriteProductIds.value.has(product.rspuId)) {
+    openFavorites(product, 'project')
+    return
+  }
+  projectPickerProduct.value = product
+  void projectGroupPicker.value?.open(anchor)
+}
+
+async function saveProductToProject(projectId: string) {
+  const product = projectPickerProduct.value
+  if (!product || projectPickerSaving.value) return
+  const generation = sessionGeneration.value
+  projectPickerSaving.value = true
+  actionError.value = null
+  try {
+    await api.saveProjectFavorite(projectId, product.rspuId, true)
+    if (generation !== sessionGeneration.value) return
+    projectFavoriteSaved({ rspuId: product.rspuId, projectId, selected: true })
+    projectGroupPicker.value?.close()
+    projectPickerProduct.value = null
+    actionMessage.value = '已加入项目收藏'
+  } catch (error) {
+    if (generation === sessionGeneration.value) actionError.value = error instanceof Error ? error.message : '加入项目收藏失败'
+  } finally {
+    if (generation === sessionGeneration.value) projectPickerSaving.value = false
+  }
 }
 
 function askRemoveFavorite(product: ImportedProduct) {
@@ -1183,65 +1395,69 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="flex min-h-full min-w-0 flex-col">
+  <div class="products-page">
   <h1 class="sr-only">商品库</h1>
-  <div class="grid min-w-0 content-start gap-3 p-3 sm:p-4">
-    <p v-if="localOnly" class="text-xs text-muted">公共库已关闭</p>
-    <p v-if="actionError" role="alert" class="rounded-lg bg-red-50 px-4 py-2 text-sm text-red-700">{{ actionError }}</p>
-    <p v-if="actionMessage" role="status" class="rounded-lg bg-green/10 px-4 py-2 text-sm text-green">{{ actionMessage }}</p>
-    <p v-if="!catalogStatusReady" role="status" class="text-sm text-muted">加载中…</p>
+  <div class="products-page-body">
+    <div v-if="localOnly || actionError || actionMessage" class="catalog-notices">
+      <p v-if="localOnly" class="text-xs text-muted">公共库已关闭</p>
+      <p v-if="actionError" role="alert" class="bg-red-50 px-3 py-2 text-sm text-red-700">{{ actionError }}</p>
+      <p v-if="actionMessage" role="status" class="bg-green/10 px-3 py-2 text-sm text-green">{{ actionMessage }}</p>
+    </div>
+    <p v-if="!catalogStatusReady" role="status" class="p-3 text-sm text-muted">加载中…</p>
     <template v-else>
-    <div class="flex flex-none flex-wrap items-center justify-between gap-x-6 gap-y-2 text-xs text-muted" aria-live="polite">
-      <div class="flex flex-wrap items-center gap-x-6 gap-y-2">
-        <span>商品总数 <strong class="ml-1 text-sm text-ink">{{ statsAvailable ? catalogTotal : '—' }}</strong></span>
-        <span>本地商品 <strong class="ml-1 text-sm text-ink">{{ statsAvailable ? localTotal : '—' }}</strong></span>
+    <div class="catalog-utility" aria-live="polite">
+      <div class="catalog-stats">
+        <span>商品总数 <strong>{{ statsAvailable ? catalogTotal : '—' }}</strong></span>
+        <span>本地商品 <strong>{{ statsAvailable ? localTotal : '—' }}</strong></span>
         <span v-if="favoriteStatusError" class="text-red-800">收藏状态加载失败 <button type="button" class="font-semibold underline" @click="loadFavoriteProductIds">重试</button></span>
         <span v-if="projectFavoriteStatusError" class="text-red-800">项目收藏状态加载失败 <button type="button" class="font-semibold underline" @click="loadProjectFavoriteProductIds()">重试</button></span>
       </div>
-      <div class="flex flex-wrap items-center gap-2">
+      <div class="catalog-actions">
         <button v-if="catalogStatus?.dealer" type="button" role="switch" aria-label="公共库"
           :aria-checked="catalogStatus.workspaceEnabled" :disabled="savingCatalogStatus"
-          class="inline-flex items-center gap-2 rounded-lg border border-line bg-white px-4 py-2 text-sm font-semibold transition hover:bg-cream disabled:opacity-60"
-          @click="toggleWorkspaceSharedCatalog">
+          class="catalog-utility-button" @click="toggleWorkspaceSharedCatalog">
           <span>公共库</span>
-          <span class="rounded px-1.5 py-0.5 text-xs" :class="catalogStatus.workspaceEnabled ? 'bg-green/10 text-green' : 'bg-bg text-muted'">
+          <span class="px-1.5 py-0.5 text-[11px]" :class="catalogStatus.workspaceEnabled ? 'bg-green/10 text-green' : 'bg-bg text-muted'">
             {{ savingCatalogStatus ? '保存中' : catalogStatus.workspaceEnabled ? '已开启' : '已关闭' }}
           </span>
         </button>
-        <NuxtLink v-if="canManageLocal" to="/products/local" class="inline-flex items-center gap-2 rounded-lg border border-line bg-white px-4 py-2 text-sm font-semibold transition hover:bg-cream">
-          管理本地商品
-        </NuxtLink>
-        <button type="button" class="collection-toggle border border-neutral-300 px-3 py-2 text-sm font-semibold text-accent-ink"
-          :aria-controls="collectionId" :aria-expanded="collectionOpen" @click="toggleCollection">收藏夹</button>
+        <NuxtLink v-if="canManageLocal" to="/products/local" class="catalog-utility-button">管理本地商品</NuxtLink>
       </div>
     </div>
-    <p v-if="selectionRecommendationMode && selectionActiveSlot" role="status" data-testid="catalog-selection-hint"
-      class="rounded-lg border border-bronze/40 bg-bronze/5 px-3 py-2 text-xs leading-5 text-bronze">
-      正在为「<strong>{{ selectionActiveSlot.label }}</strong>」按品类和尺寸适配推荐。
-      <span v-if="selectionRecommendation" class="ml-2 text-muted">候选 {{ selectionGroups.length }} 个商品 · 匹配规格 {{ selectionRecommendation.candidates.length }} 条 · 目标品类 {{ selectionRecommendation.targetCategory || '未识别' }}</span>
-      <button type="button" class="ml-3 font-semibold underline" data-testid="catalog-selection-exit" @click="resetFilters">退出推荐，浏览全库</button>
-    </p>
-    <p v-else-if="selectionReady && selectionActiveSlot" role="status" data-testid="catalog-selection-context"
-      class="rounded-lg border border-line bg-bg px-3 py-2 text-xs leading-5 text-muted">
-      选品目标：「<strong class="text-ink">{{ selectionActiveSlot.label }}</strong>」。
-      <button type="button" class="font-semibold underline" @click="setBrowseFilters('', '', 'recommendation')">查看适配推荐</button>
-    </p>
-    <p v-else-if="selectionUnavailable" role="status" data-testid="catalog-selection-unavailable"
-      class="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-800">
-      {{ selectionLoadError || '原选品位置已失效。' }} 当前可继续浏览商品。
-      <NuxtLink to="/products" class="ml-3 font-semibold underline">退出选品</NuxtLink>
-    </p>
+    <div class="catalog-context">
+      <p v-if="selectionRecommendationMode && selectionActiveSlot" role="status" data-testid="catalog-selection-hint"
+        class="border border-bronze/40 bg-bronze/5 px-3 py-2 text-xs leading-5 text-bronze">
+        正在为「<strong>{{ selectionActiveSlot.label }}</strong>」按品类和尺寸适配推荐。
+        <span v-if="selectionRecommendation" class="ml-2 text-muted">候选 {{ selectionGroups.length }} 个商品 · 匹配规格 {{ selectionRecommendation.candidates.length }} 条 · 目标品类 {{ selectionRecommendation.targetCategory || '未识别' }}</span>
+        <button type="button" class="ml-3 font-semibold underline" data-testid="catalog-selection-exit" @click="resetFilters">退出推荐，浏览全库</button>
+      </p>
+      <p v-else-if="selectionReady && selectionActiveSlot" role="status" data-testid="catalog-selection-context"
+        class="border border-line bg-white px-3 py-2 text-xs leading-5 text-muted">
+        选品目标：「<strong class="text-ink">{{ selectionActiveSlot.label }}</strong>」。
+        <button type="button" class="font-semibold underline" @click="setBrowseFilters('', '', 'recommendation')">查看适配推荐</button>
+      </p>
+      <p v-else-if="selectionUnavailable" role="status" data-testid="catalog-selection-unavailable"
+        class="border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-800">
+        {{ selectionLoadError || '原选品位置已失效。' }} 当前可继续浏览商品。
+        <NuxtLink to="/products" class="ml-3 font-semibold underline">退出选品</NuxtLink>
+      </p>
+      <p v-if="selectionCategoryFallback" role="status" data-testid="catalog-selection-category-fallback"
+        class="border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-800">
+        没有匹配到「{{ selectionCategoryFallback }}」对应的商品品类，已显示当前可浏览的商品。可手动选择分类或搜索商品。
+      </p>
+      <p v-if="sharedUnavailable && !listError && !isLoading && !selectionRecommendationMode" role="status" class="text-xs text-amber-800">
+        公共库暂时无法加载，当前显示本地商品。
+      </p>
+    </div>
 
-    <p v-if="selectionCategoryFallback" role="status" data-testid="catalog-selection-category-fallback"
-      class="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-800">
-      没有匹配到「{{ selectionCategoryFallback }}」对应的商品品类，已显示当前可浏览的商品。可手动选择分类或搜索商品。
-    </p>
+    <button type="button" class="mobile-filter-toggle" aria-controls="catalog-filter-column" :aria-expanded="filtersOpen" @click="toggleFilters">
+      <AppIcon name="filter" size="4" />
+      <span>筛选条件</span><span v-if="visibleFilterCount" class="mobile-filter-count">{{ visibleFilterCount }}</span>
+      <AppIcon name="chevronDown" size="3.5" class="ml-auto transition-transform" :class="{ 'rotate-180': filtersOpen }" />
+    </button>
 
-    <p v-if="sharedUnavailable && !listError && !isLoading && !selectionRecommendationMode" role="status" class="text-sm text-amber-800">
-      公共库暂时无法加载，当前显示本地商品。
-    </p>
-    <div class="catalog-split" :class="{ 'advanced-open': advancedOpen }" :style="{ '--collection-width': `${collectionWidth}px` }">
-      <section class="catalog-main min-w-0" aria-label="商品列表">
+    <div ref="catalogSplit" class="catalog-split" :class="{ 'advanced-open': advancedOpen }" :inert="collectionCenterOpen" :style="{ '--filter-width': `${filterWidth}px`, '--collection-width': `${collectionWidth}px`, '--catalog-height': `${catalogViewportHeight}px` }">
+      <aside id="catalog-filter-column" ref="filterPanel" class="catalog-filter-column" :class="{ 'is-open': filtersOpen }" aria-label="搜索与筛选">
         <form ref="filtersForm" class="catalog-filters grid items-end gap-2.5 border-b-[3px] border-accent pb-3" aria-label="商品筛选" @submit.prevent="submitSearch">
           <div class="filter-search grid min-w-0 gap-1">
             <div class="flex flex-wrap items-center justify-between gap-x-2 text-xs font-medium text-neutral-700">
@@ -1303,17 +1519,25 @@ onMounted(() => {
         <div v-if="activeFilterChips.length" class="flex flex-wrap items-center gap-2 py-2" aria-label="已选筛选条件">
           <button v-for="chip in activeFilterChips" :key="`${chip.key}:${chip.code}`" type="button"
             class="active-filter-chip inline-flex items-center gap-1 rounded-full border border-[#d9ccea] bg-[#f4eefa] px-3 py-1 text-xs font-medium text-[#4a3170]"
-            @click="removeFilterChip(chip)">
-            {{ chip.label }}<AppIcon name="close" size="3" />
-          </button>
+            @click="removeFilterChip(chip)">{{ chip.label }}<AppIcon name="close" size="3" /></button>
           <button type="button" class="text-xs font-semibold text-accent-ink hover:underline" @click="changeFilters(emptyProductFilters())">清空全部</button>
         </div>
 
         <p v-if="facetError && (!advancedOpen || facets)" class="py-2 text-xs text-red-700" role="status">
           {{ facetError }} <button type="button" class="underline" @click="loadFacets">重试</button>
         </p>
+      </aside>
+
+      <div v-if="canResizeFilter" data-testid="catalog-filter-resize-handle" class="catalog-width-resize-handle catalog-filter-resize-handle"
+        :class="{ 'is-resizing': resizingFilter }" role="separator" tabindex="0" aria-label="拖动调整筛选栏宽度"
+        aria-controls="catalog-filter-column" aria-orientation="vertical" :aria-valuemin="filterMinWidth" :aria-valuemax="filterMaxWidth" :aria-valuenow="Math.round(filterWidth)"
+        @pointerdown="startFilterResize" @pointermove="moveFilterResize" @pointerup="endFilterResize"
+        @pointercancel="endFilterResize" @lostpointercapture="endFilterResize" @keydown="onFilterResizeKeydown" />
+
+      <section class="catalog-main min-w-0" aria-label="商品列表">
 
         <template v-if="selectionRecommendationMode">
+          <div class="catalog-product-scroll">
           <div v-if="selectionLoading" class="py-3" role="status" aria-label="正在加载适配推荐">
             <div class="sr-only">正在读取框式推荐…</div>
             <ProductCatalogGrid aria-hidden="true">
@@ -1343,7 +1567,7 @@ onMounted(() => {
               :project-available="!!workspace.currentProjectId"
               :bundle-available="bundlesAvailable"
               :link-query="catalogCardLinkQuery"
-              @personal="togglePersonalFavorite(group.product)" @project="openFavorites(group.product, 'project')" @bundle="addToBundle(group.product)">
+              @personal="togglePersonalFavorite(group.product, $event)" @project="toggleProjectFavorite(group.product, $event)" @bundle="addToBundle(group.product)">
               <template #details>
                 <div class="space-y-1 text-[11px] leading-4">
                   <p class="font-semibold text-bronze">
@@ -1354,8 +1578,10 @@ onMounted(() => {
               </template>
             </ProductCatalogCard>
           </ProductCatalogGrid>
+          </div>
         </template>
         <template v-else>
+        <div class="catalog-product-scroll">
         <div v-if="isLoading" class="py-3" role="status" aria-label="正在加载商品">
           <div class="sr-only">加载商品数据中…</div>
           <ProductCatalogGrid aria-hidden="true">
@@ -1392,12 +1618,13 @@ onMounted(() => {
               :project-available="!!workspace.currentProjectId"
               :bundle-available="bundlesAvailable"
               :link-query="catalogCardLinkQuery"
-              @personal="togglePersonalFavorite(product)" @project="openFavorites(product, 'project')" @bundle="addToBundle(product)"
+              @personal="togglePersonalFavorite(product, $event)" @project="toggleProjectFavorite(product, $event)" @bundle="addToBundle(product)"
             />
           </ProductCatalogGrid>
         </div>
+        </div>
 
-        <div v-if="statsAvailable && resultTotal" class="border-t border-line bg-[#fcfbfa] px-4 py-4 sm:px-5" aria-label="商品分页">
+        <div v-if="statsAvailable && resultTotal" class="catalog-pagination border-t border-line bg-white px-4 py-4 sm:px-5" aria-label="商品分页">
           <div class="flex flex-wrap items-center justify-between gap-3">
             <div class="text-xs text-muted" aria-live="polite">
               正在显示 <strong class="font-semibold text-ink">{{ pageStart }}–{{ pageEnd }}</strong> 条，共 <strong class="font-semibold text-ink">{{ resultTotal }}</strong> 件商品
@@ -1438,24 +1665,52 @@ onMounted(() => {
         :top="drawerTop"
         :saving="advancedSaving" :error="advancedError" :loading="facetLoading && !facets" :facet-error="!facets ? facetError : ''"
         @confirm="applyAdvancedFilters" @cancel="advancedOpen = false" @retry="loadFacets" />
-      <aside :id="collectionId" ref="collectionPanel" class="catalog-collections border border-neutral-200 bg-neutral-100 p-3.5"
-        :class="{ 'is-open': collectionOpen }" aria-label="产品库收藏" tabindex="-1">
-        <ProductComboPanel ref="bundlePanel" v-model:available="bundlesAvailable" v-model:width="collectionWidth" :products="selectionRecommendationMode ? selectionGroups.map(group => group.product) : pageProducts" class="mb-4" />
-        <ProductCatalogFavorites
+      <aside :id="collectionId" ref="collectionPanel" class="catalog-collections"
+        :style="{ '--combo-height': `${comboPanelHeight}px` }" aria-label="产品库收藏" tabindex="-1">
+        <div v-if="canResizeCollection" data-testid="combo-panel-resize-handle" class="catalog-width-resize-handle catalog-collection-resize-handle"
+          :class="{ 'is-resizing': resizingCollection }" role="separator" tabindex="0" aria-label="拖动调整自选组合栏宽度"
+          :aria-controls="collectionId" aria-orientation="vertical" :aria-valuemin="collectionMinWidth" :aria-valuemax="collectionMaxWidth" :aria-valuenow="Math.round(collectionWidth)"
+          @pointerdown="startCollectionWidthResize" @pointermove="moveCollectionWidthResize" @pointerup="endCollectionWidthResize"
+          @pointercancel="endCollectionWidthResize" @lostpointercapture="endCollectionWidthResize" @keydown="onCollectionWidthResizeKeydown" />
+        <ProductComboPanel id="catalog-combo-panel" ref="bundlePanel" v-model:available="bundlesAvailable"
+          :products="selectionRecommendationMode ? selectionGroups.map(group => group.product) : pageProducts" class="catalog-combo-panel"
+          @favorites-change="comboFavoriteBundles = $event" />
+        <div class="collection-splitter" role="separator" tabindex="0" aria-label="调整组合与收藏夹高度"
+          aria-controls="catalog-combo-panel catalog-favorites-panel" aria-orientation="horizontal"
+          :aria-valuemin="MIN_COLLECTION_PANEL_HEIGHT" :aria-valuemax="Math.round(comboPanelMaxHeight)" :aria-valuenow="Math.round(comboPanelHeight)"
+          @pointerdown="startCollectionResize" @pointermove="resizeCollectionPanels" @pointerup="stopCollectionResize"
+          @pointercancel="stopCollectionResize" @lostpointercapture="stopCollectionResize" @keydown="onCollectionSeparatorKeydown">
+          <span />
+        </div>
+        <ProductCatalogFavorites id="catalog-favorites-panel" class="catalog-favorites-panel"
           :section="collection"
+          :project-id="workspace.currentProjectId"
           :project-name="workspace.currentProject?.projectName || ''"
-          :products="collectionProducts.slice(0, 6)"
-          :total="collectionProducts.length"
-          :loading="collectionLoading"
-          :error="collectionError"
+          :bundles="collectionBundles"
+          :reload-token="collectionVersion"
           @select="selectedCollection = $event"
-          @retry="reloadCollection"
-          @open="openFavorites($event, collection)"
+          @changed="handleCollectionChanged"
+          @open-center="collectionCenterOpen = true"
         />
       </aside>
     </div>
 
+    <div v-if="collectionCenterOpen" class="catalog-favorites-center-overlay">
+      <ProductCatalogFavorites center
+        :section="collection"
+        :project-id="workspace.currentProjectId"
+        :project-name="workspace.currentProject?.projectName || ''"
+        :bundles="collectionBundles"
+        :reload-token="collectionVersion"
+        @select="selectedCollection = $event"
+        @changed="handleCollectionChanged"
+        @close="collectionCenterOpen = false"
+      />
+    </div>
+
     <FavoriteFolderDialog ref="favoriteDialog" @saved="favoriteSaved" @project-saved="projectFavoriteSaved" />
+    <PersonalFavoriteGroupPicker ref="personalGroupPicker" :busy="personalPickerSaving" @select="saveProductToPersonalGroup" />
+    <PersonalFavoriteGroupPicker ref="projectGroupPicker" mode="project" :busy="projectPickerSaving" @select="saveProductToProject" />
 
     <dialog ref="removeFavoriteDialog" class="m-auto w-[min(430px,calc(100%_-_32px))] rounded-2xl border border-line bg-white p-0 text-ink shadow-panel backdrop:bg-black/30" aria-label="取消收藏" @cancel="event => { if (removingFavorite) event.preventDefault() }" @close="removingFavoriteProduct = null">
       <div class="p-6">
@@ -1489,34 +1744,90 @@ onMounted(() => {
 </template>
 
 <style scoped>
-.catalog-split {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  align-items: start;
-  gap: 1rem;
-}
-@media (min-width: 1100px) {
-  .catalog-split.advanced-open { grid-template-columns: minmax(0, 1fr) 400px var(--collection-width, clamp(13rem, 17vw, 18rem)); }
-}
-@media (min-width: 641px) and (max-width: 1099px) {
-  .catalog-split.advanced-open { margin-right: 400px; }
+.products-page { position: relative; display: flex; flex-direction: column; width: 100%; height: 100%; min-width: 0; min-height: 0; background: #fff; color: #1d1d1f; }
+.products-page-body { display: flex; flex: 1; flex-direction: column; gap: 12px; min-width: 0; min-height: 0; padding: 14px 20px 20px; background: #fff; }
+.catalog-notices { display: flex; flex: none; flex-wrap: wrap; gap: 8px; }
+.catalog-utility { display: flex; flex: none; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 20px; color: #6e6e73; font-size: 11px; }
+.catalog-stats, .catalog-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; }
+.catalog-stats strong { margin-left: 4px; color: #1d1d1f; font-size: 13px; font-weight: 600; }
+.catalog-actions { gap: 8px; }
+.catalog-utility-button { display: inline-flex; min-height: 30px; align-items: center; gap: 7px; border: 1px solid #e8e8ed; background: #fff; padding: 4px 10px; color: #1d1d1f; font-size: 11.5px; font-weight: 500; }
+.catalog-utility-button:hover { border-color: #7b3fbf; color: #7b3fbf; }
+.catalog-utility-button:disabled { opacity: .55; }
+.catalog-context { display: grid; flex: none; gap: 6px; }
+.catalog-context:empty { display: none; }
+.mobile-filter-toggle { display: none; }
+
+.catalog-split { display: grid; grid-template-columns: var(--filter-width, 220px) minmax(0, 1fr) var(--collection-width, 280px); align-items: stretch; gap: 18px; height: var(--catalog-height, calc(100dvh - 150px)); min-width: 0; min-height: 0; }
+.catalog-split.advanced-open .catalog-filter-column { visibility: hidden; }
+.catalog-filter-column { display: flex; grid-row: 1; grid-column: 1; height: 100%; min-height: 0; min-width: 0; flex-direction: column; gap: 12px; align-self: stretch; overflow-y: auto; padding-right: 6px; scrollbar-color: #d2d2d7 transparent; scrollbar-width: thin; }
+.catalog-width-resize-handle { z-index: 25; width: 12px; cursor: col-resize; touch-action: none; outline: none; }
+.catalog-filter-resize-handle { position: relative; grid-row: 1; grid-column: 1; height: 100%; justify-self: end; margin-right: -6px; }
+.catalog-collection-resize-handle { position: absolute; top: 0; bottom: 0; left: 0; }
+.catalog-width-resize-handle::before { position: absolute; top: 50%; left: 2px; width: 3px; height: 36px; content: ''; border-radius: 2px; background: #d2d2d7; transform: translateY(-50%); transition: background-color 150ms ease, height 150ms ease; }
+.catalog-width-resize-handle:hover::before,
+.catalog-width-resize-handle:focus-visible::before,
+.catalog-width-resize-handle.is-resizing::before { height: 56px; background: #7b3fbf; }
+.catalog-width-resize-handle:focus-visible { outline: 2px solid #d9ccea; outline-offset: -2px; }
+.catalog-filters { grid-template-columns: minmax(0, 1fr); }
+.filter-search { grid-column: auto; }
+.catalog-main { display: flex; grid-row: 1; grid-column: 2; height: 100%; min-width: 0; min-height: 0; flex-direction: column; overflow: hidden; background: #fff; container: catalog / inline-size; }
+.catalog-product-scroll { min-height: 0; flex: 1; overflow-y: auto; overscroll-behavior: contain; padding-right: 5px; scrollbar-color: #c9cdd4 #fff; scrollbar-width: thin; }
+.catalog-pagination { flex: none; background: #fff; }
+
+.catalog-collections { position: relative; display: flex; grid-row: 1; grid-column: 3; height: 100%; min-height: 0; min-width: 0; flex-direction: column; align-self: stretch; overflow: hidden; outline: none; background: #fff; }
+.catalog-combo-panel { height: var(--combo-height, 280px); min-height: 120px; flex: none; border-color: #f0f0f2; }
+.collection-splitter { position: relative; display: flex; height: 10px; flex: none; align-items: center; justify-content: center; cursor: row-resize; touch-action: none; }
+.collection-splitter::before { position: absolute; right: 0; left: 0; top: 50%; height: 1px; background: #e8e8ed; content: ''; transform: translateY(-50%); }
+.collection-splitter span { position: relative; width: 48px; height: 3px; background: transparent; }
+.collection-splitter:hover::before, .collection-splitter:focus-visible::before { background: #7b3fbf; }
+.collection-splitter:hover span, .collection-splitter:focus-visible span { background: #c9cdd4; }
+.catalog-favorites-panel { min-height: 120px; flex: 1; overflow: hidden; }
+.catalog-favorites-center-overlay { position: absolute; z-index: 80; inset: 0; min-width: 0; min-height: 0; overflow: hidden; background: #fff; }
+
+@media (min-width: 1025px) {
+  .catalog-split.advanced-open :deep(.advanced-filter-dialog) {
+    z-index: 20;
+    grid-row: 1;
+    grid-column: 1;
+    width: 100%;
+  }
 }
 
-.catalog-main { container: catalog / inline-size; }
-.catalog-collections { display: none; min-width: 0; }
-.catalog-collections.is-open { display: block; grid-row: 1; }
-.catalog-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.filter-search { grid-column: 1 / -1; }
-
-@media (min-width: 1100px) {
-  .catalog-split { grid-template-columns: minmax(0, 1fr) var(--collection-width, clamp(13rem, 17vw, 18rem)); }
-  .catalog-collections,
-  .catalog-collections.is-open { display: block; grid-row: auto; }
-  .collection-toggle { display: none; }
+@media (max-width: 1240px) and (min-width: 1025px) {
+  .products-page-body { padding: 12px 14px 18px; }
+  .catalog-split, .catalog-split.advanced-open { gap: 14px; }
 }
 
-@container catalog (min-width: 760px) {
-  .catalog-filters { grid-template-columns: minmax(12rem, 1.5fr) minmax(0, 1fr) minmax(0, .9fr) minmax(0, .75fr) auto; }
+@media (max-width: 1024px) {
+  .products-page { height: auto; min-height: 100%; }
+  .products-page-body { flex: none; min-height: 100%; padding: 12px 14px 26px; }
+  .catalog-split, .catalog-split.advanced-open { display: flex; height: auto; flex: none; flex-direction: column; align-items: stretch; gap: 14px; }
+  .catalog-filter-column { position: static; width: 100%; height: auto; max-height: none; flex: none; align-self: stretch; overflow: visible; padding-right: 0; }
+  .catalog-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .filter-search { grid-column: 1 / -1; }
+  .catalog-main { width: 100%; height: auto; flex: none; overflow: visible; }
+  .catalog-product-scroll { overflow: visible; padding-right: 0; }
+  .catalog-collections { position: static; width: 100%; height: auto; min-height: 0; flex: none; align-self: stretch; gap: 14px; overflow: visible; }
+  .catalog-combo-panel { height: auto; min-height: 0; }
+  .catalog-favorites-panel { min-height: 0; overflow: visible; }
+  .collection-splitter, .catalog-width-resize-handle { display: none; }
+  .catalog-favorites-center-overlay { overflow: visible; }
+}
+
+@media (max-width: 680px) {
+  .products-page-body { gap: 10px; padding: 10px 12px 22px; }
+  .mobile-filter-toggle { display: flex; width: 100%; min-height: 42px; align-items: center; gap: 7px; border: 1px solid #e8e8ed; background: #fff; padding: 9px 12px; color: #1d1d1f; font-size: 13px; }
+  .mobile-filter-count { color: #7b3fbf; font-weight: 600; }
+  .catalog-filter-column { display: none; }
+  .catalog-filter-column.is-open { display: flex; }
+  .catalog-filters { grid-template-columns: minmax(0, 1fr); }
   .filter-search { grid-column: auto; }
+  .catalog-utility { align-items: flex-start; }
+  .catalog-stats { gap: 6px 14px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mobile-filter-toggle :deep(svg) { transition: none; }
 }
 </style>

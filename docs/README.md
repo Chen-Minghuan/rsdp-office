@@ -92,6 +92,8 @@
 | [排版后的款式推荐](tasks/RECOMMEND-004-style-preference-ranking.md) | 适配规格、座椅偏好卡和参考图排序 |
 | [Office 本地商品选品](tasks/RECOMMEND-005-local-product-selection.md) | 本地规格推荐、手动和批量绑定、共享目录不可用时的行为 |
 | [应用选品就地置灰与推荐列表保留](tasks/RECOMMEND-006-apply-in-place-applied-state.md) | 应用成功后按钮就地变灰「已应用」，推荐列表、筛选与滚动位置不刷新 |
+| [职员桌柜型筛选与外延柜商品推荐规则](tasks/RECOMMEND-007-staff-desk-external-cabinet-matching.md) | 推荐区按无柜/活动柜/外伸侧柜筛选商品；严格宽度门槛、全入口一致及商品数据前提，不修改家具模块 |
+| [职员工位模块后续修订记录](project-knowledge/staff-workstation-module-revision-backlog.md) | 保存镜像复制 L 桌合并问题及 14 款带柜模块的后续断链风险，不属于当前选品实施范围 |
 | [Office 同款覆盖与本地报价](tasks/CAT-016-local-overlap-and-quotation.md) | 工作区整件覆盖、参考价核价、历史报价与双服务启用 |
 | [新商品确认后直接上架](tasks/CAT-007-publish-on-entry.md) | 手工录入、批量导入、旧审核入口清理及在售状态 |
 | [本地商品上下架与删除](tasks/CAT-023-local-product-shelf.md) | 默认上架、单件/批量上下架、已下架商品永久删除、删除后禁止同步回导与并发版本校验 |
@@ -99,6 +101,8 @@
 | [项目商品收藏](tasks/CAT-009-project-favorites.md) | 悬停双按钮、统一项目/个人页签、成员与项目双重隔离及项目切换回归 |
 | [收藏中心页面](tasks/CAT-010-favorites-center-page.md) | 全角色收藏入口、个人/项目收藏列表接口、收藏夹栏与项目选择器 |
 | [产品库布局重排](tasks/CAT-011-product-catalog-layout.md) | 主库品类和主色筛选、响应式网格、当前目录收藏侧栏 |
+| [产品库三栏目录、收藏分组与组合 AI](tasks/CAT-026-product-catalog-reference-layout.md) | 左置筛选、商品独立滚动、左右栏拖宽、独立收藏中心、分组/项目锚点菜单、原标签兼容与独立标签、真实 AI 任务 |
+| [产品库三栏布局契约](project-knowledge/product-catalog-layout.md) | 滚动与容量、左右栏拖拽、收藏事实源、AI 失效及响应式约束 |
 | [商品信息显示精简](tasks/CAT-013-catalog-display-simplification.md) | 商品库卡片只留名称与价格、只出现在售商品、详情显示材质隐藏来源、商品记录按角色门控 |
 | [历史项目归属与账号隔离](tasks/TENANT-002-project-ownership-session-isolation.md) | 旧项目补录、无项目空状态、登录切换与浏览器缓存按账号隔离 |
 | [任务模板](tasks/README.md) | 每项开发任务如何记录过程和证据 |

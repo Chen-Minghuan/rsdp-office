@@ -3,6 +3,7 @@ package com.rsdp.officeproduct.importer.office.service;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.entity.OfficeUser;
+import com.rsdp.officeproduct.importer.office.dto.OfficeProductBundleDtos.FavoriteSave;
 import com.rsdp.officeproduct.importer.office.dto.OfficeProductBundleDtos.Bundle;
 import com.rsdp.officeproduct.importer.office.dto.OfficeProductBundleDtos.Item;
 import com.rsdp.officeproduct.importer.office.dto.OfficeProductBundleDtos.Save;
@@ -31,8 +32,11 @@ class OfficeProductBundleServiceTest {
     private final OfficeService office = mock(OfficeService.class);
     private final LocalProductService localProducts = mock(LocalProductService.class);
     private final ObjectMapper json = new ObjectMapper();
+    private final OfficeProjectAccessService projectAccess = mock(OfficeProjectAccessService.class);
+    private final OfficeFavoriteService favoriteFolders = mock(OfficeFavoriteService.class);
+    private final OfficeFavoriteTagService favoriteTags = mock(OfficeFavoriteTagService.class);
     private final OfficeProductBundleService service = new OfficeProductBundleService(
-        bundles, users, office, localProducts, json);
+        bundles, users, projectAccess, favoriteFolders, favoriteTags, office, localProducts, json);
 
     @Test
     void saveKeepsInvalidExistingItemsAndValidatesOnlyNewOnes() throws Exception {
@@ -173,6 +177,81 @@ class OfficeProductBundleServiceTest {
         assertNull(result.name()); assertFalse(result.available());
         assertThrows(com.rsdp.officeproduct.importer.common.AccessDeniedException.class,
             () -> service.save("NEW", new Save("新增", 0, List.of(item("OFFICE-LOCAL-L1")))));
+    }
+
+    @Test
+    void favoritesPersistIndependentlyAndSurviveOrdinarySave() throws Exception {
+        authenticate();
+        previousRow("B1", 1, savedItemJson("P-OLD", "V1", "旧茶几", "旧规格"));
+        when(office.currentProductVariant("P-OLD", "V1")).thenReturn(product("P-OLD", "名称", "规格"));
+        when(bundles.update(any())).thenReturn(1);
+        when(bundles.listFavorites("U1")).thenReturn(List.of(
+            new OfficeProductBundleMapper.FavoriteRow("B1", "PERSONAL", ""),
+            new OfficeProductBundleMapper.FavoriteRow("B1", "PROJECT", "PROJECT-A")));
+
+        var personal = service.setFavorite("B1", new FavoriteSave("PERSONAL", null, true));
+        assertTrue(personal.selected());
+        verify(bundles).addFavorite("B1", "U1", "PERSONAL", "");
+        verifyNoInteractions(projectAccess);
+
+        var project = service.setFavorite("B1", new FavoriteSave("PROJECT", "PROJECT-A", true));
+        assertEquals("PROJECT-A", project.projectId());
+        verify(projectAccess).requireMember("PROJECT-A");
+        verify(bundles).addFavorite("B1", "U1", "PROJECT", "PROJECT-A");
+
+        var saved = service.save("B1", new Save("改名", 1, List.of(item("P-OLD"))));
+        assertTrue(saved.personalFavorite());
+        assertEquals(List.of("PROJECT-A"), saved.projectFavoriteIds());
+        assertEquals(2, saved.revision(), "收藏不额外消耗组合 revision");
+    }
+
+    @Test
+    void listReturnsFavoriteStateAndRejectsAnotherUsersBundle() throws Exception {
+        authenticate();
+        previousRow("B1", 1, savedItemJson("P-OLD", "V1", "旧茶几", "旧规格"));
+        when(bundles.list("U1")).thenReturn(List.of(new OfficeProductBundleMapper.Row(
+            "B1", "U1", "组合", 1, savedItemJson("P-OLD", "V1", "旧茶几", "旧规格"))));
+        when(bundles.listFavorites("U1")).thenReturn(List.of(
+            new OfficeProductBundleMapper.FavoriteRow("B1", "PERSONAL", ""),
+            new OfficeProductBundleMapper.FavoriteRow("B1", "PROJECT", "PROJECT-A"),
+            new OfficeProductBundleMapper.FavoriteRow("B1", "PROJECT", "PROJECT-B")));
+        var listed = service.list().getFirst();
+        assertTrue(listed.personalFavorite());
+        assertEquals(List.of("PROJECT-A", "PROJECT-B"), listed.projectFavoriteIds());
+
+        when(bundles.findById("OTHER", "U1")).thenReturn(null);
+        assertThrows(BusinessException.class,
+            () -> service.setFavorite("OTHER", new FavoriteSave("PERSONAL", null, true)));
+        verify(bundles, never()).addFavorite(eq("OTHER"), anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void bundleFavoriteFoldersUseSharedOwnershipValidationAndCancelCleanly() {
+        authenticate();
+        previousRow("B1", 1, "[]");
+        when(favoriteFolders.requireOwnedFolderIds(List.of("F1"))).thenReturn(List.of("F1"));
+
+        assertEquals(List.of("F1"), service.saveFavoriteFolders("B1", List.of("F1")));
+        verify(bundles).addFavorite("B1", "U1", "PERSONAL", "");
+        verify(bundles).addFavoriteFolder("B1", "U1", "F1");
+
+        when(favoriteFolders.requireOwnedFolderIds(List.of())).thenReturn(List.of());
+        assertEquals(List.of(), service.saveFavoriteFolders("B1", List.of()));
+        verify(bundles).removeFavorite("B1", "U1", "PERSONAL", "");
+        verify(bundles, times(2)).deleteFavoriteFolders("B1", "U1");
+        verify(favoriteTags).remove(OfficeFavoriteTagService.BUNDLE, "B1");
+    }
+
+    @Test
+    void removingPersonalFavoriteAndDeletingBundleCleanIndependentTags() {
+        authenticate();
+        previousRow("B1", 1, "[]");
+        service.setFavorite("B1", new FavoriteSave("PERSONAL", null, false));
+        verify(favoriteTags).remove(OfficeFavoriteTagService.BUNDLE, "B1");
+
+        when(bundles.delete("B1", "U1", 1)).thenReturn(1);
+        service.delete("B1", 1);
+        verify(favoriteTags, times(2)).remove(OfficeFavoriteTagService.BUNDLE, "B1");
     }
 
     private void authenticate() {

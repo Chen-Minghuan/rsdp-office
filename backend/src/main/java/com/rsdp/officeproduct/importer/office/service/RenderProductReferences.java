@@ -73,6 +73,15 @@ public class RenderProductReferences {
     public Prepared prepare(JsonNode scene, boolean guided) { return prepare(scene); }
 
     public Prepared prepare(JsonNode scene, RenderFurnitureBindings.Prepared bindings) {
+        return prepare(scene, bindings, false);
+    }
+
+    /** Standalone product board for free combinations: no fabricated room or layout guide is submitted. */
+    public Prepared prepareStandalone(JsonNode scene) {
+        return prepare(scene, RenderFurnitureBindings.from(scene), true);
+    }
+
+    private Prepared prepare(JsonNode scene, RenderFurnitureBindings.Prepared bindings, boolean standalone) {
         Map<String,JsonNode> furnitureById=new LinkedHashMap<>();
         Map<String,Integer> furnitureNumbers=new LinkedHashMap<>();
         int furnitureIndex=0;
@@ -105,11 +114,13 @@ public class RenderProductReferences {
 
         ArrayNode manifest=JsonNodeFactory.instance.arrayNode();
         List<ProductGroupImage> photos=new ArrayList<>();
-        StringBuilder prompt=new StringBuilder("\n商品外观约束：图1和图2只负责空间与布局；图3为带P编号的所选商品外观参考板，不提供数量、位置或房间设计。参考板中的商品组按从左到右、从上到下排列；每件商品可能包含多视角照片，所有视角属于同一个商品，不得按照片数增加家具。主视角决定整体轮廓，其他角度补充侧面、背面及细节。按照片保留各商品的轮廓、桌腿/扶手/屏风结构、柜体位置、颜色和材质，不得用通用家具或装修风格替换所选款式。不要把参考板、编号、商品文字或照片背景绘入成品。未绑定商品的模块仍按类型表达。\n"
+        StringBuilder prompt=new StringBuilder(standalone
+            ? "\n商品外观约束：图1为带P编号的所选商品外观参考板，不提供房间设计或固定摆位。参考板中的商品组按从左到右、从上到下排列；每件商品可能包含多视角照片，所有视角属于同一个商品，不得按照片数增加家具。按照片保留各商品的轮廓、部件结构、颜色和材质，不得用通用家具替换所选款式。不要把参考板、编号、商品文字或照片背景绘入成品。\n"
+            : "\n商品外观约束：图1和图2只负责空间与布局；图3为带P编号的所选商品外观参考板，不提供数量、位置或房间设计。参考板中的商品组按从左到右、从上到下排列；每件商品可能包含多视角照片，所有视角属于同一个商品，不得按照片数增加家具。主视角决定整体轮廓，其他角度补充侧面、背面及细节。按照片保留各商品的轮廓、桌腿/扶手/屏风结构、柜体位置、颜色和材质，不得用通用家具或装修风格替换所选款式。不要把参考板、编号、商品文字或照片背景绘入成品。未绑定商品的模块仍按类型表达。\n"
             + "多视角与家具结构约束：参考板中图片的左右位置、大小和排列顺序不表示家具的正面、背面或侧面。参考所有视角理解同一件家具的完整外观，根据成图机位和参考布局中的家具朝向，只自然呈现当前可见的一侧；不可见部分不得翻到可见面，不得同时暴露商品所有方向，不得把多张参考照片拼贴或融合成一件扭曲家具。优先生成结构完整、稳定、可正常使用的家具，再赋予商品外观特征。每件家具必须是一个连贯的三维实体，各部件具有合理的连接和支撑关系；水平受力面保持连续和平稳，竖向支撑合理连接；柜体、挡板、开放格、桌腿或扶手只能位于其所属面。不得出现部件重复、交叉、悬空、断裂、翻面或正反结构叠加。\n");
         int productIndex=0;
         for(CandidateProduct candidate:candidates) {
-            int imageNumber=3,groupNumber=productIndex+1;productIndex++;
+            int imageNumber=standalone?1:3,groupNumber=productIndex+1;productIndex++;
             OfficeProductDto product=candidate.product();String referenceId=candidate.referenceId();
             var agentResult=batch.forProduct(product.getId());
             if(agentResult!=null && "INVALID_RESPONSE".equals(agentResult.status()))
