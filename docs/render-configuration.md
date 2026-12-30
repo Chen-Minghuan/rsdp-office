@@ -222,7 +222,7 @@ Compose 已传入生图配置并为默认图片目录配置独立持久卷。手
 
 新任务由 `RenderGenerationPolicy` 确定完整技术、精简、固定机位、保留排版、单图软装或装修选品模式。提交给模型的图片、`generationImages` 清单和图号来自同一有序集合。只用于审核的平面图、编号图不参与生图编号；没有商品板的保留排版任务不引用商品板图号。原有 A/B/C/D/E 请求、商品数量限制和幂等规则不变。
 
-`render-prompt-v2` 在入库前按需编译任务、图片职责、不可变约束、空间与布局事实、家具与绑定、编辑优先级、风格、软装、偏好和输出要求。自动构图按实体墙表现；固定白模、保留排版、装修及新发起的旧 `ISOMETRIC` 请求锁定底图机位，保持已有淡化前墙，不凭空剖切。无商品板时不要求应用商品。OpenAI 兼容协议的横向 3:2 要求由编译器追加，最终文本与 MiniMax 一样按 32,000 个 Unicode 码点校验。其他协议保持原生尺寸或画幅参数。DashScope 的 `negative_prompt` 独立编译，禁止额外家具、重影和错误合并，不抑制合法同款。见 [RENDER-034](tasks/RENDER-034-structured-render-prompts.md)。
+`render-prompt-v2` 在入库前按需编译任务、图片职责、不可变约束、空间与布局事实、家具与绑定、编辑优先级、风格、软装、偏好和输出要求。静态模板统一位于 `backend/src/main/resources/prompts/render/`；带键短片段由 `PromptBundle` 从 [render-text.properties](../backend/src/main/resources/prompts/render/render-text.properties) 以 UTF-8 读取，Java 仅填充图号、房间、商品及勾选状态等业务变量。自动构图按实体墙表现；固定白模、保留排版、装修及新发起的旧 `ISOMETRIC` 请求锁定底图机位，保持已有淡化前墙，不凭空剖切。无商品板时不要求应用商品。OpenAI 兼容协议的横向 3:2 要求由编译器追加，最终文本与 MiniMax 一样按 32,000 个 Unicode 码点校验。其他协议保持原生尺寸或画幅参数。DashScope 的 `negative_prompt` 独立编译，禁止额外家具、重影和错误合并，不抑制合法同款。见 [RENDER-034](tasks/RENDER-034-structured-render-prompts.md)。
 
 `office_render_preview.prompt` 保存最终正向文本；新版软装先以空串占位，入队后编译，提交前与最终参考图快照原子写入。`snapshot_json.renderProductReferences.promptMetadata` 私有保存 `mode`、`version` 和可选的 `negativePrompt`。创建、详情与列表响应不公开这些内容或私有 `decorInput`。同步与后台提交都使用已存文本，供应商内部增强结果不在此列。旧任务不补写画幅或负向文本，查询、审核和补下载不重新编译，无需改表或新增配置。详见 [RENDER-030](tasks/RENDER-030-unified-prompt-compiler.md)。
 

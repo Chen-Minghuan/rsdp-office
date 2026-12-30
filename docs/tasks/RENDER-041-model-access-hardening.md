@@ -1,12 +1,12 @@
 # RENDER-041 生图及商品定位接入层修复
 
-状态：已编码待真实验收。2026-12-30，基线 `bc35fa08`，本次交付为未提交工作区，接续 [#145](https://github.com/Chen-Minghuan/rsdp-office/pull/145)、[#146](https://github.com/Chen-Minghuan/rsdp-office/pull/146)。
+状态：已编码待真实验收。2026-12-30，基线 `bc35fa08`，首轮修复 `77fe87b4`，本次两轴评审与测试补全为未提交工作区，接续 [#145](https://github.com/Chen-Minghuan/rsdp-office/pull/145)、[#146](https://github.com/Chen-Minghuan/rsdp-office/pull/146)。
 
 ## 范围和验收
 
 - F01–F03：对已保存效果图按审核字段合并，不能覆盖并发定位；正式及概念多图在队列领取后重新核验原账号、设计、商品和租约，失效不提交；上游报错不回显原文。
 - F04–F07：同一次响应优先有效内联图；旧装修选品任务可手动定位；矛盾能力阻止启动；读图失败保留定位报告及原有效框。
-- F08–F09：同步模型必填、部署示例、旧会话保护和文档，统一连接校验及推理参数归一化，保持审核预算。沿用原协议、模型 ID、任务快照及表结构，不调整图纸识别或提示词。
+- F08–F09：同步模型必填、部署示例、旧会话保护和文档，统一连接校验及推理参数归一化，保持审核预算。沿用原协议、模型 ID、任务快照及表结构，不调整图纸识别或提示词内容；评审补全仅将生图提示词片段移至 classpath。
 - 分别运行 JDK 21 模拟测试、隔离 PostgreSQL、前端构建及模拟 UI、Compose 和文档检查。真实模型费用、供应商兼容性、定位准确率另行授权验收，见 [RENDER-036](RENDER-036-product-location.md)。
 
 ## 实施与决策
@@ -29,6 +29,20 @@
 | Chrome，模拟 API | `pnpm e2e:render-preview`、`pnpm e2e:scheme-render-entries`、`pnpm e2e:workflows` 通过 | 缺模型 ID 的旧会话、确认取消不提交、明确选模、重定位不生图及失败保留；非真实供应商 |
 | Chrome，模拟冒烟 | `MOCK_API=1 pnpm e2e:smoke` 失败：`frontend/scripts/e2e-smoke.mjs:290` 的 `functional-category-workstation` 不可见，点击等待 30 秒超时 | 空间编辑步骤阻塞，未改范围外的页面或断言；需由该流程另行核对 |
 | 配置与文档 | `docker compose -f compose.yaml config --quiet`、`docker compose -f compose.deploy.yaml config --quiet` 通过；`config --format json` 核对两份 `office-backend` 各 5/5 项定位变量，使用测试占位值。`git diff --check` 和新增相对链接检查通过 | 未启动部署。六份变更文档全篇检查发现 `status.md` 中三个基线旧锚点与标题不匹配（LAYOUT-052、FLOW-008、WORKSPACE-006），未越界改动。未执行独立 lint/typecheck |
+
+## 2026-12-30 两轴评审与测试补全
+
+- Standards：`RenderPromptCompiler`、`RenderImagePrompt`、`RenderVisualTaskPrompt`、`RenderProductAppearancePrompt` 仍内嵌整段提示语，违反[开发规范](../development.md#2-代码与模块约定)。新增 `PromptBundle`，将带键动态片段集中到 `resources/prompts/render/render-text.properties`，内部仍通过 `PromptResources` 以 UTF-8 加载；Java 仅填充业务变量。`RenderPreviewService` 职责较多及 `modelRoute` 使用 `JsonNode` 是后续结构改进建议，本轮不顺带拆分异步业务或改快照契约。
+- Spec：对“前一文本节点为 URL 时，后续文本节点的内联图被跳过”的疑似缺陷补了混合 `content` 回归。该用例在修改生产代码前即通过：`ImageCandidates.addText` 会先扫描内联图，再处理 URL 保留逻辑，因此疑似缺陷不成立，未据此改动解析器。路由隔离、HTTPS、错误脱敏、异步身份/版本复核及历史定位未发现新的功能性缺口。
+- 新增 `PromptBundleTest` 验证 UTF-8、参数和换行加载及缺键失败；`OpenAiImageClientTest` 覆盖 URL 文本节点之后出现合法 `data:image` 时仍优先内联。基线全量复测为 1360 项、1207 通过、153 跳过，与上表一致。
+
+| 环境 | 命令与结果 | 覆盖边界 |
+| --- | --- | --- |
+| JDK 21，提示词与混合响应专项 | `mvn -f backend/pom.xml test "-Dtest=PromptBundleTest,RenderPromptCompilerTest,OpenAiImageClientTest"`：18 项通过，0 失败、0 错误 | 模拟响应；验证资源加载和既有提示词断言 |
+| JDK 21，本轮最终工作区 | `mvn -f backend/pom.xml test`：1362 项，1209 通过、153 跳过、0 失败、0 错误 | 新增 2 项 `PromptBundleTest`；环境型跳过和真实供应商验收不变 |
+| Nuxt / Chrome，模拟 API | `frontend/` 下 `pnpm build`、`pnpm e2e:render-preview`、`pnpm e2e:scheme-render-entries`、`pnpm e2e:vision` 均通过；构建保留既有重复导入和依赖警告 | 模型选择、图纸上传/识别、概念/正式入口和历史定位；非真实供应商。根目录误执行一次 `pnpm build` 因无该 script 失败，随后在正确目录通过 |
+| Compose 本轮复核 | 未执行：包含测试密钥环境变量的配置检查命令被自动权限检查拦截 | 不重复或绕过拦截；上表既往 Compose 结果保留，但不作为本轮新证据 |
+| 文档与差异 | `git diff --check` 通过；6 份本轮变更 Markdown 的相对链接检查无失效 | 未配置独立 lint/typecheck，未执行；CAD 无改动，未运行 .NET 测试 |
 
 ## 交付和后续
 

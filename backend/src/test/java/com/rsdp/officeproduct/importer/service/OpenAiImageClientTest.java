@@ -101,6 +101,7 @@ class OpenAiImageClientTest {
         for (String body : List.of(
             "{\"data\":[{\"url\":\"" + remote + "\",\"b64_json\":\"" + encoded + "\"}]}",
             "{\"choices\":[{\"message\":{\"content\":\"" + remote + "\"}}],\"data\":[{}, {\"inline_data\":{\"data\":\"" + encoded + "\"}}]}",
+            "{\"choices\":[{\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"" + remote + "\"},{\"type\":\"text\",\"text\":\"data:image/jpeg;base64," + encoded + "\"}]}}]}",
             "{\"choices\":[{\"message\":{\"content\":\"![img](" + remote + ") data:image/jpeg;base64," + encoded + "\"}}]}")) {
             var result = client.decodeOpenAi(200, body.getBytes(StandardCharsets.UTF_8), null);
             assertNotNull(result.png());

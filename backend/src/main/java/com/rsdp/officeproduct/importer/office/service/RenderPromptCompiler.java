@@ -1,6 +1,7 @@
 package com.rsdp.officeproduct.importer.office.service;
 
 import com.rsdp.officeproduct.importer.common.BusinessException;
+import com.rsdp.officeproduct.importer.service.prompt.PromptBundle;
 import com.rsdp.officeproduct.importer.service.prompt.PromptResources;
 import com.rsdp.officeproduct.importer.service.render.RenderImageModel.PromptProtocol;
 import java.util.StringJoiner;
@@ -18,8 +19,13 @@ final class RenderPromptCompiler {
     private static final String OUTPUT = resource("output");
     private static final String ASPECT = resource("openai-aspect");
     private static final String NEGATIVE = resource("negative");
+    private static final PromptBundle TEXT = new PromptBundle("prompts/render/render-text.properties");
 
     private RenderPromptCompiler() {}
+
+    static String text(String key, Object... parameters) {
+        return TEXT.get(key, parameters);
+    }
 
     static String resource(String name) {
         return PromptResources.load("prompts/render/" + name + ".md").strip().replace("\r\n", "\n");
@@ -33,11 +39,11 @@ final class RenderPromptCompiler {
         boolean single = context.mode() == DECOR_SINGLE;
         String task = switch (context.mode()) {
             case DECOR_SINGLE -> SINGLE;
-            case DECOR_PRODUCTS -> "润饰装修底图，按实例还原已选商品。";
-            case PRESERVE_LAYOUT -> "将固定机位白模写实化，逐件保留排版和独立支撑结构。";
-            default -> context.lockCamera() ? "按立体参考的固定构图还原空间。" : "依据现有布局自主构图，真实还原空间。";
+            case DECOR_PRODUCTS -> text("task.decorProducts");
+            case PRESERVE_LAYOUT -> text("task.preserveLayout");
+            default -> context.lockCamera() ? text("task.fixedCamera") : text("task.autoCamera");
         };
-        sections.add("【任务】\n" + task + "生成照片级写实的3D室内效果图，不重新规划布局。");
+        sections.add("【任务】\n" + task + text("task.suffix"));
         sections.add("【输入图片职责】\n" + images.description(context));
         sections.add("【不可变约束】\n" + constraints(context, images));
         if (!single) {
@@ -69,13 +75,13 @@ final class RenderPromptCompiler {
         var spatial = context.spatial();
         var lines = new StringJoiner("\n").add(RenderLayoutContext.describeArchitecture(context.physical().facts(), images.guide()));
         if (!spatial.spacingDescription().isBlank()) lines.add(spatial.spacingDescription());
-        lines.add("方位按房间平面说明（上为后、下为前，旋转为画布顺时针角度），不等于成图画面方向。");
+        lines.add(text("layout.orientation"));
         lines.add(context.mode() == TECHNICAL ? spatial.prompt(context.automatic(), images).strip() : spatial.layoutDescription(images));
         return lines.toString();
     }
 
     private static String furniture(RenderPromptContext context, RenderImagePrompt images, boolean products) {
-        var text = new StringBuilder("每个F对应一件独立家具，原位生成一次。\n");
+        var text = new StringBuilder(text("furniture.instances"));
         if (products) text.append(BINDINGS).append('\n');
         if (context.decorOrientationPlan()) {
             text.append(ORIENTATION.formatted(images.guide(), images.plan())).append('\n');
