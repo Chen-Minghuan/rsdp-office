@@ -1,7 +1,6 @@
 package com.rsdp.officeproduct.importer.office.controller;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.rsdp.officeproduct.importer.dto.response.FloorPlanAnalysisResponse;
 import com.rsdp.officeproduct.importer.office.service.OfficeProjectAccessService;
 import com.rsdp.officeproduct.importer.service.FloorPlanService;
 import com.rsdp.officeproduct.importer.service.QwenVisionClient;
@@ -32,10 +31,6 @@ class OfficeLayoutReferenceControllerTest {
 
     @BeforeEach
     void setUp() {
-        var plan = new FloorPlanAnalysisResponse();
-        plan.setProjectId("F1");
-        plan.setAnalysisRevision(2);
-        when(floorPlans.getAnalysis("A1", null)).thenReturn(plan);
         when(vision.recognizeFurniture(any(), anyList(), any())).thenReturn(List.of());
         mvc = MockMvcBuilders.standaloneSetup(new OfficeLayoutReferenceController(access, floorPlans, vision, objectMapper)).build();
     }
@@ -45,6 +40,8 @@ class OfficeLayoutReferenceControllerTest {
         mvc.perform(request("{\"cropWidthMm\":4000,\"cropDepthMm\":2000,\"roomWidthMm\":3800,"
                 + "\"roomDepthMm\":1900,\"roomAreaM2\":7.2}"))
             .andExpect(status().isOk());
+        verify(floorPlans).requireLayoutReferencePlan("F1", "A1", 2);
+        verify(floorPlans, never()).getAnalysis(any(), any());
         var captor = ArgumentCaptor.forClass(QwenVisionClient.SpaceContext.class);
         verify(vision).recognizeFurniture(any(), anyList(), captor.capture());
         var context = captor.getValue();

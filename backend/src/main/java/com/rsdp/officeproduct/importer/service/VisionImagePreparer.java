@@ -46,6 +46,49 @@ public class VisionImagePreparer {
         public String dataUri() { return "data:image/png;base64," + base64(); }
     }
 
+    public record PreparedCrop(byte[] bytes, String mimeType, int width, int height) {
+        public PreparedCrop { bytes = bytes.clone(); }
+        @Override public byte[] bytes() { return bytes.clone(); }
+        public String dataUri() { return "data:" + mimeType + ";base64," + Base64.getEncoder().encodeToString(bytes); }
+    }
+
+    /** Fast-path for already-cropped room images: inspect header only and skip pixel decode/PNG re-encode when within maxImageEdge. */
+    public PreparedCrop prepareLayoutReferenceCrop(MultipartFile file) {
+        if (file == null || file.isEmpty()) throw new BusinessException("参考识别需要 PNG 或 JPEG 房间裁图");
+        try {
+            byte[] raw = file.getBytes();
+            try (ImageInputStream input = ImageIO.createImageInputStream(new ByteArrayInputStream(raw))) {
+                Iterator<ImageReader> readers = ImageIO.getImageReaders(input);
+                if (!readers.hasNext()) throw new BusinessException("参考识别需要 PNG 或 JPEG 房间裁图");
+                ImageReader reader = readers.next();
+                try {
+                    reader.setInput(input, true, true);
+                    String format = reader.getFormatName();
+                    if (!format.equalsIgnoreCase("png") && !format.equalsIgnoreCase("jpeg") && !format.equalsIgnoreCase("jpg")) {
+                        throw new BusinessException("参考识别需要 PNG 或 JPEG 房间裁图");
+                    }
+                    int width = reader.getWidth(0), height = reader.getHeight(0);
+                    if (width <= 0 || height <= 0 || width > 16384 || height > 16384) {
+                        throw new BusinessException("房间裁图尺寸无效");
+                    }
+                    if (Math.max(width, height) <= properties.getMaxImageEdge()) {
+                        String mime = format.equalsIgnoreCase("png") ? "image/png" : "image/jpeg";
+                        if ((raw.length + 2L) / 3L * 4L + 30 > MAX_DATA_URI_BYTES) {
+                            throw new BusinessException("图像编码后过大，请缩小图像或降低识别尺寸");
+                        }
+                        return new PreparedCrop(raw, mime, width, height);
+                    }
+                } finally {
+                    reader.dispose();
+                }
+            }
+            PreparedImage prepared = prepare(file, 1);
+            return new PreparedCrop(prepared.png(), "image/png", prepared.width(), prepared.height());
+        } catch (IOException e) {
+            throw new BusinessException("无法读取房间裁图，请检查图片是否完整");
+        }
+    }
+
     public record DimensionCrop(String name, int x, int y, int width, int height, String dataUri) {}
 
     public List<DimensionLineLocator.Line> dimensionLines(PreparedImage image) {
