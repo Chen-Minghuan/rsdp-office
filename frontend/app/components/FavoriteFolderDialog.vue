@@ -1,18 +1,20 @@
 <script setup lang="ts">
 import type { FavoriteFolder } from '~/types/favorites'
 import type { ImportedProduct } from '~/types/imported-products'
+import type { ProductBundle } from '~/types/productScheme'
 
 type FavoriteSection = 'project' | 'personal'
 
-const { isDataEntry } = useAuth()
+const { isDataEntry, sessionGeneration } = useAuth()
 const api = useOfficeApi()
 const workspace = useWorkspaceStore()
 const dialog = ref<HTMLDialogElement | null>(null)
 const product = ref<ImportedProduct | null>(null)
+const bundle = ref<ProductBundle | null>(null)
 const activeSection = ref<FavoriteSection>('personal')
 const folders = ref<FavoriteFolder[]>([])
 const selectedFolderIds = ref<Set<string>>(new Set())
-const loadedRspuId = ref<string | null>(null)
+const loadedTargetId = ref<string | null>(null)
 const loading = ref(false)
 const projectSelected = ref(false)
 const selectedProjectId = ref('')
@@ -34,6 +36,13 @@ const folderItemsLoading = ref<Set<string>>(new Set())
 const removingItemKey = ref('')
 const busy = computed(() => saving.value || creating.value || deleting.value || !!removingItemKey.value)
 const selectedCount = computed(() => selectedFolderIds.value.size)
+const targetId = computed(() => product.value?.rspuId || bundle.value?.bundleId || '')
+const dialogTitle = computed(() => bundle.value ? '收藏组合' : '收藏商品')
+const targetName = computed(() => product.value?.productName || bundle.value?.name || '未命名商品')
+const targetMeta = computed(() => product.value
+  ? product.value.rspuCode || product.value.externalCode || product.value.rspuId
+  : `${bundle.value?.items.length || 0} 种商品，共 ${bundle.value?.items.reduce((sum, item) => sum + item.quantity, 0) || 0} 件`)
+const targetImage = computed(() => product.value?.primaryImageUrl || bundle.value?.items[0]?.imageUrl)
 const currentProject = computed(() => workspace.currentProject)
 const selectedProject = computed(() => workspace.projects.find(project => project.projectId === selectedProjectId.value) || null)
 const projectOptions = computed(() => [...workspace.projects].sort((a, b) => {
@@ -42,27 +51,40 @@ const projectOptions = computed(() => [...workspace.projects].sort((a, b) => {
   return 0
 }))
 const canSave = computed(() => {
-  if (!product.value || busy.value) return false
+  if (!targetId.value || busy.value) return false
   if (activeSection.value === 'project') {
     return !!selectedProject.value && !projectLoading.value
-      && projectLoadedKey.value === `${selectedProject.value.projectId}:${product.value.rspuId}`
+      && projectLoadedKey.value === `${selectedProject.value.projectId}:${targetId.value}`
   }
-  return loadedRspuId.value === product.value.rspuId && !loading.value
+  return loadedTargetId.value === targetId.value && !loading.value
 })
 const emit = defineEmits<{
   saved: [payload: { rspuId: string, folderIds: string[] }]
   projectSaved: [payload: { rspuId: string, projectId: string, selected: boolean }]
+  bundleSaved: [payload: { bundleId: string, folderIds: string[] }]
+  bundleProjectSaved: [payload: { bundleId: string, projectId: string, selected: boolean }]
 }>()
 let session = 0
 let projectRequest = 0
 
 async function open(value: ImportedProduct, section: FavoriteSection = 'personal', projectId?: string) {
-  const currentSession = ++session
   product.value = value
+  bundle.value = null
+  await openTarget(section, projectId)
+}
+
+async function openBundle(value: ProductBundle, section: FavoriteSection = 'personal', projectId?: string) {
+  bundle.value = value
+  product.value = null
+  await openTarget(section, projectId)
+}
+
+async function openTarget(section: FavoriteSection, projectId?: string) {
+  const currentSession = ++session
   activeSection.value = isDataEntry.value ? 'personal' : section
   folders.value = []
   selectedFolderIds.value = new Set()
-  loadedRspuId.value = null
+  loadedTargetId.value = null
   loading.value = false
   projectRequest++
   projectSelected.value = false
@@ -95,20 +117,28 @@ function switchSection(section: FavoriteSection) {
 }
 
 async function loadFolders(preserveSelection = false) {
-  if (!product.value) return
+  const key = targetId.value
+  if (!key) return
   const currentSession = session
-  const rspuId = product.value.rspuId
+  const currentBundle = bundle.value
   loading.value = true
   errorMessage.value = null
   try {
-    const result = await api.loadFavoriteFolders(rspuId)
-    if (currentSession !== session || product.value?.rspuId !== rspuId) return
+    const [result, bundleFolderIds] = currentBundle
+      ? await Promise.all([
+          api.loadFavoriteFolders(),
+          api.loadProductBundleFavoriteFolders(currentBundle.bundleId),
+        ] as const)
+      : [await api.loadFavoriteFolders(key), null] as const
+    if (currentSession !== session || targetId.value !== key) return
     folders.value = result
     const availableIds = new Set(result.map(folder => folder.folderId))
+    const initialBundleIds = bundleFolderIds?.length ? bundleFolderIds
+      : currentBundle?.personalFavorite ? result.filter(folder => folder.defaultFolder).map(folder => folder.folderId) : []
     selectedFolderIds.value = preserveSelection
       ? new Set([...selectedFolderIds.value].filter(id => availableIds.has(id)))
-      : new Set(result.filter(folder => folder.selected).map(folder => folder.folderId))
-    loadedRspuId.value = rspuId
+      : new Set(currentBundle ? initialBundleIds : result.filter(folder => folder.selected).map(folder => folder.folderId))
+    loadedTargetId.value = key
   } catch (error) {
     if (currentSession === session) errorMessage.value = error instanceof Error ? error.message : '收藏夹加载失败'
   } finally {
@@ -117,7 +147,16 @@ async function loadFolders(preserveSelection = false) {
 }
 
 async function loadProjectFavorite(projectId = selectedProjectId.value) {
-  if (!product.value || !projectId) return
+  if (!projectId) return
+  if (bundle.value) {
+    projectRequest++
+    projectSelected.value = !!bundle.value.projectFavoriteIds?.includes(projectId)
+    projectLoadedKey.value = `${projectId}:${bundle.value.bundleId}`
+    projectLoading.value = false
+    projectError.value = null
+    return
+  }
+  if (!product.value) return
   const currentSession = session
   const request = ++projectRequest
   const rspuId = product.value.rspuId
@@ -147,7 +186,7 @@ function close() {
   if (busy.value) return
   session++
   projectRequest++
-  loadedRspuId.value = null
+  loadedTargetId.value = null
   projectLoadedKey.value = ''
   dialog.value?.close()
 }
@@ -159,7 +198,7 @@ function cancelDialog(event: Event) {
   }
   session++
   projectRequest++
-  loadedRspuId.value = null
+  loadedTargetId.value = null
   projectLoadedKey.value = ''
 }
 
@@ -223,6 +262,8 @@ async function confirmDeleteFolder() {
     await loadFolders(true)
     if (currentSession === session && product.value) {
       emit('saved', { rspuId: product.value.rspuId, folderIds: folders.value.filter(folder => folder.selected).map(folder => folder.folderId) })
+    } else if (currentSession === session && bundle.value) {
+      emit('bundleSaved', { bundleId: bundle.value.bundleId, folderIds: [...selectedFolderIds.value] })
     }
   } catch (error) {
     if (currentSession === session) deleteError.value = error instanceof Error ? error.message : '删除收藏夹失败'
@@ -291,18 +332,25 @@ async function removeItemFromFolder(folder: FavoriteFolder, item: ImportedProduc
 }
 
 async function save() {
-  if (!product.value || !canSave.value) return
+  const key = targetId.value
+  const currentProduct = product.value
+  const currentBundle = bundle.value
+  if (!key || (!currentProduct && !currentBundle) || !canSave.value) return
   saving.value = true
   const currentSession = session
-  const rspuId = product.value.rspuId
   if (activeSection.value === 'project') {
     const projectId = selectedProjectId.value
     const selected = !projectSelected.value
     projectError.value = null
     try {
-      await api.saveProjectFavorite(projectId, rspuId, selected)
-      if (currentSession !== session || product.value?.rspuId !== rspuId || selectedProjectId.value !== projectId) return
-      emit('projectSaved', { rspuId, projectId, selected })
+      if (currentBundle) {
+        await api.saveProductBundleFavorite(currentBundle.bundleId, { scope: 'PROJECT', projectId, selected })
+      } else {
+        await api.saveProjectFavorite(projectId, key, selected)
+      }
+      if (currentSession !== session || targetId.value !== key || selectedProjectId.value !== projectId) return
+      if (currentBundle) emit('bundleProjectSaved', { bundleId: currentBundle.bundleId, projectId, selected })
+      else emit('projectSaved', { rspuId: key, projectId, selected })
       dialog.value?.close()
     } catch (error) {
       if (currentSession === session) projectError.value = error instanceof Error ? error.message : '项目收藏保存失败'
@@ -315,9 +363,11 @@ async function save() {
   errorMessage.value = null
   const folderIds = [...selectedFolderIds.value]
   try {
-    await api.saveProductFavoriteFolders(rspuId, folderIds)
-    if (currentSession !== session || product.value?.rspuId !== rspuId) return
-    emit('saved', { rspuId, folderIds })
+    if (currentBundle) await api.saveProductBundleFavoriteFolders(currentBundle.bundleId, folderIds)
+    else await api.saveProductFavoriteFolders(key, folderIds)
+    if (currentSession !== session || targetId.value !== key) return
+    if (currentBundle) emit('bundleSaved', { bundleId: currentBundle.bundleId, folderIds })
+    else emit('saved', { rspuId: key, folderIds })
     dialog.value?.close()
   } catch (error) {
     if (currentSession === session) errorMessage.value = error instanceof Error ? error.message : '收藏保存失败'
@@ -326,25 +376,55 @@ async function save() {
   }
 }
 
+watch(sessionGeneration, () => {
+  // 换号时旧目标、草稿和在途响应一并失效，不能沿用 busy 阻止关闭。
+  session++
+  projectRequest++
+  dialog.value?.close()
+  deleteDialog.value?.close()
+  product.value = null
+  bundle.value = null
+  folders.value = []
+  selectedFolderIds.value = new Set()
+  loadedTargetId.value = null
+  loading.value = false
+  projectSelected.value = false
+  selectedProjectId.value = ''
+  projectLoadedKey.value = ''
+  projectLoading.value = false
+  projectError.value = null
+  saving.value = false
+  creating.value = false
+  deleting.value = false
+  removingItemKey.value = ''
+  showCreate.value = false
+  newFolderName.value = ''
+  errorMessage.value = null
+  deleteError.value = null
+  expandedFolderIds.value = new Set()
+  folderItems.value = {}
+  folderItemsLoading.value = new Set()
+}, { flush: 'sync' })
+
 onBeforeUnmount(() => {
   session++
   projectRequest++
 })
 
-defineExpose({ open })
+defineExpose({ open, openBundle })
 </script>
 
 <template>
-  <dialog ref="dialog" class="m-auto max-h-[90dvh] w-[min(560px,calc(100%_-_32px))] overflow-y-auto rounded-2xl border border-line bg-white p-0 text-ink shadow-panel backdrop:bg-black/30" aria-labelledby="favorite-dialog-title" @cancel="cancelDialog" @click="event => { if (event.target === event.currentTarget) close() }">
+  <dialog ref="dialog" class="m-auto max-h-[90dvh] w-[min(560px,calc(100%_-_32px))] overflow-y-auto rounded-2xl border border-line bg-white p-0 text-ink shadow-panel backdrop:bg-black/30" aria-labelledby="favorite-dialog-title" @cancel="cancelDialog" @keydown.esc.prevent="close" @click="event => { if (event.target === event.currentTarget) close() }">
     <div class="p-6">
       <div class="mb-5 flex items-start justify-between gap-4">
-        <h2 id="favorite-dialog-title" class="text-lg font-bold">收藏商品</h2>
+        <h2 id="favorite-dialog-title" class="text-lg font-bold">{{ dialogTitle }}</h2>
         <button type="button" class="rounded-lg p-1.5 text-muted transition hover:bg-cream disabled:opacity-50" aria-label="关闭收藏夹弹窗" :disabled="busy" @click="close"><AppIcon name="close" size="5" /></button>
       </div>
 
-      <div v-if="product" class="mb-5 flex items-center gap-4 rounded-xl border border-line bg-[#faf9f7] p-3">
-        <div class="h-16 w-20 shrink-0 overflow-hidden rounded-lg border border-line bg-white"><ProductImagePreview :src="product.primaryImageUrl" alt="" size="small" /></div>
-        <div class="min-w-0"><div class="truncate text-sm font-semibold">{{ product.productName || '未命名商品' }}</div><div class="mt-1 truncate text-xs text-muted">{{ product.rspuCode || product.externalCode || product.rspuId }}</div></div>
+      <div v-if="targetId" class="mb-5 flex items-center gap-4 rounded-xl border border-line bg-[#faf9f7] p-3">
+        <div class="h-16 w-20 shrink-0 overflow-hidden rounded-lg border border-line bg-white"><ProductImagePreview :src="targetImage" alt="" size="small" :hover-preview="!bundle" /></div>
+        <div class="min-w-0"><div class="truncate text-sm font-semibold">{{ targetName }}</div><div class="mt-1 truncate text-xs text-muted">{{ targetMeta }}</div></div>
       </div>
 
       <div class="mb-5 flex border-b border-line" role="tablist" aria-label="收藏类型">
@@ -369,7 +449,7 @@ defineExpose({ open })
         <div class="mt-3 flex h-4 items-center justify-center text-xs text-muted" aria-live="polite">
           <span v-if="projectLoading">正在读取所选项目…</span>
         </div>
-        <p class="mt-2 text-xs leading-5 text-muted">商品将收藏到所选项目，并仍只对当前账号可见。切换当前项目不会改变已经保存的项目归属。</p>
+        <p class="mt-2 text-xs leading-5 text-muted">{{ bundle ? '组合' : '商品' }}将收藏到所选项目，并仍只对当前账号可见。切换当前项目不会改变已经保存的项目归属。</p>
       </section>
 
       <section v-else id="personal-favorite-panel" role="tabpanel" aria-labelledby="personal-favorite-tab">
@@ -380,12 +460,12 @@ defineExpose({ open })
           <div class="max-h-64 space-y-2 overflow-y-auto">
             <div v-for="folder in folders" :key="folder.folderId" class="group relative overflow-hidden rounded-lg border transition" :class="selectedFolderIds.has(folder.folderId) ? 'border-bronze bg-cream' : 'border-line bg-white hover:bg-bg'">
               <label class="flex cursor-pointer items-center gap-3 px-4 py-3" :class="folder.defaultFolder ? 'pr-12' : 'pr-[76px]'">
-                <input type="checkbox" class="h-4 w-4 accent-[#9a7645]" :aria-label="`${folder.name}，${folder.itemCount}件`" :checked="selectedFolderIds.has(folder.folderId)" :disabled="busy" @change="toggleFolder(folder.folderId, $event)">
+                <input type="checkbox" class="h-4 w-4 accent-[#9a7645]" :aria-label="bundle ? folder.name : `${folder.name}，${folder.itemCount}件`" :checked="selectedFolderIds.has(folder.folderId)" :disabled="busy" @change="toggleFolder(folder.folderId, $event)">
                 <span class="min-w-0 flex-1 truncate text-sm" :class="selectedFolderIds.has(folder.folderId) ? 'font-semibold' : ''">{{ folder.name }}</span>
-                <span class="text-xs text-muted">{{ folder.itemCount }}</span>
+                <span v-if="!bundle" class="text-xs text-muted">{{ folder.itemCount }}</span>
               </label>
               <div class="absolute right-3 top-3 flex items-center gap-1">
-                <button type="button" class="grid h-7 w-7 place-items-center rounded-md border border-line bg-white text-muted transition hover:text-ink" :aria-label="`${isExpanded(folder.folderId) ? '收起' : '展开'}收藏夹${folder.name}`" :aria-expanded="isExpanded(folder.folderId)" title="查看收藏夹内容" @click="toggleExpand(folder.folderId)">
+                <button v-if="!bundle" type="button" class="grid h-7 w-7 place-items-center rounded-md border border-line bg-white text-muted transition hover:text-ink" :aria-label="`${isExpanded(folder.folderId) ? '收起' : '展开'}收藏夹${folder.name}`" :aria-expanded="isExpanded(folder.folderId)" title="查看收藏夹内容" @click="toggleExpand(folder.folderId)">
                   <AppIcon name="chevronDown" size="3.5" :class="isExpanded(folder.folderId) ? '' : '-rotate-90'" />
                 </button>
                 <button v-if="!folder.defaultFolder" type="button" class="grid h-7 w-7 place-items-center rounded-md text-[#b3402f] opacity-0 transition hover:bg-red-50 focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100 disabled:opacity-30" :aria-label="`删除收藏夹${folder.name}`" title="删除收藏夹" :disabled="busy" @click="askDeleteFolder(folder)">

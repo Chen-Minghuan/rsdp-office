@@ -27,90 +27,29 @@ function enterProductCanvas() {
   }) })
 }
 
-/** 侧边栏可横向拖动调宽：上限为当前页面横向宽度的一半。 */
+/** 侧边栏可横向拖动调宽：与产品库共用指针、键盘和边界处理。 */
 const ASIDE_MIN_WIDTH = 240
 const ASIDE_NARROW_BREAKPOINT = 1100
 const asideRef = ref<HTMLElement | null>(null)
 const collapsed = ref(false)
-const asideWidth = ref<number | null>(null)
-const resizingAside = ref(false)
-const windowWidth = ref(0)
-const canResizeAside = computed(() => !collapsed.value && windowWidth.value > ASIDE_NARROW_BREAKPOINT)
-let asideResizeStart: {
-  pointerId: number
-  handle: HTMLElement
-  startX: number
-  startWidth: number
-  cursor: string
-  userSelect: string
-} | null = null
-function asideWidthLimit() {
-  return Math.max(ASIDE_MIN_WIDTH, Math.floor((windowWidth.value || window.innerWidth) / 2))
-}
-function clampAsideWidth(width: number) {
-  return Math.min(asideWidthLimit(), Math.max(ASIDE_MIN_WIDTH, Math.round(width)))
-}
-const asideStyle = computed(() => asideWidth.value && canResizeAside.value
-  ? { width: `${asideWidth.value}px` }
-  : undefined)
-function startAsideResize(event: PointerEvent) {
-  const handle = event.currentTarget
-  if (event.button !== 0 || !canResizeAside.value || !asideRef.value || asideResizeStart || !(handle instanceof HTMLElement)) return
-  event.preventDefault()
-  handle.setPointerCapture(event.pointerId)
-  asideResizeStart = {
-    pointerId: event.pointerId,
-    handle,
-    startX: event.clientX,
-    startWidth: asideRef.value.getBoundingClientRect().width,
-    cursor: document.body.style.cursor,
-    userSelect: document.body.style.userSelect,
-  }
-  resizingAside.value = true
-  document.body.style.cursor = 'col-resize'
-  document.body.style.userSelect = 'none'
-}
-function moveAsideResize(event: PointerEvent) {
-  if (!asideResizeStart || event.pointerId !== asideResizeStart.pointerId) return
-  asideWidth.value = clampAsideWidth(asideResizeStart.startWidth + asideResizeStart.startX - event.clientX)
-}
-function endAsideResize(event: PointerEvent) {
-  if (event.pointerId === asideResizeStart?.pointerId) stopAsideResize()
-}
-function stopAsideResize() {
-  const start = asideResizeStart
-  if (!start) return
-  asideResizeStart = null
-  resizingAside.value = false
-  document.body.style.cursor = start.cursor
-  document.body.style.userSelect = start.userSelect
-  if (start.handle.hasPointerCapture(start.pointerId)) start.handle.releasePointerCapture(start.pointerId)
-}
-function onAsideResizerKeydown(event: KeyboardEvent) {
-  const step = event.shiftKey ? 48 : 16
-  const current = asideWidth.value ?? asideRef.value?.getBoundingClientRect().width ?? 0
-  if (event.key === 'ArrowLeft') asideWidth.value = clampAsideWidth(current + step)
-  else if (event.key === 'ArrowRight') asideWidth.value = clampAsideWidth(current - step)
-  else return
-  event.preventDefault()
-}
-function onWindowResize() {
-  windowWidth.value = window.innerWidth
-  if (asideWidth.value) asideWidth.value = clampAsideWidth(asideWidth.value)
-}
-watch(canResizeAside, available => {
-  if (!available) stopAsideResize()
-}, { flush: 'sync' })
-onMounted(() => {
-  windowWidth.value = window.innerWidth
-  window.addEventListener('resize', onWindowResize)
-  window.addEventListener('blur', stopAsideResize)
+const asideWidth = ref(360)
+const {
+  canResize: canResizeAside,
+  resizing: resizingAside,
+  maxWidth: asideWidthLimit,
+  startResize: startAsideResize,
+  moveResize: moveAsideResize,
+  endResize: endAsideResize,
+  onResizeKeydown: onAsideResizerKeydown,
+} = useHorizontalPanelResize({
+  side: 'right',
+  width: asideWidth,
+  panel: asideRef,
+  minWidth: ASIDE_MIN_WIDTH,
+  viewportBreakpoint: ASIDE_NARROW_BREAKPOINT,
+  enabled: computed(() => !collapsed.value),
 })
-onBeforeUnmount(() => {
-  stopAsideResize()
-  window.removeEventListener('resize', onWindowResize)
-  window.removeEventListener('blur', stopAsideResize)
-})
+const asideStyle = computed(() => canResizeAside.value ? { width: `${asideWidth.value}px` } : undefined)
 const selectedId = defineModel<string | null>('selectedId')
 const schemeSource = defineModel<'project' | 'favorites' | 'style'>('schemeSource', { default: 'project' })
 const schemeStep = defineModel<'layout' | 'select'>('schemeStep', { default: 'layout' })
@@ -281,8 +220,8 @@ async function clearAutomaticLayout() {
       aria-orientation="vertical"
       aria-label="拖动调整侧边栏宽度"
       :aria-valuemin="ASIDE_MIN_WIDTH"
-      :aria-valuemax="asideWidthLimit()"
-      :aria-valuenow="asideWidth ?? undefined"
+      :aria-valuemax="asideWidthLimit"
+      :aria-valuenow="asideWidth"
       tabindex="0"
       @pointerdown="startAsideResize"
       @pointermove="moveAsideResize"

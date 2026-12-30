@@ -9,3 +9,11 @@ export interface FavoriteFolder {
 export interface ProjectFavoriteState {
   selected: boolean
 }
+
+export type FavoriteTagItemType = 'PRODUCT' | 'BUNDLE'
+
+export interface FavoriteItemTags {
+  itemType: FavoriteTagItemType
+  itemId: string
+  tags: string[]
+}

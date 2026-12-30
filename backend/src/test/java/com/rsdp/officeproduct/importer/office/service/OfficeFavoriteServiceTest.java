@@ -29,8 +29,9 @@ class OfficeFavoriteServiceTest {
     private final ProductQueryService productQueryService = mock(ProductQueryService.class);
     private final OfficeFavoriteFolderMapper folderMapper = mock(OfficeFavoriteFolderMapper.class);
     private final OfficeFavoriteItemMapper itemMapper = mock(OfficeFavoriteItemMapper.class);
+    private final OfficeFavoriteTagService favoriteTags = mock(OfficeFavoriteTagService.class);
     private final OfficeFavoriteService service = new OfficeFavoriteService(
-        currentUserService, productQueryService, folderMapper, itemMapper);
+        currentUserService, productQueryService, folderMapper, itemMapper, favoriteTags);
 
     @Test
     void firstFolderRequestCreatesOnlyDefaultFolder() {
@@ -132,6 +133,7 @@ class OfficeFavoriteServiceTest {
         verify(itemMapper, never()).delete("F2", "P2");
         verify(folderMapper, never()).selectBatchIds(anyCollection());
         verify(itemMapper, never()).insertIgnore(anyString(), anyString());
+        verify(favoriteTags).remove(OfficeFavoriteTagService.PRODUCT, "P1");
     }
 
     @Test
@@ -220,12 +222,16 @@ class OfficeFavoriteServiceTest {
     void deleteFolderRemovesItemsAndFolder() {
         authenticate("U1");
         when(folderMapper.selectById("F2")).thenReturn(folder("F2", "U1", "会议室方案", false));
+        when(itemMapper.findByUserId("U1")).thenReturn(List.of(item("F2", "P2"), item("F1", "P3"), item("F2", "P1")));
 
         service.deleteFolder("F2");
 
         org.mockito.InOrder order = inOrder(itemMapper, folderMapper);
+        order.verify(itemMapper).lockProduct("U1", "P1");
+        order.verify(itemMapper).lockProduct("U1", "P2");
         order.verify(itemMapper).deleteByFolderId("F2");
         order.verify(folderMapper).deleteById("F2");
+        verify(favoriteTags).removeOrphanedProducts();
     }
 
     @Test
@@ -292,6 +298,35 @@ class OfficeFavoriteServiceTest {
         when(currentUserService.currentUser()).thenReturn(null);
         assertThrows(AccessDeniedException.class, () -> service.listFolders(null));
         verifyNoInteractions(folderMapper, itemMapper);
+    }
+
+    @Test
+    void renameFolderTrimsNameAndRejectsOtherUsersFolder() {
+        authenticate("U1");
+        OfficeFavoriteFolder folder = folder("F1", "U1", "我的喜欢", true);
+        when(folderMapper.selectById("F1")).thenReturn(folder);
+        service.renameFolder("F1", "  洽谈区  ");
+        assertEquals("洽谈区", folder.getName());
+        verify(folderMapper).updateById(folder);
+
+        when(folderMapper.selectById("F-OTHER")).thenReturn(folder("F-OTHER", "U2", "他人分组", false));
+        assertThrows(AccessDeniedException.class, () -> service.renameFolder("F-OTHER", "越权"));
+    }
+
+    @Test
+    void reorderRequiresCompleteCurrentUserFolderList() {
+        authenticate("U1");
+        OfficeFavoriteFolder first = folder("F1", "U1", "我的喜欢", true);
+        OfficeFavoriteFolder second = folder("F2", "U1", "洽谈区", false);
+        when(folderMapper.selectList(any(QueryWrapper.class))).thenReturn(List.of(first, second));
+
+        service.reorderFolders(List.of("F2", "F1"));
+        assertEquals(0, second.getSortOrder());
+        assertEquals(1, first.getSortOrder());
+        verify(folderMapper, times(2)).updateById(any(OfficeFavoriteFolder.class));
+
+        assertThrows(BusinessException.class, () -> service.reorderFolders(List.of("F1")));
+        assertThrows(BusinessException.class, () -> service.reorderFolders(List.of("F1", "F2", "F-OTHER")));
     }
 
     private void authenticate(String userId) {

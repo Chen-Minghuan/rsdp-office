@@ -5,6 +5,7 @@ import com.rsdp.officeproduct.importer.office.dto.OfficeProductBundleDtos;
 import com.rsdp.officeproduct.importer.office.dto.OfficeSchemeDtos;
 import com.rsdp.officeproduct.importer.office.service.OfficeModuleRecommendationService;
 import com.rsdp.officeproduct.importer.office.service.OfficeProductBundleService;
+import com.rsdp.officeproduct.importer.office.service.OfficeProductBundleRenderService;
 import com.rsdp.officeproduct.importer.office.service.OfficeProjectAccessService;
 import com.rsdp.officeproduct.importer.office.service.OfficeProjectPermission;
 import com.rsdp.officeproduct.importer.office.service.OfficeProposalConfirmationService;
@@ -21,6 +22,7 @@ public class OfficeProductSchemeController {
     private final OfficeRoomSchemeService rooms;
     private final OfficeProposalConfirmationService confirmations;
     private final OfficeProductBundleService bundles;
+    private final OfficeProductBundleRenderService bundleRenders;
     private final OfficeModuleRecommendationService recommendations;
     private final OfficeProjectAccessService access;
 
@@ -98,9 +100,56 @@ public class OfficeProductSchemeController {
         return Result.ok(bundles.save(bundleId, save));
     }
 
+    @PutMapping("/product-bundles/{bundleId}/favorite")
+    public Result<OfficeProductBundleDtos.FavoriteState> saveBundleFavorite(
+        @PathVariable String bundleId, @RequestBody OfficeProductBundleDtos.FavoriteSave favorite) {
+        return Result.ok(bundles.setFavorite(bundleId, favorite));
+    }
+
+    @GetMapping("/product-bundles/{bundleId}/favorite-folders")
+    public Result<List<String>> bundleFavoriteFolders(@PathVariable String bundleId) {
+        return Result.ok(bundles.listFavoriteFolderIds(bundleId));
+    }
+
+    @PutMapping("/product-bundles/{bundleId}/favorite-folders")
+    public Result<List<String>> saveBundleFavoriteFolders(
+        @PathVariable String bundleId, @RequestBody SaveBundleFavoriteFoldersRequest request) {
+        return Result.ok(bundles.saveFavoriteFolders(bundleId, request.folderIds()));
+    }
+
+    @GetMapping("/product-bundles/render-models")
+    public Result<com.rsdp.officeproduct.importer.service.render.RenderImageModelResolver.Options> bundleRenderModels() {
+        return Result.ok(bundleRenders.modelOptions());
+    }
+
+    @GetMapping(value = "/product-bundles/{bundleId}/render/image", produces = org.springframework.http.MediaType.IMAGE_PNG_VALUE)
+    public org.springframework.http.ResponseEntity<byte[]> bundleRenderImage(@PathVariable String bundleId) {
+        return org.springframework.http.ResponseEntity.ok()
+            .cacheControl(org.springframework.http.CacheControl.noStore())
+            .body(bundleRenders.image(bundleId));
+    }
+
+    @GetMapping("/product-bundles/{bundleId}/render")
+    public Result<OfficeProductBundleDtos.RenderState> bundleRender(@PathVariable String bundleId) {
+        return Result.ok(bundleRenders.get(bundleId));
+    }
+
+    @PutMapping("/product-bundles/{bundleId}/render")
+    public Result<OfficeProductBundleDtos.RenderState> saveBundleRender(
+        @PathVariable String bundleId, @RequestBody OfficeProductBundleDtos.RenderSave render) {
+        return Result.ok(bundleRenders.create(bundleId, render));
+    }
+
+    @DeleteMapping("/product-bundles/{bundleId}/render")
+    public Result<OfficeProductBundleDtos.RenderState> clearBundleRender(@PathVariable String bundleId) {
+        return Result.ok(bundleRenders.clear(bundleId));
+    }
+
     @DeleteMapping("/product-bundles/{bundleId}")
     public Result<Void> deleteBundle(@PathVariable String bundleId, @RequestParam int revision) {
         bundles.delete(bundleId, revision);
         return Result.ok(null);
     }
+
+    public record SaveBundleFavoriteFoldersRequest(List<String> folderIds) {}
 }

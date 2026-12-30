@@ -6,9 +6,10 @@ import type { CatalogBrowseFacets, CatalogBrowsePage, CatalogCapabilities, Catal
 import { FILTER_KEYS } from '~/utils/productFilter'
 import { localProductId } from '~/utils/catalogProductReference'
 import type { ProposalCsvTable } from '~/utils/proposalCsv'
-import type { FavoriteFolder, ProjectFavoriteState } from '~/types/favorites'
+import type { FavoriteFolder, FavoriteItemTags, FavoriteTagItemType, ProjectFavoriteState } from '~/types/favorites'
 import type { WorkspaceType } from '~/utils/workspaceType'
-import type { BundleItem, ProductBundle, ProposalConfirmation, RoomProductPreview, RoomSchemeResult, RoomSchemeSlots, RoomSchemeState, SchemeProductTargetPreview, SchemeSlot, SchemeVersion } from '~/types/productScheme'
+import type { RenderModelOptions } from '~/types/renderPreview'
+import type { BundleItem, ProductBundle, ProductBundleFavoriteScope, ProductBundleFavoriteState, ProductBundleRender, ProposalConfirmation, RoomProductPreview, RoomSchemeResult, RoomSchemeSlots, RoomSchemeState, SchemeProductTargetPreview, SchemeSlot, SchemeVersion } from '~/types/productScheme'
 import type { ProductCanvasContext } from '~/types/productCanvas'
 import type {
   LocalProductInput, LocalProductCatalogItem, LocalProductDetail, LocalProductWorkbookPreview,
@@ -382,6 +383,53 @@ export function useOfficeApi() {
     return request<ProductBundle>('PUT', `${bundlesPath}/${encodeURIComponent(bundleId)}`, payload)
   }
 
+  function saveProductBundleFavorite(bundleId: string, payload: {
+    scope: ProductBundleFavoriteScope
+    projectId?: string
+    selected: boolean
+  }) {
+    return request<ProductBundleFavoriteState>('PUT', `${bundlesPath}/${encodeURIComponent(bundleId)}/favorite`, payload)
+  }
+
+  function normalizeProductBundleRender(render: ProductBundleRender) {
+    return { ...render, imageUrl: render.imageUrl ? apiUrl(render.imageUrl) : null }
+  }
+
+  function loadProductBundleRenderModels() {
+    return request<RenderModelOptions>('GET', `${bundlesPath}/render-models`)
+  }
+
+  async function loadProductBundleRender(bundleId: string) {
+    const render = await request<ProductBundleRender>('GET', `${bundlesPath}/${encodeURIComponent(bundleId)}/render`)
+    return normalizeProductBundleRender(render)
+  }
+
+  async function saveProductBundleRender(bundleId: string, payload: {
+    clientChangeId: string
+    bundleRevision: number
+    model: string
+    prompt: string
+    style: ProductBundleRender['style']
+    angle: ProductBundleRender['angle']
+    lighting: ProductBundleRender['lighting']
+  }) {
+    const render = await request<ProductBundleRender>('PUT', `${bundlesPath}/${encodeURIComponent(bundleId)}/render`, payload)
+    return normalizeProductBundleRender(render)
+  }
+
+  async function clearProductBundleRender(bundleId: string) {
+    const render = await request<ProductBundleRender>('DELETE', `${bundlesPath}/${encodeURIComponent(bundleId)}/render`)
+    return normalizeProductBundleRender(render)
+  }
+
+  function loadProductBundleFavoriteFolders(bundleId: string) {
+    return request<string[]>('GET', `${bundlesPath}/${encodeURIComponent(bundleId)}/favorite-folders`)
+  }
+
+  function saveProductBundleFavoriteFolders(bundleId: string, folderIds: string[]) {
+    return request<string[]>('PUT', `${bundlesPath}/${encodeURIComponent(bundleId)}/favorite-folders`, { folderIds })
+  }
+
   function deleteProductBundle(bundleId: string, revision: number) {
     return request<void>('DELETE', `${bundlesPath}/${encodeURIComponent(bundleId)}?revision=${revision}`)
   }
@@ -661,8 +709,25 @@ export function useOfficeApi() {
     await request<void>('PUT', `/api/v1/office/favorites/products/${encodeURIComponent(rspuId)}`, { folderIds })
   }
 
+  async function renameFavoriteFolder(folderId: string, name: string): Promise<void> {
+    await request<void>('PUT', `/api/v1/office/favorites/folders/${encodeURIComponent(folderId)}`, { name })
+  }
+
+  async function reorderFavoriteFolders(folderIds: string[]): Promise<void> {
+    await request<void>('PUT', '/api/v1/office/favorites/folders/order', { folderIds })
+  }
+
   async function deleteFavoriteFolder(folderId: string): Promise<void> {
     await request<void>('DELETE', `/api/v1/office/favorites/folders/${encodeURIComponent(folderId)}`)
+  }
+
+  function loadFavoriteTags(): Promise<FavoriteItemTags[]> {
+    return request<FavoriteItemTags[]>('GET', '/api/v1/office/favorites/tags')
+  }
+
+  function saveFavoriteTags(itemType: FavoriteTagItemType, itemId: string, tags: string[]): Promise<FavoriteItemTags> {
+    return request<FavoriteItemTags>('PUT',
+      `/api/v1/office/favorites/tags/${encodeURIComponent(itemType)}/${encodeURIComponent(itemId)}`, { tags })
   }
 
   async function loadFavoriteProductIds(): Promise<string[]> {
@@ -902,7 +967,14 @@ export function useOfficeApi() {
     loadProposalConfirmation,
     confirmProposal,
     loadProductBundles,
+    loadProductBundleRenderModels,
     saveProductBundle,
+    saveProductBundleFavorite,
+    loadProductBundleRender,
+    saveProductBundleRender,
+    clearProductBundleRender,
+    loadProductBundleFavoriteFolders,
+    saveProductBundleFavoriteFolders,
     deleteProductBundle,
     confirmSpaceReview,
     confirmAllSpaceReviews,
@@ -937,9 +1009,13 @@ export function useOfficeApi() {
     loadFavoriteFolders,
     createFavoriteFolder,
     saveProductFavoriteFolders,
+    renameFavoriteFolder,
+    reorderFavoriteFolders,
     deleteFavoriteFolder,
     loadFavoriteProductIds,
     loadFavoriteItems,
+    loadFavoriteTags,
+    saveFavoriteTags,
     loadProjectFavoriteProductIds,
     loadProjectFavoriteItems,
     loadProjectFavorite,

@@ -198,6 +198,44 @@ create table if not exists office_product_bundle (
 );
 create index if not exists idx_office_product_bundle_user on office_product_bundle(user_id, updated_at desc);
 
+create table if not exists office_product_bundle_favorite (
+    bundle_id varchar(64) not null references office_product_bundle(bundle_id) on delete cascade,
+    user_id varchar(64) not null references office_user(user_id) on delete cascade,
+    scope varchar(16) not null check (scope in ('PERSONAL', 'PROJECT')),
+    project_id varchar(64) not null default '',
+    created_at timestamp not null default now(),
+    primary key (bundle_id, user_id, scope, project_id),
+    check ((scope = 'PERSONAL' and project_id = '') or (scope = 'PROJECT' and project_id <> ''))
+);
+create index if not exists idx_office_bundle_favorite_user on office_product_bundle_favorite(user_id, scope, project_id);
+
+create table if not exists office_product_bundle_render (
+    bundle_id varchar(64) not null references office_product_bundle(bundle_id) on delete cascade,
+    user_id varchar(64) not null references office_user(user_id) on delete cascade,
+    render_id varchar(64) not null unique,
+    client_change_id varchar(64) not null,
+    content_hash varchar(64) not null,
+    items_hash varchar(64) not null,
+    bundle_revision integer not null,
+    status varchar(16) not null check (status in ('EMPTY','PREPARING','SUBMITTING','PENDING','RUNNING','POLLING','SUCCEEDED','FAILED')),
+    prompt text,
+    instructions varchar(500),
+    style varchar(32) not null,
+    angle varchar(32) not null,
+    lighting varchar(32) not null,
+    model varchar(64) not null,
+    provider_base_url text,
+    provider_task_id varchar(128),
+    provider_request_id varchar(128),
+    image_url text,
+    manifest_json jsonb,
+    error_message text,
+    created_at timestamp not null default now(),
+    updated_at timestamp not null default now(),
+    primary key (bundle_id, user_id)
+);
+create index if not exists idx_office_bundle_render_user on office_product_bundle_render(user_id, updated_at desc);
+
 -- ==================== 户型图 / 无限画布场景（从 RSDP 抽取并简化） ====================
 -- 单位约定：所有坐标/尺寸字段为毫米（mm），面积为平方米（m²），除非另有注释。
 
@@ -333,6 +371,7 @@ create table if not exists office_favorite_folder (
     user_id varchar(64) not null references office_user(user_id) on delete cascade,
     name varchar(50) not null,
     is_default boolean not null default false,
+    sort_order integer not null default 0,
     created_at timestamp not null default now(),
     updated_at timestamp not null default now(),
     constraint ck_office_favorite_folder_name check (char_length(btrim(name)) > 0)
@@ -341,6 +380,7 @@ create unique index if not exists uk_office_favorite_folder_user_name
     on office_favorite_folder(user_id, name);
 create unique index if not exists uk_office_favorite_folder_user_default
     on office_favorite_folder(user_id) where is_default;
+alter table office_favorite_folder add column if not exists sort_order integer not null default 0;
 
 create table if not exists office_favorite_item (
     folder_id varchar(64) not null references office_favorite_folder(folder_id) on delete cascade,
@@ -350,6 +390,28 @@ create table if not exists office_favorite_item (
     constraint ck_office_favorite_item_rspu check (char_length(btrim(rspu_id)) > 0)
 );
 create index if not exists idx_office_favorite_item_rspu on office_favorite_item(rspu_id);
+
+create table if not exists office_product_bundle_favorite_folder (
+    bundle_id varchar(64) not null references office_product_bundle(bundle_id) on delete cascade,
+    user_id varchar(64) not null references office_user(user_id) on delete cascade,
+    folder_id varchar(64) not null references office_favorite_folder(folder_id) on delete cascade,
+    created_at timestamp not null default now(),
+    primary key (bundle_id, user_id, folder_id)
+);
+create index if not exists idx_office_bundle_favorite_folder_user on office_product_bundle_favorite_folder(user_id, folder_id);
+
+-- 个人收藏条目的独立标签：分组是 folder membership，标签属于商品/组合本身。
+create table if not exists office_favorite_tag (
+    user_id varchar(64) not null references office_user(user_id) on delete cascade,
+    item_type varchar(16) not null check (item_type in ('PRODUCT', 'BUNDLE')),
+    item_id varchar(128) not null,
+    tag varchar(30) not null,
+    created_at timestamp not null default now(),
+    primary key (user_id, item_type, item_id, tag),
+    constraint ck_office_favorite_tag_item check (char_length(btrim(item_id)) > 0),
+    constraint ck_office_favorite_tag_name check (char_length(btrim(tag)) > 0)
+);
+create index if not exists idx_office_favorite_tag_user_item on office_favorite_tag(user_id, item_type, item_id);
 
 -- 项目商品收藏：每个成员在每个项目下各自收藏；RSDP 商品仅存 rspu_id 弱关联。
 create table if not exists office_project_favorite_item (

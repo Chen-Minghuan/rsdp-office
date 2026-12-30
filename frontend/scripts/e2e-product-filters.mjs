@@ -13,10 +13,14 @@ const localSearchProduct = { id: 'LOCAL-MOCK-CHAIR', revision: 1, name: '本地�
 const browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH || undefined })
 const context = await browser.newContext({ viewport: { width: 1600, height: 1000 } })
 const page = await context.newPage()
-async function openImportRecords() {
-  await page.evaluate(() => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$router.push('/products/import-records'))
-  await page.waitForURL(url => url.pathname === '/products/import-records')
-}
+// 开发模式的警告徽标不参与业务交互，也不能遮挡移动端底部按钮；脚本错误仍由 pageerror 收集。
+await page.addInitScript(() => {
+  document.addEventListener('DOMContentLoaded', () => {
+    const style = document.createElement('style')
+    style.textContent = 'nuxt-error-overlay-badge { pointer-events: none !important; }'
+    document.head.appendChild(style)
+  })
+})
 const pageErrors = []
 page.on('pageerror', error => pageErrors.push(error.message))
 page.on('console', message => { if (message.type() === 'error') console.error('CONSOLE:', message.text().slice(0, 300)) })
@@ -379,10 +383,10 @@ try {
   const gridBox = await page.locator('[aria-label="商品卡片列表"]').boundingBox()
   const dialogBox = await dialog.boundingBox()
   assert.ok(dialogBox.y > 100, '面板从工具栏区域开始')
-  assert.ok(gridBox.x + gridBox.width <= dialogBox.x + 1, '商品区不被面板遮挡')
+  assert.ok(dialogBox.x + dialogBox.width <= gridBox.x + 1, '高级筛选位于左栏，不遮挡商品区')
 
-  // 再次点击全部筛选按钮收起，再打开
-  await page.getByRole('button', { name: /^全部筛选/ }).click()
+  // 关闭后可从左栏原按钮再次打开。
+  await closeDialog()
   await dialog.waitFor({ state: 'hidden' })
   await openDialog()
   await pickGroup('空间类型', '职员空间')
@@ -652,6 +656,7 @@ try {
   await cards.first().waitFor()
   // 手机 390×844 全屏弹层
   await page.setViewportSize({ width: 390, height: 844 })
+  await page.getByRole('button', { name: /筛选条件/ }).click()
   await page.getByRole('button', { name: /^全部筛选/ }).click()
   await dialog.waitFor()
   const footer = await page.locator('[data-testid="advanced-filter-footer"]').boundingBox()

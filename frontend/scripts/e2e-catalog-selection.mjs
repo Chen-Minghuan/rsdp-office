@@ -345,10 +345,14 @@ try {
   await recommendationCard.getByText('1 个适配规格 · 100% 贴合').waitFor()
   await recommendationCard.getByRole('button', { name: /项目收藏/ }).click()
   const favoriteDialog = page.getByRole('dialog', { name: '收藏商品' })
-  await favoriteDialog.getByRole('tab', { name: '项目收藏', selected: true }).waitFor()
+  const selectionProjectPicker = page.getByTestId('project-favorite-picker')
+  await selectionProjectPicker.waitFor()
+  assert.equal(await favoriteDialog.count(), 0, '新增项目收藏只显示项目菜单')
   await page.keyboard.press('Escape')
+  await selectionProjectPicker.waitFor({ state: 'hidden' })
   await recommendationCard.getByRole('button', { name: /个人收藏/ }).click()
-  await favoriteDialog.getByRole('tab', { name: '个人收藏', selected: true }).waitFor()
+  await page.getByTestId('personal-group-picker').waitFor()
+  assert.equal(await favoriteDialog.count(), 0, '新增个人收藏先就近选择分组')
   await page.keyboard.press('Escape')
   await recommendationCard.getByRole('button', { name: /加入组合/ }).click()
   await page.getByRole('dialog', { name: '命名组合' }).waitFor()
@@ -462,18 +466,24 @@ try {
   await page.reload({ waitUntil: 'networkidle' })
   await page.getByTestId('catalog-selection-category-fallback').waitFor()
   const fallbackSearch = page.getByRole('searchbox', { name: '搜索商品名称或编码' })
+  const catalogLayout = () => page.evaluate(() => ({
+    scrollWidth: Math.round(document.querySelector('.catalog-product-scroll')?.getBoundingClientRect().width || 0),
+    scrollHeight: Math.round(document.querySelector('.catalog-product-scroll')?.getBoundingClientRect().height || 0),
+    sidebarHeight: Math.round(document.querySelector('.catalog-collections')?.getBoundingClientRect().height || 0),
+    viewportHeight: innerHeight,
+    pageSize: document.querySelector('.catalog-pagination select option:checked')?.textContent,
+  }))
+  const layoutBeforeSearch = await catalogLayout()
   await fallbackSearch.fill('WG-1938')
   await Promise.all([
     page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/products/browse'
       && new URL(response.url()).searchParams.get('search') === 'WG-1938'),
-    (async () => {
-      await fallbackSearch.press('Enter')
-      await fallbackSearch.press('Enter')
-    })(),
+    fallbackSearch.press('Enter'),
   ])
+  await fallbackSearch.press('Enter')
   await page.waitForTimeout(250)
   assert.equal(await fallbackSearch.inputValue(), 'WG-1938', '分类 facets 刷新后仍保留用户搜索词')
-  assert.equal(selectionSearchRequests.length, 1, '选品搜索同步 URL 时只能请求一次商品列表')
+  assert.equal(selectionSearchRequests.length, 1, `选品搜索同步 URL 时只能请求一次商品列表：${JSON.stringify({ requests: selectionSearchRequests, before: layoutBeforeSearch, after: await catalogLayout() })}`)
 
   // 框式推荐无候选时展示空态，不回退到全库分类筛选。
   await page.getByTestId('catalog-selection-slot-X1').click()
@@ -1053,7 +1063,7 @@ try {
   const failedSearchRes = page.waitForResponse(res => new URL(res.url()).pathname === '/api/v1/products/browse/search')
   await page.getByRole('button', { name: '搜索', exact: true }).click()
   await failedSearchRes
-  await page.getByRole('alert').waitFor()
+  await page.locator('.catalog-filter-column [role="alert"]').waitFor()
   assert.equal(await page.locator('[aria-label="正在加载商品"]').count(), 0, '描述搜款失败后列表不得卡在正在加载')
   assert.equal(await page.getByTestId('catalog-selection-hint').isVisible(), true, '描述搜款失败后保留原推荐视图')
   assert.equal(await page.getByTestId('product-card-OFFICE-LOCAL-' + local.id).isVisible(), true, '原推荐商品卡保持可见')

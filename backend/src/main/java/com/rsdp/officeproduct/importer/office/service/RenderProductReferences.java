@@ -91,6 +91,11 @@ public class RenderProductReferences {
         return prepareDecor(scene,bindings,null);
     }
 
+    /** Standalone product board for free combinations: no fabricated room or layout guide is submitted. */
+    public Prepared prepareStandalone(JsonNode scene) {
+        return prepareDecor(scene, RenderFurnitureBindings.from(scene), null);
+    }
+
     Prepared prepareDecor(JsonNode scene, RenderFurnitureBindings.Prepared bindings, ObjectNode timing) {
         Map<String,JsonNode> furnitureById=new LinkedHashMap<>();
         Map<String,Integer> furnitureNumbers=new LinkedHashMap<>();

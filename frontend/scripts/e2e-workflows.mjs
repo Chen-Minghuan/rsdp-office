@@ -8,6 +8,14 @@ const baseUrl = process.env.BASE_URL || 'http://localhost:3001'
 const browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH || undefined })
 const context = await browser.newContext({ viewport: { width: 1440, height: 960 }, acceptDownloads: true })
 const page = await context.newPage()
+// 仅让开发模式警告徽标不拦截指针，不隐藏页面脚本错误。
+await page.addInitScript(() => {
+  document.addEventListener('DOMContentLoaded', () => {
+    const style = document.createElement('style')
+    style.textContent = 'nuxt-error-overlay-badge { pointer-events: none !important; }'
+    document.head.appendChild(style)
+  })
+})
 const pageErrors = []
 page.on('pageerror', error => pageErrors.push(error.message))
 
@@ -75,6 +83,7 @@ let legacyAuditDetailRequests = 0
 const favoriteFolders = []
 const favoriteItems = []
 const favoriteSaveRequests = []
+const favoriteTags = new Map()
 const projectFavoriteItems = []
 const projectFavoriteSaveRequests = []
 let failNextProjectFavoriteSave = false
@@ -477,7 +486,21 @@ await context.route('**/api/v1/**', async route => {
       if (favoriteItems[index].rspuId === rspuId) favoriteItems.splice(index, 1)
     }
     folderIds.forEach(folderId => favoriteItems.push({ folderId, rspuId }))
+    if (!folderIds.length) favoriteTags.delete(`PRODUCT:${rspuId}`)
     return respond(null)
+  }
+  if (url.pathname === '/api/v1/office/favorites/tags' && request.method() === 'GET') {
+    return respond([...favoriteTags].map(([key, tags]) => {
+      const separator = key.indexOf(':')
+      return { itemType: key.slice(0, separator), itemId: key.slice(separator + 1), tags }
+    }))
+  }
+  const favoriteTagMatch = url.pathname.match(/^\/api\/v1\/office\/favorites\/tags\/(PRODUCT|BUNDLE)\/([^/]+)$/)
+  if (favoriteTagMatch && request.method() === 'PUT') {
+    const itemId = decodeURIComponent(favoriteTagMatch[2])
+    const tags = request.postDataJSON().tags
+    favoriteTags.set(`${favoriteTagMatch[1]}:${itemId}`, tags)
+    return respond({ itemType: favoriteTagMatch[1], itemId, tags })
   }
   if (url.pathname === '/api/v1/office/favorites/product-ids' && request.method() === 'GET') {
     personalFavoriteIdsRequests += 1
@@ -525,6 +548,8 @@ try {
   await page.goto(`${baseUrl}/products`, { waitUntil: 'networkidle' })
   await heading('商品库')
   assert.equal(await page.locator('h1').evaluate(element => element.classList.contains('sr-only')), true, '商品库标题只保留读屏文本')
+  assert.equal(await page.getByRole('region', { name: '空间结构树' }).count(), 0, '产品库不显示空间结构树')
+  assert.equal(await page.getByRole('region', { name: '项目需求' }).count(), 0, '产品库不显示项目需求')
   const pageSizeSelect = page.getByLabel('每页显示数量')
   await pageSizeSelect.waitFor()
   const autoPageLabel = await pageSizeSelect.locator('option:checked').innerText()
@@ -538,7 +563,7 @@ try {
   assert.equal(await productCards().count(), 20)
   const gridColumnCount = () => page.getByRole('list', { name: '商品卡片列表' }).evaluate(list => getComputedStyle(list).gridTemplateColumns.split(' ').length)
   const columnsAt1440 = await gridColumnCount()
-  assert.equal(columnsAt1440, 4, '1440px 宽屏在加宽侧栏下保持四列')
+  assert.equal(columnsAt1440, 4, '1440px 宽屏隐藏工作树后，在筛选和收藏栏之间保持四列')
   const firstRow = await productCards().evaluateAll((cards, count) => cards.slice(0, count).map(card => {
     const rect = card.getBoundingClientRect()
     return { x: rect.x, y: rect.y }
@@ -547,7 +572,7 @@ try {
   assert.equal(firstRow.every(rect => Math.abs(rect.y - firstRow[0].y) < 2), true, '首行商品应位于同一行')
   assert.equal(firstRow.every((rect, index) => index === 0 || rect.x > firstRow[index - 1].x), true, '首行商品应从左到右排列')
   await page.setViewportSize({ width: 2306, height: 960 })
-  assert.equal(await gridColumnCount(), 7, '2306px 超宽屏在加宽侧栏下显示七列')
+  assert.equal(await gridColumnCount(), 8, '2306px 超宽屏隐藏工作树后显示八列')
   await page.setViewportSize({ width: 1440, height: 960 })
   const categoryFilter = page.getByRole('combobox', { name: '筛选产品分类' })
   const colorFilter = page.getByRole('combobox', { name: '筛选商品颜色' })
@@ -568,9 +593,10 @@ try {
   assert.equal(await categoryFilter.inputValue(), '')
   assert.equal(await colorFilter.inputValue(), '')
   const catalogFavorites = page.getByRole('complementary', { name: '产品库收藏' })
-  const openCollections = catalogFavorites.getByRole('link', { name: '打开收藏中心' })
+  const firstCatalogFavorite = () => catalogFavorites.locator('.favorite-entry-main').filter({ hasText: '人体工学椅 1' }).first()
+  const openCollections = catalogFavorites.getByRole('button', { name: '打开收藏中心' })
   await openCollections.waitFor()
-  assert.equal(await openCollections.getAttribute('href'), '/favorites?tab=project')
+  assert.equal(await catalogFavorites.getByRole('link', { name: '打开收藏中心' }).count(), 0)
   assert.equal(await catalogFavorites.getByRole('button', { name: '项目收藏', exact: true }).getAttribute('aria-pressed'), 'true')
   const firstCard = productCards().first()
   await firstCard.getByText('人体工学椅 1', { exact: true }).waitFor()
@@ -600,24 +626,27 @@ try {
 
   await projectFavoriteButton.click()
   const favoriteDialog = page.getByRole('dialog', { name: '收藏商品' })
-  await favoriteDialog.waitFor()
-  assert.equal(await favoriteDialog.getByRole('tab', { name: '项目收藏' }).getAttribute('aria-selected'), 'true')
-  await favoriteDialog.getByText('默认办公项目', { exact: true }).waitFor()
   const currentProjectRadio = favoriteDialog.getByRole('radio', { name: /默认办公项目/ })
-  assert.equal(await currentProjectRadio.isChecked(), true, '当前项目默认选中')
-  assert.equal(await favoriteDialog.getByRole('radio').count(), 2, '显示当前用户全部可访问项目')
-  assert.equal(await favoriteDialog.getByRole('radio', { name: /第二个办公项目/ }).count(), 1)
-  assert.equal(await favoriteDialog.getByText('仅自己可见', { exact: true }).count(), 0, '项目行不显示仅自己可见')
-  await favoriteDialog.getByRole('button', { name: /确定收藏/ }).click()
-  await favoriteDialog.waitFor({ state: 'hidden' })
+  const productProjectPicker = page.getByTestId('project-favorite-picker')
+  await productProjectPicker.waitFor()
+  assert.equal(await favoriteDialog.count(), 0, '新增项目收藏只显示项目菜单，不打开完整收藏弹窗')
+  assert.equal(await productProjectPicker.getByTestId('project-favorite-option').count(), 2, '项目菜单显示当前用户全部可访问项目')
+  assert.equal(await productProjectPicker.getByRole('tab', { name: '个人收藏' }).count(), 0, '项目菜单不显示个人收藏页签')
+  await productProjectPicker.getByTestId('project-favorite-option').filter({ hasText: '默认办公项目' }).click()
+  await productProjectPicker.waitFor({ state: 'hidden' })
   assert.deepEqual(projectFavoriteSaveRequests[0], { projectId: 'OFFICE-PROJECT-001', rspuId: 'PRODUCT-1', selected: true })
   assert.equal(await projectFavoriteButton.getAttribute('aria-pressed'), 'true')
   assert.equal(await favoriteButton.getAttribute('aria-pressed'), 'false', '项目收藏不改变个人爱心状态')
-  await catalogFavorites.getByRole('link', { name: '人体工学椅 1', exact: true }).waitFor()
+  await firstCatalogFavorite().waitFor()
   await catalogFavorites.getByRole('button', { name: '个人收藏', exact: true }).click()
-  assert.equal(await openCollections.getAttribute('href'), '/favorites')
-  await catalogFavorites.getByText('当前目录范围内暂无收藏商品。', { exact: true }).waitFor()
-  assert.equal(await catalogFavorites.getByRole('link', { name: '人体工学椅 1', exact: true }).count(), 0)
+  await catalogFavorites.getByText('暂无收藏，可在商品或组合卡片上加入', { exact: true }).first().waitFor()
+  assert.equal(await catalogFavorites.locator('.favorite-entry-main').filter({ hasText: '人体工学椅 1' }).count(), 0)
+  await openCollections.click()
+  const workflowFavoritesCenter = page.getByRole('region', { name: '收藏中心' })
+  await workflowFavoritesCenter.waitFor()
+  assert.equal(new URL(page.url()).pathname, '/products')
+  assert.equal(await page.locator('.app-sidebar').count(), 0)
+  await workflowFavoritesCenter.getByRole('button', { name: '关闭收藏中心', exact: true }).click()
 
   await projectFavoriteButton.click()
   const secondProjectRadio = favoriteDialog.getByRole('radio', { name: /第二个办公项目/ })
@@ -650,13 +679,21 @@ try {
   await favoriteDialog.waitFor({ state: 'hidden' })
 
   await favoriteButton.click()
+  const productGroupPicker = page.getByTestId('personal-group-picker')
+  await productGroupPicker.waitFor()
+  assert.equal(await page.getByRole('dialog', { name: '收藏商品' }).count(), 0, '新增个人收藏先选择分组，不直接打开完整弹窗')
+  await productGroupPicker.getByTestId('personal-group-option').filter({ hasText: '默认收藏夹' }).click()
+  await productGroupPicker.waitFor({ state: 'hidden' })
+  assert.equal(await favoriteButton.getAttribute('aria-pressed'), 'true')
+  await firstCatalogFavorite().waitFor()
+  await catalogFavorites.getByRole('button', { name: '编辑收藏人体工学椅 1', exact: true }).first().click()
   await favoriteDialog.waitFor()
   assert.equal(await favoriteDialog.getByRole('tab', { name: '个人收藏' }).getAttribute('aria-selected'), 'true')
   await favoriteDialog.getByText('人体工学椅 1', { exact: true }).waitFor()
   await favoriteDialog.getByText('RSDP-001', { exact: true }).waitFor()
   const defaultFolder = favoriteDialog.getByRole('checkbox', { name: /默认收藏夹/ })
   await defaultFolder.waitFor()
-  assert.equal(await defaultFolder.isChecked(), false)
+  assert.equal(await defaultFolder.isChecked(), true)
   await favoriteDialog.getByRole('button', { name: '新建收藏夹' }).click()
   await favoriteDialog.getByLabel('新建收藏夹名称').fill('我的收藏')
   delayNextFavoriteCreate = true
@@ -668,9 +705,26 @@ try {
   await defaultFolder.check()
   await favoriteDialog.getByRole('button', { name: /确定收藏/ }).click()
   await favoriteDialog.waitFor({ state: 'hidden' })
-  assert.deepEqual(favoriteSaveRequests[0], { rspuId: 'PRODUCT-1', folderIds: ['F-CUSTOM-1', 'F-DEFAULT'] })
+  assert.deepEqual(favoriteSaveRequests.at(-1), { rspuId: 'PRODUCT-1', folderIds: ['F-DEFAULT', 'F-CUSTOM-1'] })
   assert.equal(await favoriteButton.getAttribute('aria-pressed'), 'true')
-  await catalogFavorites.getByRole('link', { name: '人体工学椅 1', exact: true }).waitFor()
+  await firstCatalogFavorite().waitFor()
+  await catalogFavorites.locator('.favorite-entry-main').filter({ hasText: '人体工学椅 1' }).nth(1).waitFor()
+  await catalogFavorites.getByRole('button', { name: '编辑收藏人体工学椅 1', exact: true }).first().click()
+  await favoriteDialog.waitFor()
+  assert.equal(await page.getByRole('dialog', { name: '编辑收藏' }).count(), 0, '商品编辑直接打开完整收藏弹窗')
+  assert.equal(await favoriteDialog.getByRole('tab', { name: '个人收藏' }).getAttribute('aria-selected'), 'true')
+  await favoriteDialog.getByRole('button', { name: '取消', exact: true }).click()
+  await favoriteDialog.waitFor({ state: 'hidden' })
+
+  await catalogFavorites.getByTestId('favorite-entry-add-tag').first().click()
+  const productTagDialog = page.getByRole('dialog', { name: '编辑收藏标签' })
+  await productTagDialog.getByTestId('favorite-tag-name').fill('常用，洽谈区、常用')
+  await productTagDialog.getByTestId('favorite-tag-save').click()
+  await productTagDialog.waitFor({ state: 'hidden' })
+  assert.deepEqual(favoriteTags.get('PRODUCT:PRODUCT-1'), ['常用', '洽谈区'])
+  await catalogFavorites.locator('[data-testid="favorite-tag"][data-tag="常用"]').click()
+  assert.equal(await catalogFavorites.locator('.favorite-entry-main').filter({ hasText: '人体工学椅 1' }).count(), 2, '同一商品在两个分组中共享独立标签')
+  await catalogFavorites.getByTestId('favorite-tag-all').click()
 
   failNextFavoriteSave = true
   await favoriteButton.click()
@@ -722,15 +776,14 @@ try {
   await favoriteDialog.waitFor({ state: 'hidden' })
   const secondFavoriteButton = productCards().nth(1).getByRole('button', { name: '个人收藏简约办公桌 2' })
   await secondFavoriteButton.click()
-  const secondDefaultFolder = favoriteDialog.getByRole('checkbox', { name: /默认收藏夹/ })
-  await secondDefaultFolder.waitFor()
-  await page.waitForTimeout(500)
-  await favoriteDialog.getByText('简约办公桌 2', { exact: true }).waitFor()
-  assert.equal(await secondDefaultFolder.isChecked(), false, '商品 A 的迟到响应不能覆盖商品 B 的勾选')
-  await favoriteDialog.getByRole('button', { name: '取消', exact: true }).click()
-  await favoriteDialog.waitFor({ state: 'hidden' })
+  await productGroupPicker.getByTestId('personal-group-option').filter({ hasText: '默认收藏夹' }).click()
+  await productGroupPicker.waitFor({ state: 'hidden' })
+  await page.waitForFunction(() => document.querySelector('[aria-label="个人收藏简约办公桌 2"]')?.getAttribute('aria-pressed') === 'true')
+  assert.deepEqual(favoriteSaveRequests.at(-1), { rspuId: 'PRODUCT-2', folderIds: ['F-DEFAULT'] }, '商品 A 的迟到响应不影响商品 B 选择分组')
 
   await page.reload({ waitUntil: 'networkidle' })
+  await catalogFavorites.getByRole('button', { name: '个人收藏', exact: true }).click()
+  await catalogFavorites.locator('[data-testid="favorite-tag"][data-tag="常用"]').waitFor()
   const personalRequestsBeforeProjectSwitch = personalFavoriteIdsRequests
   await page.evaluate(async () => {
     const router = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$router
@@ -759,6 +812,7 @@ try {
   delayNextProjectFavoriteIds = true
   await page.goto(`${baseUrl}/products?floorId=OFFICE-PROJECT-001`, { waitUntil: 'domcontentloaded' })
   await firstCard.getByText('人体工学椅 1', { exact: true }).waitFor()
+  await page.waitForFunction(() => document.querySelector('[aria-label="项目收藏人体工学椅 1"]')?.getAttribute('aria-pressed') === 'true')
   await projectFavoriteButton.click()
   await currentProjectRadio.waitFor()
   await favoriteDialog.getByRole('button', { name: '取消收藏', exact: true }).click()
@@ -842,8 +896,9 @@ try {
   assert.equal(await productCards().count(), 20)
   rejectCatalogChange = false
   includeLocalFixture = true
-  const localCard = page.getByRole('link', { name: `查看${localProduct.name}详情` })
-  const sharedCard = page.getByRole('link', { name: '查看人体工学椅 1详情' })
+  const catalogMain = page.getByRole('region', { name: '商品列表' })
+  const localCard = catalogMain.getByRole('link', { name: `查看${localProduct.name}详情` })
+  const sharedCard = catalogMain.getByRole('link', { name: '查看人体工学椅 1详情' })
   await page.getByRole('button', { name: '刷新商品列表' }).click()
   await localCard.waitFor()
   await sharedCard.waitFor()
@@ -948,14 +1003,13 @@ try {
   assert.equal(await page.getByRole('link', { name: '管理本地商品' }).count(), 0)
   const localPersonal = page.getByRole('button', { name: `个人收藏${localProduct.name}` })
   await localPersonal.click()
-  await favoriteDialog.getByRole('checkbox', { name: /默认收藏夹/ }).check()
-  await favoriteDialog.getByRole('button', { name: /确定收藏/ }).click()
-  await favoriteDialog.waitFor({ state: 'hidden' })
+  await productGroupPicker.getByTestId('personal-group-option').filter({ hasText: '默认收藏夹' }).click()
+  await productGroupPicker.waitFor({ state: 'hidden' })
   assert.deepEqual(favoriteSaveRequests.at(-1), { rspuId: localCollectionId, folderIds: ['F-DEFAULT'] })
   const localProjectFavorite = page.getByRole('button', { name: `项目收藏${localProduct.name}` })
   await localProjectFavorite.click()
-  await favoriteDialog.getByRole('button', { name: '确定收藏', exact: true }).click()
-  await favoriteDialog.waitFor({ state: 'hidden' })
+  await productProjectPicker.getByTestId('project-favorite-option').filter({ hasText: '默认办公项目' }).click()
+  await productProjectPicker.waitFor({ state: 'hidden' })
   assert.equal(projectFavoriteSaveRequests.at(-1).rspuId, localCollectionId)
   await page.getByRole('button', { name: `加入组合 ${localProduct.name}` }).click()
   const bundleNameDialog = page.getByRole('dialog', { name: '命名组合' })
@@ -971,8 +1025,9 @@ try {
   assert.equal(await localPersonal.getAttribute('aria-pressed'), 'true')
   assert.equal(await localProjectFavorite.getAttribute('aria-pressed'), 'true')
   const bundlesPanel = page.getByTestId('combo-panel')
-  await bundlesPanel.getByRole('button', { name: '展开商品' }).click()
-  assert.equal(await bundlesPanel.getByRole('link', { name: localProduct.name }).getAttribute('href'),
+  const bundleProductLink = bundlesPanel.getByRole('link', { name: `查看${localProduct.name}详情` })
+  await bundleProductLink.waitFor()
+  assert.equal(await bundleProductLink.getAttribute('href'),
     `/products/local/${localProduct.id}?from=catalog`)
   await page.goto(`${baseUrl}/favorites`)
   const savedLocalCard = page.getByRole('list', { name: '收藏商品列表' }).getByRole('link', { name: `查看${localProduct.name}详情` }).first()
@@ -1033,9 +1088,12 @@ try {
   assert.equal(catalogPageRequests, catalogRequestsBeforeClose)
   await page.goto(`${baseUrl}/products/local?edit=${localProduct.id}`)
   await page.getByRole('alert').filter({ hasText: '当前账号没有商品编辑权限' }).waitFor()
+  assert.equal(await page.getByTestId('app-sidebar').count(), 0, '本地商品管理不显示项目工作树')
   assert.equal(await page.getByRole('button', { name: '保存', exact: true }).count(), 0)
   staffCanEditLocalProducts = true
   await page.goto(`${baseUrl}/products/local/${localProduct.id}?from=catalog`)
+  await page.getByRole('link', { name: '编辑商品' }).waitFor()
+  assert.equal(await page.getByTestId('app-sidebar').count(), 0, '本地商品详情也不显示项目工作树')
   await page.getByRole('link', { name: '编辑商品' }).click()
   await heading('编辑商品')
   assert.equal(await page.getByLabel('宽（mm）').first().inputValue(), '1200')
@@ -1289,6 +1347,14 @@ try {
   await page.waitForURL(url => url.pathname === '/canvas' && url.searchParams.get('view') === 'products')
   const designSidebar = page.getByTestId('design-workflow-sidebar')
   await designSidebar.waitFor()
+  const designResizer = designSidebar.getByRole('separator', { name: '拖动调整侧边栏宽度' })
+  await designResizer.waitFor()
+  const designWidth = Number(await designResizer.getAttribute('aria-valuenow'))
+  await designResizer.focus()
+  await designResizer.press('ArrowLeft')
+  assert.equal(Number(await designResizer.getAttribute('aria-valuenow')), designWidth + 16, '空间编辑右栏复用同一键盘调宽逻辑')
+  await designResizer.press('ArrowRight')
+  assert.equal(Number(await designResizer.getAttribute('aria-valuenow')), designWidth)
   const exitRoom = page.getByTestId('exit-room')
   await exitRoom.waitFor()
   assert.equal(await page.getByRole('button', { name: '返回空间总览', exact: true }).count(), 0, '旧空间标题栏返回入口已统一为工具栏退出房间')
@@ -1743,13 +1809,10 @@ try {
     await page.setViewportSize({ width, height: 900 })
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, `Overflow at ${width}px`)
   }
-  const collectionToggle = page.getByRole('button', { name: '收藏夹', exact: true })
-  assert.equal(await collectionToggle.getAttribute('aria-expanded'), 'false')
-  await collectionToggle.click()
   await catalogFavorites.waitFor()
-  assert.equal(await collectionToggle.getAttribute('aria-expanded'), 'true')
-  await page.getByRole('button', { name: '项目侧栏', exact: true }).click()
-  assert.equal(await page.getByRole('link', { name: '导入记录', exact: true }).count(), 0, '侧栏不再提供导入记录入口')
+  assert.equal(await page.getByRole('button', { name: '收藏夹', exact: true }).count(), 0, '窄屏收藏夹直接展示，不再使用折叠按钮')
+  assert.equal(await page.getByRole('button', { name: '项目侧栏', exact: true }).count(), 0, '产品库不显示项目侧栏入口')
+  assert.equal(await page.getByRole('link', { name: '导入记录', exact: true }).count(), 0, '产品库不提供工作树侧栏入口')
   await openImportRecords()
   await heading('导入记录')
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)

@@ -10,11 +10,13 @@ import com.rsdp.officeproduct.importer.dto.response.ProductDetailDto;
 import com.rsdp.officeproduct.importer.dto.response.ProductListItemDto;
 import com.rsdp.officeproduct.importer.entity.OfficeUser;
 import com.rsdp.officeproduct.importer.mapper.OfficeUserMapper;
+import com.rsdp.officeproduct.importer.office.dto.OfficeProductBundleDtos.FavoriteSave;
 import com.rsdp.officeproduct.importer.office.dto.OfficeProductBundleDtos.Item;
 import com.rsdp.officeproduct.importer.office.dto.OfficeProductBundleDtos.Save;
 import com.rsdp.officeproduct.importer.office.dto.OfficeProductDto;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeFavoriteFolderMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeFavoriteItemMapper;
+import com.rsdp.officeproduct.importer.office.mapper.OfficeFavoriteTagMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeProductBundleMapper;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeProjectFavoriteItemMapper;
 import com.rsdp.officeproduct.importer.office.product.LocalCatalogReader;
@@ -65,6 +67,7 @@ class LocalFavoritePostgresTest {
             configuration.addMapper(OfficeUserMapper.class);
             configuration.addMapper(OfficeFavoriteFolderMapper.class);
             configuration.addMapper(OfficeFavoriteItemMapper.class);
+            configuration.addMapper(OfficeFavoriteTagMapper.class);
             configuration.addMapper(OfficeProjectFavoriteItemMapper.class);
             configuration.addMapper(OfficeProductBundleMapper.class);
             var factory = new MybatisSqlSessionFactoryBean();
@@ -75,8 +78,10 @@ class LocalFavoritePostgresTest {
                 var users = session.getMapper(OfficeUserMapper.class);
                 var currentUser = new CurrentUserService(mock(AuthService.class), users);
                 var products = mock(ProductQueryService.class);
+                var tagService = new OfficeFavoriteTagService(currentUser, session.getMapper(OfficeFavoriteTagMapper.class),
+                    session.getMapper(OfficeFavoriteItemMapper.class), session.getMapper(OfficeProductBundleMapper.class));
                 var personal = new OfficeFavoriteService(currentUser, products,
-                    session.getMapper(OfficeFavoriteFolderMapper.class), session.getMapper(OfficeFavoriteItemMapper.class));
+                    session.getMapper(OfficeFavoriteFolderMapper.class), session.getMapper(OfficeFavoriteItemMapper.class), tagService);
                 var folders = personal.listFolders(null);
                 assertEquals(1, folders.size());
                 assertEquals(folders.get(0).getFolderId(), personal.listFolders(null).get(0).getFolderId());
@@ -86,6 +91,8 @@ class LocalFavoritePostgresTest {
 
                 personal.saveProductFolders("P-1", List.of(folders.get(0).getFolderId()));
                 assertEquals(List.of("P-1"), personal.listFavoriteProductIds());
+                assertEquals(List.of("洽谈"), tagService.save("PRODUCT", "P-1", List.of(" 洽谈 ", "洽谈")).tags());
+                assertEquals(List.of("洽谈"), tagService.list().getFirst().tags());
                 var project = new OfficeProjectFavoriteService(currentUser, mock(OfficeProjectAccessService.class),
                     products, session.getMapper(OfficeProjectFavoriteItemMapper.class));
                 assertTrue(project.saveProjectFavorite("PROJECT", "P-1", true).selected());
@@ -94,6 +101,7 @@ class LocalFavoritePostgresTest {
                 personal.saveProductFolders("P-1", List.of());
                 project.saveProjectFavorite("PROJECT", "P-1", false);
                 assertTrue(personal.listFavoriteProductIds().isEmpty());
+                assertTrue(tagService.list().isEmpty());
                 assertTrue(project.listProjectFavoriteProductIds("PROJECT").isEmpty());
                 verifyWorkspaceCollections(scoped, session, users.selectById("LOCAL-DEV"));
             }
@@ -139,8 +147,10 @@ class LocalFavoritePostgresTest {
         var gateway = mock(RsdpCatalogGateway.class);
         var products = new ProductQueryService(gateway, mock(CatalogProductFilterService.class), shared, access, local,
             currentUser, mock(OfficeCatalogLinks.class));
+        var tagService = new OfficeFavoriteTagService(currentUser, session.getMapper(OfficeFavoriteTagMapper.class),
+            session.getMapper(OfficeFavoriteItemMapper.class), session.getMapper(OfficeProductBundleMapper.class));
         var personal = new OfficeFavoriteService(currentUser, products,
-            session.getMapper(OfficeFavoriteFolderMapper.class), session.getMapper(OfficeFavoriteItemMapper.class));
+            session.getMapper(OfficeFavoriteFolderMapper.class), session.getMapper(OfficeFavoriteItemMapper.class), tagService);
         var project = new OfficeProjectFavoriteService(currentUser, mock(OfficeProjectAccessService.class),
             products, session.getMapper(OfficeProjectFavoriteItemMapper.class));
 
@@ -153,11 +163,22 @@ class LocalFavoritePostgresTest {
 
         var office = mock(OfficeService.class);
         var bundles = new OfficeProductBundleService(session.getMapper(OfficeProductBundleMapper.class),
-            currentUser, office, local, json);
+            currentUser, mock(OfficeProjectAccessService.class), personal, tagService, office, local, json);
         var localItem = new Item(localReference, "STANDARD", 1);
         var saved = bundles.save("BUNDLE", new Save("茶几组合", 0, List.of(localItem)));
         assertEquals("1.2 米", saved.items().get(0).variant());
         assertEquals(saved, bundles.list().get(0));
+        bundles.setFavorite("BUNDLE", new FavoriteSave("PERSONAL", null, true));
+        bundles.setFavorite("BUNDLE", new FavoriteSave("PROJECT", "PROJECT", true));
+        bundles.setFavorite("BUNDLE", new FavoriteSave("PROJECT", "PROJECT-B", true));
+        var favorited = bundles.list().getFirst();
+        assertTrue(favorited.personalFavorite());
+        assertEquals(java.util.Set.of("PROJECT", "PROJECT-B"), new java.util.HashSet<>(favorited.projectFavoriteIds()));
+        assertEquals(List.of(folder), bundles.saveFavoriteFolders("BUNDLE", List.of(folder)));
+        assertEquals(List.of("组合标签"), tagService.save("BUNDLE", "BUNDLE", List.of("组合标签")).tags());
+        assertEquals(List.of(folder), bundles.listFavoriteFolderIds("BUNDLE"));
+        bundles.setFavorite("BUNDLE", new FavoriteSave("PROJECT", "PROJECT-B", false));
+        assertEquals(List.of("PROJECT"), bundles.list().getFirst().projectFavoriteIds());
         assertThrows(BusinessException.class, () -> bundles.save("BUNDLE",
             new Save("茶几组合", 1, List.of(new Item(localReference, "INACTIVE", 1)))));
         verifyNoInteractions(gateway, office);
@@ -207,6 +228,11 @@ class LocalFavoritePostgresTest {
         assertThrows(BusinessException.class, () -> bundles.save("NEW-BUNDLE", new Save("新增不可见商品", 0, List.of(localItem))));
         assertNull(bundles.list().get(0).items().get(0).name());
         assertNull(bundles.list().get(0).items().get(0).variant());
+        bundles.delete("BUNDLE", 3);
+        assertTrue(bundles.list().isEmpty());
+        assertTrue(session.getMapper(OfficeProductBundleMapper.class).listFavorites(member.getUserId()).isEmpty(),
+            "删除组合应级联清理个人和项目收藏");
+        assertTrue(tagService.list().isEmpty(), "删除组合应清理独立标签");
     }
 
     private void verifyNewProductIsVisibleImmediatelyAfterSave(LocalProductService local, OfficeUser member) {
