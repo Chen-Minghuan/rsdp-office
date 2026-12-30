@@ -508,6 +508,19 @@ class SpaceStructureServiceTest {
         assertTrue(result.floors().get(0).ungroupedSpaces().isEmpty());
     }
 
+    @Test
+    void reorderFloorSpacesRequiresEditPermission() {
+        seedFloor(F1, "1F", 0);
+        seedSpace(S1, PROJECT_ID, F1, null, "大厅", 0, "CZ-1");
+        seedSpace(S2, PROJECT_ID, F1, null, "茶水间", 1, "CZ-2");
+        doThrow(new BusinessException(403, "无编辑权限")).when(access).requirePermission(PROJECT_ID, OfficeProjectPermission.EDIT);
+
+        assertThrows(BusinessException.class, () -> service.reorderFloorSpaces(PROJECT_ID, F1, 0, List.of(S2, S1)));
+        verify(spaceMapper, never()).updateSortOrder(any(), any(), any(), anyInt(), any());
+        assertEquals(0, space(S1).getSortOrder());
+        assertEquals(1, space(S2).getSortOrder());
+    }
+
     private OfficeProjectSpace space(String id) {
         return spaces.stream().filter(space -> space.getSpaceId().equals(id)).findFirst().orElseThrow();
     }

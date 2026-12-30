@@ -1,4 +1,4 @@
-import type { BundleItem, ProductBundle, ProposalConfirmation, RoomSchemeState, SchemeApplicationDialog, SchemeFurnitureTarget, SchemeProductMatch, SchemeSlot, SchemeVariantOption } from '~/types/productScheme'
+import type { BundleItem, ProductBundle, RoomSchemeState, SchemeApplicationDialog, SchemeFurnitureTarget, SchemeProductMatch, SchemeSlot, SchemeVariantOption } from '~/types/productScheme'
 import type { RenderPreview } from '~/types/renderPreview'
 import { localProductId, localProductReference } from '~/utils/catalogProductReference'
 import { schemeStateSlots } from '~/utils/schemeSlots'
@@ -29,7 +29,7 @@ export function useProductScheme(active: Ref<boolean>, target: Ref<SchemeFurnitu
   const { bundles } = storeToRefs(bundleModel)
   const bundleId = ref('')
   const clipboard = ref<BundleItem[]>([])
-  const confirmation = ref<ProposalConfirmation | null>(null)
+  const currentConfirmation = useCurrentProposalConfirmation(active)
   const renders = ref<RenderPreview[]>([])
   const room = computed(() => store.zones.find(zone => zone.id === store.designZoneId))
   const canEdit = computed(() => !authEnabled || user.value?.role === 'DEALER'
@@ -41,8 +41,6 @@ export function useProductScheme(active: Ref<boolean>, target: Ref<SchemeFurnitu
   const canClear = computed(() => !!room.value && (furniture.value.some(item => item.productId || item.productSelection)
     || store.cart.some(item => item.zoneId === room.value?.id)))
   const canApply = computed(() => ready.value && selectedCount.value < furniture.value.length)
-  const currentConfirmation = computed(() => confirmation.value?.current && confirmation.value.canvasRevision === store.canvasRevision
-    ? confirmation.value.confirmationId : undefined)
   const feedback = (failure: unknown) => failure instanceof Error ? failure.message : '操作失败，请重试'
   let renderRead = 0
   let applicationEpoch = 0
@@ -121,15 +119,11 @@ export function useProductScheme(active: Ref<boolean>, target: Ref<SchemeFurnitu
           if (data?.activeSlot) store.roomSchemeSlots[zoneId] = data.activeSlot
         }
       }).catch(() => { if (current) state.value = null })
-      void api.loadProposalConfirmation(floorId).then(data => {
-        if (current) confirmation.value = data
-      }).catch(() => { if (current) confirmation.value = null })
       void refreshRenders()
     }, { immediate: true })
 
   watch([() => store.workspaceId, () => store.designZoneId, active], () => {
     state.value = null
-    confirmation.value = null
     renders.value = []
     error.value = ''
     message.value = ''
@@ -161,7 +155,7 @@ export function useProductScheme(active: Ref<boolean>, target: Ref<SchemeFurnitu
       const result = await api.changeRoomScheme(floorId, action, { ...version, zoneId, ...options })
       if (store.workspaceId !== floorId) return false
       store.applyRoomScheme(result, floorId)
-      confirmation.value = null
+      currentConfirmation.value = undefined
       if (zoneId !== store.designZoneId) return false
       if (result.scheme) state.value = result.scheme
       message.value = creatingSlot ? `已创建 Plan ${creatingSlot}，内容与 Plan ${activeBefore} 一致`
@@ -215,7 +209,7 @@ export function useProductScheme(active: Ref<boolean>, target: Ref<SchemeFurnitu
       applicationDialog.value = null
       productMatch.value = null
       productMatchContext.value = null
-      confirmation.value = null
+      currentConfirmation.value = undefined
       message.value = `已为 ${targetIds.length} 件当前家具应用商品，并自动保存`
       return true
     } finally {
@@ -400,7 +394,7 @@ export function useProductScheme(active: Ref<boolean>, target: Ref<SchemeFurnitu
   }
 
   return { state, busy, error, message, source, step, favoriteSection, sourceError, bundles, bundleId, clipboard,
-    room, furniture, selectedCount, waitingCount, canEdit, canApply, canClear, currentConfirmation, renders, refreshRenders, refreshBundles, change, copy,
+    room, furniture, selectedCount, waitingCount, canEdit, canApply, canClear, currentConfirmation, renders, refreshBundles, change, copy,
     applicationDialog, applicationBusy, applyingRspuId, productMatch, applyProduct, changeProductMatchVariant, cancelProductMatch, confirmProductMatch,
     closeApplicationDialog, applyBundle, applyPreviewedProducts }
 }

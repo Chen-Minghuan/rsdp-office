@@ -29,6 +29,21 @@ class OfficeWorkspaceControllerTest {
     }
 
     @Test
+    void selectedProductsRequireAFloorAndDoNotChangeDefaultCatalog() throws Exception {
+        var office = mock(OfficeService.class);
+        var mvc = MockMvcBuilders.standaloneSetup(controller(office, mock(OfficeProjectAccessService.class)))
+            .setControllerAdvice(new GlobalExceptionHandler()).build();
+        mvc.perform(get("/api/v1/office/products").param("selectedOnly", "true")).andExpect(jsonPath("$.code").value(400));
+        verifyNoInteractions(office);
+        mvc.perform(get("/api/v1/office/products").param("floorId", "F").param("selectedOnly", "true"))
+            .andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store"));
+        verify(office).listSelectedFloorProducts("F");
+        mvc.perform(get("/api/v1/office/products").param("floorId", "F")).andExpect(status().isOk());
+        verify(office).listFloorProducts("F");
+        verifyNoMoreInteractions(office);
+    }
+
+    @Test
     void legacyProjectProfileRoutesAreRemoved() throws Exception {
         var office = mock(OfficeService.class);
         var mvc = MockMvcBuilders.standaloneSetup(controller(office, mock(OfficeProjectAccessService.class))).build();

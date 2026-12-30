@@ -88,6 +88,13 @@ public class FloorPlanService {
     @Transactional
     public Map<String, String> analyze(MultipartFile image, MultipartFile cad, String hint,
                                        String projectId, String sourceName, String baseUrl, int pageNumber) {
+        return analyze(image, cad, hint, projectId, sourceName, baseUrl, pageNumber, null);
+    }
+
+    @Transactional
+    public Map<String, String> analyze(MultipartFile image, MultipartFile cad, String hint,
+                                       String projectId, String sourceName, String baseUrl, int pageNumber,
+                                       FloorPlanVisionClient.Model model) {
         var work = createWork(image, cad, projectId, sourceName, baseUrl);
         var analysis = work.analysis();
         var revision = work.revision();
@@ -100,7 +107,8 @@ public class FloorPlanService {
             if (hasCad) {
                 rawResult = cadParseClient.parse(cad);
             } else {
-                rawResult = visionRecognitionClient.recognize(image, pageNumber);
+                rawResult = model == null ? visionRecognitionClient.recognize(image, pageNumber)
+                    : visionRecognitionClient.recognize(image, pageNumber, model);
             }
         } catch (Exception e) {
             log.error("识别失败", e);
@@ -119,7 +127,9 @@ public class FloorPlanService {
     }
 
     private void finishRecognition(FloorPlanAnalysis analysis, FloorPlanSceneRevision revision, JsonNode rawResult, boolean hasCad, String baseUrl) {
-        applyFunctionalZones(rawResult);
+        String recognitionModel = !hasCad && FloorPlanVisionClient.GATEWAY.equals(rawResult.path("recognitionGateway").asText())
+            ? rawResult.path("model").asText(null) : null;
+        applyFunctionalZones(rawResult, recognitionModel);
         String analysisId = analysis.getAnalysisId();
         // 解析结果并落库
         String geometrySource = hasCad ? FloorPlanAnalysis.GEOMETRY_SOURCE_CAD_GEOMETRY
@@ -167,6 +177,22 @@ public class FloorPlanService {
     }
 
     public record AnalysisWork(String analysisId, Path sourceFile, String filename, String contentType) {}
+
+    @Transactional
+    public AnalysisWork beginCadBackground(MultipartFile cad, String projectId, String sourceName, String baseUrl) {
+        if (cad == null || cad.isEmpty()) throw new BusinessException("请上传 CAD 图纸");
+        var work = createWork(null, cad, projectId, sourceName, baseUrl);
+        work.analysis().setRawResult("{\"processing\":{\"stage\":\"QUEUED\"}}");
+        analysisMapper.updateById(work.analysis());
+        Path sourceFile = Paths.get(System.getProperty("user.dir"), UPLOAD_DIR, "cad", work.cadFileKey());
+        return new AnalysisWork(work.analysis().getAnalysisId(), sourceFile, cad.getOriginalFilename(), cad.getContentType());
+    }
+
+    @Transactional
+    public void completeCadBackground(String id, JsonNode raw, String baseUrl) {
+        var analysis = runningAnalysis(id);
+        finishRecognition(analysis, revisionMapper.selectByRevision(id, 1), raw, true, baseUrl);
+    }
 
     @Transactional
     public AnalysisWork beginBackground(MultipartFile image, String projectId, String sourceName, String baseUrl, int pageNumber) {
@@ -242,7 +268,7 @@ public class FloorPlanService {
         revisionMapper.updateByRevision(revision);
     }
 
-    private record Work(FloorPlanAnalysis analysis, FloorPlanSceneRevision revision) {}
+    private record Work(FloorPlanAnalysis analysis, FloorPlanSceneRevision revision, String cadFileKey) {}
     private Work createWork(MultipartFile image, MultipartFile cad, String projectId, String sourceName, String baseUrl) {
         requireUploadFloor(projectId);
 
@@ -285,7 +311,7 @@ public class FloorPlanService {
         revision.setCreatedAt(LocalDateTime.now());
         revisionMapper.insert(revision);
 
-        return new Work(analysis, revision);
+        return new Work(analysis, revision, cadObjectKey);
     }
 
     /**
@@ -332,7 +358,10 @@ public class FloorPlanService {
         response.setQualityIssues(parseQualityIssues(analysis.getQualityIssues()));
         response.setRooms(rooms.stream().map(this::toRoomResponse).toList());
         JsonNode currentRaw = parseJsonNode(analysis.getRawResult());
-        if (currentRaw != null) response.setProcessing(currentRaw.get("processing"));
+        if (currentRaw != null) {
+            response.setProcessing(currentRaw.get("processing"));
+            response.setModel(currentRaw.path("model").asText(null));
+        }
 
         response.setAnalysisRevision(targetRevision);
         response.setActiveAnalysisRevision(analysis.getActiveAnalysisRevision());
@@ -347,7 +376,10 @@ public class FloorPlanService {
             response.setPreviewBounds(parseBounds(revision.getPreviewBounds()));
             response.setUnitResolution(parseJsonNode(revision.getUnitResolution()));
             JsonNode original = parseJsonNode(revision.getRawResult());
-            if (original != null) response.setUnresolvedSpaces(original.path("unresolvedSpaces"));
+            if (original != null) {
+                response.setUnresolvedSpaces(original.path("unresolvedSpaces"));
+                if (analysisRevision != null) response.setModel(original.path("model").asText(null));
+            }
             String imageSha256 = original == null ? null : original.path("imageSha256").asText(null);
             response.setImageSha256(imageSha256);
             if (!"cad".equals(analysis.getInputMode())) response.setDesignCorrections(designCorrectionService.find(analysis.getProjectId(), imageSha256));
@@ -436,7 +468,7 @@ public class FloorPlanService {
 
     // ==================== 私有工具 ====================
 
-    private void applyFunctionalZones(JsonNode rawResult) {
+    private void applyFunctionalZones(JsonNode rawResult, String recognitionModel) {
         if (!(rawResult instanceof ObjectNode root)) return;
         ArrayNode rooms = root.path("rooms").isArray() ? (ArrayNode) root.path("rooms") : null;
         if (rooms != null && !rooms.isEmpty()) {
@@ -449,7 +481,8 @@ public class FloorPlanService {
             }
             List<String> zones;
             try {
-                zones = functionalZoneClassifier.classify(briefs);
+                zones = recognitionModel == null ? functionalZoneClassifier.classify(briefs)
+                    : functionalZoneClassifier.classify(briefs, recognitionModel);
             } catch (RuntimeException failure) {
                 zones = List.of();
             }
@@ -531,7 +564,9 @@ public class FloorPlanService {
     }
 
     private String saveCadFile(MultipartFile file) {
-        String key = "CAD-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase() + ".dwg";
+        String ext = extension(file.getOriginalFilename());
+        if (!"dwg".equals(ext) && !"dxf".equals(ext)) ext = "dwg";
+        String key = "CAD-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase() + "." + ext;
         Path dir = Paths.get(System.getProperty("user.dir"), UPLOAD_DIR, "cad");
         try {
             if (!Files.exists(dir)) Files.createDirectories(dir);

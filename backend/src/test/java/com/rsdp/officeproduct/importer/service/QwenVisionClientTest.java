@@ -29,6 +29,7 @@ import static org.springframework.test.web.client.match.MockRestRequestMatchers.
 import static org.springframework.test.web.client.response.MockRestResponseCreators.*;
 
 class QwenVisionClientTest {
+    private static final String GATEWAY_BASE = "https://drawing-gateway.example.test";
     private final ObjectMapper mapper = new ObjectMapper();
     private VisionProperties properties;
     private RestTemplate restTemplate;
@@ -42,12 +43,80 @@ class QwenVisionClientTest {
     void setup() {
         properties = new VisionProperties();
         properties.setApiKey("test-key");
+        properties.setOpenAiApiKey("gateway-test-key");
+        properties.setOpenAiBaseUrl(GATEWAY_BASE + "/v1/");
         properties.setRefineRoomContours(false);
         restTemplate = new RestTemplate();
         server = MockRestServiceServer.bindTo(restTemplate).ignoreExpectOrder(true).build();
         executors = new VisionTaskExecutors();
         client = new QwenVisionClient(restTemplate, properties, mapper,
-            new VisionImagePreparer(properties), new SpatialGeometryService(), executors);
+            new VisionImagePreparer(properties), new SpatialGeometryService(), executors,
+            new FloorPlanVisionClient(restTemplate, properties, mapper));
+    }
+
+    @Test
+    void selectsOnlyConfiguredDrawingModels() {
+        var vision = new FloorPlanVisionClient(restTemplate, properties, mapper);
+        properties.setOpenAiApiKey("");
+        assertTrue(vision.modelOptions().models().isEmpty());
+        assertThrows(BusinessException.class, () -> vision.select("gpt-6.2-sol"));
+        properties.setOpenAiApiKey("gateway-test-key");
+        assertEquals(java.util.List.of("qwen4-max", "gemini-4-neon", "gpt-6.2-sol"), vision.modelOptions().models());
+        assertEquals("qwen4-max", vision.modelOptions().defaultModel());
+        assertThrows(BusinessException.class, () -> vision.select("qwen3-vl-plus"));
+        properties.setOpenAiBaseUrl("https://drawing-gateway.example.test?key=untrusted");
+        assertTrue(vision.modelOptions().models().isEmpty());
+        properties.setOpenAiBaseUrl(GATEWAY_BASE);
+        properties.setUrl("https://recognition.example.test/recognize");
+        assertTrue(vision.modelOptions().models().isEmpty());
+    }
+
+    @Test
+    void geminiUsesGatewayChatProtocolForRoomsAndLabels() throws Exception {
+        properties.setRefineRoomContours(true);
+        for (boolean labels : new boolean[]{false, true}) {
+            var response = mapper.createObjectNode().put("id", labels ? "gemini-labels" : "gemini-rooms")
+                .put("model", "gemini-4-neon");
+            var parts = response.putArray("choices").addObject().put("finish_reason", "stop")
+                .putObject("message").putArray("content");
+            parts.addObject().put("type", "text").put("text", labels ? "{\"labels\":[]}" : "{\"rooms\":[]}");
+            server.expect(requestTo(GATEWAY_BASE + "/v1/chat/completions"))
+                .andExpect(header(HttpHeaders.AUTHORIZATION, "Bearer gateway-test-key"))
+                .andExpect(headerDoesNotExist("TT-API-KEY"))
+                .andExpect(jsonPath("$.model").value("gemini-4-neon"))
+                .andExpect(jsonPath("$.response_format.type").value("json_object"))
+                .andExpect(jsonPath("$.max_tokens").value(labels ? 20480 : 28672))
+                .andExpect(jsonPath("$.reasoning_effort").value("low"))
+                .andExpect(jsonPath("$.messages[0].content[1].image_url.url").value(org.hamcrest.Matchers.startsWith("data:image/png;base64,")))
+                .andRespond(withSuccess(response.toString(), MediaType.APPLICATION_JSON));
+        }
+        var vision = new FloorPlanVisionClient(restTemplate, properties, mapper);
+        var result = client.recognize(image(), 1, vision.select("gemini-4-neon"));
+        assertEquals("gemini-4-neon", result.path("model").asText());
+        assertEquals("gemini-4-neon", result.path("providerModel").asText());
+        assertEquals("gemini-rooms", result.path("providerRequestId").asText());
+        assertEquals("gemini-labels", result.path("independentLabelLocalization").path("providerRequestId").asText());
+        server.verify();
+    }
+
+    @Test
+    void solUsesReasoningChatParametersAndRecordsItsModel() throws Exception {
+        properties.setOpenAiBaseUrl(GATEWAY_BASE);
+        server.expect(requestTo(GATEWAY_BASE + "/v1/chat/completions"))
+            .andExpect(header(HttpHeaders.AUTHORIZATION, "Bearer gateway-test-key"))
+            .andExpect(jsonPath("$.model").value("gpt-6.2-sol"))
+            .andExpect(jsonPath("$.response_format.type").value("json_object"))
+            .andExpect(jsonPath("$.max_completion_tokens").value(12288))
+            .andExpect(jsonPath("$.reasoning_effort").value("low"))
+            .andExpect(jsonPath("$.temperature").doesNotExist())
+            .andExpect(jsonPath("$.enable_thinking").doesNotExist())
+            .andExpect(jsonPath("$.messages[0].content[1].image_url.url").value(org.hamcrest.Matchers.startsWith("data:image/png;base64,")))
+            .andRespond(withSuccess(completion("{\"rooms\":[]}"), MediaType.APPLICATION_JSON));
+        var vision = new FloorPlanVisionClient(restTemplate, properties, mapper);
+        var result = client.recognize(image(), 1, vision.select("gpt-6.2-sol"));
+        assertEquals("openai", result.path("recognitionSource").asText());
+        assertEquals("gpt-6.2-sol", result.path("model").asText());
+        server.verify();
     }
 
     @Test
@@ -226,10 +295,10 @@ class QwenVisionClientTest {
     @Test
     void ungroundedModelConfidenceIsLoweredEvenWhenNoWallCorrectionWasAttempted() throws Exception {
         properties.setRefineRoomContours(true);
-        server.expect(requestTo(properties.getBaseUrl() + "/chat/completions"))
+        server.expect(requestTo(GATEWAY_BASE + "/v1/chat/completions"))
             .andExpect(jsonPath("$.max_tokens").value(4096))
             .andRespond(withSuccess(completion("{\"labels\":[]}"), MediaType.APPLICATION_JSON));
-        server.expect(requestTo(properties.getBaseUrl() + "/chat/completions"))
+        server.expect(requestTo(GATEWAY_BASE + "/v1/chat/completions"))
             .andExpect(jsonPath("$.max_tokens").value(12288))
             .andRespond(withSuccess(completion("""
                 {"rooms":[{"label":"开放办公区","roomType":"OPEN_OFFICE","confidence":"high",
@@ -340,7 +409,8 @@ class QwenVisionClientTest {
             return new org.springframework.mock.http.client.MockClientHttpResponse(
                 (tokens == 4096 ? labelsResponse : roomsResponse).getBytes(java.nio.charset.StandardCharsets.UTF_8), HttpStatus.OK);
         });
-        var parallel = new QwenVisionClient(transport, properties, mapper, new VisionImagePreparer(properties), new SpatialGeometryService(), executors);
+        var parallel = new QwenVisionClient(transport, properties, mapper, new VisionImagePreparer(properties), new SpatialGeometryService(), executors,
+            new FloorPlanVisionClient(transport, properties, mapper));
         var stages = new java.util.ArrayList<String>();
         var progress = new RecognitionProgress(mapper, value -> stages.add(value.path("stage").asText()));
         var result = parallel.recognizePrepared(new VisionImagePreparer(properties).prepare(image(), 1), progress);
@@ -358,12 +428,12 @@ class QwenVisionClientTest {
     }
 
     @Test
-    void usesQwenAuthenticationAndSameImageForPreviewWithoutInventingPhysicalDimensions() throws Exception {
-        server.expect(requestTo(properties.getBaseUrl() + "/chat/completions"))
+    void usesGatewayQwenAndSameImageForPreviewWithoutInventingPhysicalDimensions() throws Exception {
+        server.expect(requestTo(GATEWAY_BASE + "/v1/chat/completions"))
             .andExpect(method(HttpMethod.POST))
-            .andExpect(header(HttpHeaders.AUTHORIZATION, "Bearer test-key"))
-            .andExpect(jsonPath("$.model").value("qwen3-vl-max"))
-            .andExpect(jsonPath("$.enable_thinking").value(false))
+            .andExpect(header(HttpHeaders.AUTHORIZATION, "Bearer gateway-test-key"))
+            .andExpect(jsonPath("$.model").value("qwen4-max"))
+            .andExpect(jsonPath("$.enable_thinking").doesNotExist())
             .andExpect(jsonPath("$.response_format.type").value("json_object"))
             .andExpect(jsonPath("$.messages[0].content[1].image_url.url").value(org.hamcrest.Matchers.startsWith("data:image/png;base64,")))
             .andRespond(withSuccess(completion("""
@@ -373,6 +443,7 @@ class QwenVisionClientTest {
                 """), MediaType.APPLICATION_JSON));
         JsonNode result = client.recognize(image(), 1);
         assertEquals("qwen", result.path("recognitionSource").asText());
+        assertEquals("openai-compatible", result.path("recognitionGateway").asText());
         assertEquals("px", result.path("units").asText());
         assertEquals("NEEDS_REVIEW", result.path("parseStatus").asText());
         assertFalse(result.path("unitResolution").path("confirmed").asBoolean());
@@ -604,9 +675,9 @@ class QwenVisionClientTest {
 
     @Test
     void missingKeyFailsBeforeRequestInsteadOfReturningDemoRooms() throws Exception {
-        properties.setApiKey("");
+        properties.setOpenAiApiKey("");
         BusinessException error = assertThrows(BusinessException.class, () -> client.recognize(image(), 1));
-        assertTrue(error.getMessage().contains("DASHSCOPE_API_KEY"));
+        assertTrue(error.getMessage().contains("RSDP_RENDER_OPENAI_API_KEY"));
         server.verify();
     }
 

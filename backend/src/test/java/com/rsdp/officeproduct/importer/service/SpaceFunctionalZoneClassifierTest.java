@@ -33,7 +33,7 @@ class SpaceFunctionalZoneClassifierTest {
         properties.setModel("qwen3-vl-max");
         restTemplate = new RestTemplate();
         server = MockRestServiceServer.bindTo(restTemplate).build();
-        classifier = new SpaceFunctionalZoneClassifier(restTemplate, properties, json);
+        classifier = new SpaceFunctionalZoneClassifier(restTemplate, properties, json, new FloorPlanVisionClient(restTemplate, properties, json));
     }
 
     @Test
@@ -61,6 +61,23 @@ class SpaceFunctionalZoneClassifierTest {
 
         assertEquals(List.of(SpaceFunctionalZones.OFFICE, SpaceFunctionalZones.RECEPTION,
             SpaceFunctionalZones.OTHER, SpaceFunctionalZones.OTHER), result);
+        server.verify();
+    }
+
+    @Test
+    void imageClassificationUsesTheSelectedGatewayModel() throws Exception {
+        properties.setOpenAiApiKey("gateway-test-key");
+        properties.setOpenAiBaseUrl("https://drawing-gateway.example.test");
+        String encoded = json.writeValueAsString(Map.of("zones", List.of(Map.of("index", 0, "functionalZone", "会议区"))));
+        server.expect(requestTo("https://drawing-gateway.example.test/v1/chat/completions"))
+            .andExpect(header(HttpHeaders.AUTHORIZATION, "Bearer gateway-test-key"))
+            .andExpect(jsonPath("$.model").value("gemini-4-neon"))
+            .andExpect(jsonPath("$.messages[1].content").value(org.hamcrest.Matchers.containsString("会议室")))
+            .andRespond(withSuccess(json.writeValueAsString(Map.of("choices", List.of(Map.of(
+                "finish_reason", "stop", "message", Map.of("content", encoded))))), MediaType.APPLICATION_JSON));
+
+        assertEquals(List.of(SpaceFunctionalZones.MEETING), classifier.classify(
+            List.of(new SpaceFunctionalZoneClassifier.RoomBrief("会议室", "MEETING_ROOM")), "gemini-4-neon"));
         server.verify();
     }
 

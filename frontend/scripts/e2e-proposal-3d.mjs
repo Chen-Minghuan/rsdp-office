@@ -81,7 +81,7 @@ try {
   await preview.getByTestId('white-model-select-A').click()
   await page.getByTestId('white-model-panel').waitFor()
   const readonlySnapshot = await page.evaluate(() => JSON.stringify(document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').objects))
-  for (const key of ['ArrowRight', 'Shift+ArrowUp', 'Alt+ArrowDown', 'Control+z']) await page.keyboard.press(key)
+  for (const key of ['KeyD', 'Shift+KeyW', 'Alt+KeyS', 'Control+z']) await page.keyboard.press(key)
   assert.equal(await page.evaluate(() => JSON.stringify(document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office').objects)), readonlySnapshot, '只读方案不响应键盘移动或撤销')
   assert.equal(await preview.getByTestId('white-model-keyboard-help').count(), 0)
   assert.equal(await preview.getByTestId('white-model-rotate').count(), 0, '只读模式不得提供旋转')

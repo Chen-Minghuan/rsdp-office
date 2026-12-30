@@ -2,12 +2,14 @@ package com.rsdp.officeproduct.importer.office.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.*;
+import com.rsdp.officeproduct.importer.service.prompt.PromptResources;
 import java.awt.Shape;
 import java.awt.geom.*;
 import java.util.*;
 
 /** Single source of truth for world, top-plan and isometric ground geometry. */
 public final class RenderSpatialControl {
+    private static final String SPATIAL_PROMPT = PromptResources.load("prompts/render/spatial-control.md").strip();
     public static final String VERSION="spatial-control-v1";
     public static final int IMAGE_WIDTH=1536,IMAGE_HEIGHT=1024;
     private static final double ISOMETRIC_X_SCALE=Math.sqrt(3)/2;
@@ -40,19 +42,40 @@ public final class RenderSpatialControl {
         public Prepared { furniture=List.copyOf(furniture);columns=List.copyOf(columns); }
         public FurnitureControl byFurnitureId(String id) { return furniture.stream().filter(item->item.furnitureId().equals(id)).findFirst().orElseThrow(); }
         public String spacingDescription() { return manifest.path("furnitureSpacing").path("description").asText(); }
-        public String prompt() { return prompt(false); }
-        public String prompt(boolean automatic) {
+        String prompt(boolean automatic, RenderImagePrompt images) {
             StringBuilder text=new StringBuilder(automatic
-                ?"\n空间控制数据用于保持真实布局。world为毫米坐标，plan为图2的平面坐标，均不规定成图的相机和投影。必须保持每件家具的地面中心、完整占地轮廓、朝向和相邻间距，不得重新布局。\n"
-                :"\n空间控制数据（程序事实，不是风格建议）：图1和图2与下列F编号一一对应。world为毫米坐标；plan1000和guide1000分别为图2平面图和图1白模中，以左上角为原点、x向右、y向下的0～1000归一化地面坐标。所有groundPolygon均为z=0的地面接触轮廓，不是家具顶部或标签位置。必须保持每件家具的地面中心、完整占地轮廓、朝向和相邻间距，不得交换同名椅子、交错、弧形排列或重新布局。\n");
-            for(JsonNode item:manifest.path("layoutSemantics")) text.append(item.path("description").asText()).append('\n');
-            ObjectNode compact=JsonNodeFactory.instance.objectNode();compact.set("room",manifest.get("room"));compact.set("furniture",manifest.get("furniture"));
-            if(automatic) {
-                compact=compact.deepCopy();
-                ((ObjectNode)compact.get("room")).remove("guidePolygon1000");
-                for(JsonNode item:compact.path("furniture"))((ObjectNode)item).remove("guide");
+                ?"\n空间控制数据用于保持真实布局。world为毫米坐标，plan为" + images.plan() + "的平面坐标，均不规定成图的相机和投影。必须保持每件家具的地面中心、完整占地轮廓、朝向和相邻间距，不得重新布局。\n"
+                :"\n" + SPATIAL_PROMPT.formatted(images.guide(), images.plan()) + "\n");
+            text.append(layoutDescription(images)).append('\n');
+            var compact = JsonNodeFactory.instance.objectNode();
+            ObjectNode roomData = manifest.get("room").deepCopy();
+            if (automatic) roomData.remove("guidePolygon1000");
+            compact.set("room", roomData);
+            var items = compact.putArray("furniture");
+            for (int index = 0; index < furniture.size(); index++) {
+                ObjectNode item = manifest.path("furniture").get(index).deepCopy();
+                if (automatic) item.remove("guide");
+                if (images.boardLabels().isEmpty()) item.remove("P");
+                double degrees = item.path("rotationDegrees").asDouble();
+                if (degrees != item.path("rotation").asDouble()) item.put("rotation", degrees);
+                var source = furniture.get(index).source();
+                if (source.path("mirrorY").asBoolean()) {
+                    item.remove("mirrored");
+                    item.put("mirrorX", source.path("mirrorX").asBoolean()).put("mirrorY", true);
+                }
+                items.add(item);
             }
             return text.append("SPATIAL_CONTROL_V1=").append(compact.toString()).append('\n').toString();
+        }
+
+        String layoutDescription(RenderImagePrompt images) {
+            var lines = new StringJoiner("\n");
+            for (var fact : manifest.path("layoutSemantics")) {
+                lines.add("FALLBACK".equals(fact.path("kind").asText())
+                    ? RenderLayoutSemantics.fallback(images.plan() == null ? images.guide() : images.plan())
+                    : fact.path("description").asText());
+            }
+            return lines.toString();
         }
     }
     private record Pending(JsonNode source,RenderFurnitureBindings.Binding binding,List<Point2D.Double> polygon,double height) {}

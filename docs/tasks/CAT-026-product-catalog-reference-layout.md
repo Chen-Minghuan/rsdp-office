@@ -57,9 +57,9 @@
 
 `ProductComboPanel.vue` 保留创建、重命名、复制、删除、规格选择、拖放、保存队列和 revision 并发校验。第六格改为 AI 效果图入口，件数和金额仍由组合正文/底部摘要表达。
 
-AI 弹层支持提示词、风格、视角、光线、任务状态、失败原因、重新生成和清除。只有用户显式提交才调用生图服务。
+AI 弹层支持显式生图模型选择（打开时保持未选择，不自动采用列表首项）、提示词、风格、视角、光线、任务状态、失败原因、重新生成和清除。只有用户选择模型并显式提交才调用生图服务。
 
-后端 `OfficeProductBundleRenderService` 使用真实商品参考板、配置前置校验、`clientChangeId` 幂等键、提交租约、revision 复核和异步任务状态。Qwen 走异步轮询，MiniMax 复用既有执行器；结果图片由组合所有权保护的接口提供。
+后端 `OfficeProductBundleRenderService` 使用真实商品参考板、配置前置校验、`clientChangeId` 幂等键、提交租约、revision 复核和异步任务状态。`GET /api/v1/office/product-bundles/render-models` 提供可用模型目录，`RenderSave.model` 必填，空模型在商品理解和任务占位前拒绝。合并主干后统一通过 `RenderImageModelResolver` / `RenderImageModel` 调用生图协议：`LOCAL_SYNC` 模型进入共享 `RenderTaskScheduler`，`REMOTE_ASYNC` 模型按 `manifest_json.modelRoute` 保存的提交时模型、格式和地址轮询并下载；结果图片由组合所有权保护的接口提供。
 
 效果图失效依据商品 ID、规格 ID、数量构成的 `itemsHash`，不是组合 revision。仅重命名不会作废旧图，商品内容变化会显示待更新；副本不继承原图。
 
@@ -155,6 +155,8 @@ AI 弹层支持提示词、风格、视角、光线、任务状态、失败原�
 | 2026-12-30 | 自查修复后的 Java 定向套件 | `OfficeFavoriteServiceTest`、`OfficeFavoriteTagServiceTest`、`OfficeProductBundleServiceTest`、`OfficeProductBundleRenderServiceTest` | 53 项通过，0 失败；本机 Mockito attach 需 `MAVEN_OPTS=-Djdk.attach.allowAttachSelf=true`，此前一次 attach 失败不作为业务断言结果 |
 | 2026-12-30 | Chromium 模拟 API，真实 Nuxt `updateSession` 换号 | `pnpm e2e:product-combos` | 先复现 B 组合不加载、旧收藏弹窗不关闭，修复后完整脚本通过；A 的慢保存不写回 B，旧收藏条目和弹窗清理，其余组合/标签/项目/响应式断言同时通过 |
 | 2026-12-30 | 自查修复后的工作区 | `pnpm build`、`git diff --check` | 均通过；构建仅既有 Node 版本、重复自动导入、大分块及 sourcemap 警告 |
+| 2026-12-30 | 合并主干并接入显式选模后的最终前端源码 | `pnpm build`；`test:catalog-page-size`、`test:product-image-preview`、`e2e:product-combos`、`e2e:workflows`、`e2e:product-filters`、`e2e:favorites-page`、`e2e:topbar-nav`、`e2e:auth-session`、最新 `.output` 的 `e2e:catalog-selection` | 全部通过。组合 render 默认未选模型时禁止提交，显式选择 MiniMax 后请求体带对应 ID；换号、标签折叠、收藏分组和主流程断言同时通过。首次批量运行有两个脚本在系统内存耗尽期间超时，随后分别单跑均通过，不计为稳定业务回归 |
+| 2026-12-30 | `upstream/main@66674aa9` 合并后的最终 Java 全量 | `mvn test`（每个测试类独立 JVM，单 fork `Xmx1024m`，避免本机累积 native OOM） | **1357 项，0 失败、0 错误，149 项环境门控跳过**；空模型用例先红后绿，统一模型提交、共享调度、历史路由轮询、收费租约和幂等均通过。PostgreSQL 门控跳过不计真实数据库验收 |
 
 ### 测试适配记录
 
@@ -162,7 +164,7 @@ AI 弹层支持提示词、风格、视角、光线、任务状态、失败原�
 - `e2e-workflows.mjs` 覆盖商品“编辑”直达完整弹窗、本地商品列表/详情无工作树；`e2e-topbar-nav.mjs` 覆盖本地商品导航与无侧栏。
 - `e2e-catalog-selection.mjs` 使用最新 `.output` 自起生产服务，先等首次搜索响应再按第二次 Enter，稳定验证相同搜索不重复请求；该脚本不能拿 dev HMR 结果代替生产构建验证。
 - `e2e-workflows.mjs` 将收藏条目定位统一为 `.favorite-entry-main`，空态使用当前真实文案；组合商品链接按 `查看…详情` 定位，商品卡链接限制在商品列表 region，避免与组合缩略图重名。
-- 筛选、选品和组合 mock 已补收藏文件夹、组合 membership 与 AI render 接口。所有 UI 结果均为模拟 API 证据，不代表真实业务数据或真实生图验收。
+- 筛选、选品和组合 mock 已补收藏文件夹、组合 membership、AI render 与 `render-models` 接口；组合 render 覆盖默认未选模型时禁用提交、显式选择 MiniMax 后请求体携带对应 `model`。所有 UI 结果均为模拟 API 证据，不代表真实业务数据或真实生图验收。
 
 ## 尚未覆盖与交付状态
 
@@ -172,4 +174,4 @@ AI 弹层支持提示词、风格、视角、光线、任务状态、失败原�
 - 未配置/调用真实生图 provider，未验证真实密钥、计费、任务恢复和正式图片效果。
 - 案例/空间收藏仍为真实空态，等待对应数据源和契约。
 - Obsidian MCP 当前连接失败，未写入 DevLogs。
-- 代码和文档均在工作区，未提交、未推送；先等待用户实测。`QwenImageClient.java` 的既有空行改动不属于本任务，后续提交不得混入。
+- 功能代码和文档已提交为 `0f4bd521`，合并基线为 `upstream/main@66674aa9`；最终合并验证通过，交付分支与 PR 链接见 `docs/status.md`。`QwenImageClient.java` 的既有空行改动不属于本任务，继续保留为未跟踪文件且不得混入提交；仓库外另有完整备份。

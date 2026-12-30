@@ -1,65 +1,175 @@
 package com.rsdp.officeproduct.importer.office.service;
 
-import com.fasterxml.jackson.databind.node.*;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.rsdp.officeproduct.importer.office.service.RenderSpatialControl.FurnitureControl;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.util.*;
 import java.util.stream.Collectors;
 
-/** Deterministic arrangement facts derived from the same geometry sent to rendering. */
 final class RenderLayoutSemantics {
+    private static final double ALIGNMENT_MM = 1;
+    private static final double EPSILON_MM = 1e-8;
     private RenderLayoutSemantics() {}
-    private record Local(RenderSpatialControl.FurnitureControl item,double x,double y) {}
+
+    private record Local(FurnitureControl seat, double along, double across) {}
+    private record Table(FurnitureControl item, double cosine, double sine, double halfLength, double halfDepth) {
+        static Table of(FurnitureControl item) {
+            double angle = Math.toRadians(rotation(item) + (item.widthMm() < item.depthMm() ? 90 : 0));
+            return new Table(item, Math.cos(angle), Math.sin(angle), Math.max(item.widthMm(), item.depthMm()) / 2,
+                Math.min(item.widthMm(), item.depthMm()) / 2);
+        }
+
+        Local local(FurnitureControl seat) {
+            double deltaX = seat.centerXmm() - item.centerXmm(), deltaY = seat.centerYmm() - item.centerYmm();
+            return new Local(seat, deltaX * cosine + deltaY * sine, -deltaX * sine + deltaY * cosine);
+        }
+
+        boolean near(Local local) {
+            double excess = Math.max(Math.abs(local.along()) - halfLength, Math.abs(local.across()) - halfDepth);
+            return excess > 0 && excess <= Math.max(local.seat().widthMm(), local.seat().depthMm());
+        }
+
+        boolean side(Local local) { return Math.abs(local.along()) < halfLength && Math.abs(local.across()) > halfDepth; }
+        boolean end(Local local) { return Math.abs(local.across()) < halfDepth && Math.abs(local.along()) > halfLength; }
+    }
 
     static ArrayNode manifest(RenderSpatialControl.Prepared spatial) {
-        ArrayNode result=JsonNodeFactory.instance.arrayNode();
-        List<RenderSpatialControl.FurnitureControl> primaries=spatial.furniture().stream().filter(item->!seat(item)).toList();
-        List<RenderSpatialControl.FurnitureControl> seats=spatial.furniture().stream().filter(RenderLayoutSemantics::seat).toList();
-        boolean structured=false;
-        for(var primary:primaries) {
-            List<Local> locals=new ArrayList<>();double angle=Math.toRadians(primary.rotation());
-            for(var seat:seats.stream().filter(item->nearest(primaries,item).furnitureId().equals(primary.furnitureId())).toList()) {
-                double dx=seat.centerXmm()-primary.centerXmm(),dy=seat.centerYmm()-primary.centerYmm();
-                locals.add(new Local(seat,dx*Math.cos(angle)+dy*Math.sin(angle),-dx*Math.sin(angle)+dy*Math.cos(angle)));
+        var result = JsonNodeFactory.instance.arrayNode();
+        var tables = spatial.furniture().stream().filter(RenderLayoutSemantics::table).map(Table::of).toList();
+        var seats = spatial.furniture().stream().filter(RenderLayoutSemantics::seat).toList();
+        var covered = new HashSet<String>();
+        for (var table : tables) {
+            var locals = seats.stream().map(table::local).filter(table::near)
+                .filter(local -> unambiguous(table, local, tables, seats)).toList();
+            var sides = locals.stream().filter(table::side).sorted(Comparator.comparingDouble(Local::along)).toList();
+            var first = sides.stream().filter(local -> local.across() < 0).toList();
+            var second = sides.stream().filter(local -> local.across() > 0).toList();
+            if (straight(first) && straight(second)) {
+                boolean aligned = first.size() == second.size();
+                for (int index = 0; aligned && index < first.size(); index++) {
+                    aligned = within(first.get(index).along() - second.get(index).along());
+                }
+                var summary = fact("TWO_ROWS", "两排均与" + table.item().referenceId() + "的长边平行，"
+                    + (aligned ? "对应座椅沿长轴对齐。" : "保留原有错位或数量差异，不强制对齐。"))
+                    .put("primaryF", table.item().referenceId()).put("aligned", aligned);
+                var participants = summary.putArray("participants");
+                sides.forEach(local -> participants.add(local.seat().referenceId()));
+                result.add(summary);
             }
-            List<Local> heads=locals.stream().filter(local->Math.abs(local.x())>primary.widthMm()*.325&&Math.abs(local.y())<=Math.max(primary.depthMm(),1)*.75).toList();
-            List<Local> side=locals.stream().filter(local->!heads.contains(local)).toList();
-            List<Local> negative=side.stream().filter(local->local.y()<0).sorted(Comparator.comparingDouble(Local::x)).toList();
-            List<Local> positive=side.stream().filter(local->local.y()>=0).sorted(Comparator.comparingDouble(Local::x)).toList();
-            if(negative.size()>=2&&positive.size()>=2) {
-                structured=true;ObjectNode fact=text("两侧座椅组成两条彼此相对的直线排，不是交错、弧形或散乱布局；两排均与"+primary.referenceId()+"的长边平行。");fact.put("kind","TWO_ROWS").put("primaryF",primary.referenceId());result.add(fact);
+            for (var row : List.of(first, second)) {
+                if (!straight(row)) continue;
+                result.add(rowFact(table, row));
+                row.forEach(local -> covered.add(local.seat().referenceId()));
             }
-            if(negative.size()>=2)rowFacts(result,primary,negative,"一侧");if(positive.size()>=2)rowFacts(result,primary,positive,"另一侧");
-            for(Local head:heads) {
-                structured=true;String direction=direction(head.item().centerXmm()-primary.centerXmm(),head.item().centerYmm()-primary.centerYmm());
-                ObjectNode fact=text(head.item().referenceId()+"位于"+primary.referenceId()+direction+"端部，短边中心线偏差"+Math.round(Math.abs(head.y()))+"mm，旋转"+head.item().rotation()+"°；保持端部居中关系，不得挪到侧排或桌角。");fact.put("kind","HEAD_SEAT").put("primaryF",primary.referenceId()).put("primaryType",primary.type()).put("furnitureRef",head.item().referenceId()).put("productRef",head.item().productReferenceId()).put("direction",direction);result.add(fact);
+            for (var local : locals) {
+                if (!table.end(local)) continue;
+                result.add(headFact(table, local));
+                covered.add(local.seat().referenceId());
             }
         }
-        if(!structured) for(var seat:seats) {
-            var nearest=primaries.stream().min(Comparator.comparingDouble(primary->distance(primary,seat))).orElse(null);if(nearest==null)continue;
-            result.add(text(seat.referenceId()+"位于"+nearest.referenceId()+direction(seat.centerXmm()-nearest.centerXmm(),seat.centerYmm()-nearest.centerYmm())+"，保持现有相对位置与"+seat.rotation()+"°朝向。"));
+        double left = spatial.room().worldPolygon().stream().mapToDouble(point -> point.x).min().orElseThrow();
+        double top = spatial.room().worldPolygon().stream().mapToDouble(point -> point.y).min().orElseThrow();
+        for (var seat : seats) {
+            if (covered.contains(seat.referenceId())) continue;
+            result.add(fact("SEAT_POSITION", seat.referenceId() + "中心相对房间平面外框左上角向右"
+                + number(seat.centerXmm() - left) + "mm、向下" + number(seat.centerYmm() - top)
+                + "mm，保留原偏移及布局旋转" + number(rotation(seat)) + "°。").put("furnitureRef", seat.referenceId()));
         }
-        if(result.isEmpty())result.add(text("严格保持图2所示各家具的相对位置、排列连线和实际间距，不重新组织布局。"));
+        if (result.isEmpty()) result.add(fact("FALLBACK", fallback("参考图")));
         return result;
     }
-    private static void rowFacts(ArrayNode result,RenderSpatialControl.FurnitureControl primary,List<Local> row,String fallbackSide) {
-        double meanX=row.stream().mapToDouble(local->local.item().centerXmm()).average().orElse(0),meanY=row.stream().mapToDouble(local->local.item().centerYmm()).average().orElse(0);
-        String side=direction(meanX-primary.centerXmm(),meanY-primary.centerYmm());if(side.equals("中部"))side=fallbackSide;
-        double perpendicular=row.stream().mapToDouble(Local::y).max().orElse(0)-row.stream().mapToDouble(Local::y).min().orElse(0);
-        String sequence=row.stream().map(local->local.item().referenceId()).collect(Collectors.joining("→"));List<String> gaps=new ArrayList<>();
-        for(int i=1;i<row.size();i++)gaps.add(String.valueOf(Math.round(distance(row.get(i-1).item(),row.get(i).item()))));
-        String alignment=perpendicular<=1?"中心共线，组成直线一排":"近似直线排列，垂直中心线最大偏差"+Math.round(perpendicular)+"mm";
-        String rotations=row.stream().map(local->local.item().referenceId()+"="+local.item().rotation()+"°").collect(Collectors.joining("、"));
-        ObjectNode fact=text(primary.referenceId()+side+"："+sequence+"，"+alignment+"，相邻中心间距依次"+String.join("、",gaps)+"mm，朝向"+rotations+"。保持该顺序、中心连线和实际间距，不得交错、弧形、散开或改成随意角度。");fact.put("kind","SIDE_ROW").put("primaryF",primary.referenceId()).put("primaryType",primary.type()).put("side",side).put("count",row.size());var refs=fact.putArray("furnitureRefs");row.forEach(item->refs.add(item.item().referenceId()));var products=fact.putArray("productRefs");row.stream().map(item->item.item().productReferenceId()).filter(value->!value.isBlank()).distinct().forEach(products::add);result.add(fact);
+
+    private static boolean unambiguous(Table table, Local local, List<Table> tables, List<FurnitureControl> seats) {
+        if (!table.side(local) && !table.end(local)) return false;
+        var seat = local.seat();
+        boolean unique = false;
+        for (String key : List.of("layoutGroupId", "layoutClusterId")) {
+            String value = seat.source().path(key).asText("");
+            String candidate = table.item().source().path(key).asText("");
+            if (value.isBlank() || candidate.isBlank()) continue;
+            if (!value.equals(candidate)) return false;
+            unique |= tables.stream().filter(other -> value.equals(other.item().source().path(key).asText(""))).count() == 1;
+        }
+        if (tables.size() == 1) return true;
+        if (!unique) return false;
+        for (var other : tables) {
+            if (other == table) continue;
+            double margin = Math.max(seat.widthMm(), seat.depthMm()) / 2;
+            if (other.near(other.local(seat)) || distance(other.item(), seat) <= distance(table.item(), seat) + margin) return false;
+        }
+        if (table.side(local)) {
+            for (var neighbor : seats) {
+                var adjacent = table.local(neighbor);
+                if (within(adjacent.across() - local.across()) && !table.side(adjacent)) return false;
+            }
+        }
+        return true;
     }
-    private static ObjectNode text(String description) { ObjectNode result=JsonNodeFactory.instance.objectNode();result.put("description",description);return result; }
-    private static String direction(double dx,double dy) {
-        if(Math.abs(dx)<1&&Math.abs(dy)<1)return"中部";if(Math.abs(dx)>Math.abs(dy)*1.5)return dx<0?"左侧":"右侧";if(Math.abs(dy)>Math.abs(dx)*1.5)return dy<0?"后侧":"前侧";
-        return(dy<0?"后":"前")+(dx<0?"左":"右")+"侧";
+
+    private static boolean straight(List<Local> row) {
+        var range = row.stream().mapToDouble(Local::across).summaryStatistics();
+        return row.size() >= 2 && within(range.getMax() - range.getMin());
     }
-    private static double distance(RenderSpatialControl.FurnitureControl a,RenderSpatialControl.FurnitureControl b) { return Math.hypot(a.centerXmm()-b.centerXmm(),a.centerYmm()-b.centerYmm()); }
-    private static boolean seat(RenderSpatialControl.FurnitureControl item) {
-        String role=item.source().path("layoutRole").asText("");return "seat".equals(role)||role.isBlank()&&item.type().contains("椅");
+
+    private static ObjectNode rowFact(Table table, List<Local> row) {
+        var primary = table.item();
+        var items = row.stream().map(Local::seat).toList();
+        double sign = Math.signum(row.getFirst().across());
+        String side = direction(-table.sine() * sign, table.cosine() * sign);
+        String sequence = items.stream().map(FurnitureControl::referenceId).collect(Collectors.joining("→"));
+        var gaps = new StringJoiner("、");
+        for (int index = 1; index < items.size(); index++) gaps.add(number(distance(items.get(index - 1), items.get(index))));
+        String rotations = items.stream().map(item -> item.referenceId() + "=" + number(rotation(item)) + "°").collect(Collectors.joining("、"));
+        var fact = fact("SIDE_ROW", primary.referenceId() + side + "：" + sequence + "，" + row.size()
+            + "把座椅组成直线一排，与长边平行，相邻中心间距依次" + gaps + "mm，布局旋转" + rotations + "。")
+            .put("primaryF", primary.referenceId()).put("primaryType", primary.type()).put("side", side).put("count", row.size());
+        var refs = fact.putArray("furnitureRefs");
+        items.forEach(item -> refs.add(item.referenceId()));
+        var products = fact.putArray("productRefs");
+        items.stream().map(FurnitureControl::productReferenceId).filter(value -> !value.isBlank()).distinct().forEach(products::add);
+        return fact;
     }
-    private static RenderSpatialControl.FurnitureControl nearest(List<RenderSpatialControl.FurnitureControl> primaries,RenderSpatialControl.FurnitureControl seat) {
-        return primaries.stream().min(Comparator.comparingDouble(primary->distance(primary,seat))).orElseThrow();
+
+    private static ObjectNode headFact(Table table, Local local) {
+        var primary = table.item();
+        var seat = local.seat();
+        double sign = Math.signum(local.along());
+        String direction = direction(table.cosine() * sign, table.sine() * sign);
+        boolean centered = within(local.across());
+        return fact("HEAD_SEAT", seat.referenceId() + "位于" + primary.referenceId() + direction + "端部，短边中心线偏差"
+            + number(Math.abs(local.across())) + "mm，布局旋转" + number(rotation(seat)) + "°；"
+            + (centered ? "保持端部居中关系。" : "保留向" + direction(-table.sine() * local.across(), table.cosine() * local.across()) + "的原有偏移。"))
+            .put("primaryF", primary.referenceId()).put("primaryType", primary.type()).put("furnitureRef", seat.referenceId())
+            .put("productRef", seat.productReferenceId()).put("direction", direction).put("centered", centered);
+    }
+
+    private static boolean seat(FurnitureControl item) {
+        String role = item.source().path("layoutRole").asText("");
+        return "seat".equals(role) || role.isBlank() && (item.type().contains("椅") || "chair".equals(item.source().at("/moduleSnapshot/kind").asText())
+            || item.source().path("furnitureTemplateId").asText().startsWith("chair-"));
+    }
+
+    private static boolean table(FurnitureControl item) {
+        String role = item.source().path("layoutRole").asText("");
+        if (seat(item) || !role.isBlank() && !"primary".equals(role) || within(item.widthMm() - item.depthMm())) return false;
+        String template = item.source().at("/moduleSnapshot/glyphTemplateId").asText(item.source().path("furnitureTemplateId").asText());
+        String kind = item.source().at("/moduleSnapshot/kind").asText();
+        if (item.worldGroundPolygon().size() != 4 || !kind.isBlank() && !kind.equals("desk") && !kind.equals("table")) return false;
+        return item.type().contains("桌") || template.startsWith("desk-") || template.startsWith("table-") || !kind.isBlank();
+    }
+
+    static String fallback(String label) { return "严格保持" + label + "所示各家具的相对位置、排列连线和实际间距，不重新组织布局。"; }
+    private static ObjectNode fact(String kind, String description) { return JsonNodeFactory.instance.objectNode().put("kind", kind).put("description", description); }
+    private static double distance(FurnitureControl first, FurnitureControl second) { return Math.hypot(first.centerXmm() - second.centerXmm(), first.centerYmm() - second.centerYmm()); }
+    private static double rotation(FurnitureControl item) { return item.source().path("rotation").asDouble(); }
+    private static boolean within(double value) { return Math.abs(value) <= ALIGNMENT_MM + EPSILON_MM; }
+    private static String number(double value) { return BigDecimal.valueOf(value).setScale(6, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString(); }
+    private static String direction(double deltaX, double deltaY) {
+        if (Math.abs(deltaX) > Math.abs(deltaY) * 1.5) return deltaX < 0 ? "左侧" : "右侧";
+        if (Math.abs(deltaY) > Math.abs(deltaX) * 1.5) return deltaY < 0 ? "后侧" : "前侧";
+        return (deltaY < 0 ? "后" : "前") + (deltaX < 0 ? "左" : "右") + "侧";
     }
 }

@@ -19,6 +19,7 @@ public class FloorPlanAnalysisResponse {
     private String previewUrl;
     private String status;
     private JsonNode processing;
+    private String model;
     private String taskId;
     private BigDecimal scaleRatio;
     private String projectId;

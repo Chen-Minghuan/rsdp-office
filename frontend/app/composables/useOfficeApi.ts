@@ -1,3 +1,4 @@
+import type { CanvasStructureChange, CanvasStructureRestore } from '~/types/workspace'
 import type { ModuleRecommendation, ModuleRecommendationRequest, ModuleProductSelection, ModuleStyleRecommendationRequest } from '~/types/moduleRecommendation'
 import type { LayoutReferenceLegendHint, LayoutReferenceMark, LayoutReferenceSpaceContext } from '~/types/layoutPlanning'
 import type { OfficeObject, CartItem, CustomerComment, Product, ProjectFile, ProjectQuotationPreview, QuotationPricingMode, ProjectQuotationRecord, ProjectQuotationLatest, ProjectQuotationMatch, ConfirmQuotationRequest } from '~/types/office'
@@ -7,6 +8,7 @@ import { localProductId } from '~/utils/catalogProductReference'
 import type { ProposalCsvTable } from '~/utils/proposalCsv'
 import type { FavoriteFolder, FavoriteItemTags, FavoriteTagItemType, ProjectFavoriteState } from '~/types/favorites'
 import type { WorkspaceType } from '~/utils/workspaceType'
+import type { RenderModelOptions } from '~/types/renderPreview'
 import type { BundleItem, ProductBundle, ProductBundleFavoriteScope, ProductBundleFavoriteState, ProductBundleRender, ProposalConfirmation, RoomProductPreview, RoomSchemeResult, RoomSchemeSlots, RoomSchemeState, SchemeProductTargetPreview, SchemeSlot, SchemeVersion } from '~/types/productScheme'
 import type { ProductCanvasContext } from '~/types/productCanvas'
 import type {
@@ -265,6 +267,9 @@ export function useOfficeApi() {
     schemeToken?: string | null
     blank: boolean
     clearCart?: boolean
+    replaceStructureSpaces?: boolean
+    expectedStructureRevision?: number
+    restoreStructure?: CanvasStructureRestore
     expectedCanvasRevision?: number
     expectedCanvasVersion?: string
   }, workspaceId?: string): Promise<CanvasDto | null> {
@@ -289,11 +294,11 @@ export function useOfficeApi() {
   async function saveCanvasAndCart(floorId: string, canvas: Parameters<typeof saveCanvas>[0],
     previousCart: CartItem[], cart: CartItem[]) {
     const toDto = ({ id, productId, zoneId, zoneName, qty }: CartItem): CartDto => ({ lineId: id, productId, zoneId, zoneName, qty })
-    const result = await request<{ canvas: CanvasDto; cart: CartDto[] }>('PUT',
+    const result = await request<{ canvas: CanvasDto; cart: CartDto[]; structureChange?: CanvasStructureChange }>('PUT',
       `/api/v1/office/projects/${encodeURIComponent(floorId)}/canvas/cart-transaction`, {
         canvas, previousCart: previousCart.map(toDto), cart: cart.map(toDto),
       }, undefined, 15_000)
-    return { canvas: result.canvas, cart: result.cart.map(cartItem) }
+    return { ...result, cart: result.cart.map(cartItem) }
   }
 
   function saveCustomerComment(floorId: string, zoneId: string, payload: {
@@ -370,6 +375,10 @@ export function useOfficeApi() {
     return { ...render, imageUrl: render.imageUrl ? apiUrl(render.imageUrl) : null }
   }
 
+  function loadProductBundleRenderModels() {
+    return request<RenderModelOptions>('GET', `${bundlesPath}/render-models`)
+  }
+
   async function loadProductBundleRender(bundleId: string) {
     const render = await request<ProductBundleRender>('GET', `${bundlesPath}/${encodeURIComponent(bundleId)}/render`)
     return normalizeProductBundleRender(render)
@@ -378,6 +387,7 @@ export function useOfficeApi() {
   async function saveProductBundleRender(bundleId: string, payload: {
     clientChangeId: string
     bundleRevision: number
+    model: string
     prompt: string
     style: ProductBundleRender['style']
     angle: ProductBundleRender['angle']
@@ -464,10 +474,11 @@ export function useOfficeApi() {
     await request<void>('DELETE', `/api/v1/office/projects/${encodeURIComponent(targetFloorId)}/cart/${encodeURIComponent(lineId)}`, undefined, cartHeaders(targetFloorId, schemeToken))
   }
 
-  async function loadProducts(floorId: string): Promise<Product[]> {
-    const list = await request<ProductDto[]>('GET', `/api/v1/office/products?floorId=${encodeURIComponent(floorId)}`, undefined, undefined, 15_000)
+  async function loadProducts(floorId: string, selectedOnly = false): Promise<Product[]> {
+    const query = `floorId=${encodeURIComponent(floorId)}${selectedOnly ? '&selectedOnly=true' : ''}`
+    const list = await request<ProductDto[]>('GET', `/api/v1/office/products?${query}`, undefined, undefined, 15_000)
     // 已选公共规格可能只有报价摘要。保留已核验的项目单价，缺少的尺寸不能作为排版依据。
-    return list.filter(p => p.projectPriced || (p.widthCm != null && p.widthCm > 0 && p.depthCm != null && p.depthCm > 0
+    return list.filter(p => selectedOnly || p.projectPriced || (p.widthCm != null && p.widthCm > 0 && p.depthCm != null && p.depthCm > 0
       && (p.price > 0 || localProductId(p.rspuId || '')))).map((p) => ({
       id: p.id, rspuId: p.rspuId, variantId: p.variantId, widthMm: p.widthMm, depthMm: p.depthMm, heightMm: p.heightMm,
       colorPrimaryName: p.colorPrimaryName,
@@ -935,6 +946,7 @@ export function useOfficeApi() {
     loadProposalConfirmation,
     confirmProposal,
     loadProductBundles,
+    loadProductBundleRenderModels,
     saveProductBundle,
     saveProductBundleFavorite,
     loadProductBundleRender,

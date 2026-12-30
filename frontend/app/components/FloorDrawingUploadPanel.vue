@@ -8,6 +8,55 @@ const props = withDefaults(defineProps<{ upload: FloorDrawingUpload; canEdit: bo
   showRecognizeButton: true,
   barOnly: false,
 })
+const floorPlanApi = useFloorPlanApi()
+const availableModels = ref<string[]>([])
+const modelError = ref(false)
+let modelRequest: AbortController | undefined
+const showModelSelect = computed(() => {
+  const drawing = props.upload.currentFile
+  if (!props.canEdit || !drawing || drawing.mock) return false
+  const kind = drawingFileKind(drawing.name)
+  return kind === 'IMAGE' || kind === 'PDF'
+})
+const modelLabels: Record<string, string> = {
+  'qwen3-vl-plus': 'Qwen3-VL-Plus',
+  'qwen4-max': 'Qwen4-Max',
+  'gemini-4-neon': 'Gemini 4 Neon',
+  'gpt-6.2-sol': 'GPT-6.2 Sol',
+}
+
+async function loadModels() {
+  modelRequest?.abort()
+  const request = new AbortController()
+  modelRequest = request
+  props.upload.loadingModels = true
+  modelError.value = false
+  try {
+    const result = await floorPlanApi.getModels(request.signal)
+    if (request.signal.aborted) return
+    if (!Array.isArray(result?.models)) throw new Error('模型列表无效')
+    availableModels.value = result.models
+    const current = props.upload.selectedModel
+    if (!current || !result.models.includes(current)) {
+      props.upload.selectedModel = result.defaultModel && result.models.includes(result.defaultModel)
+        ? result.defaultModel : result.models[0]
+    }
+  } catch {
+    if (!request.signal.aborted) modelError.value = true
+  } finally {
+    if (modelRequest === request) props.upload.loadingModels = false
+  }
+}
+
+watch(showModelSelect, (visible) => {
+  if (visible) void loadModels()
+  else modelRequest?.abort()
+}, { immediate: true })
+onBeforeUnmount(() => {
+  modelRequest?.abort()
+  props.upload.loadingModels = false
+})
+
 const recognitionActive = computed(() => props.upload.isParsing || props.upload.hasRunningResult)
 const recognitionPercent = ref(2)
 const recognitionStageLabel = ref('正在上传并创建识别任务…')
@@ -91,6 +140,22 @@ function recognizeLabel(name: string, mock: boolean) {
           :source="upload.recognitionSource"
           @progress-change="onProgressChange"
         />
+      </div>
+
+      <div v-if="showModelSelect && (upload.loadingModels || availableModels.length || modelError || upload.recognitionResult?.model)" class="space-y-1.5 text-xs">
+        <label v-if="upload.loadingModels || availableModels.length" class="flex items-center justify-between gap-2 text-muted">
+          <span class="shrink-0">识别模型</span>
+          <select v-model="upload.selectedModel" aria-label="识别模型"
+            :disabled="upload.loadingModels || upload.busy || upload.hasPendingTask || upload.zoneOverwritePending"
+            class="min-w-0 flex-1 rounded-lg border border-line bg-white px-2 py-1.5 text-ink disabled:opacity-50">
+            <option v-if="!availableModels.length" :value="undefined" disabled>正在读取模型…</option>
+            <option v-for="model in availableModels" :key="model" :value="model">{{ modelLabels[model] || model }}</option>
+          </select>
+        </label>
+        <button v-if="modelError" type="button" class="text-accent-ink underline" @click="loadModels">重新读取识别模型</button>
+        <p v-if="upload.recognitionResult?.model" class="text-muted">
+          本次识别 · {{ modelLabels[upload.recognitionResult.model] || upload.recognitionResult.model }}
+        </p>
       </div>
 
       <template v-if="!barOnly">

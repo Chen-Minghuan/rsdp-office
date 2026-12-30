@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { BundleDisplayItem, ProductBundle, ProductBundleFavoriteScope, ProductBundleRender } from '~/types/productScheme'
 import type { ImportedProduct } from '~/types/imported-products'
+import type { RenderModelOption } from '~/types/renderPreview'
 import { localProductId } from '~/utils/catalogProductReference'
 import { catalogProductPath } from '~/utils/catalogProductReference'
 import { localReferencePrice } from '~/utils/localReferencePrice'
@@ -26,13 +27,18 @@ const renderDialog = ref<HTMLDialogElement | null>(null)
 const renderBundle = ref<ProductBundle | null>(null)
 const renderSaving = ref(false)
 const renderError = ref('')
+const renderModels = ref<RenderModelOption[]>([])
+const renderModelsLoading = ref(false)
+const renderModelsError = ref('')
 const renderForm = ref({
+  model: '',
   prompt: '',
   style: 'modern' as ProductBundleRender['style'],
   angle: 'perspective' as ProductBundleRender['angle'],
   lighting: 'daylight' as ProductBundleRender['lighting'],
 })
 const renderRequests = new Map<string, number>()
+let renderModelsRequest = 0
 let renderPollTimer: ReturnType<typeof setTimeout> | undefined
 let bundlesRequest = 0
 
@@ -159,17 +165,39 @@ function loadBundleRenders(items: ProductBundle[]) {
   for (const bundle of items) void loadRender(bundle.bundleId, true)
 }
 
+async function loadRenderModels() {
+  const request = ++renderModelsRequest
+  const generation = sessionGeneration.value
+  renderModelsLoading.value = true
+  renderModelsError.value = ''
+  try {
+    const result = await api.loadProductBundleRenderModels()
+    if (request !== renderModelsRequest || generation !== sessionGeneration.value) return
+    renderModels.value = result.options ?? []
+  } catch (error) {
+    if (request === renderModelsRequest && generation === sessionGeneration.value) {
+      renderModelsError.value = error instanceof Error ? error.message : '生图模型读取失败'
+    }
+  } finally {
+    if (request === renderModelsRequest && generation === sessionGeneration.value) renderModelsLoading.value = false
+  }
+}
+
 function openRender(bundle: ProductBundle) {
   renderBundle.value = bundle
   renderError.value = ''
+  renderModelsError.value = ''
+  renderModels.value = []
   const current = renderFor(bundle.bundleId)
   renderForm.value = {
+    model: '',
     prompt: current?.prompt ?? '',
     style: current?.style ?? 'modern',
     angle: current?.angle ?? 'perspective',
     lighting: current?.lighting ?? 'daylight',
   }
   renderDialog.value?.showModal()
+  void loadRenderModels()
   if (!current) void loadRender(bundle.bundleId)
 }
 
@@ -180,6 +208,10 @@ const currentRenderBundle = computed(() => renderBundle.value
 async function confirmRender() {
   const bundle = currentRenderBundle.value
   if (!bundle || renderSaving.value || renderActive(currentRender.value) || !bundle.items.length) return
+  if (!renderForm.value.model) {
+    renderError.value = '请先选择生图模型'
+    return
+  }
   const generation = sessionGeneration.value
   await saveChains.get(bundle.bundleId)
   if (generation !== sessionGeneration.value) return
@@ -220,6 +252,7 @@ async function clearRender() {
 
 onBeforeUnmount(() => {
   bundlesRequest++
+  renderModelsRequest++
   saveChains.clear()
   if (renderPollTimer) clearTimeout(renderPollTimer)
   renderRequests.forEach((value, key) => renderRequests.set(key, value + 1))
@@ -730,6 +763,7 @@ async function addProduct(product: ImportedProduct) {
 watch(sessionGeneration, () => {
   // 换号时先清空展示、弹窗和旧队列，再加载新账号；旧 Promise 由各自的代次校验丢弃。
   bundlesRequest++
+  renderModelsRequest++
   pickerRequest++
   renderRequests.clear()
   saveChains.clear()
@@ -748,6 +782,10 @@ watch(sessionGeneration, () => {
   notice.value = ''
   renderSaving.value = false
   renderError.value = ''
+  renderModels.value = []
+  renderModelsLoading.value = false
+  renderModelsError.value = ''
+  renderForm.value.model = ''
   renderBundle.value = null
   nameSaving.value = false
   editingBundle.value = null
@@ -877,6 +915,13 @@ defineExpose({ addProduct, revealBundle, reloadBundles: loadBundles })
             </ul>
             <p v-if="!currentRenderBundle?.items.length" class="combo-render-empty-products">请先向组合中添加商品。</p>
           </div>
+          <label>生图模型
+            <select v-model="renderForm.model" data-testid="combo-render-model" aria-label="组合生图模型" required
+              :disabled="renderActive(currentRender) || renderModelsLoading">
+              <option value="" disabled>{{ renderModelsLoading ? '正在读取模型…' : renderModels.length ? '请选择生图模型' : '暂无可用模型' }}</option>
+              <option v-for="option in renderModels" :key="option.id" :value="option.id">{{ option.label || option.id }}</option>
+            </select>
+          </label>
           <label>提示词
             <textarea v-model="renderForm.prompt" aria-label="渲染提示词" maxlength="500" rows="4"
               :disabled="renderActive(currentRender)" placeholder="例如：现代简约办公洽谈区，胡桃木地板，午后自然光从落地窗照进来" />
@@ -902,12 +947,12 @@ defineExpose({ addProduct, revealBundle, reloadBundles: loadBundles })
             <div v-else class="combo-render-placeholder"><AppIcon name="reference" size="8" /><strong>尚未生成效果图</strong><p>设置风格、视角和光线后开始渲染。</p></div>
           </div>
           <p v-if="currentRender?.stale" class="combo-render-warning" role="status">组合商品已变化，当前图片是旧版本，请重新生成。</p>
-          <p v-if="renderError || currentRender?.errorMessage" class="combo-render-error" role="alert">{{ renderError || currentRender?.errorMessage }}</p>
+          <p v-if="renderError || renderModelsError || currentRender?.errorMessage" class="combo-render-error" role="alert">{{ renderError || renderModelsError || currentRender?.errorMessage }}</p>
           <div class="combo-render-actions">
             <button v-if="currentRender?.imageUrl" type="button" class="secondary" :disabled="renderSaving || renderActive(currentRender)" @click="clearRender">清除渲染图</button>
             <span />
             <button type="button" class="secondary" @click="renderDialog?.close()">关闭</button>
-            <button type="button" class="primary" :disabled="renderSaving || renderActive(currentRender) || !currentRenderBundle?.items.length" @click="confirmRender">
+            <button type="button" class="primary" :disabled="renderSaving || renderActive(currentRender) || !currentRenderBundle?.items.length || renderModelsLoading || !renderForm.model" @click="confirmRender">
               {{ renderSaving ? '正在提交…' : renderActive(currentRender) ? '生成中…' : currentRender?.imageUrl ? '重新生成' : '开始渲染' }}
             </button>
           </div>

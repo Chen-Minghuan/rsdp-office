@@ -684,6 +684,14 @@ public class OfficeProjectService {
         }).toList();
     }
 
+    List<OfficeProductDto> selectedFloorProducts(String floorId) {
+        accessService.requireFloorAccess(floorId);
+        if (accessService.isSystemAdminView()) return List.of();
+        var floor = floorMapper.selectById(floorId);
+        if (floor == null) throw new BusinessException("楼层不存在");
+        return catalog.selectedForFloor(floorId, floor.getProjectId(), isFactorySales(accessService.currentUserOrNull()));
+    }
+
     List<OfficeProductDto> floorProducts(String floorId, List<OfficeProductDto> products, boolean selection) {
         accessService.requireFloorAccess(floorId);
         if (!accessService.enforcementEnabled()) return products;

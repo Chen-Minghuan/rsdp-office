@@ -42,6 +42,7 @@ try {
   let mode = 'image'
   let analyzeRequests = 0
   let selectedPage = null
+  let selectedModel = null
   let canvasRecord = null
   await context.route('**/api/v1/**', async route => {
     const request = route.request()
@@ -49,6 +50,7 @@ try {
     const respond = data => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ code: 200, message: '成功', data }) })
     if (url.pathname === '/api/v1/office/projects') return respond([project])
     if (url.pathname === '/api/v1/office/project-activity') return respond({ items: [], nextCursor: null })
+    if (url.pathname.endsWith('/space-structure')) return respond({ projectId: 'OFFICE-PROJECT-001', revision: 0, floors: [] })
     if (url.pathname.endsWith('/canvas') && request.method() === 'GET') return respond(canvasRecord)
     if (url.pathname.endsWith('/canvas') && request.method() === 'PUT') {
       const payload = request.postDataJSON()
@@ -61,16 +63,20 @@ try {
       canvasRecord = { ...canvas, projectId: 'OFFICE-PROJECT-001', canvasVersion: String(canvas.revision), schemeToken: `canvas-${canvas.revision}` }
       return respond({ canvas: canvasRecord, cart })
     }
+    if (url.pathname === '/api/v1/floor-plan/models') {
+      return respond({ defaultModel: 'qwen4-max', models: ['qwen4-max', 'gemini-4-neon', 'gpt-6.2-sol'] })
+    }
     if (url.pathname === '/api/v1/floor-plan/analyze') {
       analyzeRequests++
       const match = request.postDataBuffer().toString().match(/name="pageNumber"\r\n\r\n(\d+)/)
       selectedPage = match ? Number(match[1]) : null
+      selectedModel = request.postDataBuffer().toString().match(/name="modelId"\r\n\r\n([^\r\n]+)/)?.[1] ?? null
       return respond({ analysisId: 'VISION-TEST', taskId: 'TASK-TEST' })
     }
     if (url.pathname === '/api/v1/floor-plan/VISION-TEST') {
-      if (mode === 'error') return respond({ analysisId: 'VISION-TEST', status: 'failed', errorMessage: '尚未配置图片/PDF 识别密钥，请填写 DASHSCOPE_API_KEY', rooms: [] })
+      if (mode === 'error') return respond({ analysisId: 'VISION-TEST', status: 'failed', errorMessage: '尚未配置图片/PDF 识别密钥，请填写 RSDP_RENDER_OPENAI_API_KEY', rooms: [] })
       return respond({
-        analysisId: 'VISION-TEST', status: 'awaiting_confirm', parseStatus: 'NEEDS_REVIEW', sourceName: mode === 'pdf' ? 'two-pages.pdf' : 'test-plan.png', inputMode: mode,
+        analysisId: 'VISION-TEST', status: 'awaiting_confirm', parseStatus: 'NEEDS_REVIEW', model: selectedModel, sourceName: mode === 'pdf' ? 'two-pages.pdf' : 'test-plan.png', inputMode: mode,
         previewUrl: `data:image/png;base64,${png.toString('base64')}`,
         unitResolution: { canonicalUnit: 'mm', confirmed: true, pageNumber: selectedPage, pageCount: mode === 'pdf' ? 3 : 1 },
         rooms: [{
@@ -87,6 +93,7 @@ try {
   const upload = page.getByLabel('上传一张办公图纸', { exact: true })
   const uploadEntry = page.getByTestId('floor-drawing-upload-entry')
   const recognize = page.getByTestId('overview-recognize-drawing')
+  const modelPicker = page.getByLabel('识别模型', { exact: true })
   const waitForUpload = () => page.waitForFunction(() => {
     const input = [...document.querySelectorAll('input[type="file"]')].find(element => element.getAttribute('aria-label') === '上传一张办公图纸')
     return input && !input.disabled
@@ -117,6 +124,9 @@ try {
   await waitForUpload()
   await page.getByRole('alert').filter({ hasText: '请选择 PDF' }).waitFor()
   assert.equal(await page.getByText('invalid.txt', { exact: true }).count(), 0)
+  assert.deepEqual(await modelPicker.locator('option').allTextContents(), ['Qwen4-Max', 'Gemini 4 Neon', 'GPT-6.2 Sol'])
+  assert.equal(await modelPicker.inputValue(), 'qwen4-max')
+  await modelPicker.selectOption('gemini-4-neon')
   await recognize.click()
   await page.waitForFunction(() => {
     const store = document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia._s.get('office')
@@ -124,6 +134,8 @@ try {
   })
   assert.equal(analyzeRequests, 1)
   assert.equal(selectedPage, 1, '图片识别默认使用第 1 页')
+  assert.equal(selectedModel, 'gemini-4-neon')
+  await page.getByText('本次识别 · Gemini 4 Neon').waitFor()
   await page.getByRole('button', { name: '选择空间 测试会议室', exact: true }).first().waitFor()
   assert.ok(await uploadEntry.getByTestId('floor-drawing-upload-background').isVisible(), '识别后总览上传按钮保留当前图纸背景图')
 
@@ -155,10 +167,12 @@ try {
   assert.equal(await page.getByText('test-plan.png', { exact: true }).count(), 0)
   const pdfPage = page.getByLabel('two-pages.pdf 识别页码')
   await pdfPage.fill('2')
+  await modelPicker.selectOption('gpt-6.2-sol')
   const overwriteDialog = page.getByTestId('overwrite-zones-dialog')
   await recognize.click()
   await overwriteDialog.waitFor()
-  assert.match(await overwriteDialog.innerText(), /当前画布上已有空间，是否全部删除并使用最新识别结果/)
+  assert.equal(await modelPicker.isDisabled(), true)
+  assert.match(await overwriteDialog.innerText(), /当前画布上已有空间，是否替换本楼层的画布空间和待画空间/)
   assert.equal(analyzeRequests, 1, '已有空间时确认覆盖前不得开始新的识别')
   await page.getByTestId('overwrite-zones-cancel').click()
   await overwriteDialog.waitFor({ state: 'hidden' })
@@ -173,10 +187,15 @@ try {
   await overwriteDialog.waitFor({ state: 'hidden' })
   await page.getByRole('alert').filter({ hasText: /尚未配置图片\/PDF 识别密钥/ }).waitFor()
   assert.equal(selectedPage, 2, '确认覆盖后按选择页码识别')
+  assert.equal(selectedModel, 'gpt-6.2-sol')
   assert.equal(analyzeRequests, 2)
   assert.ok(await page.getByRole('button', { name: '选择空间 测试会议室', exact: true }).first().isVisible(), '识别失败不清空已有空间')
+  await upload.setInputFiles({ name: 'native-cad.dxf', mimeType: 'application/dxf', buffer: Buffer.from('CAD fixture') })
+  await waitForUpload()
+  await page.getByTestId('overview-current-drawing-name').getByText('native-cad.dxf', { exact: true }).waitFor()
+  assert.equal(await modelPicker.count(), 0, 'CAD 文件不显示视觉模型选择')
   assert.deepEqual(errors, [])
-  console.log('项目总览图片/PDF 上传验证通过：单图选择、批量拖放拒绝、格式校验、换图/刷新、单文件持久化及识别预览/选页/失败反馈。使用模拟 API，未调用百炼。')
+  console.log('项目总览图片/PDF 上传验证通过：单图选择、批量拖放拒绝、格式校验、换图/刷新、单文件持久化及识别预览/选页/失败反馈。使用模拟 API。')
 } finally {
   try { await browser?.close() } finally {
     if (app.exitCode === null) {

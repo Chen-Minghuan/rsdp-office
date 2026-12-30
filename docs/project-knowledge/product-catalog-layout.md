@@ -85,6 +85,7 @@
 - 显式点击才提交，`clientChangeId` 防重复提交；
 - 提交租约和 revision 复核用于崩溃/并发保护；准备完成后必须通过带 `render_id + status='PREPARING'` 条件的数据库更新才能进入收费提交，旧任务即使迟到恢复也不能调用 provider；
 - 相同 `clientChangeId` 的并发 reserve 冲突必须回读并恢复原任务；provider 提交异常统一提示“结果未知，先核对平台”，不能笼统引导立即重试；
+- 生图调用统一走 `RenderImageModelResolver` / `RenderImageModel`；`GET /product-bundles/render-models` 返回可用模型，组合弹窗默认不选，新建请求必须显式提交 `model`，不得自动采用列表首项或切换备用地址；同步模型进入共享 `RenderTaskScheduler`，异步任务把提交时的 `format + modelName` 写入 `manifest_json.modelRoute`，轮询必须同时核对历史 `provider_base_url`，配置变化时不得用新配置查询旧任务；
 - `itemsHash` 只包含商品 ID、规格 ID、数量；重命名不作废，商品内容变化作废；
 - 副本不继承原组合 AI 图。
 

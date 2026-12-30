@@ -119,8 +119,13 @@ public class OfficeController {
 
     @GetMapping("/products")
     public Result<List<OfficeProductDto>> listProducts(@RequestParam(required = false) String floorId,
+                                                      @RequestParam(defaultValue = "false") boolean selectedOnly,
                                                       HttpServletResponse response) {
         response.setHeader("Cache-Control", "no-store");
+        if (selectedOnly) {
+            if (floorId == null || floorId.isBlank()) throw new BusinessException("请先选择项目和楼层");
+            return Result.ok(officeService.listSelectedFloorProducts(floorId));
+        }
         return Result.ok(floorId == null ? officeService.listOfficeProducts() : officeService.listFloorProducts(floorId));
     }
 

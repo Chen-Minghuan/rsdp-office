@@ -63,6 +63,19 @@ async function openPage(initialCombos = []) {
       state.listReads += 1
       return respond(state.combos.map(bundleDto))
     }
+    if (path === '/api/v1/office/product-bundles/render-models' && request.method() === 'GET') {
+      const definitions = [
+        ['qwen-image-3.0', '百炼 Qwen', 'dashscope', false],
+        ['MiniMax-H3-Image', 'MiniMax H3', 'minimax', true],
+      ]
+      return respond({
+        models: definitions.map(([id]) => id),
+        options: definitions.map(([id, label, format, background]) => ({
+          id, label, format, alternateFormat: null,
+          capabilities: { fixedScene: false, decoration: false, decorProducts: false, preserveLayout: false, instanceAudit: false, promptExtend: 'DIRECT', seed: false, background, maxReferences: 3 },
+        })),
+      })
+    }
     const renderImageMatch = path.match(/^\/api\/v1\/office\/product-bundles\/([^/]+)\/render\/image$/)
     if (renderImageMatch) {
       return route.fulfill({ status: 200, contentType: 'image/png', body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64') })
@@ -84,6 +97,7 @@ async function openPage(initialCombos = []) {
       if (request.method() === 'PUT') {
         const body = request.postDataJSON()
         if (body.bundleRevision !== combo.revision) return reject('组合已变化，请重新读取后生成')
+        if (!body.model) return reject('请先选择生图模型')
         state.renderSaves.push(body)
         state.renders[combo.bundleId] = {
           ...body, renderId: `BPRE-${state.renderSaves.length}`, bundleId: combo.bundleId, status: 'SUCCEEDED', itemsKey: itemsKey(),
@@ -297,6 +311,12 @@ try {
   // 第 6 格是真实生成接口入口；保存提示词和设置，成功后显示返回图片。
   await reloadedCard.getByRole('button', { name: /AI 效果图设置/ }).click()
   const renderDialog = page.getByRole('dialog', { name: 'AI 组合渲染' })
+  const renderModel = renderDialog.getByTestId('combo-render-model')
+  await renderModel.locator('option[value="MiniMax-H3-Image"]').waitFor({ state: 'attached' })
+  assert.equal(await renderModel.inputValue(), '', '打开组合渲染时不自动选择第一个收费模型')
+  assert.equal(await renderDialog.getByRole('button', { name: '开始渲染', exact: true }).isDisabled(), true)
+  await renderModel.selectOption('MiniMax-H3-Image')
+  assert.equal(await renderDialog.getByRole('button', { name: '开始渲染', exact: true }).isEnabled(), true)
   await renderDialog.getByRole('textbox', { name: '渲染提示词' }).fill('自然光办公洽谈区')
   await renderDialog.getByLabel('渲染风格').selectOption('natural')
   await renderDialog.getByLabel('渲染视角').selectOption('wide')
@@ -306,6 +326,7 @@ try {
   assert.equal(state.renderSaves.length, 1)
   assert.equal(state.renderSaves[0].prompt, '自然光办公洽谈区')
   assert.equal(state.renderSaves[0].bundleRevision, 5)
+  assert.equal(state.renderSaves[0].model, 'MiniMax-H3-Image')
   await renderDialog.getByRole('button', { name: '关闭', exact: true }).click()
   await reloadedCard.locator('.combo-render-tile img').waitFor({ state: 'visible' })
 

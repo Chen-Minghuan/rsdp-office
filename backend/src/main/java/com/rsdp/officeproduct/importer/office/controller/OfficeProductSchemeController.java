@@ -117,6 +117,11 @@ public class OfficeProductSchemeController {
         return Result.ok(bundles.saveFavoriteFolders(bundleId, request.folderIds()));
     }
 
+    @GetMapping("/product-bundles/render-models")
+    public Result<com.rsdp.officeproduct.importer.service.render.RenderImageModelResolver.Options> bundleRenderModels() {
+        return Result.ok(bundleRenders.modelOptions());
+    }
+
     @GetMapping(value = "/product-bundles/{bundleId}/render/image", produces = org.springframework.http.MediaType.IMAGE_PNG_VALUE)
     public org.springframework.http.ResponseEntity<byte[]> bundleRenderImage(@PathVariable String bundleId) {
         return org.springframework.http.ResponseEntity.ok()

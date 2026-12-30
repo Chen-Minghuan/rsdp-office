@@ -39,6 +39,10 @@ public class VisionRecognitionClient {
             : qwenVisionClient.recognize(file, pageNumber);
     }
 
+    public JsonNode recognize(MultipartFile file, int pageNumber, FloorPlanVisionClient.Model model) {
+        return model == null ? recognize(file, pageNumber) : qwenVisionClient.recognize(file, pageNumber, model);
+    }
+
     private JsonNode callExternal(MultipartFile file, int pageNumber) {
         try {
             MultiValueMap<String, Object> body = new LinkedMultiValueMap<>();

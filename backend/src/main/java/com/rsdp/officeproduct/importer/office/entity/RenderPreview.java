@@ -2,6 +2,7 @@ package com.rsdp.officeproduct.importer.office.entity;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import lombok.Data;
+import lombok.ToString;
 import java.time.LocalDateTime;
 
 @Data
@@ -23,6 +24,11 @@ public class RenderPreview {
     private String errorMessage;
     private String providerTaskId;
     private String providerRequestId;
+    @JsonIgnore @ToString.Exclude private String providerImageUrl;
+    @JsonIgnore private int downloadAttempts;
+    @JsonIgnore private LocalDateTime nextDownloadAt;
+    @JsonIgnore private LocalDateTime downloadLeaseUntil;
+    @JsonIgnore @ToString.Exclude private String downloadToken;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
     @JsonIgnore private String clientChangeId;

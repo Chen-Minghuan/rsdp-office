@@ -1,55 +1,48 @@
-# Qwen-VL 图片与 PDF 识别配置
+# 图片与 PDF 识别模型配置
 
-更新日期：2026-10-17。当前默认模型为 `qwen3-vl-max`，通过后端调用阿里云百炼兼容 Chat Completions 接口。
-接口/页处理和响应适配已实现；真实识别准确率仍需按 [样本规则](spatial/recognition-validation.md) 验证。
+更新日期：2026-12-29。项目总览在识别 CAD 截图、PNG/JPG 或 PDF 前可选择 Qwen4-Max、Gemini 4 Neon 或 GPT-6.2 Sol。三种模型使用 [PR #145 的 OpenAI 兼容网关](https://github.com/Chen-Minghuan/rsdp-office/pull/145)，同一识别任务固定模型。默认使用 Qwen4-Max。真实识别准确率仍需按 [样本规则](spatial/recognition-validation.md) 验证。
 
-## 1. 项目本地 `.env` 配置
+## 1. 网关配置
 
-复制项目根目录 [.env.example](../.env.example) 为 `.env`，在其中填写：
+在项目根目录的私有 `.env`、后端启动环境，或本机 `~/.config/rsdp-office/render-openai.properties` 配置：
 
-```text
-DASHSCOPE_API_KEY=填写你自己的百炼API密钥
+```dotenv
+RSDP_RENDER_OPENAI_API_KEY=你的OpenAI兼容网关密钥
+# RSDP_RENDER_OPENAI_BASE_URL=https://ai2.tokenspace.net.cn
 ```
-
-模型默认就是 `qwen3-vl-max`，北京兼容地址默认是 `https://dashscope.aliyuncs.com/compatible-mode/v1`。
-根目录 `.env` 已被 Git 忽略。Java 后端从项目根目录或 `backend/` 作为工作目录启动时会自动读取；Docker Compose 也会读取根目录 `.env`。修改后重新启动 Java 后端，前端不需要配置密钥。启动环境变量中的同名值优先。
-
-可选变量：
 
 | 变量 | 用途 |
 | --- | --- |
-| `DASHSCOPE_BASE_URL` | 地域/业务空间对应的兼容接口基地址，末尾到 `/compatible-mode/v1`，不要再加 `/chat/completions` |
-| `RSDP_VISION_MODEL` | 模型，默认 `qwen3-vl-max`；如账号或地域未开通，可改回 `qwen3-vl-plus` |
-| `RSDP_VISION_REFINE_ROOM_CONTOURS` | 默认 `true`；并行独立房名定位及保守墙线核查；设 `false` 关闭独立请求/混合候选墙线核查，保留主请求初始轮廓；labels-only 仍尝试墙网补救 |
-| `RSDP_VISION_URL` | 已有独立识别服务地址；非空时优先调用此服务，直连百炼时保持为空 |
+| `RSDP_RENDER_OPENAI_API_KEY` | 三个图纸模型共用的网关密钥。使用网关自身签发的密钥 |
+| `RSDP_RENDER_OPENAI_BASE_URL` | 与 PR #145 共用的 HTTPS 网关地址，默认 `https://ai2.tokenspace.net.cn`，可包含末尾 `/v1` |
+| `RSDP_VISION_REFINE_ROOM_CONTOURS` | 默认 `true`。并行独立房名定位及保守墙线核查。设为 `false` 时保留主请求初始轮廓，labels-only 仍尝试墙网补救 |
+| `RSDP_VISION_URL` | 兼容已有独立 multipart 识别服务。非空时用该服务，图纸选择列表为空 |
 
-百炼 API Key 与调用地域应对应。模型可用性按账号开通范围为准：2026-10-20 公网服务器密钥请求 `qwen3-vl-max` 返回 404 `model_not_found`（未开通），已改用 `qwen3-vl-plus`（探测 200）。2026-10-22 复查：本地 `.env` 密钥对 `qwen3-vl-max` 同样返回 404 `model_not_found`（账号开通范围已变化），本地 `RSDP_VISION_MODEL` 已同步改为 `qwen3-vl-plus`（同密钥同地址最小对话探测 200），当前本地与公网均使用 plus。官方当前推荐业务空间域名，例如北京
-`https://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/compatible-mode/v1`；旧北京域名仍可使用。
+标准图纸路线调用网关的 `POST /v1/chat/completions`，使用 Bearer 鉴权。百炼 `DASHSCOPE_API_KEY`、`RSDP_VISION_MODEL` 继续供项目其他百炼功能使用。图纸的旧 TTAPI 密钥配置已移除。
 
-墙线核查直接使用 Java 栅格结构线规则，不需要额外分割服务、模型文件或分块推理配置。
+墙线核查直接使用 Java 栅格结构线规则。
 
-新加坡旧地址为 `https://dashscope-intl.aliyuncs.com/compatible-mode/v1`，也可使用对应业务空间域名。
-地址与模型支持范围以 [百炼视觉接口文档](https://help.aliyun.com/zh/model-studio/qwen-vl-compatible-with-openai) 为准。
+## 2. 启动和部署
 
-## 2. 其他启动方式
+本地 Java 从仓库根目录或 `backend/` 启动时读取 `.env`。IDEA 使用其他工作目录时可用私有属性文件或启动环境变量。Docker Compose 将两项网关变量传入后端容器。更新配置后重启后端，前端通过模型接口读取配置结果。
 
-本地 Java/Spring 启动进程仍可继承相应环境变量；如果 IDEA 使用其他工作目录，需在运行配置中将工作目录设为项目根目录或 `backend/`。
-Docker Compose 已向后端容器传入根目录 `.env` 中的变量。
-密钥只填写在已忽略的 `.env` 或本地环境变量中，不填写到前端代码、共享的 IDEA 配置或提交的 YAML 中。
+模型选项反映当前本地配置。实际账户权限、余额及模型可用性由网关判断，调用失败会显示原因。密钥保存在后端私有配置。
 
 ## 3. 页面使用
 
-上传 PNG/JPG 或 PDF 后点击“识别图纸”。PDF 文件行可填写要识别的页码，默认第 1 页。
+上传 PNG/JPG 或 PDF 后，选择「识别模型」并点击「识别图纸」。PDF 文件行可填写要识别的页码，默认第 1 页。模型按次选择，空间、独立房名定位、尺寸证据及房名用途分类使用同一个模型。启动已配置模型的识别后可继续轮询，切换下拉框仅影响下次任务。原始 DWG/DXF 使用 CAD 解析入口。
+
+Qwen 原选项 `qwen3-vl-plus` 在新网关返回 `model_not_found`，已替换为实测支持图像输入的 `qwen4-max`。历史图纸和其识别模型记录可继续读取。手动重读旧 Qwen 图纸的尺寸时使用当前默认模型，并记录本次读数所用的模型。
 后端检查页码范围，渲染该页，发送标准 PNG 给模型；同一 PNG 保存为识别预览，避免底图与轮廓使用不同缩放。
 不跨页拼接，也不会把 PDF 当作普通 image_url 直接提交。
 
-上传页先创建后台任务并显示“处理图片”，标准底图保存后立即可预览，空间识别继续进行；房间/尺寸与房名框两个 AI 请求并行，完成后进入“校正轮廓”。显示实际阶段、各步骤耗时和总用时，不显示推测百分比。刷新或导航返回继续查询同一任务，查询暂时失败可点“继续查询识别进度”；模型失败保留已生成底图。完成后由用户应用到画布。
+上传页先创建后台任务并显示“处理图片”，标准底图保存后立即可预览，空间识别继续进行；房间/尺寸与房名框两个 AI 请求并行，完成后进入“校正轮廓”。显示实际阶段、各步骤耗时和总用时，不显示推测百分比。刷新或导航返回继续查询同一任务，查询暂时失败可点“继续查询识别进度”；模型失败保留已生成底图。完成后沿用项目总览的应用和覆盖确认流程。
 
-相同文件内容、页码、最长边、PDF DPI 和转换版本复用标准图缓存（进程内 30 分钟，8 项/64 MiB，LRU；并发同键只转换一次）。文件名不参与缓存键；模型识别与设计结果不缓存，重新识别仍会调用模型。重启清空缓存，未完成任务明确中断并保留底图，需要重新发起；当前后台队列仅支持单 Java 实例，外部识别服务与 CAD 沿用同步入口。
+相同文件内容、页码、最长边、PDF DPI 和转换版本复用标准图缓存（进程内 30 分钟，8 项/64 MiB，LRU；并发同键只转换一次）。文件名不参与缓存键；模型识别与设计结果不缓存，重新识别仍会调用模型。重启清空缓存，未完成任务明确中断并保留底图，需要重新发起；当前后台队列仅支持单 Java 实例。外部识别服务沿用同步入口，CAD 可独立创建后台解析任务。
 
 标准底图最长边默认不超过 3072px，PDF 默认目标 144DPI（超长边时降低渲染比例）。
-当前直连支持 PNG/JPEG 和 PDF；加密/损坏 PDF、不支持的图片、无效页码会明确报错。
-本地输入文件上限 50MB，编码后图像仍检查百炼请求大小限制。
+当前内置识别支持 PNG/JPEG 和 PDF；加密/损坏 PDF、不支持的图片、无效页码会明确报错。
+本地输入文件上限 50MB，编码后仍检查图纸识别的图像大小限制。
 
 未配置密钥或调用失败时，页面显示实际错误；已移除默认房间的演示回退。
 旧记录中的 `MOCK_RECOGNITION` 是历史演示结果，应重新识别，不自动转为真实证据。
@@ -60,7 +53,7 @@ Docker Compose 已向后端容器传入根目录 `.env` 中的变量。
 原始模型输出、文件/标准图哈希、供应商请求 ID、页码、质量提示保留在识别原始结果中。
 非法/自交/重复候选有提示，未命名有效空间保留。
 
-整图识别默认并行独立房名定位。Qwen 初始候选接受保守墙线核查：在同一标准底图上使用 Java 栅格结构线规则，有限闭合门洞并追踪连通轮廓；核查失败保留初始候选、降为 low 并提示复核。8.png 实测表明 labels-only 无法保证空间完整性，因此不再作为主请求目标。开放功能边界仍是估计，不能宣称精确识别。新批次按同项目、同标准图哈希和唯一房名继承人工轮廓作为设计覆盖层，不改写原始识别。见 [RECOG-014](tasks/RECOG-014-space-completeness-recovery.md)。
+整图识别默认并行独立房名定位。模型初始候选接受保守墙线核查：在同一标准底图上使用 Java 栅格结构线规则，有限闭合门洞并追踪连通轮廓；核查失败保留初始候选、降为 low 并提示复核。8.png 实测表明 labels-only 无法保证空间完整性，因此不再作为主请求目标。开放功能边界仍是估计，不能宣称精确识别。新批次按同项目、同标准图哈希和唯一房名继承人工轮廓作为设计覆盖层，不改写原始识别。见 [RECOG-014](tasks/RECOG-014-space-completeness-recovery.md)。
 
 RECOG-014 对主请求两种真实错误编码作严格标准化：连续闭合的 `[x1,y1,x2,y2]` 边链或单层压平顶点序列可转换，断链/非数/越界仍拒绝；原始主响应完整保留。排除明确的家具设备条目。具有主请求文字紧框的候选，若墙网与其范围明显不符且无可靠印刷面积支撑，则保留初始轮廓、提示复核，避免茶室吞并楼梯核心。两个真实响应回放均保留 22 命名候选，但候选数量不代表精度验收。
 
@@ -71,7 +64,7 @@ RECOG-013 修复语义接口切换后的丢失：主请求有效文字框可补�
 原始识别仍保留 `units=px`、`coordinateSystem=SOURCE_PAGE`、`unitResolution.confirmed=false`，毫米宽深与面积在确认前为空。
 同时生成独立的 `dimensionCalibration` 候选：后端优先定位外围长尺寸线，裁图读取整段标注；无法定位时提供四边放大图读取端点。比例由后端从尺寸文字/像素跨度计算，至少两条独立参考、严格多数且相对偏差在 3% 内，横纵矛盾时阻止自动应用。该阈值是本轮开发策略。
 
-在 `/canvas` 右侧“图中尺寸自动校准”中对照参考线、检查单位后，点击“确认比例并应用到全部空间”；旧记录可先点“读取图中尺寸”。无单位数字显式按 mm 假设，可切换 cm/m 重验。候选读取不改变设计稿；只有确认应用才换算当前设计轮廓，可直接进入家具排版，识别疑点提示复核并允许按需修改。比例不足或冲突保留两点人工校准。
+当前画布通过「两点校准比例」按已知长度手动确定比例。自动候选读取与确认接口保留在后端，适配层会记录无单位时的假设与参考线一致性。候选读取不改变设计稿。
 原始 rooms/来源单位不被修改，重读标注不覆盖已有空间编辑；应用校准使全空间与关联排版确认失效。
 `NEEDS_REVIEW` 表示需要核对几何和校准，并非已通过空间确认。
 墙/门窗/柱/孔洞完整提取和完整 DesignScene 确认快照仍属于对应 Spatial 任务，不能由尺寸候选代替其验收。
@@ -79,8 +72,9 @@ RECOG-013 修复语义接口切换后的丢失：主请求有效文字框可补�
 ## 5. 接口
 
 - `POST /api/v1/vision/recognize`：multipart `file`，可选整数 `pageNumber`（从 1 开始）。
-- `POST /api/v1/floor-plan/analyze`：multipart `image`/`cad`，可选 `pageNumber` 和 `background`（默认 false）。上传页对图片/PDF 发送 `background=true`，直连 Qwen 时立即返回 analysisId/taskId，后台继续处理；CAD/外部服务保持同步。
-- `GET /api/v1/floor-plan/{analysisId}`：返回状态、错误、预览、房间、单位及 processing。analyzing 时可先返回标准底图。
+- `GET /api/v1/floor-plan/models`：返回 `defaultModel` 和已配置的 `models`。独立外部识别服务启用时返回空列表。
+- `POST /api/v1/floor-plan/analyze`：multipart `image`/`cad`，可选 `pageNumber`、`modelId` 和 `background`（默认 false）。上传页对图片/PDF 发送 `background=true`，内置模型入口立即返回 analysisId/taskId，后台继续处理。CAD 使用独立解析服务并可选择后台执行，外部识别服务保持同步，两者均只接受未指定视觉模型的请求。
+- `GET /api/v1/floor-plan/{analysisId}`：返回状态、错误、预览、房间、单位、识别模型及 processing。analyzing 时可先返回标准底图。
 - `POST /api/v1/floor-plan/{analysisId}/dimension-calibration/recognize?analysisRevision=1`：从当前缓存标准图重读尺寸，不重识别房间。
 - `GET /api/v1/floor-plan/{analysisId}/dimension-calibration?analysisRevision=1&assumedUnit=mm`：重验候选及单位，assumedUnit 允许 mm/cm/m。
 - `POST /api/v1/floor-plan/{analysisId}/dimension-calibration/confirm`：JSON 为 `{ "analysisRevision": 1, "reportId": "当前报告ID", "assumedUnit": "mm" }`；服务端重验当前版本/图像/报告并返回确认凭据，不接受客户端任意比例。

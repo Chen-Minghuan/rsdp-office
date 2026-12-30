@@ -37,12 +37,18 @@ public class FloorPlanDimensionService {
         var image = imagePreparer.cachedPreview(preview.path("pngBase64").asText(null),
             preview.path("width").asInt(), preview.path("height").asInt(),
             raw.path("pageNumber").asInt(1), raw.path("pageCount").asInt(1), raw.path("imageSha256").asText(null));
-        JsonNode result = qwen.recognizeDimensions(image);
+        String model = raw.path("model").asText();
+        JsonNode result = switch (model) {
+            case FloorPlanVisionClient.QWEN_MAX, FloorPlanVisionClient.GEMINI_NEON, FloorPlanVisionClient.GPT_SOL ->
+                qwen.recognizeDimensions(image, model);
+            default -> qwen.recognizeDimensions(image);
+        };
         current(analysisId, revision, true);
         raw.set("dimensionModelOutput", result.path("dimensionModelOutput"));
         raw.set("dimensionOriginalModelOutput", result.path("dimensionOriginalModelOutput"));
         raw.set("dimensionCalibration", result.path("dimensionCalibration"));
         raw.put("dimensionProviderRequestId", result.path("providerRequestId").asText(null));
+        raw.put("dimensionModel", result.path("model").asText(null));
         raw.put("dimensionEvidenceImageSha256", image.imageSha256());
         raw.remove("dimensionCalibrationConfirmation");
         DimensionCalibrationReport report = report(raw, analysisId, revision, "mm");

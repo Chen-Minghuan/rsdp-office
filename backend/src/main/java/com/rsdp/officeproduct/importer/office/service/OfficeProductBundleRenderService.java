@@ -1,21 +1,24 @@
 package com.rsdp.officeproduct.importer.office.service;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.rsdp.officeproduct.importer.common.BusinessException;
-import com.rsdp.officeproduct.importer.config.RenderProperties;
 import com.rsdp.officeproduct.importer.office.dto.OfficeProductBundleDtos.Bundle;
 import com.rsdp.officeproduct.importer.office.dto.OfficeProductBundleDtos.RenderSave;
 import com.rsdp.officeproduct.importer.office.dto.OfficeProductBundleDtos.RenderState;
 import com.rsdp.officeproduct.importer.office.dto.OfficeProductBundleDtos.SavedItem;
 import com.rsdp.officeproduct.importer.office.entity.OfficeProductBundleRender;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeProductBundleMapper;
-import com.rsdp.officeproduct.importer.service.MiniMaxImageClient;
-import com.rsdp.officeproduct.importer.service.QwenImageClient;
 import com.rsdp.officeproduct.importer.service.RenderPreviewFiles;
 import com.rsdp.officeproduct.importer.service.VisionImagePreparer;
+import com.rsdp.officeproduct.importer.service.render.RenderImageModel;
+import com.rsdp.officeproduct.importer.service.render.RenderImageModel.ExecutionMode;
+import com.rsdp.officeproduct.importer.service.render.RenderImageModel.Extension;
+import com.rsdp.officeproduct.importer.service.render.RenderImageModel.GenerationParameters;
+import com.rsdp.officeproduct.importer.service.render.RenderImageModel.Status;
+import com.rsdp.officeproduct.importer.service.render.RenderImageModelResolver;
+import com.rsdp.officeproduct.importer.service.render.RenderTaskScheduler;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -27,7 +30,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
 
 /** Real standalone AI render jobs for user-owned free combinations. */
 @Service
@@ -38,15 +41,19 @@ public class OfficeProductBundleRenderService {
     private static final Map<String, String> STYLES = Map.of("modern", "现代简约", "natural", "自然原木", "premium", "现代轻奢");
     private static final Map<String, String> ANGLES = Map.of("perspective", "人眼平视透视", "wide", "广角整体视角", "detail", "近景产品视角");
     private static final Map<String, String> LIGHTING = Map.of("daylight", "柔和自然日光", "warm", "温暖室内灯光", "soft", "均匀柔光");
+    private static final String PRODUCT_BOARD = "\n商品外观约束：图1为带P编号的所选商品外观参考板，不提供房间设计或固定摆位。"
+        + "参考板中的商品组按从左到右、从上到下排列；每件商品可能包含多视角照片，所有视角属于同一个商品，不得按照片数增加家具。"
+        + "按照片保留各商品的轮廓、部件结构、颜色和材质，不得用通用家具替换所选款式。不要把参考板、编号、商品文字或照片背景绘入成品。\n";
 
     private final OfficeProductBundleMapper mapper;
     private final OfficeProductBundleService bundles;
     private final RenderProductReferences productReferences;
-    private final QwenImageClient qwen;
-    private final MiniMaxImageClient miniMax;
+    private final RenderImageModelResolver models;
+    private final RenderTaskScheduler scheduler;
     private final RenderPreviewFiles files;
-    private final RenderProperties properties;
     private final ObjectMapper json;
+
+    public RenderImageModelResolver.Options modelOptions() { return models.options(); }
 
     public RenderState get(String bundleId) {
         Bundle bundle = bundles.requireOwned(bundleId);
@@ -57,11 +64,11 @@ public class OfficeProductBundleRenderService {
             && row.getCreatedAt().isBefore(LocalDateTime.now().minusHours(23))) {
             fail(row, "任务已超过可查询时限，请核对平台记录后重试");
         } else if (List.of("PREPARING", "SUBMITTING").contains(row.getStatus())) {
-            if (row.getUpdatedAt() != null && row.getUpdatedAt().isBefore(LocalDateTime.now().minusMinutes(10))) {
+            long leaseMinutes = Math.max(1, models.leaseMinutes(row.getModel()));
+            if (row.getUpdatedAt() != null && row.getUpdatedAt().isBefore(LocalDateTime.now().minusMinutes(leaseMinutes))) {
                 fail(row, "提交结果未知，请核对生图平台记录后重试，避免重复计费");
             }
-        } else if (List.of("PENDING", "RUNNING", "POLLING").contains(row.getStatus())
-            && !MiniMaxImageClient.supportsModel(row.getModel())) {
+        } else if (List.of("PENDING", "RUNNING", "POLLING").contains(row.getStatus())) {
             poll(row);
         }
         return state(row, itemsHash(bundle));
@@ -75,11 +82,10 @@ public class OfficeProductBundleRenderService {
         String angle = request.angle().strip().toLowerCase();
         String lighting = request.lighting().strip().toLowerCase();
         String promptText = request.prompt() == null ? "" : request.prompt().strip();
-        String model = model();
-        boolean useMiniMax = MiniMaxImageClient.supportsModel(model);
-        // Validate local provider configuration before visual understanding or any billable call.
-        if (useMiniMax) miniMax.requireConfigured();
-        else qwen.requireConfigured(model);
+        String model = models.requestedId(request.model());
+        RenderImageModel client = models.resolve(model);
+        // Validate provider configuration before visual understanding or any billable call.
+        client.requireConfigured();
 
         String contentHash = hash(bundle, request, style, angle, lighting, promptText, model);
         OfficeProductBundleRender previous = mapper.findRender(bundleId, userId);
@@ -102,7 +108,7 @@ public class OfficeProductBundleRenderService {
         row.setAngle(angle);
         row.setLighting(lighting);
         row.setModel(model);
-        row.setProviderBaseUrl(useMiniMax ? miniMax.base() : qwen.base());
+        row.setProviderBaseUrl(client.settings().connection().baseUrl());
         if (mapper.reserveRender(row) != 1) {
             // 与相同幂等键的请求同时到达时，reserve 的冲突方回读并恢复原任务，
             // 不把正常的并发重试当成新任务，更不会再次调用收费接口。
@@ -121,27 +127,30 @@ public class OfficeProductBundleRenderService {
             if (bundles.requireOwned(bundleId).revision() != row.getBundleRevision()) {
                 throw new BusinessException("组合商品已变化，请重新打开设置后生成");
             }
-            String prompt = compilePrompt(request, style, angle, lighting, promptText, prepared.prompt());
+            String prompt = compilePrompt(style, angle, lighting, promptText);
+            var protocol = client.settings().promptProtocol();
+            if (protocol.textAspect()) prompt += "\n" + RenderPromptCompiler.resource("openai-aspect");
+            if (prompt.codePointCount(0, prompt.length()) > protocol.maxCodePoints()) {
+                throw new BusinessException("生图提示词超出当前模型长度限制");
+            }
+            var parameters = new GenerationParameters(client.capabilities().promptExtend() != Extension.NONE, null);
+            String negativePrompt = protocol.negativePrompt() ? RenderPromptCompiler.resource("negative") : null;
+            var input = new RenderImageModel.Request(prepared.images(), prompt, negativePrompt, parameters);
+            client.validate(input);
             row.setPrompt(prompt);
-            row.setManifestJson(json.writeValueAsString(Map.of("version", "free-combination-v1", "products", prepared.manifest())));
+            ObjectNode manifest = json.createObjectNode();
+            manifest.put("version", "free-combination-v1");
+            manifest.set("products", prepared.manifest());
+            manifest.putObject("modelRoute")
+                .put("format", client.option().format())
+                .put("modelName", client.settings().modelName());
+            row.setManifestJson(json.writeValueAsString(manifest));
             row.setStatus("SUBMITTING");
             // 准备阶段可能超过租约，或已被新任务替换。只有数据库中的同一 PREPARING
             // 记录能进入收费提交，更新失败时绝不继续调用 provider。
             if (mapper.markSubmitting(row) != 1) throw new BusinessException("生成任务已变化，请刷新后重试");
-            if (useMiniMax) return startMiniMax(row, prepared.images());
-            JsonNode result;
-            try {
-                result = qwen.submit(model, prepared.images(), prompt, RenderGenerationOptions.baseline());
-            } catch (Exception submissionError) {
-                throw new BusinessException("提交结果未知，请核对生图平台记录后再决定是否重试，避免重复计费", submissionError);
-            }
-            String taskId = result.path("output").path("task_id").asText();
-            if (!taskId.matches("[A-Za-z0-9_-]{1,128}")) throw new BusinessException("生图服务没有返回有效任务，请核对百炼请求记录后重试");
-            row.setProviderTaskId(taskId);
-            row.setProviderRequestId(result.path("request_id").asText(null));
-            row.setStatus("PENDING");
-            update(row);
-            return state(row, itemsHash(bundle));
+            if (client.option().executionMode() == ExecutionMode.LOCAL_SYNC) return startLocal(row, client, input);
+            return submitRemote(row, client, input, bundle);
         } catch (BusinessException error) {
             fail(row, error.getMessage());
             return state(row, itemsHash(bundle));
@@ -171,52 +180,95 @@ public class OfficeProductBundleRenderService {
         return files.read(row.getImageUrl());
     }
 
-    private RenderState startMiniMax(OfficeProductBundleRender row, List<byte[]> images) {
-        RenderState reserved = state(row, row.getItemsHash());
+    private RenderState submitRemote(OfficeProductBundleRender row, RenderImageModel client,
+                                     RenderImageModel.Request input, Bundle bundle) {
+        RenderImageModel.Result result;
         try {
-            miniMax.execute(() -> {
-                try {
-                    var result = miniMax.generate(row.getModel(), images, row.getPrompt());
-                    row.setProviderRequestId(result.requestId());
-                    row.setImageUrl(files.savePngResult(row.getRenderId(), result.png()));
-                    row.setStatus("SUCCEEDED");
-                } catch (BusinessException error) {
-                    row.setStatus("FAILED");
-                    row.setErrorMessage(error.getMessage());
-                } catch (RuntimeException error) {
-                    log.warn("MiniMax bundle render {} failed ({})", row.getRenderId(), error.getClass().getSimpleName());
-                    row.setStatus("FAILED");
-                    row.setErrorMessage("MiniMax 效果图处理失败，请核对平台记录后重试");
-                }
-                update(row);
-            });
-        } catch (RejectedExecutionException busy) {
-            fail(row, "MiniMax 生成任务较多，请稍后重新生成");
+            result = client.submit(input);
+            if (result == null || result.status() == null) throw new BusinessException("生图服务没有返回有效任务状态");
+        } catch (Exception submissionError) {
+            throw new BusinessException("提交结果未知，请核对生图平台记录后再决定是否重试，避免重复计费", submissionError);
         }
+        applyResult(row, client, result);
+        update(row);
+        return state(row, itemsHash(bundle));
+    }
+
+    private RenderState startLocal(OfficeProductBundleRender row, RenderImageModel client, RenderImageModel.Request input) {
+        RenderState reserved = state(row, row.getItemsHash());
+        long deadline = System.currentTimeMillis() + TimeUnit.MINUTES.toMillis(client.leaseMinutes());
+        scheduler.schedule(row.getModel(), row.getRenderId(), deadline, () -> executeLocal(row, client, input), reason -> {
+            String message = switch (reason) {
+                case FULL -> "生图任务较多，请稍后重新生成";
+                case TIMEOUT -> "生图任务等待超时，尚未提交，请重新生成";
+                case STOPPED -> "生图服务正在停止，请稍后核对任务状态";
+            };
+            fail(row, message);
+        });
         return reserved;
     }
 
-    private void poll(OfficeProductBundleRender row) {
-        JsonNode result = qwen.poll(row.getProviderTaskId(), row.getProviderBaseUrl());
-        JsonNode output = result.path("output");
-        String status = output.path("task_status").asText("PENDING");
-        row.setProviderRequestId(result.path("request_id").asText(row.getProviderRequestId()));
-        if ("SUCCEEDED".equals(status)) {
-            String url = null;
-            for (JsonNode choice : output.path("choices")) for (JsonNode part : choice.path("message").path("content")) {
-                if (part.hasNonNull("image")) url = part.path("image").asText();
+    private void executeLocal(OfficeProductBundleRender row, RenderImageModel client, RenderImageModel.Request input) {
+        try {
+            var result = client.submit(input);
+            if (result == null || result.status() == null) throw new BusinessException("生图服务没有返回有效任务状态");
+            if (!Set.of(Status.SUCCEEDED, Status.FAILED, Status.CANCELED).contains(result.status())) {
+                throw new BusinessException("生图结果未知，请核对平台记录后再决定是否重试，避免重复计费");
             }
-            if (url == null) throw new BusinessException("生图服务未返回图片，请稍后再次查询，无需重新生成");
-            row.setImageUrl(files.download(row.getRenderId(), url));
-            row.setStatus("SUCCEEDED");
-            row.setErrorMessage(null);
-        } else if ("FAILED".equals(status) || "CANCELED".equals(status)) {
+            applyResult(row, client, result);
+        } catch (BusinessException error) {
             row.setStatus("FAILED");
-            row.setErrorMessage("生图服务生成失败，请检查提示词和商品参考图后重试");
-        } else {
-            row.setStatus(Set.of("PENDING", "RUNNING").contains(status) ? status : "RUNNING");
+            row.setErrorMessage(error.getMessage());
+        } catch (RuntimeException error) {
+            log.warn("Local bundle render {} failed ({})", row.getRenderId(), error.getClass().getSimpleName());
+            row.setStatus("FAILED");
+            row.setErrorMessage("效果图处理失败，请核对平台记录后重试");
         }
         update(row);
+    }
+
+    private void poll(OfficeProductBundleRender row) {
+        try {
+            var manifest = row.getManifestJson() == null ? json.createObjectNode() : json.readTree(row.getManifestJson());
+            RenderImageModel client = models.polling(row.getModel(), row.getProviderBaseUrl(), manifest.path("modelRoute"));
+            applyResult(row, client, client.poll(row.getProviderTaskId()));
+            update(row);
+        } catch (BusinessException error) {
+            throw error;
+        } catch (Exception error) {
+            throw new BusinessException("暂时无法读取组合生图任务，请稍后查询，无需重新生成", error);
+        }
+    }
+
+    private void applyResult(OfficeProductBundleRender row, RenderImageModel client, RenderImageModel.Result result) {
+        if (result == null || result.status() == null) throw new BusinessException("暂时无法读取生图任务状态，请稍后查询");
+        if (result.requestId() != null) row.setProviderRequestId(result.requestId());
+        if (result.taskId() != null) row.setProviderTaskId(result.taskId());
+        switch (result.status()) {
+            case PENDING, RUNNING -> {
+                row.setStatus(result.status().name());
+                row.setErrorMessage(null);
+            }
+            case SUCCEEDED -> {
+                if (result.png() != null) row.setImageUrl(files.savePngResult(row.getRenderId(), result.png()));
+                else if (result.imageUrl() != null && !result.imageUrl().isBlank()) {
+                    row.setImageUrl(client.download(files, row.getRenderId(), result.imageUrl()));
+                } else throw new BusinessException("生图服务未返回图片，请稍后再次查询，无需重新生成");
+                row.setStatus("SUCCEEDED");
+                row.setErrorMessage(null);
+            }
+            case FAILED, CANCELED -> {
+                row.setStatus("FAILED");
+                row.setErrorMessage("生图服务生成失败，请检查提示词和商品参考图后重试");
+            }
+            case UNKNOWN -> {
+                if (client.option().executionMode() != ExecutionMode.REMOTE_ASYNC) {
+                    throw new BusinessException("生图结果未知，请核对平台记录后再决定是否重试，避免重复计费");
+                }
+                row.setStatus("RUNNING");
+                row.setErrorMessage("生图平台状态暂时未知，请稍后查询，无需重新生成");
+            }
+        }
     }
 
     private ObjectNode referenceScene(Bundle bundle) {
@@ -245,17 +297,10 @@ public class OfficeProductBundleRenderService {
         return scene;
     }
 
-    private String compilePrompt(RenderSave request, String style, String angle, String lighting, String instructions, String products) {
+    private String compilePrompt(String style, String angle, String lighting, String instructions) {
         return "生成一张真实、完整的办公空间室内效果图，不是商品拼贴图。根据商品组合自然合理摆位，保持商品数量、外观和结构，不增加其他大型家具。"
             + "空间风格：" + STYLES.get(style) + "；视角：" + ANGLES.get(angle) + "；光线：" + LIGHTING.get(lighting) + "。"
-            + (instructions.isEmpty() ? "" : "用户补充要求：" + instructions + "。") + products;
-    }
-
-    private String model() {
-        String configured = properties.getModel();
-        if (qwen.available()) return QwenImageClient.supportsModel(configured) ? configured : "qwen-image-3.0";
-        if (miniMax.available()) return MiniMaxImageClient.supportsModel(configured) ? configured : "MiniMax-H3-Image";
-        return QwenImageClient.supportsModel(configured) ? configured : "qwen-image-3.0";
+            + (instructions.isEmpty() ? "" : "用户补充要求：" + instructions + "。") + PRODUCT_BOARD;
     }
 
     private String itemsHash(Bundle bundle) {

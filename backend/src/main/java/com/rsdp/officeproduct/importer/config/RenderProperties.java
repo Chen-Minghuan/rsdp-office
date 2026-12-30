@@ -4,33 +4,96 @@ import lombok.Data;
 import lombok.ToString;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.stereotype.Component;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
 
 @Data
 @Component
-@ConfigurationProperties(prefix = "rsdp.render")
+@ConfigurationProperties(prefix = "rsdp.render", ignoreUnknownFields = false)
 public class RenderProperties {
-    @ToString.Exclude
-    private String apiKey;
-    /** Native DashScope API, independent of the recognition Chat Completions endpoint. */
-    private String baseUrl = "https://dashscope.aliyuncs.com/api/v1";
-    private String model = "qwen-image-3.0";
-    private MiniMax miniMax = new MiniMax();
-    private Ttapi ttapi = new Ttapi();
+    private List<ModelConfig> dashscope = new ArrayList<>();
+    private List<ModelConfig> minimax = new ArrayList<>();
+    private List<ModelConfig> ttapi = new ArrayList<>();
+    @Deprecated
+    private List<ModelConfig> gemini = new ArrayList<>();
+    private List<ModelConfig> openAi = new ArrayList<>();
     private String storageDirectory = "uploads/render-previews";
     private ProductAgent productAgent = new ProductAgent();
     private GeometryAudit geometryAudit = new GeometryAudit();
+    private ProductHotspots productHotspots = new ProductHotspots();
+    private Scheduler scheduler = new Scheduler();
 
     @Data
-    public static class MiniMax {
-        @ToString.Exclude
-        private String apiKey;
-        private String baseUrl = "https://api.minimax.cn/v1";
+    public static class Scheduler {
+        private int maxConcurrency = 6;
+        private int defaultModelConcurrency = 2;
+        private int queueCapacity = 10;
+        private int queueTimeoutSeconds = 900;
+    }
+
+    public record Connection(String baseUrl, String apiKey) {
+        public Connection {
+            baseUrl = baseUrl == null ? "" : baseUrl.strip().replaceAll("/+$", "");
+            apiKey = apiKey == null ? "" : apiKey.strip();
+        }
+
+        @Override public String toString() { return "Connection[redacted]"; }
+
+        public boolean validHttps() {
+            try {
+                var uri = java.net.URI.create(baseUrl);
+                return "https".equals(uri.getScheme()) && uri.getHost() != null && uri.getUserInfo() == null
+                    && uri.getQuery() == null && uri.getFragment() == null;
+            } catch (IllegalArgumentException invalid) {
+                return false;
+            }
+        }
     }
 
     @Data
-    public static class Ttapi {
+    public static class ModelConfig {
+        private String modelId;
+        private String modelName;
+        private String modelLabel;
         @ToString.Exclude
         private String apiKey;
+        private String baseUrl;
+        private String defaultBaseUrl;
+        private Connection legacyConnection;
+        private Set<String> allowedImageHosts = Set.of();
+        private boolean enabled = true;
+        private String alternateFormat;
+        private String sampleGroup;
+        private Integer maxReferences;
+        private Integer maxConcurrency;
+        private Boolean decoration;
+        private Boolean decorProducts;
+        private Boolean preserveLayout;
+        private Boolean instanceAudit;
+        private Boolean seed;
+
+        public Connection connection() {
+            var selected = new Connection(baseUrl, apiKey);
+            if (selected.baseUrl().isEmpty() && selected.apiKey().isEmpty() && legacyConnection != null) {
+                selected = legacyConnection;
+            }
+            return selected.baseUrl().isEmpty() && defaultBaseUrl != null
+                ? new Connection(defaultBaseUrl, selected.apiKey()) : selected;
+        }
+    }
+
+    @Data
+    public static class ProductHotspots {
+        private String reasoningEffort = "medium";
+        private double minIou = .35;
+        private double maxCenterOffset = .35;
+        private double minAreaRatio = .4;
+        private double maxAreaRatio = 2.5;
+        private double duplicateIou = .90;
+        private int denseThreshold = 12;
+        private int maxRegionRequests = 2;
+        private double regionPadding = .15;
     }
 
     @Data

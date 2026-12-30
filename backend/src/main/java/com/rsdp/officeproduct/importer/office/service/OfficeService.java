@@ -181,6 +181,13 @@ public class OfficeService {
                 }
             }
         }
+        boolean replaceStructureSpaces = Boolean.TRUE.equals(request.getReplaceStructureSpaces());
+        var restoreStructure = request.getRestoreStructure();
+        boolean changesStructure = replaceStructureSpaces || restoreStructure != null;
+        if (changesStructure && (transaction == null || clearCart || !"overview".equals(request.getMode())
+            || (replaceStructureSpaces && restoreStructure != null))) {
+            throw new BusinessException("结构空间整体替换只能在识别覆盖或其撤销事务中进行");
+        }
         if ("design".equals(request.getMode())) {
             OfficeCanvasReviewPolicy.requireZoneLayoutReady(objects, request.getDesignZoneId());
         }
@@ -215,6 +222,8 @@ public class OfficeService {
             }
         }
 
+        var previousStructure = changesStructure ? spaceStructureSynchronizer.prepareStructureChange(
+            projectId, request.getExpectedStructureRevision(), restoreStructure, objects) : null;
         JsonNode previousObjects = latest == null ? objectMapper.createArrayNode() : objectMapper.valueToTree(latest.getObjects());
         Set<String> renamedZones = SpaceStructureCanvasSynchronizer.changedZoneNames(previousObjects, objects);
         OfficeOpeningGeometry.requireValidDoorOpeningEdits(previousObjects, objects);
@@ -246,11 +255,16 @@ public class OfficeService {
         canvas.setBlank(request.getBlank() != null ? request.getBlank() : false);
         canvas.setCreatedAt(LocalDateTime.now());
         if (canvasMapper.insert(canvas) != 1 && transaction != null) throw new BusinessException("画布保存失败");
-        spaceStructureSynchronizer.syncFloorFromCanvas(projectId, renamedZones);
+        CanvasCartTransaction.StructureChange structureChange = null;
+        if (changesStructure) {
+            structureChange = spaceStructureSynchronizer.applyStructureChange(projectId, renamedZones, previousStructure, restoreStructure);
+        } else {
+            spaceStructureSynchronizer.syncFloorFromCanvas(projectId, renamedZones);
+        }
         if (clearCart) cartMapper.delete(new QueryWrapper<OfficeCart>().eq("project_id", projectId));
         if (cartChange != null) applyCanvasCartChange(projectId, cartChange);
         if (clearCart || cartChange != null || latest != null && revision > latest.getRevision()) canvasMapper.retireProposalConfirmations(projectId);
-        return new CanvasCartTransaction.Result(toCanvasDto(canvas), cartChange == null ? null : cartChange.cart());
+        return new CanvasCartTransaction.Result(toCanvasDto(canvas), cartChange == null ? null : cartChange.cart(), structureChange);
     }
 
     /**
@@ -520,6 +534,10 @@ public class OfficeService {
         return projectService.floorProducts(floorId, external ? List.of() : listOfficeProducts(), false);
     }
 
+    public List<OfficeProductDto> listSelectedFloorProducts(String floorId) {
+        return projectService.selectedFloorProducts(floorId);
+    }
+
     void priceCandidates(String floorId, List<ModuleRecommendationDto.Candidate> candidates, boolean selection) {
         if (candidates.isEmpty() || !accessService.enforcementEnabled()) return;
         var byId = projectService.floorProducts(floorId, candidates.stream()
@@ -710,6 +728,10 @@ public class OfficeService {
     }
 
     OfficeProductDto renderProductVariant(String rspuId, String variantId) {
+        return renderProductVariant(rspuId,variantId,false);
+    }
+
+    OfficeProductDto renderProductVariant(String rspuId, String variantId, boolean refresh) {
         if (LocalProductReference.isLocal(variantId)) {
             var local = currentLocalProductVariant(variantId);
             return local != null && (rspuId == null || rspuId.equals(local.getRspuId())) ? local : null;
@@ -720,7 +742,8 @@ public class OfficeService {
         String parent = StringUtils.hasText(rspuId) ? rspuId : rsdpCatalogGateway.renderVariantParent(variantId);
         if (parent == null) return null;
         links.requirePublicProduct(parent);
-        return rsdpCatalogGateway.renderVariant(viewMode, parent, variantId);
+        return refresh ? rsdpCatalogGateway.refreshRenderVariant(viewMode,parent,variantId)
+            : rsdpCatalogGateway.renderVariant(viewMode, parent, variantId);
     }
 
     OfficeProductDto currentLocalProductVariant(String variantId) {

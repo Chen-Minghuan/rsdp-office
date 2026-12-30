@@ -1,7 +1,12 @@
 package com.rsdp.officeproduct.importer.service;
 
 import com.rsdp.officeproduct.importer.common.BusinessException;
-import com.rsdp.officeproduct.importer.config.RenderProperties;
+import com.rsdp.officeproduct.importer.config.RenderProperties.ModelConfig;
+import com.rsdp.officeproduct.importer.service.render.RenderImageModelRegistry;
+import com.rsdp.officeproduct.importer.service.render.RenderImageModel.GenerationParameters;
+import com.rsdp.officeproduct.importer.service.render.RenderImageModel.Request;
+import com.rsdp.officeproduct.importer.service.render.RenderImageModel.Status;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.*;
 import org.springframework.test.web.client.MockRestServiceServer;
@@ -10,14 +15,21 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.*;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.*;
 
-class QwenImageClientTest {
-    private final RenderProperties properties=new RenderProperties();
+class DashScopeImageModelTest {
     private final RestTemplate http=new RestTemplate();
     private final MockRestServiceServer server=MockRestServiceServer.bindTo(http).build();
-    private final QwenImageClient client=new QwenImageClient(http,properties);
+    private final DashScopeImageModel client=model("https://dashscope.aliyuncs.com/api/v1", "test-secret");
+    private DashScopeImageModel model(String baseUrl, String key) {
+        var config = new ModelConfig();
+        config.setModelId("local-id");
+        config.setModelName("qwen-image-3.0");
+        config.setBaseUrl(baseUrl);
+        config.setApiKey(key);
+        var factory = new DashScopeImageModel.Factory(http);
+        return factory.create(RenderImageModelRegistry.settings(factory, config));
+    }
 
     @Test void usesNativeAsyncImageEndpointAndReferenceInsteadOfChatCompletions() {
-        properties.setApiKey("test-secret");
         server.expect(requestTo("https://dashscope.aliyuncs.com/api/v1/services/aigc/image-generation/generation"))
             .andExpect(method(HttpMethod.POST)).andExpect(header("X-DashScope-Async","enable"))
             .andExpect(header(HttpHeaders.AUTHORIZATION,"Bearer test-secret"))
@@ -26,45 +38,43 @@ class QwenImageClientTest {
             .andExpect(jsonPath("$.input.messages[0].content[1].text").value("布局"))
             .andExpect(jsonPath("$.parameters.prompt_extend").value(true)).andExpect(jsonPath("$.parameters.prompt_extend_mode").value("direct"))
             .andExpect(jsonPath("$.parameters.n").value(1))
-            .andExpect(jsonPath("$.parameters.negative_prompt").value(org.hamcrest.Matchers.containsString("低清晰度")))
-            .andExpect(jsonPath("$.parameters.negative_prompt").value(org.hamcrest.Matchers.containsString("规格表")))
-            .andExpect(jsonPath("$.parameters.negative_prompt").value(org.hamcrest.Matchers.containsString("多视图拼贴")))
+            .andExpect(jsonPath("$.parameters.negative_prompt").value(" 低清晰度，规格表，多视图拼贴\n"))
             .andRespond(withSuccess("{\"output\":{\"task_id\":\"task-1\",\"task_status\":\"PENDING\"}}",MediaType.APPLICATION_JSON));
-        assertEquals("task-1",client.submit(new byte[]{1,2},"布局").path("output").path("task_id").asText());
-        assertFalse(properties.toString().contains("test-secret")); server.verify();
+        var request=new Request(List.of(new byte[]{1,2}), "布局", " 低清晰度，规格表，多视图拼贴\n", new GenerationParameters(true, null));
+        assertEquals("task-1",client.submit(request).taskId());
+        assertFalse(client.settings().toString().contains("test-secret")); server.verify();
     }
     @Test void transmitsLayoutAndProductImagesInOrder() {
-        properties.setApiKey("test-secret");
-        properties.setModel("MiniMax-H3-Image");
         server.expect(anything()).andExpect(jsonPath("$.model").value("qwen-image-3.0"))
             .andExpect(jsonPath("$.input.messages[0].content[0].image").value("data:image/png;base64,AQ=="))
             .andExpect(jsonPath("$.input.messages[0].content[1].image").value("data:image/png;base64,Ag=="))
             .andExpect(jsonPath("$.input.messages[0].content[2].text").value("商品外观"))
+            .andExpect(jsonPath("$.parameters.negative_prompt").doesNotExist())
             .andRespond(withSuccess("{\"output\":{\"task_id\":\"task-2\"}}",MediaType.APPLICATION_JSON));
-        var options=com.rsdp.officeproduct.importer.office.service.RenderGenerationOptions.baseline();
-        client.submit("qwen-image-3.0",java.util.List.of(new byte[]{1},new byte[]{2}),"商品外观",options); server.verify();
-        assertThrows(BusinessException.class,()->client.submit("qwen-image-3.0",java.util.List.of(new byte[0],new byte[0],new byte[0],new byte[0]),"x",options));
+        var options=new GenerationParameters(true, null);
+        client.submit(new Request(List.of(new byte[]{1},new byte[]{2}),"商品外观",options)); server.verify();
+        assertThrows(BusinessException.class,()->client.submit(new Request(List.of(new byte[0],new byte[0],new byte[0],new byte[0]),"x",options)));
     }
     @Test void directPromptExtensionAndSeedAreSentForTheExplicitExperiment() {
-        properties.setApiKey("test-secret");var options=com.rsdp.officeproduct.importer.office.service.RenderGenerationOptions.from("CONCISE_V11","GUIDE_PLAN_PRODUCT",true,1101L,1);
+        var options=new GenerationParameters(true, 1101L);
         server.expect(anything()).andExpect(jsonPath("$.parameters.prompt_extend").value(true)).andExpect(jsonPath("$.parameters.prompt_extend_mode").value("direct"))
             .andExpect(jsonPath("$.parameters.seed").value(1101)).andRespond(withSuccess("{\"output\":{\"task_id\":\"task-direct\"}}",MediaType.APPLICATION_JSON));
-        client.submit(java.util.List.of(new byte[]{1}),"精简",options);server.verify();
-    }    @Test void pollsSameRegionAndDoesNotResubmit() {
-        properties.setApiKey("test-secret");
-        properties.setModel("MiniMax-H3-Image");
+        client.submit(new Request(List.of(new byte[]{1}),"精简",options));server.verify();
+    }
+    @Test void pollsSameRegionAndDoesNotResubmit() {
         server.expect(requestTo("https://dashscope.aliyuncs.com/api/v1/tasks/task-1")).andExpect(method(HttpMethod.GET))
             .andRespond(withSuccess("{\"output\":{\"task_status\":\"RUNNING\"}}",MediaType.APPLICATION_JSON));
-        assertEquals("RUNNING",client.poll("task-1",client.base()).path("output").path("task_status").asText());
-        assertThrows(BusinessException.class,()->client.poll("task-1","https://other.test/api/v1")); server.verify();
+        assertEquals(Status.RUNNING,client.poll("task-1").status());
+        assertThrows(BusinessException.class,()->client.poll("../other")); server.verify();
     }
     @Test void missingKeyWrongEndpointAndProviderErrorsAreExplicitAndRedacted() {
-        assertThrows(BusinessException.class,()->client.submit(new byte[0],"x"));
-        properties.setApiKey("test-secret"); properties.setBaseUrl("https://dashscope.aliyuncs.com/compatible-mode/v1");
-        assertThrows(BusinessException.class,()->client.requireConfigured("qwen-image-3.0"));
-        properties.setBaseUrl("https://dashscope.aliyuncs.com/api/v1");
+        var request=new Request(List.of(new byte[0]),"x",new GenerationParameters(true, null));
+        var missing=model(client.base(),"");
+        var wrong=model("https://dashscope.aliyuncs.com/compatible-mode/v1","test-secret");
+        assertThrows(BusinessException.class,()->missing.submit(request));
+        assertThrows(BusinessException.class,wrong::requireConfigured);
         server.expect(anything()).andRespond(withStatus(HttpStatus.FORBIDDEN).body("secret-provider-debug"));
-        String error=assertThrows(BusinessException.class,()->client.submit(new byte[0],"x")).getMessage();
+        String error=assertThrows(BusinessException.class,()->client.submit(request)).getMessage();
         assertTrue(error.contains("权限")); assertFalse(error.contains("secret-provider-debug")); server.verify();
     }
 }

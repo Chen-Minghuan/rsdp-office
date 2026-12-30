@@ -33,8 +33,10 @@ class RenderFurnitureBindingsTest {
         assertEquals("",bindings.byFurnitureId("D").productReferenceId());
         assertEquals("空间左侧后侧",bindings.byFurnitureId("A").location());
         assertEquals(90,bindings.byFurnitureId("A").rotation());
-        String prompt=bindings.prompt();
-        assertTrue(prompt.contains("共4件家具"));assertTrue(prompt.contains("职员桌"));assertTrue(prompt.contains("访客椅"));assertTrue(prompt.contains("商品外观"));assertTrue(prompt.contains("位置、朝向和占地比例"));assertFalse(prompt.contains("90度"));assertTrue(prompt.contains("F1"));assertTrue(prompt.contains("P1"));
+        String prompt=bindings.prompt(false, false);
+        assertTrue(prompt.contains("P1外观使用数量为2件"));assertTrue(prompt.contains("职员桌"));assertTrue(prompt.contains("访客椅"));
+        assertTrue(prompt.contains("F1") && prompt.contains("F2") && prompt.contains("F3") && prompt.contains("F4"));
+        assertTrue(prompt.contains("未选款"));assertFalse(prompt.contains("90度"));
         assertEquals(4,bindings.manifest().size());
     }
     @Test void guideContainsExactlyOneVisibleLabelPerFurniture() throws Exception {

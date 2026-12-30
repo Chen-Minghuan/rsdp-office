@@ -4,7 +4,7 @@
 
 `src/` 为 Java 业务后端；`cad-parser/` 为独立的 .NET CAD 解析服务，统一归属后端目录。CAD 由 Docker 构建运行，接口为 `POST http://localhost:8091/parse`。
 
-图片/PDF 识别使用 `qwen3-vl-plus`，在 Java 启动环境中填写 `DASHSCOPE_API_KEY` 后重启；页码与完整配置见 [识别配置](../docs/vision-configuration.md)。未配置密钥不会返回演示空间。
+图片/PDF 识别通过 PR #145 的 OpenAI 兼容网关调用所选模型，默认 Qwen4-Max。在 Java 后端配置 `RSDP_RENDER_OPENAI_API_KEY` 后重启。页码与完整配置见 [识别配置](../docs/vision-configuration.md)。未配置密钥不会返回演示空间。
 
 ## 功能
 

@@ -67,4 +67,24 @@ class OfficeProjectSpaceStructureControllerTest {
             .andExpect(jsonPath("$.data.floors[0].zones[0].spaces[0]").value("会议室"));
         verify(parseService).parse(eq("OPRJ-1"), any(), eq("2-4"));
     }
+
+    @Test
+    void exposesFloorSpaceOrderEndpoint() throws Exception {
+        SpaceStructureService service = mock(SpaceStructureService.class);
+        SpaceStructureParseService parseService = mock(SpaceStructureParseService.class);
+        SpaceStructureDto dto = new SpaceStructureDto("OPRJ-1", List.of(
+            new SpaceStructureDto.Floor("OFLR-1", "1F", 0, List.of(), List.of(
+                new SpaceStructureDto.Space("OSP-2", "储物间", 0, "CZ-2"),
+                new SpaceStructureDto.Space("OSP-1", "会议室", 1, "CZ-1")))));
+        when(service.get("OPRJ-1")).thenReturn(dto);
+        MockMvc mvc = MockMvcBuilders.standaloneSetup(new OfficeProjectSpaceStructureController(service, parseService)).build();
+
+        mvc.perform(put("/api/v1/office/projects/OPRJ-1/space-structure/floors/OFLR-1/order")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"revision\":3,\"spaceIds\":[\"OSP-2\",\"OSP-1\"]}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.floors[0].ungroupedSpaces[0].name").value("储物间"))
+            .andExpect(jsonPath("$.data.floors[0].ungroupedSpaces[1].name").value("会议室"));
+        verify(service).reorderFloorSpaces("OPRJ-1", "OFLR-1", 3, List.of("OSP-2", "OSP-1"));
+    }
 }

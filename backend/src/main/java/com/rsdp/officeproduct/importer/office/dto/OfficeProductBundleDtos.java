@@ -17,7 +17,7 @@ public final class OfficeProductBundleDtos {
     public record Save(String name, int revision, List<Item> items) {}
     public record FavoriteSave(String scope, String projectId, Boolean selected) {}
     public record FavoriteState(String bundleId, String scope, String projectId, boolean selected) {}
-    public record RenderSave(String clientChangeId, int bundleRevision, String prompt, String style, String angle, String lighting) {}
+    public record RenderSave(String clientChangeId, int bundleRevision, String model, String prompt, String style, String angle, String lighting) {}
     public record RenderState(String renderId, String bundleId, int bundleRevision, String status, String clientChangeId,
                               String prompt, String style, String angle, String lighting, String imageUrl,
                               String errorMessage, boolean stale, java.time.LocalDateTime updatedAt) {}

@@ -22,16 +22,33 @@
 | [本机 Office 库清理](tasks/DB-003-local-office-cleanup.md) | 本机 24 张业务表、旧排版归档及备份恢复验证 |
 | [Office 读取性能](tasks/PERF-001-office-read-performance.md) | 项目预算异步加载、商品详情去重、选品目录回源合并和实测口径 |
 | [Office 批量查价和商品库分页](tasks/PERF-002-batch-prices-catalog-pagination.md) | 预算冷读、商品库分页、报价和权限验证 |
+| [效果图家具核价](tasks/PERF-005-render-prices.md) | 已选商品独立查价、前台恢复静默核验、公共商品并发核价 |
 | [款式推荐加载与本地运行恢复](tasks/PERF-003-recommendation-loading.md) | 运行 JAR 隔离、画布重复保存合并及超时重试 |
 | [楼层加载与商品目录并行](tasks/PERF-004-canvas-catalog-loading.md) | 画布先显示、目录失败重试、楼层隔离和首屏实测 |
 | [Office 角色、主号名额与授权设计](tasks/TENANT-004-office-role-model.md) | 表关系、20 个主号上限、主号逐人授权和存量迁移 |
 | [开发规范与流程](development.md) | 开始任务、实现、验证和交付如何执行，分支、提交、PR 与合并约定见 [Git 协作规范](development.md#9-git-协作规范) |
 | [进度表](status.md) | 当前实现到哪里，差距是什么，下一项做什么 |
 | [登录后办公空间展厅](tasks/HOME-001-office-homepage.md) | 全屏封面、滚动案例、工作台入口和系统管理员内容管理 |
-| [Qwen 图片/PDF 配置](vision-configuration.md) | 后端密钥、模型、地域地址、PDF 页码及识别边界 |
+| [图片/PDF 识别模型配置](vision-configuration.md) | 模型切换、后端密钥、PDF 页码及识别边界 |
 | [提示词 A/B/C/D 实验](tasks/RENDER-012-prompt-ab-experiment.md) | 完整/精简提示词、平面图贡献与 Prompt Extend 的对照实验 |
 | [MiniMax H3 空间效果图](tasks/RENDER-015-minimax-h3-image.md) | 多图生图、后台任务、历史记录兼容和本机验证 |
-| [TTAPI Nano Banana 3 效果图](tasks/RENDER-019-ttapi-nano-banana-3.md) | 生图模型选择、参考图、异步任务与联调记录 |
+| [TTAPI gemini-nano-banana-3 效果图](tasks/RENDER-019-ttapi-nano-banana-3.md) | 生图模型选择、参考图、异步任务与联调记录 |
+| [统一效果图提示词编译与提交](tasks/RENDER-030-unified-prompt-compiler.md) | 六种模式、图号与实际图片同源、正负向文本保存及协议透传 |
+| [Gemini 装修选品朝向核对](tasks/RENDER-031-decor-orientation.md) | 图4平面核对图、逐件使用朝向与历史三图兼容 |
+| [Gemini 装修选品软装引导](tasks/RENDER-032-gemini-soft-decor.md) | 绿植、墙饰、线性灯按勾选追加提示词，保留布局和商品约束 |
+| [Gemini 装修选品固定风格](tasks/RENDER-033-gemini-decor-style.md) | 浅灰商务、暖木自然的材质、色彩、光照及商品还原边界 |
+| [六模式结构化生图提示词](tasks/RENDER-034-structured-render-prompts.md) | 机位和前墙、饰面与软装策略、座椅逐件回退及真实配对初筛门槛 |
+| [Gemini 装修选品效果图商品框](tasks/RENDER-035-product-hotspots.md) | 同机位家具投影、成图定位审核、交互画布与商品快照 |
+| [商品定位与外观审核解耦](tasks/RENDER-036-product-location.md) | 独立定位、密集场景补查、分级展示与历史成图重新定位 |
+| [Gemini 4 Hydrogen 商品定位](tasks/RENDER-037-gemini-product-location.md) | 复用 Nano Banana 3 的 OpenAI 连接，独立识别商品位置 |
+| [效果图商品圆点与价格卡片](tasks/RENDER-038-product-markers.md) | 家具信息开关、悬停预览与点击锁定定位框、右键查看商品详情及标记避让 |
+| [软装预览即时反馈与后台生成](tasks/RENDER-039-background-decor.md) | 站内离页、后台备图与编译、自动查询和保存、收费前复核 |
+| [生图执行、交付与生成策略解耦](tasks/RENDER-028-generation-policy.md) | 协议声明、同步 URL 补下载、生成策略与历史快照兼容 |
+| [OpenAI 结果补下载](tasks/RENDER-027-openai-download-recovery.md) | 结果地址持久化、查询时补下载、次数和计费边界 |
+| [后台生图共享调度器](tasks/RENDER-026-shared-render-scheduler.md) | 单 JVM 并发、按模型限额、有界等待和超时处理 |
+| [生图协议与供应商解耦](tasks/RENDER-025-image-protocols.md) | OpenAI 中转与 TTAPI 专用协议、旧配置迁移、图片下载策略 |
+| [生图模型独立实例](tasks/RENDER-024-image-model-instances.md) | 按协议分组、同名模型多地址、能力隔离、历史任务与迁移 |
+| [生图模型统一接入层（历史）](tasks/RENDER-023-image-model-adapter.md) | 初版模型注册、协议适配、能力配置、提示词资源和验证记录 |
 | [单图软装预览](tasks/RENDER-021-decor-render.md) | 固定机位装修底图、软装选项与实景排版对照 |
 | [按已选规格准备效果图](tasks/RENDER-020-selected-product-input-cache.md) | 商品快照、参考图缓存、权限校验与目录超时回归 |
 | [Qwen 保留排版与逐件审核](tasks/RENDER-022-qwen-preserve-layout.md) | 固定机位、桌面分缝和成图结构审核 |
@@ -117,7 +134,7 @@
 | [空间编辑入房与方案回归](tasks/FLOW-009-room-editing-regressions.md) | 房间方案操作、重叠确认、底图摆位与切换反馈 |
 | [房间方案 Plan C](tasks/FLOW-010-plan-c.md) | 房间 Plan A/B/C 顺序创建、当前方案复制、三槽对比、确认锁定与旧数据兼容 |
 | [楼层树下切换空间](tasks/LAYOUT-009-design-space-switcher.md) | 楼层下空间列表/折叠、前后选择、排版状态、家具保留与单空间隔离 |
-| [从空间编辑进入产品画布](tasks/SE-020-enter-product-canvas.md) | 整层/选品步骤/顶部导航接入产品画布占位页，后续产品画布功能待开发 |
+| [从空间编辑进入产品画布](tasks/SE-020-enter-product-canvas.md) | 整层/选品步骤/顶部导航进入产品画布，内联复用交互式 3D 白模与选品链路 |
 | [补产品画布内容与方案上下文](tasks/SE-R10-product-canvas-context.md) | 产品画布真实内容、项目/楼层/房间/方案上下文、刷新与返回、四态门禁与后端正式选品校验 |
 | [单件家具锁定与样式粘贴](tasks/SE-R09-furniture-lock-style.md) | 单件锁定可选中查看、拦截拖动/删除/批量变换并可撤销刷新；样式复制粘贴只改约定字段、占地失败保留原对象 |
 | [家具阵列与帮助菜单](tasks/SE-R11-furniture-array-and-help.md) | 家具行列阵列（默认横0纵800、打开即实时虚线预览）预览与提交一致、可撤销；帮助菜单打开真实快捷键/帮助中心/教程/反馈内容（通用图元与对齐已按用户要求撤销） |
@@ -190,18 +207,19 @@ pnpm dev --port 3001
 
 ## 页面与流程
 
-顶部导航为「产品库、项目工作台、空间编辑、提案册、全案清单」，右侧为用户信息入口；顶栏不显示项目/楼层上下文、图纸文件名、空间模板入口或项目导航展开按钮。工作台进入当前项目总览，可返回列表切换项目。创建项目后进入首层项目总览并上传识别图纸。侧栏保留项目与楼层树、导入记录和按权限显示的账号操作，窄屏可折叠。
+顶部导航为「产品库、项目工作台、空间编辑、产品画布、提案册、全案清单」，右侧为用户信息入口；顶栏不显示项目/楼层上下文、图纸文件名、空间模板入口或项目导航展开按钮。工作台进入当前项目总览，可返回列表切换项目。创建项目后进入首层项目总览并上传识别图纸。侧栏保留项目与楼层树、导入记录和按权限显示的账号操作，窄屏可折叠。
 
 | 步骤 | 页面 | 路由 | 说明 |
 |---|---|---|---|
 | 1 | 项目工作台 | `/workspace/project-bench`、`?view=overview&floorId=…` | 分别进入项目列表和当前楼层总览；带楼层 `floorId` 的旧 `?floorId=…`、`?view=drawing` 地址重定向到对应楼层总览，仅 `?view=drawing` 回到项目列表。CAD/PDF/PNG 在总览逐层上传，默认手动点击「识别图纸」，PDF 可选页 |
 | 2 | 空间编辑 | `/canvas?floorId=…` | 空间核对、毫米编辑、比例校准、空间模板及排版入口；楼层图纸识别进行中只显示识别状态，不显示画布；产品选型复用 `/canvas?mode=design&view=products&floorId=…&zoneId=…` |
-| 3 | 提案册 | `/proposal-book?floorId=…` | 查看当前楼层方案与提案内容 |
-| 4 | 全案清单 | `/proposal?floorId=…` | 查看当前楼层的家具配置、数量与报价，核对选品后确认方案 |
+| 3 | 产品画布 | `/product-canvas?floorId=…&zoneId=…` | 默认进入 3D 编辑，确认视角后切至 `render=concept`；产品选型的正式生成与记录进入 `render=formal`，可带 `previewId` 定位历史图。刷新保留预览，沿用空间复核和只读限制 |
+| 4 | 提案册 | `/proposal-book?floorId=…` | 查看当前楼层方案与提案内容 |
+| 5 | 全案清单 | `/proposal?floorId=…` | 查看当前楼层的家具配置、数量与报价，核对选品后确认方案 |
 
-旧地址 `/` 会跳转到项目工作台项目列表；携带 `floorId` 时进入对应楼层总览。空间总览与布局选品共用 `pages/canvas.vue`，通过 `mode` 查询参数切换工作模式。旧 `/spatial-canvas` 地址转到 `/canvas`。
+旧地址 `/` 会跳转到项目工作台项目列表；携带 `floorId` 时进入对应楼层总览。空间总览与布局选品共用 `pages/canvas.vue`，通过 `mode` 查询参数切换工作模式；独立 `pages/product-canvas.vue` 复用同一 `WhiteModelPreview` 和 Office 画布数据。旧 `/spatial-canvas` 地址转到 `/canvas`。
 
-切换项目或楼层后，顶部三个设计入口使用新楼层 ID。界面在新楼层加载完成后显示空间和清单。旧的无 `floorId` 地址继续使用当前选中楼层。
+切换项目或楼层后，顶部各设计入口使用新楼层 ID。界面在新楼层加载完成后显示空间和清单。旧的无 `floorId` 地址继续使用当前选中楼层。
 
 - **空间核对**：`SpaceReview` / `SpatialCanvas` 共用来源到世界、世界到屏幕变换；左侧紧凑空间项与画布、右侧属性联动，双击空间名或在右侧点击“编辑”可改名，尺寸、净面积、复核状态与比例校准集中在右侧维护。仅选中空间显示顶点和真实尺寸，底图细节保留。识别候选/重叠疑点以提示行标记；空间复核状态徽标统一为「需修正 / 待复核 / 可用 / 复核失效」，全部空间确认复核（单个或「一键复核」）后才能进入家具排版；未知比例或不可计算轮廓仍需先处理。前端入口/刷新与后端保存使用相同规则，复核凭据只能由服务端签发。
 - **单空间设计**：画布只显示当前房间真实轮廓、归属家具及局部标注/参考图；整层底图、其他房间和无归属内容留在总览。自动居中适屏，切换、缩放及调整视口不改变几何或家具归属；已校准尺寸显示毫米。右侧三段式工作台提供「自动布局 / 产品选型 / 款式推荐」：自动布局按识别房间类型和多选功能品类生成组合排版（推荐不限制后续选品，单选保留原排布，多选按组合而非尽量排满）；产品选型提供完整内置/自定义图例和手动摆放，已排家具在画布中调整；确认后再按模块真实尺寸匹配商品。柱、门洞净空、窗和禁放区统一在设计画布工具栏的「建筑标注」中创建和编辑，空间总览保留显示但不再提供编辑入口；通道通过相邻“通道”图标添加，列表默认折叠且单条展开，点击「复制并放置」后连续点击放置，也可通过快捷键或「再次粘贴」复用快照，Esc 或右键取消；排版继续共用同一份约束。

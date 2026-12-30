@@ -9,6 +9,7 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.office.dto.OfficeSpaceCategory;
+import com.rsdp.officeproduct.importer.office.dto.CanvasCartTransaction;
 import com.rsdp.officeproduct.importer.office.entity.OfficeCanvas;
 import com.rsdp.officeproduct.importer.office.entity.OfficeCart;
 import com.rsdp.officeproduct.importer.office.entity.OfficeDesignFloor;
@@ -72,6 +73,99 @@ public class SpaceStructureCanvasSynchronizer {
         this.workspaceLocks = workspaceLocks;
         this.objectMapper = objectMapper;
         this.floorModeService = floorModeService;
+    }
+
+    // 识别覆盖和撤销均在画布事务的楼层锁内执行。
+    List<CanvasCartTransaction.StructureSpace> prepareStructureChange(String floorId, Integer expectedRevision,
+            CanvasCartTransaction.StructureRestore restore, JsonNode objects) {
+        OfficeDesignFloor floor = floorMapper.selectById(floorId);
+        String projectId = floor.getProjectId();
+        if (SpaceFloorModeService.DOCUMENT_MANUAL.equals(floorModeService.modeOf(floorId))) {
+            throw new BusinessException("文档手画楼层不能替换结构空间");
+        }
+        if (restore == null && (expectedRevision == null
+            || !expectedRevision.equals(projectMapper.readSpaceStructureRevision(projectId)))) {
+            throw new BusinessException(409, "空间结构已更新，请重新确认覆盖");
+        }
+        var previous = structureSpaces(floor);
+        if (restore != null) {
+            if (!previous.equals(restore.expectedSpaces())) {
+                throw new BusinessException(409, "楼层空间结构已变化，无法恢复先前结构");
+            }
+            validateRestoredSpaces(floor, restore.spaces(), objects);
+        }
+        return previous;
+    }
+
+    CanvasCartTransaction.StructureChange applyStructureChange(String floorId, Set<String> renamedZones,
+            List<CanvasCartTransaction.StructureSpace> previous, CanvasCartTransaction.StructureRestore restore) {
+        OfficeDesignFloor floor = floorMapper.selectById(floorId);
+        String projectId = floor.getProjectId();
+        if (restore == null) {
+            List<OfficeCanvas> latest = canvasMapper.selectLatestByFloorIds(List.of(floorId));
+            List<CanvasZone> zones = latest.isEmpty() ? List.of() : readCanvasZones(floorId, latest.getFirst().getObjectsJson());
+            if (zones == null || zones.stream().noneMatch(CanvasZone::recognized)) {
+                throw new BusinessException("当前识别结果没有可替换的空间");
+            }
+        }
+        spaceMapper.delete(floorSpaces(floor));
+        LocalDateTime now = LocalDateTime.now();
+        if (restore == null) {
+            syncFloorFromCanvas(floorId, false, renamedZones);
+        } else {
+            for (var space : restore.spaces()) {
+                var row = new OfficeProjectSpace();
+                row.setSpaceId(space.spaceId());
+                row.setProjectId(projectId);
+                row.setFloorId(floorId);
+                row.setZoneId(space.zoneId());
+                row.setName(space.name());
+                row.setSortOrder(space.sortOrder());
+                row.setCanvasZoneId(space.canvasZoneId());
+                row.setFunctionalZone(space.functionalZone());
+                row.setCreatedAt(now);
+                row.setUpdatedAt(now);
+                spaceMapper.insert(row);
+            }
+        }
+        projectMapper.bumpSpaceStructureRevision(projectId, now);
+        return new CanvasCartTransaction.StructureChange(previous, structureSpaces(floor));
+    }
+
+    private void validateRestoredSpaces(OfficeDesignFloor floor, List<CanvasCartTransaction.StructureSpace> spaces, JsonNode objects) {
+        if (spaces == null || !objects.isArray()) throw new BusinessException("空间结构撤销快照无效");
+        var canvasIds = new HashSet<String>();
+        for (JsonNode object : objects) {
+            if ("zone".equals(object.path("kind").asText())) canvasIds.add(object.path("id").asText());
+        }
+        var legacyZoneIds = new HashSet<>(spaceMapper.legacyZoneIds(floor.getProjectId(), floor.getFloorId()));
+        var ids = new HashSet<String>();
+        var names = new HashSet<String>();
+        var bindings = new HashSet<String>();
+        var archivedNames = floorMapper.spaceCategoryRulesForFloor(floor.getFloorId()).stream()
+            .filter(rule -> !rule.available()).map(rule -> SpaceFunctionalZones.CUSTOM_PREFIX + rule.name()).collect(Collectors.toSet());
+        for (var space : spaces) {
+            if (space == null || !StringUtils.hasText(space.spaceId()) || space.spaceId().length() > 64 || !ids.add(space.spaceId())
+                || !StringUtils.hasText(space.name()) || space.name().length() > MAX_SPACE_NAME_LENGTH || !names.add(nameKey(space.name()))
+                || space.sortOrder() == null || space.sortOrder() < 0
+                || space.zoneId() != null && !legacyZoneIds.contains(space.zoneId())
+                || space.canvasZoneId() != null && (!canvasIds.contains(space.canvasZoneId()) || !bindings.add(space.canvasZoneId()))
+                || space.functionalZone() != null && (SpaceFunctionalZones.normalize(space.functionalZone()) == null
+                    || archivedNames.contains(space.functionalZone()))) {
+                throw new BusinessException(409, "空间结构撤销快照与当前楼层不一致");
+            }
+        }
+    }
+
+    private QueryWrapper<OfficeProjectSpace> floorSpaces(OfficeDesignFloor floor) {
+        return new QueryWrapper<OfficeProjectSpace>().eq("project_id", floor.getProjectId()).eq("floor_id", floor.getFloorId());
+    }
+
+    private List<CanvasCartTransaction.StructureSpace> structureSpaces(OfficeDesignFloor floor) {
+        return spaceMapper.selectList(floorSpaces(floor).orderByAsc("sort_order").orderByAsc("space_id")).stream()
+            .map(space -> new CanvasCartTransaction.StructureSpace(space.getSpaceId(), space.getZoneId(), space.getName(),
+                space.getSortOrder(), space.getCanvasZoneId(), space.getFunctionalZone()))
+            .toList();
     }
 
     @Transactional
@@ -201,27 +295,24 @@ public class SpaceStructureCanvasSynchronizer {
                 row.setName(tempName);
             }
         }
-        int canvasIndex = 0;
+        int nextSortOrder = treeSpaces.stream().map(OfficeProjectSpace::getSortOrder)
+            .filter(Objects::nonNull).mapToInt(Integer::intValue).max().orElse(-1) + 1;
         for (CanvasZone zone : canvasById.values()) {
             OfficeProjectSpace row = matched.get(zone.id());
             if (row == null) continue;
             String finalName = finalNames.get(zone.id());
             String desiredFunctionalZone = desiredFunctionalZone(zone);
-            int desiredSortOrder = canvasIndex;
             boolean rowChanged = !Objects.equals(row.getName(), finalName)
                 || !Objects.equals(row.getCanvasZoneId(), zone.id())
-                || !Objects.equals(row.getFunctionalZone(), desiredFunctionalZone)
-                || !Objects.equals(row.getSortOrder(), desiredSortOrder);
+                || !Objects.equals(row.getFunctionalZone(), desiredFunctionalZone);
             row.setName(finalName);
             row.setCanvasZoneId(zone.id());
             row.setFunctionalZone(desiredFunctionalZone);
-            row.setSortOrder(desiredSortOrder);
             if (rowChanged) {
                 row.setUpdatedAt(now);
                 spaceMapper.updateById(row);
                 changed = true;
             }
-            canvasIndex++;
         }
         if (!documentManual) {
             for (CanvasZone zone : canvasById.values()) {
@@ -236,7 +327,7 @@ public class SpaceStructureCanvasSynchronizer {
                 created.setZoneId(null);
                 created.setFunctionalZone(desiredFunctionalZone(zone));
                 created.setName(name);
-                created.setSortOrder(canvasIndex++);
+                created.setSortOrder(nextSortOrder++);
                 created.setCanvasZoneId(zone.id());
                 created.setCreatedAt(now);
                 created.setUpdatedAt(now);
