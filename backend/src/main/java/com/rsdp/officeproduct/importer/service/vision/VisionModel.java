@@ -1,6 +1,6 @@
 package com.rsdp.officeproduct.importer.service.vision;
 
-import java.net.URI;
+import com.rsdp.officeproduct.importer.config.ModelEndpoint;
 import java.util.Objects;
 
 public interface VisionModel {
@@ -16,14 +16,7 @@ public interface VisionModel {
         }
 
         boolean available() {
-            if (!enabled || apiKey.isBlank()) return false;
-            try {
-                var uri = URI.create(baseUrl);
-                return "https".equals(uri.getScheme()) && uri.getHost() != null && uri.getUserInfo() == null
-                    && uri.getQuery() == null && uri.getFragment() == null;
-            } catch (IllegalArgumentException invalid) {
-                return false;
-            }
+            return enabled && !apiKey.isBlank() && ModelEndpoint.validHttps(baseUrl);
         }
 
         @Override public String toString() { return "VisionModel[" + protocol + ":" + id + "]"; }

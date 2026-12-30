@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.EnumSet;
 import static com.rsdp.officeproduct.importer.office.service.RenderGenerationImages.ImageRole.*;
+import static com.rsdp.officeproduct.importer.office.service.RenderPromptCompiler.text;
 
 final class RenderImagePrompt {
     private static final String INSTANCE = PromptResources.load("prompts/render/instance-guide.md").strip();
@@ -72,25 +73,24 @@ final class RenderImagePrompt {
     String boardLabels() { return String.join("、", boards.values()); }
 
     String description(RenderPromptContext context) {
-        if (context.mode() == RenderPromptMode.DECOR_SINGLE) return guide() + "是唯一的装修底图，以图中空间、示意家具和已有软装为准。";
+        if (context.mode() == RenderPromptMode.DECOR_SINGLE) return text("image.single", guide());
         var text = new StringBuilder();
         if (context.mode() == RenderPromptMode.TECHNICAL) text.append(TECHNICAL.formatted(guide(), plan()));
-        else if (binding() != null) text.append(guide()).append("为装修底图，提供房间结构、家具投影和已有软装位置。");
-        else text.append(guide()).append("提供房间结构和家具的立体布局。");
+        else if (binding() != null) text.append(text("image.decorGuide", guide()));
+        else text.append(text("image.threeGuide", guide()));
         if (labels.containsKey(INSTANCE_LAYOUT_GUIDE)) {
             text.append(INSTANCE.formatted(guide(), labels.get(INSTANCE_LAYOUT_GUIDE)));
-            if (!boards.isEmpty()) text.append("逐个把").append(boardLabels()).append("的指定款式覆盖到").append(guide()).append("中原有家具的投影上。");
+            if (!boards.isEmpty()) text.append(text("image.boardOverlay", boardLabels(), guide()));
         } else if (binding() != null) {
-            text.append(binding()).append("与").append(guide()).append("使用相同机位，按").append(binding()).append("的实例编号定位家具并区分款式。");
+            text.append(text("image.bindingGuide", binding(), guide(), binding()));
         } else if (plan() != null && context.mode() != RenderPromptMode.TECHNICAL) {
-            text.append(plan()).append(labels.containsKey(SEMANTIC_PLAN) ? "是平面实例图，核对F编号、数量和地面排列。" : "是无编号平面图，核对家具数量和地面排列。");
+            text.append(text(labels.containsKey(SEMANTIC_PLAN) ? "image.semanticPlan" : "image.cleanPlan", plan()));
         }
         if (binding() == null && (plan() != null || labels.containsKey(INSTANCE_LAYOUT_GUIDE))) {
-            text.append("平面方向标记仅表示布局旋转，不指定家具正面、坐人侧或柜门开启侧。");
+            text.append(text("image.planRotation"));
         }
-        if (!boards.isEmpty()) text.append('\n').append(boardLabels()).append("为商品参考板，只提供对应P商品的外观，不决定数量、位置、机位或摆放朝向。");
-        if (context.decorOrientationPlan()) text.append('\n').append(plan()).append("是当前空间的俯视平面核对图，按相同F编号逐件对应").append(binding())
-            .append("，确定地面位置、实际使用朝向和相互关系。").append(boardLabels()).append("中的商品拍摄角度不代表摆放朝向。");
+        if (!boards.isEmpty()) text.append('\n').append(text("image.productBoards", boardLabels()));
+        if (context.decorOrientationPlan()) text.append('\n').append(text("image.orientationPlan", plan(), binding(), boardLabels()));
         return text.toString();
     }
 }

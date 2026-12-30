@@ -57,6 +57,14 @@ public interface RenderImageModel extends AutoCloseable {
 
     enum Extension { DIRECT, AUTOMATIC, NONE }
     enum Status { PENDING, RUNNING, SUCCEEDED, FAILED, CANCELED, UNKNOWN }
+    final class GatewayFailure extends BusinessException {
+        private final String requestId;
+        public GatewayFailure(String message, String requestId) {
+            super(message);
+            this.requestId = Result.safeRequestId(requestId);
+        }
+        public String requestId() { return requestId; }
+    }
     record Capabilities(boolean fixedScene, boolean decoration, boolean decorProducts, boolean preserveLayout,
                         boolean instanceAudit, Extension promptExtend, boolean seed, int maxReferences) {
         public void validate(GenerationParameters parameters) {
@@ -77,6 +85,12 @@ public interface RenderImageModel extends AutoCloseable {
         }
     }
     record Result(Status status, String taskId, String requestId, byte[] png, String imageUrl) {
+        public Result {
+            requestId = safeRequestId(requestId);
+        }
+        public static String safeRequestId(String value) {
+            return value != null && value.matches("[A-Za-z0-9_.:-]{1,128}") ? value : null;
+        }
         public DeliveryType deliveryType() {
             if (status != Status.SUCCEEDED) return DeliveryType.NONE;
             if (png != null) return DeliveryType.INLINE_PNG;

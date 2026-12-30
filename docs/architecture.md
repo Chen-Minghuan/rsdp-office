@@ -241,7 +241,7 @@ Y 轴方向、平移、缩放、旋转使用明确可逆变换处理，不能各
 
 [RENDER-028](tasks/RENDER-028-generation-policy.md) 将协议执行方式与模型能力分开。Factory 声明 `LOCAL_SYNC` 或 `REMOTE_ASYNC`，以及是否支持延期下载；每次成功结果按实际内容区分内联 PNG 和远程 URL。目录和快照的 `capabilities.background` 由执行方式派生，兼容前端和历史审核，不用于调度。`RenderGenerationPolicy` 在幂等核对后按模型能力计算保留排版、固定机位、软装、提示词及参考图模式，生成实验清单。协议请求只接收图片、提示词和 `GenerationParameters(promptExtend, seed)`，不依赖业务实验参数。
 
-[RENDER-030](tasks/RENDER-030-unified-prompt-compiler.md) 在 `Plan` 上确定唯一内部 `RenderPromptMode`，不改变请求中的实验模式。`RenderGenerationImages` 按实际提交顺序派生字节、清单和编号；每张商品板携带自己的有序商品组。事实模块负责场景与商品数据，`RenderPromptCompiler.compile(RenderPromptContext)` 统一组装文本、应用工厂声明的 `PromptProtocol` 并检查最终长度。`RenderPreviewService` 在入库前保存编译结果，提交时从任务读取正向及可选负向文本，协议层按原生字段发送，不改写。私有存储及历史边界见[提示词保存](render-configuration.md#提示词编译与保存)。
+[RENDER-030](tasks/RENDER-030-unified-prompt-compiler.md) 在 `Plan` 上确定唯一内部 `RenderPromptMode`，不改变请求中的实验模式。`RenderGenerationImages` 按实际提交顺序派生字节、清单和编号；每张商品板携带自己的有序商品组。事实模块负责场景与商品数据，`RenderPromptCompiler.compile(RenderPromptContext)` 统一组装文本、应用工厂声明的 `PromptProtocol` 并检查最终长度。静态提示词位于 `resources/prompts/render/`；带键动态片段由 `PromptBundle` 从 `render-text.properties` 读取，内部仍通过 `PromptResources` 以 UTF-8 加载，Java 只填充业务变量。`RenderPreviewService` 在入库前保存编译结果，提交时从任务读取正向及可选负向文本，协议层按原生字段发送，不改写。私有存储及历史边界见[提示词保存](render-configuration.md#提示词编译与保存)。
 
 [RENDER-027](tasks/RENDER-027-openai-download-recovery.md) 的下载恢复仅用于支持延期下载的本地同步协议返回的 URL（当前为 OpenAI）。`RenderPreviewDownloads` 先提交 `DOWNLOAD_PENDING` 和私有结果地址，再领取 `DOWNLOADING`。成员详情查询可按退避时间重新领取，不调用供应商提交或远程任务查询。事务外下载到令牌命名的临时文件；行锁内核验令牌和租约后发布 PNG，提交 `SUCCEEDED` 后才审核。始终沿用原任务、模型路由和设计快照。详见[下载恢复规则](render-configuration.md#openai-结果补下载)。
 
@@ -539,6 +539,10 @@ v9 曾将带F的图1/图2送入生图；真实样本出现编号和椅子复制�
 生成 PNG 后，有投影清单的新任务在有界 `VisionTaskExecutors` 分别执行质量审核和定位。审核看结果图、F 图与商品板；定位仅看结果图、F 图及实例类型清单。`product-hotspots-v2` 中的 `VISION_FULL / VISION_REGION` 均来自实际成图，`identityStatus` 只表示 F 实例对应关系，不代表款式通过。IoU、中心偏移和面积比用于区分 `LOCATED` 与 `CANDIDATE`，不能用投影替代观察。密集场景按未解决目标所在象限补查，按裁切实际像素边界回映到 `IMAGE_1000`。无框、非法框与最终冲突只进清单。原始观察、请求统计和未展示原因见 [RENDER-036](tasks/RENDER-036-product-location.md)。
 
 `qualityRun / locationRun` 分别保存批次和截止时间，独立返回 `auditPending / locationPending`。任务写入按楼层、任务 ID 加锁，核对成功状态、结果地址、内容哈希、对应批次和截止时间，读取最新版 `snapshotJson` 后合并。手动重定位使用原任务的图片、F 编号图与家具绑定，成功后保留 `previousProductHotspots`，无新框时保留旧结果并记录失败原因。旧版 `VISION_VERIFIED` 照常可读。无定位快照的历史任务不自动计算。
+
+[RENDER-041](tasks/RENDER-041-model-access-hardening.md)：无投影时的普通审核也在事务外执行。锁内比对成图、内容哈希及成功状态，仅合并本次新增且未被并发更新的 `qualityAudit`、`instanceAudit`、`geometryAudit`；保留排版替代结果成对写入，不能覆盖新审核或定位。旧图缺少请求模型名或提示词模式时，仅用原 Nano Banana 实例 ID、装修来源、底图、对应编号图、商品板和可核对绑定判定资格，不推翻明确冲突的元数据。定位实例先解析再读图，读图失败保留已知诊断，不记录原始异常或伪造远程调用数据。
+
+排队的标准多图通过内存中的不可变上下文恢复原操作人，不在公开结果或幂等哈希中增加账号。领取后核对有序参考图摘要，事务外复核目录；正式任务检查全案，概念预览只检查目标空间已选商品。随后按楼层锁、任务行锁顺序核对编辑权限、目标设计、正式确认和执行租约，经核验才在事务外提交。单独变化的其他空间不使概念任务失效。已发出的请求不可撤回；迟到的结果沿用原快照及历史判断。
 
 图片与定位框 SVG 共用 viewport 和 zoom/pan transform。按家具实例 ID 锁定的框优先于悬停预览，独立于商品详情面板。圆点按成图观察框换算为屏幕像素，在框内避让。每个可见圆点默认附带一张价格卡片，跟随圆点移动并在可见区域内避让；隐藏卡片不改变圆点与定位框。均不换算为无限画布毫米，不写回项目和下游确认。无定位快照的历史任务与其他生图模式不渲染标记。
 

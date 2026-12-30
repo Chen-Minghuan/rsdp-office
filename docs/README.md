@@ -41,6 +41,7 @@
 | [Gemini 装修选品效果图商品框](tasks/RENDER-035-product-hotspots.md) | 同机位家具投影、成图定位审核、交互画布与商品快照 |
 | [商品定位与外观审核解耦](tasks/RENDER-036-product-location.md) | 独立定位、密集场景补查、分级展示与历史成图重新定位 |
 | [家具定位 Vision 模型接入](tasks/RENDER-040-vision-models.md) | 独立实例、协议适配、模型切换与旧生图网关兼容 |
+| [生图及商品定位接入层修复](tasks/RENDER-041-model-access-hardening.md) | 并发审核、收费前复核、结果解析、历史定位、诊断及提示词资源外置 |
 | [Gemini 4 Hydrogen 商品定位（历史）](tasks/RENDER-037-gemini-product-location.md) | 复用 Nano Banana 3 的 OpenAI 连接，独立识别商品位置 |
 | [效果图商品圆点与价格卡片](tasks/RENDER-038-product-markers.md) | 家具信息开关、悬停预览与点击锁定定位框、右键查看商品详情及标记避让 |
 | [软装预览即时反馈与后台生成](tasks/RENDER-039-background-decor.md) | 站内离页、后台备图与编译、自动查询和保存、收费前复核 |

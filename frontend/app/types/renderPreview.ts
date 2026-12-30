@@ -31,7 +31,31 @@ export interface RenderProductHotspots {
   validBoxCount?: number
   recoveredCount?: number
   reasonCounts?: Record<string, number>
-  requests?: Array<{ source: 'VISION_FULL' | 'VISION_REGION'; model?: string; providerRequestId?: string; rawBoxCount?: number; validBoxCount?: number; reason?: string }>
+  requests?: Array<{
+    source: 'VISION_FULL' | 'VISION_REGION'
+    modelId?: string
+    protocol?: string
+    requestedModel?: string
+    model?: string
+    providerRequestId?: string
+    targetCount?: number
+    maxTokens?: number
+    reasoningEffort?: string
+    elapsedMs?: number
+    httpStatus?: number
+    finishReason?: string
+    promptTokens?: number
+    completionTokens?: number
+    reasoningTokens?: number
+    returnedCount?: number
+    rawBoxCount?: number
+    validBoxCount?: number
+    cropPixels?: RenderImageBox
+    imageSize?: [number, number]
+    targets?: string[]
+    reason?: string
+  }>
+  reason?: string
   items: Array<{
     furnitureId: string
     furnitureReferenceId: string
@@ -62,7 +86,7 @@ export interface RenderPreviewRequest {
   zoneId: string
   canvasRevision: number
   confirmationId?: string
-  model?: string
+  model: string
   expectedSnapshot: RenderPreviewSnapshot
   style?: string
   view: 'AUTO' | 'ISOMETRIC' | 'INTERIOR'
@@ -232,6 +256,7 @@ export interface RenderPreview {
     version: string
     productHotspots?: RenderProductHotspots
     previousProductHotspots?: RenderProductHotspots
+    failedLocation?: RenderProductHotspots
     furnitureBindings?: Array<{ referenceId: string; furnitureId: string; type: string; location: string; centerX: number; centerY: number; rotation: number; productId: string; productReferenceId: string }>
     items: Array<{
       referenceId: string

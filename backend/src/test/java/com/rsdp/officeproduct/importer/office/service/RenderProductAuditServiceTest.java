@@ -88,7 +88,7 @@ class RenderProductAuditServiceTest {
         when(models.resolve(eq("studio"), any())).thenReturn(model);
         when(model.recognize(any())).thenReturn(new VisionResult(raw, "custom", "req", json.createObjectNode()));
         var locator = new RenderProductLocationService(models, hotspots, new RenderProperties());
-        java.util.function.Supplier<ObjectNode> resolve = () -> locator.locate(pending, new byte[]{1}, new byte[]{2}, Long.MAX_VALUE, "studio", json.createObjectNode());
+        java.util.function.Supplier<ObjectNode> resolve = () -> locator.locate(pending, () -> new byte[]{1}, () -> new byte[]{2}, Long.MAX_VALUE, "studio", json.createObjectNode());
         var verified = resolve.get();
         verify(model).recognize(argThat(request -> request.prompt().contains("resultBbox1000")));
         verifyNoInteractions(vision);

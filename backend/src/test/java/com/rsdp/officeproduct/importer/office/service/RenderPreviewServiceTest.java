@@ -194,6 +194,127 @@ class RenderPreviewServiceTest {
         preview.setUpdatedAt(LocalDateTime.now().minusMinutes(14));
     }
 
+    @ParameterizedTest
+    @CsvSource({"account", "permission", "room", "confirmation", "catalog", "product", "unrelated"})
+    void standardQueueRechecksBillingAndRestoresActor(String scenario) {
+        var input = request(MINI);
+        if (List.of("confirmation", "catalog").contains(scenario)) {
+            input.setConfirmationId("PROP-A");
+            when(confirmations.requireConfirmedScene("PROJECT", "ROOM", "PROP-A")).thenReturn(input.getExpectedSnapshot());
+        }
+        when(access.currentUserId()).thenReturn("original-id");
+        CurrentUserContext.set("original-actor");
+        try {
+            var created = service.create("PROJECT", input);
+            String id = created.path("previewId").asText();
+            assertFalse(created.toString().contains("original-"));
+            CurrentUserContext.set("other-worker");
+            when(access.currentUserId()).thenAnswer(call -> {
+                assertEquals("original-actor", CurrentUserContext.currentUsername());
+                return scenario.equals("account") ? "replacement" : "original-id";
+            });
+            switch (scenario) {
+                case "permission" -> doThrow(new com.rsdp.officeproduct.importer.common.AccessDeniedException("revoked"))
+                    .when(access).requireFloorPermission("PROJECT", OfficeProjectPermission.EDIT);
+                case "room" -> { ((ObjectNode)objects.get(1)).put("x",-5400); sync(); }
+                case "confirmation" -> doThrow(new BusinessException("expired")).when(confirmations).requireConfirmedScene("PROJECT","ROOM","PROP-A");
+                case "catalog" -> doThrow(new BusinessException(503,"unavailable")).when(office).checkProposalCatalog("PROJECT");
+                case "product" -> doThrow(new BusinessException(409,"removed")).when(products).recheckProducts(any());
+                case "unrelated" -> canvas.setRevision(4);
+            }
+            when(miniMax.submit(any())).thenReturn(Result.generated("req",new byte[]{1},null));
+            var worker = scheduledTask(id);
+            worker.run();
+            worker.run();
+            assertEquals("other-worker",CurrentUserContext.currentUsername());
+            boolean allowed = scenario.equals("unrelated");
+            verify(miniMax,times(allowed ? 1 : 0)).submit(any());
+            assertEquals(allowed ? "SUCCEEDED" : "FAILED",records.get(id).getStatus());
+        } finally { CurrentUserContext.clear(); }
+    }
+
+    @Test void expiredOrReplacedOwnerDoesNotSubmitOrOverwriteAnotherClaim() {
+        for (String scenario : List.of("expired", "replaced")) {
+            var input = request(MINI);
+            input.setClientChangeId(scenario);
+            String id = service.create("PROJECT",input).path("previewId").asText();
+            doAnswer(call -> {
+                var latest = records.get(id);
+                if (scenario.equals("expired")) doReturn(0).when(miniMax).leaseMinutes();
+                else latest.setStatus("RUNNING");
+                return null;
+            }).when(products).recheckProducts(any());
+            scheduledTask(id).run();
+            assertEquals(scenario.equals("expired") ? "FAILED" : "RUNNING",records.get(id).getStatus());
+        }
+        verify(miniMax,never()).submit(any());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"locationRun", "productHotspots", "qualityAudit", "hash", "image"})
+    void ordinaryAuditDoesNotReplaceConcurrentChanges(String change) throws Exception {
+        String id = service.create("PROJECT",request()).path("previewId").asText();
+        doAnswer(call -> {
+            var latest = new RenderPreview();
+            org.springframework.beans.BeanUtils.copyProperties(records.get(id),latest);
+            var snapshot = (ObjectNode)json.readTree(latest.getSnapshotJson());
+            if (change.equals("hash")) latest.setContentHash("changed");
+            else if (change.equals("image")) latest.setImageUrl("other.png");
+            else snapshot.withObject("/renderProductReferences").putObject(change).put("id","new");
+            latest.setSnapshotJson(snapshot.toString());
+            records.put(id,latest);
+            return json.createObjectNode().put("status","PASS");
+        }).when(productAudit).audit(any(),any(),anyList(),any(),any(),any(),anyBoolean());
+        service.get("PROJECT",id);
+        var refs = json.readTree(records.get(id).getSnapshotJson()).path("renderProductReferences");
+        if (change.equals("hash") || change.equals("image")) assertFalse(refs.has("qualityAudit"));
+        else {
+            assertEquals("new",refs.path(change).path("id").asText());
+            if (!change.equals("qualityAudit")) assertEquals("PASS",refs.at("/qualityAudit/status").asText());
+        }
+    }
+
+    @Test void legacyDecorUsesOriginalRolesAndBindingsWithoutNewMetadata() throws Exception {
+        ((ObjectNode)objects.get(1)).put("productId","SKU-1");
+        sync();
+        var snapshot = (ObjectNode) RenderPreviewScene.snapshot(objects,"ROOM");
+        var refs = snapshot.putObject("renderProductReferences");
+        refs.put("sourceType","decoratedThreeScene").put("bindingVersion","furniture-product-v2")
+            .put("bindingGuideUrl","/uploads/render-previews/f.png").put("guideUrl","/uploads/render-previews/base.png");
+        refs.putObject("decoration").put("theme","oak");
+        refs.set("furnitureBindings",json.readTree("""
+            [{"referenceId":"F1","furnitureId":"F1","productId":"SKU-1","productReferenceId":"P1","selectionStatus":"SELECTED"}]
+            """));
+        refs.set("generationImages",json.readTree("""
+            [{"role":"DECORATED_THREE_SCENE","url":"/uploads/render-previews/base.png"},
+             {"role":"FURNITURE_BINDING_GUIDE","url":"/uploads/render-previews/f.png"},
+             {"role":"PRODUCT_BOARD","url":"/uploads/render-previews/p.png"}]
+            """));
+        var entry = new RenderPreview();
+        entry.setProjectId("PROJECT"); entry.setPreviewId("old"); entry.setZoneId("ROOM"); entry.setModel(CHAT);
+        entry.setImageUrl("/uploads/render-previews/old.png"); entry.setStatus("SUCCEEDED");
+        records.put("old",entry);
+        for (String missing : List.of("bindingGuideUrl","furnitureBindings","generationImages")) {
+            var incomplete = snapshot.deepCopy();
+            incomplete.withObject("/renderProductReferences").remove(missing);
+            entry.setSnapshotJson(incomplete.toString());
+            assertThrows(BusinessException.class, () -> service.retryLocation("PROJECT","old"));
+        }
+        refs.putObject("promptMetadata").put("mode","DECOR_SINGLE");
+        entry.setSnapshotJson(snapshot.toString());
+        assertThrows(BusinessException.class, () -> service.retryLocation("PROJECT","old"));
+        refs.remove("promptMetadata");
+        entry.setModel(MINI);
+        entry.setSnapshotJson(snapshot.toString());
+        assertThrows(BusinessException.class, () -> service.retryLocation("PROJECT","old"));
+        entry.setModel(CHAT);
+        assertTrue(service.get("PROJECT","old").path("canRetryLocation").asBoolean());
+        verifyNoInteractions(visionTasks);
+        assertTrue(service.retryLocation("PROJECT","old").path("locationPending").asBoolean());
+        verify(visionTasks).executeJob(any());
+        verifyNoInteractions(productAudit);
+    }
+
     @Test void queuedTimeDoesNotConsumeExecutionLeaseAndOnlyOneWorkerCanClaim() throws Exception {
         var created = service.create("PROJECT", request(MINI));
         String id = created.path("previewId").asText();
@@ -930,7 +1051,7 @@ class RenderPreviewServiceTest {
         assertEquals("SUCCEEDED",ok.path("status").asText());
         assertEquals("/uploads/render-previews/banana-url.png",ok.path("imageUrl").asText());
 
-        when(openAi.submit(any())).thenThrow(new BusinessException("生图鉴权失败，请核对网关密钥和模型权限"));
+        when(openAi.submit(any())).thenThrow(new RenderImageModel.GatewayFailure("生图鉴权失败，请核对网关密钥和模型权限", "req-valid"));
         var failedRequest=request(CHAT);failedRequest.setView("AUTO");failedRequest.setClientChangeId("CHANGE-NB3-FAIL");
         var failedCreated=service.create("PROJECT",failedRequest);
         assertEquals("SUBMITTING",failedCreated.path("status").asText());
@@ -940,6 +1061,7 @@ class RenderPreviewServiceTest {
         var failed=service.get("PROJECT",failedCreated.path("previewId").asText());
         assertEquals("FAILED",failed.path("status").asText());
         assertEquals("生图鉴权失败，请核对网关密钥和模型权限",failed.path("errorMessage").asText());
+        assertEquals("req-valid",failed.path("providerRequestId").asText());
         assertEquals("FAILED",service.get("PROJECT",failedCreated.path("previewId").asText()).path("status").asText());
         verify(openAi,times(2)).submit(any());
         verify(openAi,never()).poll(anyString());
@@ -1648,11 +1770,11 @@ class RenderPreviewServiceTest {
     @Test void formalRenderRequiresCurrentConfirmationAndKeepsExpiredResultsHistorical() {
         var request = request();
         request.setConfirmationId("PROP-A");
-        when(confirmations.requireRenderScene("PROJECT", "ROOM", "PROP-A")).thenThrow(new BusinessException("方案已过期"));
+        when(confirmations.requireConfirmedScene("PROJECT", "ROOM", "PROP-A")).thenThrow(new BusinessException("方案已过期"));
         assertThrows(BusinessException.class, () -> service.create("PROJECT", request));
         verifyNoInteractions(provider);
 
-        doReturn(request.getExpectedSnapshot()).when(confirmations).requireRenderScene("PROJECT", "ROOM", "PROP-A");
+        doReturn(request.getExpectedSnapshot()).when(confirmations).requireConfirmedScene("PROJECT", "ROOM", "PROP-A");
         var now = LocalDateTime.now();
         when(confirmations.latest("PROJECT")).thenReturn(new OfficeProposalConfirmationService.Status("PROP-A", 3, now, true));
         var job = service.create("PROJECT", request);

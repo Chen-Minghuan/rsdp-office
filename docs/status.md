@@ -1,3 +1,5 @@
+2026-12-30 [RENDER-041 生图及商品定位接入层修复](tasks/RENDER-041-model-access-hardening.md) 已编码待真实验收，基线 `bc35fa08`，首轮修复 `77fe87b4`，两轴评审与测试补全为工作区。普通审核合并、收费前复核、网关错误、旧图定位和诊断保持原实现；本轮将剩余动态提示词片段外置到 classpath，并补充 URL 先于内联图的混合响应回归。JDK 21 全量 1362 项，1209 通过、153 跳过、0 失败、0 错误。前端构建、效果图两项及图纸识别一项模拟专项通过；既往隔离 PostgreSQL 2 项通过，模拟冒烟失败保留原记录。本轮 Compose 复核被权限检查拦截，未调用真实模型或部署。
+
 2026-12-30 [PR #147–#149 复审修复](tasks/PR-147-149-review-fixes.md) 家具复制与粘贴原子保存，下架商品副本回到待选品；原图识别加强底图权限、圆形碰撞和图例规格校验；组合生图支持状态版本保护和图片补下载，收藏部分取消后同步刷新。隔离数据库、定向模拟 UI 和构建结果见复审记录。
 
 2026-12-30 [CAT-026 两项 skill 自查、主干合并与最终验证](tasks/CAT-026-product-catalog-reference-layout.md) 修复组合 render 准备失效仍可能收费提交、同幂等键并发冲突、标签归一化计数及换号异步残留；组合、保存队列、收藏弹窗和轮询均按 `sessionGeneration` 隔离。合入 `upstream/main@bc35fa08` 后迁移统一 `RenderImageModel`：组合弹窗默认不选模型，`RenderSave.model` 必填；同步模型走共享调度器，异步任务按 `manifest_json.modelRoute` 和历史地址查询。最终 Java 全量 **1367 项，0 失败、0 错误，149 项环境门控跳过**；`pnpm build`、分页/图片纯函数及 `e2e:product-combos`、`e2e:workflows`、`e2e:product-filters`、`e2e:favorites-page`、`e2e:topbar-nav`、`e2e:auth-session`、最新 `.output` 的 `e2e:catalog-selection` 全部通过。UI 均为模拟 API；真实 PostgreSQL、真实账号、真实收费 provider 和业务验收未覆盖。交付分支 `hxy/product-catalog-ui`，[PR #149](https://github.com/Chen-Minghuan/rsdp-office/pull/149)。
@@ -8,7 +10,7 @@
 
 2026-12-29 [RECOMMEND-007 职员桌柜型筛选与外延柜商品推荐规则](tasks/RECOMMEND-007-staff-desk-external-cabinet-matching.md) 需求收敛为仅修改职员桌商品推荐与绑定：推荐区新增“全部柜型/无柜基础桌/活动柜或桌下柜/外伸侧柜”筛选，条件贯通普通推荐、款式排序和正式应用；外延柜商品采用严格 `>1400mm` 门槛，普通职员桌和活动柜桌不变，不改家具模块、主续、柜体选品槽位或 AI 提示。人员有效活动宽度约 `>=1000mm` 需要商品侧有效桌面/柜体占用资料，不能由含柜总宽伪造计算。已保存实施方案及[后续家具模块修订记录](project-knowledge/staff-workstation-module-revision-backlog.md)；当前只读调查和文档变更，未编码、未运行测试、未提交。
 
-2026-12-30 [RENDER-040 家具定位 Vision 模型接入](tasks/RENDER-040-vision-models.md) 已编码待验证（提交 `00f5f6fc` 加当前工作区评审修复）。整图、局部和历史重新定位可选择独立识图实例；留空保持旧网关规则。评审补齐了失败路径 `requests` 诊断（`modelId`/`reasoningEffort`/`elapsedMs` 及 `model` 回退请求名）并新增 5 项测试。JDK 21（需显式设置 `JAVA_HOME` 指向 JDK 21，本机默认 JDK 17 会导致 Maven 0 项运行）全量 1341 项，1189 通过、152 跳过、0 失败、0 错误；两份 Compose 五项定位环境变量传递验证通过。未调用真实模型，定位准确率待验收。
+2026-12-30 [RENDER-040 家具定位 Vision 模型接入](tasks/RENDER-040-vision-models.md) 已编码待验证（`00f5f6fc`、`9ba9a082` 经 [PR #146](https://github.com/Chen-Minghuan/rsdp-office/pull/146) 合入 `bc35fa08`）。整图、局部和历史重新定位可选择独立识图实例；留空保持旧网关规则。评审补齐了失败路径 `requests` 诊断（`modelId`/`reasoningEffort`/`elapsedMs` 及 `model` 回退请求名）并新增 5 项测试。JDK 21 全量 1341 项，1189 通过、152 跳过、0 失败、0 错误；两份 Compose 五项定位环境变量传递验证通过。未调用真实模型，定位准确率待验收。
 
 2026-12-29 本地 `main` 合入 [PR #145](https://github.com/Chen-Minghuan/rsdp-office/pull/145) 的产品画布和统一生图。保留 [RECOG-016](tasks/RECOG-016-drawing-model-selection.md#2026-12-29-合并-pr-145) 图纸识别模型切换及共用网关配置。Java 打包、前端构建、识别与效果图模拟回归及独立 PostgreSQL 升级验证通过。白模与模拟冒烟在 PR 单独版本复现相同失败。前后端已重启并完成本机检查。
 

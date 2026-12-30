@@ -17,6 +17,7 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 
 @Service
 @Slf4j
@@ -40,13 +41,21 @@ final class RenderProductLocationService {
         limits = properties.getProductHotspots();
     }
 
-    ObjectNode locate(ObjectNode pending, byte[] image, byte[] guide, long deadline, String renderId, JsonNode route) {
+    ObjectNode locate(ObjectNode pending, Supplier<byte[]> imageSource, Supplier<byte[]> guideSource,
+                      long deadline, String renderId, JsonNode route) {
         long started = System.nanoTime();
         var targets = pending.path("items");
         ObjectNode result;
         VisionModel model = null;
+        byte[] image, guide;
         try {
             model = models.resolve(renderId, route);
+            try {
+                image = imageSource.get();
+                guide = guideSource.get();
+            } catch (RuntimeException unreadable) {
+                throw new VisionFailure("UNAVAILABLE", JsonNodeFactory.instance.objectNode());
+            }
             result = hotspots.resolve(pending, request(model, targets, image, guide, Scope.VISION_FULL));
         } catch (VisionFailure failure) {
             result = RenderProductHotspotService.unavailable(pending, failure.report().path("reason").asText());
@@ -71,8 +80,7 @@ final class RenderProductLocationService {
             if (!node.hasNonNull("requestedModel")) node.put("requestedModel", settings.modelName());
         }
         if (!node.hasNonNull("reasoningEffort")) {
-            String effort = limits.getReasoningEffort();
-            node.put("reasoningEffort", effort == null || effort.isBlank() ? "off" : effort.strip().toLowerCase(Locale.ROOT));
+            node.put("reasoningEffort", VisionRequest.normalizeReasoningEffort(limits.getReasoningEffort()));
         }
         if (!node.has("elapsedMs")) node.put("elapsedMs", TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
         if (!node.hasNonNull("model")) node.put("model", node.path("requestedModel").asText(""));

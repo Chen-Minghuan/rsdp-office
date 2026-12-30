@@ -180,6 +180,11 @@ class OpenAiVisionModelTest {
     }
 
     @Test void normalizesReasoningEffortAndSettingsDefaults() {
+        assertEquals("medium", VisionRequest.normalizeReasoningEffort(" Medium "));
+        for (String address : List.of("https://relay.test/v1?foo", "https://user@relay.test", "https://relay.test/#fragment", "not a url")) {
+            assertFalse(new VisionModel.Settings("s","custom-vl",null,"openAI",address,"k",true).available());
+            assertFalse(new com.rsdp.officeproduct.importer.config.RenderProperties.Connection(address,"k").validHttps());
+        }
         assertEquals("off", new VisionRequest("p", images, 100, 0, null).reasoningEffort());
         assertEquals("off", new VisionRequest("p", images, 100, 0, "   ").reasoningEffort());
         assertEquals("high", new VisionRequest("p", images, 100, 0, " High ").reasoningEffort());

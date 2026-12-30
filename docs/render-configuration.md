@@ -19,6 +19,8 @@
 
 新任务分别发起一次 Qwen 质量审核、一次 Vision 整图定位；密集场景最多追加两次局部定位，可能增加视觉调用费用。`auditPending` 和 `locationPending` 独立轮询，截止时间为入队起 11 分钟，超时后不自动重试。队列满或识别不可用仍保留图片。历史任务不自动补算；在保有原始素材与绑定的任务上，由有编辑权限的用户点击工具栏「重新定位」（无商品画布时为图下「重新定位商品」）确认后，只触发定位调用，不生图、不审核。旧图缺投影时仅展示候选。成功可切换本次/上次结果，失败或无框保留已有有效结果。
 
+[RENDER-041](tasks/RENDER-041-model-access-hardening.md) 兼容缺少 `modelRoute.modelName` 或 `promptMetadata.mode` 的老记录：必须是原 `gemini-nano-banana-3`、装修选品来源、具备底图、匹配地址的编号图和商品板，并在重定位时校验原始家具与商品绑定。已明确为其他模型或模式、保留排版替代图不适用。仅读取旧素材，不批量修改历史记录。原图或编号图读取失败为 `UNAVAILABLE`，双图预检不通过为 `REQUEST_REJECTED`；保留已知实例、预算、推理参数、耗时，不填虚构的 HTTP 状态、请求 ID 或 Token 数。
+
 #### 家具定位 Vision 模型
 
 在 [application.yml](../backend/src/main/resources/application.yml) 的 `rsdp.vision.models.open-ai` 注册实例，`rsdp.render.product-hotspots.model-id` 选择实例。每个批次的整图与局部共用一个实例；历史重新定位按当前配置选择。Vision 实例不进入生图列表，也不更改图纸识别和 Qwen 审核。见 [RENDER-040](tasks/RENDER-040-vision-models.md)。
@@ -82,6 +84,8 @@ rsdp:
 ```
 
 `GET /api/v1/office/projects/{projectId}/render-previews/models` 返回 ID、显示名、格式和能力，不返回密钥或地址。`open-ai` 对外仍用 `openAI`。停用（`enabled: false`）或连接配置无效的模型不列入目录。可逐项设置 `max-references`、`decoration`、`decor-products`、`preserve-layout`、`instance-audit`、`seed`，省略时采用协议默认能力。重复 ID、缺少请求名、超出协议能力或旧的 `providers` 配置会阻止启动。新协议需增加类型化列表、注册入口及 `RenderImageModel` 和 Factory 实现。
+
+部署前检查生效能力（包含省略字段的协议默认值）：`preserve-layout=true` 要求 `instance-audit=true`；上游请求名 `gemini-nano-banana-3` 开启 `decor-products` 要求 `max-references` 至少为 4。冲突时启动失败，按错误中的实例 ID 和字段修正，不能靠静默关闭能力继续启动。默认配置无需修改，不回写历史能力快照。
 
 协议 Factory 必须声明 `executionMode()`：`LOCAL_SYNC` 使用本地共享调度器，`REMOTE_ASYNC` 提交远程任务后轮询。模型目录和快照保留 `capabilities.background`，前者为 `true`，后者为 `false`。同步协议若能按原路由安全重下图片，可声明 `supportsDeferredDownload()` 并实现受限下载；默认关闭。这些声明不是 YAML 配置项。详见 [RENDER-028](tasks/RENDER-028-generation-policy.md)。
 
@@ -157,6 +161,8 @@ OpenAI 兼容模式和 MiniMax 在单个 Java 进程内共享工作线程。新�
 
 等待队列按提交顺序挑选有额度的任务；额度用完的模型不阻塞其他模型。等待和执行均显示 `SUBMITTING`，快照 `generationTiming` 记录 `queuedAt`、`queueDeadlineAt`、`executionStartedAt` 和 `queueWaitMs`（毫秒）。排队不占用执行租约，领取后 OpenAI 为 10 分钟，MiniMax 为 12 分钟。队列已满、等待超时或参考图校验失败会返回 `FAILED`，不会向供应商提交。
 
+标准多图领取后复核原账号、编辑权限、参考图、目标空间与执行租约。正式生成复核全案目录和确认，概念预览仅核对目标空间已选商品（允许未选品，不因无关空间变动单独取消）。复核失败不提交生图，任务标为 `FAILED`；已经发送的供应商请求不可撤回。
+
 正常停机拒绝新任务并将等待任务标为失败，最多等待运行任务 30 秒；两套 Compose 为后端预留 40 秒停机时间。异常退出不会恢复内存队列，下次成员查询时按等待截止时间或执行租约处理。提交结果未知时应先核对供应商记录，不自动重试或切换模型。
 
 ### 百炼 Qwen
@@ -197,8 +203,8 @@ Compose 已传入生图配置并为默认图片目录配置独立持久卷。手
 
 | 方法 | 路径 | 行为 |
 | --- | --- | --- |
-| `POST` | 楼层路径 | 请求 `clientChangeId`、`zoneId`、`canvasRevision`、`expectedSnapshot`、`style`、`view`、`instructions`。可选 `model` 指定模型，正式生成另带 `confirmationId` |
-| `GET` | 楼层路径 + `/models` | 返回当前配置的可选模型与默认值，不调用生成服务 |
+| `POST` | 楼层路径 | 请求 `clientChangeId`、`zoneId`、`canvasRevision`、`expectedSnapshot`、`style`、`view`、`instructions`。`model` 必填，传模型实例 ID，正式生成另带 `confirmationId` |
+| `GET` | 楼层路径 + `/models` | 只返回实例 ID 列表 `models` 与能力目录 `options`；没有后端默认模型，不调用生成服务 |
 | `GET` | 楼层路径 + `?zoneId=…` | 最近 30 条当前空间的任务，含不可变快照；不触发收费生成 |
 | `GET` | 楼层路径 + `/{previewId}` | 项目成员查询进行中的百炼任务时会读取供应商状态，任务成功后下载并保存 PNG。MiniMax 查询本地后台任务状态。OpenAI 已有结果地址时可触发到期补下载。系统管理员巡查只读取已保存的任务状态、结果和审核记录 |
 
@@ -208,13 +214,15 @@ Compose 已传入生图配置并为默认图片目录配置独立持久卷。手
 百炼创建任务使用 `POST /api/v1/services/aigc/image-generation/generation`，带 `X-DashScope-Async: enable`；查询使用 `GET /api/v1/tasks/{task_id}`。v10 未选品时提交2张无编号布局参考图，已选品时追加1张商品参考板；三图模式单次最多12种商品。`n=1`、`size=1536*1024`，正式默认使用 `prompt_extend=true`、`prompt_extend_mode=direct`；实验回测可显式关闭自动改写。
 远程异步任务状态为 `SUBMITTING → PENDING/RUNNING → SUCCEEDED/FAILED`；服务端以工作区事务 advisory lock（按 projectId，与画布保存/选品共用）串行化同一提交，以任务行锁防止同时查询/保存结果。
 重复的 `clientChangeId` 和相同内容返回原任务；不同内容不能复用同一 ID。前端在会话存储保留结果不明的请求 ID；相同参数重试复用 ID。明确失败后按当前布局重试会创建新任务。
+
+首个可用模型仅为前端预选。旧会话存在结果未知且缺少模型 ID 的请求时不自动补选或重放；先核对历史和计费，重新选模并确认后才能新建收费任务。OpenAI 网关错误只返回本地分类提示，不回显上游正文；有效请求 ID 可用于平台核对。一次响应含多种图片交付形式时，优先保存首个可校验的内联图片，内联无效才使用同一响应中的合规 HTTPS 地址，不自动重新生图。
 连接超时可能已在供应商受理，页面会提示核对百炼记录；没有任务 ID 时无法查询或保证供应商侧去重，不自动重提交。
 
 ## 提示词编译与保存
 
 新任务由 `RenderGenerationPolicy` 确定完整技术、精简、固定机位、保留排版、单图软装或装修选品模式。提交给模型的图片、`generationImages` 清单和图号来自同一有序集合。只用于审核的平面图、编号图不参与生图编号；没有商品板的保留排版任务不引用商品板图号。原有 A/B/C/D/E 请求、商品数量限制和幂等规则不变。
 
-`render-prompt-v2` 在入库前按需编译任务、图片职责、不可变约束、空间与布局事实、家具与绑定、编辑优先级、风格、软装、偏好和输出要求。自动构图按实体墙表现；固定白模、保留排版、装修及新发起的旧 `ISOMETRIC` 请求锁定底图机位，保持已有淡化前墙，不凭空剖切。无商品板时不要求应用商品。OpenAI 兼容协议的横向 3:2 要求由编译器追加，最终文本与 MiniMax 一样按 32,000 个 Unicode 码点校验。其他协议保持原生尺寸或画幅参数。DashScope 的 `negative_prompt` 独立编译，禁止额外家具、重影和错误合并，不抑制合法同款。见 [RENDER-034](tasks/RENDER-034-structured-render-prompts.md)。
+`render-prompt-v2` 在入库前按需编译任务、图片职责、不可变约束、空间与布局事实、家具与绑定、编辑优先级、风格、软装、偏好和输出要求。静态模板统一位于 `backend/src/main/resources/prompts/render/`；带键短片段由 `PromptBundle` 从 [render-text.properties](../backend/src/main/resources/prompts/render/render-text.properties) 以 UTF-8 读取，Java 仅填充图号、房间、商品及勾选状态等业务变量。自动构图按实体墙表现；固定白模、保留排版、装修及新发起的旧 `ISOMETRIC` 请求锁定底图机位，保持已有淡化前墙，不凭空剖切。无商品板时不要求应用商品。OpenAI 兼容协议的横向 3:2 要求由编译器追加，最终文本与 MiniMax 一样按 32,000 个 Unicode 码点校验。其他协议保持原生尺寸或画幅参数。DashScope 的 `negative_prompt` 独立编译，禁止额外家具、重影和错误合并，不抑制合法同款。见 [RENDER-034](tasks/RENDER-034-structured-render-prompts.md)。
 
 `office_render_preview.prompt` 保存最终正向文本；新版软装先以空串占位，入队后编译，提交前与最终参考图快照原子写入。`snapshot_json.renderProductReferences.promptMetadata` 私有保存 `mode`、`version` 和可选的 `negativePrompt`。创建、详情与列表响应不公开这些内容或私有 `decorInput`。同步与后台提交都使用已存文本，供应商内部增强结果不在此列。旧任务不补写画幅或负向文本，查询、审核和补下载不重新编译，无需改表或新增配置。详见 [RENDER-030](tasks/RENDER-030-unified-prompt-compiler.md)。
 

@@ -9,7 +9,11 @@ public record VisionRequest(String systemPrompt, String prompt, List<byte[]> png
         systemPrompt = systemPrompt == null ? "" : systemPrompt;
         pngImages = List.copyOf(pngImages);
         imageMimeTypes = imageMimeTypes == null ? List.of() : List.copyOf(imageMimeTypes);
-        reasoningEffort = reasoningEffort == null || reasoningEffort.isBlank() ? "off" : reasoningEffort.strip().toLowerCase(Locale.ROOT);
+        reasoningEffort = normalizeReasoningEffort(reasoningEffort);
+    }
+
+    public static String normalizeReasoningEffort(String value) {
+        return value == null || value.isBlank() ? "off" : value.strip().toLowerCase(Locale.ROOT);
     }
 
     public VisionRequest(String prompt, List<byte[]> pngImages, int maxTokens, double temperature, String reasoningEffort) {

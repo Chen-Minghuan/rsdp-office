@@ -19,7 +19,8 @@ import static org.junit.jupiter.api.Assertions.*;
 class OpenAiImageClientTest {
     private static final String MODEL = "gemini-nano-banana-3";
     private final OpenAiImageClient client = new OpenAiImageClient(
-        new Connection("https://ai2.tokenspace.net.cn", " test-relay "), new ObjectMapper());
+        new Connection("https://ai2.tokenspace.net.cn", " test-relay "), new ObjectMapper(),
+        List.of("ai2.tokenspace.net.cn", "cdn.example.test", "relay.test")::contains);
 
     @AfterEach void close() { client.close(); }
 
@@ -94,6 +95,35 @@ class OpenAiImageClientTest {
         assertNotNull(fromB64Json.png());
     }
 
+    @Test void prefersValidInlineAcrossNodesAndFallsBackToUrl() throws Exception {
+        String encoded = Base64.getEncoder().encodeToString(jpeg(9, 6));
+        String remote = "https://relay.test/expired.png";
+        for (String body : List.of(
+            "{\"data\":[{\"url\":\"" + remote + "\",\"b64_json\":\"" + encoded + "\"}]}",
+            "{\"choices\":[{\"message\":{\"content\":\"" + remote + "\"}}],\"data\":[{}, {\"inline_data\":{\"data\":\"" + encoded + "\"}}]}",
+            "{\"choices\":[{\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"" + remote + "\"},{\"type\":\"text\",\"text\":\"data:image/jpeg;base64," + encoded + "\"}]}}]}",
+            "{\"choices\":[{\"message\":{\"content\":\"![img](" + remote + ") data:image/jpeg;base64," + encoded + "\"}}]}")) {
+            var result = client.decodeOpenAi(200, body.getBytes(StandardCharsets.UTF_8), null);
+            assertNotNull(result.png());
+            assertNull(result.imageUrl());
+        }
+        var fallback = client.decodeOpenAi(200, ("{\"data\":[{\"b64_json\":\"broken\",\"url\":\"https://elsewhere.test/image\"},{\"url\":\"" + remote + "\"}]}")
+            .getBytes(StandardCharsets.UTF_8), null);
+        assertEquals(remote, fallback.imageUrl());
+    }
+
+    @Test void rejectsUnsafeRequestIdsAndNeverEchoesGatewayDetails() {
+        String detail = "private-prompt https://relay.test/image?signature=private";
+        byte[] body = ("{\"error\":{\"message\":\"" + detail + "\"}}").getBytes(StandardCharsets.UTF_8);
+        for (int status : List.of(200, 400, 413, 422, 500, 502)) {
+            var failure = assertThrows(BusinessException.class, () -> client.decodeOpenAi(status,body,null));
+            assertFalse(failure.getMessage().contains("private"));
+        }
+        var invalid = ("{\"id\":\"" + detail + "\",\"data\":[{\"url\":\"https://relay.test/img\"}]}").getBytes(StandardCharsets.UTF_8);
+        assertEquals("valid-request_1", client.decodeOpenAi(200,invalid,"valid-request_1").requestId());
+        assertNull(client.decodeOpenAi(200,invalid,"x".repeat(129)).requestId());
+    }
+
     @Test void rejectsHtmlErrorStatusesAndTextOnlyResponses() {
         var html = assertThrows(BusinessException.class, () -> client.decodeOpenAi(200, "<!doctype html><html></html>".getBytes(StandardCharsets.UTF_8), null));
         assertTrue(html.getMessage().contains("OpenAI"));
@@ -103,11 +133,13 @@ class OpenAiImageClientTest {
 
         var badRequest = assertThrows(BusinessException.class, () -> client.decodeOpenAi(400,
             "{\"error\":{\"message\":\"model not allowed\"}}".getBytes(StandardCharsets.UTF_8), null));
-        assertTrue(badRequest.getMessage().contains("model not allowed"));
+        assertFalse(badRequest.getMessage().contains("model not allowed"));
+        assertTrue(badRequest.getMessage().contains("拒绝"));
 
         var refusal = assertThrows(BusinessException.class, () -> client.decodeOpenAi(200,
             "{\"choices\":[{\"message\":{\"content\":\"抱歉，无法生成该图片\"}}]}".getBytes(StandardCharsets.UTF_8), null));
-        assertTrue(refusal.getMessage().contains("抱歉"));
+        assertFalse(refusal.getMessage().contains("抱歉"));
+        assertTrue(refusal.getMessage().contains("有效图片"));
 
         var insecureUrl = assertThrows(BusinessException.class, () -> client.decodeOpenAi(200,
             "{\"choices\":[{\"message\":{\"content\":\"![image](http://insecure.test/a.png)\"}}]}".getBytes(StandardCharsets.UTF_8), null));

@@ -103,10 +103,13 @@ public class RenderPreviewService {
         if (request.getDecoration() != null) {
             return reserveDecor(initial,request,selection,plan,binding,capture,content,requestStartedAt);
         }
+        var actor = new RenderActor(CurrentUserContext.currentUsername(),access.currentUserId());
+        if (initial.getConfirmationId() != null) recheckCatalog(initial,selection.scene());
         PreparedSubmission prepared=prepareSubmission(initial,request,selection,plan,requestStartedAt,binding,capture);
         if (prepared.referenceImages().size() > capabilities.maxReferences()) {
             throw new BusinessException("当前模型最多支持 " + capabilities.maxReferences() + " 张参考图，请减少商品或更换模型");
         }
+        if (!local) recheckCatalog(initial,selection.scene());
         Reservation reservation=inTransaction(()->{
             workspaceLocks.lockWorkspace(projectId);
             RenderPreview previous=previews.byChange(projectId,request.getClientChangeId());
@@ -115,6 +118,7 @@ public class RenderPreviewService {
                 return new Reservation(previous,false);
             }
             // Product understanding can be slow. Recheck the design after the remote work and before reserving submission.
+            requireActor(projectId,actor);
             currentScene(projectId,request);
             if (local) {
                 long now = System.currentTimeMillis();
@@ -131,16 +135,16 @@ public class RenderPreviewService {
         if (!local) {
             return response(submit(entry, binding, prepared.referenceImages(), parameters));
         }
-        return enqueue(entry,parameters);
+        return enqueue(entry,parameters,actor);
     }
 
-    private ObjectNode enqueue(RenderPreview entry, GenerationParameters parameters) {
+    private ObjectNode enqueue(RenderPreview entry, GenerationParameters parameters, RenderActor actor) {
         String projectId = entry.getProjectId(), model = entry.getModel();
         ObjectNode reserved = response(entry);
         String previewId = entry.getPreviewId();
         long deadline = reserved.at("/generationTiming/queueDeadlineAt").asLong();
         boolean accepted = scheduler.schedule(model, previewId, deadline,
-            () -> runBackground(projectId, previewId, model, parameters),
+            () -> runAs(actor, () -> runBackground(projectId, previewId, model, parameters, actor)),
             reason -> rejectBackground(projectId, previewId, reason));
         if (accepted) return reserved;
         RenderPreview rejected = previews.findByFloorAndId(projectId, previewId);
@@ -160,8 +164,9 @@ public class RenderPreviewService {
         references.putArray("items");
         references.putArray("sheetUrls");
         if (plan.mode()==RenderPromptMode.DECOR_PRODUCTS) references.set("generationExperiment",plan.manifest(binding.settings()));
-        var input = references.putObject("decorInput").put("username",CurrentUserContext.currentUsername())
-            .put("userId",access.currentUserId()).put("sha256",capture.imageHash());
+        var actor = new RenderActor(CurrentUserContext.currentUsername(),access.currentUserId());
+        var input = references.putObject("decorInput").put("username",actor.username())
+            .put("userId",actor.userId()).put("sha256",capture.imageHash());
         var scene = request.getSceneReference();
         input.set("camera",json.valueToTree(new RenderPreviewRequest.SceneReference(null,scene.frame(),scene.labelPoints(),scene.instanceProjections())));
         entry.setPrompt("");
@@ -181,7 +186,7 @@ public class RenderPreviewService {
             previews.insert(entry);
             return new Reservation(entry,true);
         });
-        return reservation.created() ? enqueue(entry,plan.parameters()) : response(reservation.entry());
+        return reservation.created() ? enqueue(entry,plan.parameters(),actor) : response(reservation.entry());
     }
 
     private void requireDecorCurrent(String floor, RenderPreviewRequest request, SceneSelection expected) {
@@ -221,7 +226,20 @@ public class RenderPreviewService {
         previews.update(entry);
     }
 
-    private void runBackground(String projectId, String previewId, String model, GenerationParameters parameters) {
+    private record RenderActor(String username, String userId) {}
+
+    private static void runAs(RenderActor actor, Runnable task) {
+        String previous = CurrentUserContext.currentUsername();
+        try {
+            CurrentUserContext.set(actor.username());
+            task.run();
+        } finally {
+            CurrentUserContext.clear();
+            if (!"system".equals(previous)) CurrentUserContext.set(previous);
+        }
+    }
+
+    private void runBackground(String projectId, String previewId, String model, GenerationParameters parameters, RenderActor actor) {
         RenderPreview entry = inTransaction(() -> {
             RenderPreview current = previews.lock(projectId, previewId);
             var queued = submissionReferences(current).path("generationTiming");
@@ -244,23 +262,82 @@ public class RenderPreviewService {
             runDecor(entry);
             return;
         }
-        var client = models.resolve(model);
+        RenderImageModel client;
+        long started = submissionReferences(entry).at("/generationTiming/executionStartedAt").asLong();
         List<byte[]> references;
         try {
+            requireActor(projectId,actor);
+            client = models.resolve(model);
             references = loadReferences(entry, client.capabilities().maxReferences());
-        } catch (BusinessException failure) {
-            failSubmission(entry, failure.getMessage());
-            saveSubmission(entry);
+            var expected = (ObjectNode)decode(entry.getSnapshotJson());
+            expected.remove("renderProductReferences");
+            RenderPreviewScene.removeProductPrices(expected);
+            recheckCatalog(entry, expected);
+            boolean ready = inTransaction(() -> {
+                workspaceLocks.lockWorkspace(projectId);
+                requireActor(projectId,actor);
+                requireStandardCurrent(entry,expected);
+                var current = previews.lock(projectId,previewId);
+                if (!ownsSubmission(current,entry,started)) return false;
+                if (!submissionLeaseActive(current,submissionReferences(current).path("generationTiming"))) {
+                    failWaiting(current,"生成准备超时，请重新生成");
+                    return false;
+                }
+                return true;
+            });
+            if (!ready) return;
+        } catch (RuntimeException failure) {
+            inTransaction(() -> {
+                var current = previews.lock(projectId,previewId);
+                if (ownsSubmission(current,entry,started)) failWaiting(current,preparationError(failure));
+                return null;
+            });
             return;
         }
-        var current = previews.findByFloorAndId(projectId, previewId);
-        var timing = submissionReferences(current).path("generationTiming");
-        if (!timing.has("executionStartedAt") || !submissionLeaseActive(current, timing)) return;
         submit(entry, client, references, parameters);
     }
 
-    private void requireActor(String floor, JsonNode input) {
-        if (!Objects.equals(input.path("userId").asText(null),access.currentUserId())) {
+    private boolean ownsSubmission(RenderPreview current, RenderPreview entry, long started) {
+        return current != null && started > 0 && Objects.equals(entry.getContentHash(),current.getContentHash())
+            && entry.getModel().equals(current.getModel())
+            && submissionReferences(current).at("/generationTiming/executionStartedAt").asLong() == started;
+    }
+
+    private void requireStandardCurrent(RenderPreview entry, ObjectNode expected) {
+        String floor = entry.getProjectId();
+        var canvas = office.getCanvas(floor);
+        boolean matches;
+        try {
+            matches = canvas != null && expected.equals(RenderPreviewScene.snapshot(json.valueToTree(canvas.getObjects()),entry.getZoneId()));
+        } catch (BusinessException changed) {
+            matches = false;
+        }
+        if (!matches) throw new BusinessException("空间设计已变化，请按当前设计重新生成");
+        if (entry.getConfirmationId() == null) return;
+        try {
+            matches = expected.equals(confirmations.requireConfirmedScene(floor,entry.getZoneId(),entry.getConfirmationId()));
+        } catch (BusinessException changed) {
+            matches = false;
+        }
+        if (!matches) throw new BusinessException("方案确认已失效，请重新确认后生成");
+    }
+
+    private void recheckCatalog(RenderPreview entry, JsonNode scene) {
+        try {
+            if (entry.getConfirmationId() != null) office.checkProposalCatalog(entry.getProjectId());
+            else productReferences.recheckProducts(scene);
+        } catch (BusinessException failure) {
+            throw new BusinessException(failure.getCode() >= 500 ? "暂时无法核验商品信息，请稍后重试" : "已选商品或规格不可用，请重新核对");
+        }
+    }
+
+    private String preparationError(RuntimeException failure) {
+        if (failure instanceof AccessDeniedException) return "账号或项目权限已变化，请重新登录后核对";
+        return failure instanceof BusinessException ? failure.getMessage() : "生成准备失败，请重试";
+    }
+
+    private void requireActor(String floor, RenderActor actor) {
+        if (!Objects.equals(actor.username(),CurrentUserContext.currentUsername()) || !Objects.equals(actor.userId(),access.currentUserId())) {
             throw new AccessDeniedException("生成账号已变化");
         }
         access.requireFloorPermission(floor, OfficeProjectPermission.EDIT);
@@ -268,15 +345,14 @@ public class RenderPreviewService {
 
     private void runDecor(RenderPreview reserved) {
         String floor = reserved.getProjectId(), id = reserved.getPreviewId();
-        String previous = CurrentUserContext.currentUsername();
         try {
             var entry = new RenderPreview();
             org.springframework.beans.BeanUtils.copyProperties(reserved,entry);
             var scene = (ObjectNode)decode(entry.getSnapshotJson());
             var references = (ObjectNode)scene.remove("renderProductReferences");
             var input = references.path("decorInput");
-            CurrentUserContext.set(input.path("username").asText());
-            requireActor(floor,input);
+            var actor = new RenderActor(input.path("username").asText(),input.path("userId").asText(null));
+            requireActor(floor,actor);
             var client = models.resolve(entry.getModel());
             var request = new RenderPreviewRequest();
             request.setZoneId(entry.getZoneId());
@@ -306,7 +382,7 @@ public class RenderPreviewService {
             else if (plan.mode()==RenderPromptMode.DECOR_PRODUCTS) productReferences.recheckProducts(scene);
             boolean claimed = inTransaction(() -> {
                 workspaceLocks.lockWorkspace(floor);
-                requireActor(floor,input);
+                requireActor(floor,actor);
                 requireDecorCurrent(floor,request,selection);
                 var current = previews.lock(floor,id);
                 var active = submissionReferences(current);
@@ -328,14 +404,10 @@ public class RenderPreviewService {
             inTransaction(() -> {
                 var current = previews.lock(floor,id);
                 if (submissionReferences(current).has("decorInput")) {
-                    failWaiting(current,failure instanceof AccessDeniedException ? "账号或项目权限已变化，请重新登录后核对"
-                        : failure instanceof BusinessException ? failure.getMessage() : "软装准备失败，请重试");
+                    failWaiting(current,preparationError(failure));
                 }
                 return null;
             });
-        } finally {
-            CurrentUserContext.clear();
-            if (!"system".equals(previous)) CurrentUserContext.set(previous);
         }
     }
 
@@ -373,6 +445,7 @@ public class RenderPreviewService {
                 applyResult(entry, client, result, false);
             }
         } catch(BusinessException error) {
+            if (error instanceof RenderImageModel.GatewayFailure failure) entry.setProviderRequestId(failure.requestId());
             failSubmission(entry,error.getMessage());
         } catch(RuntimeException error) {
             log.warn("Render {} failed ({})",entry.getPreviewId(),error.getClass().getSimpleName());
@@ -415,8 +488,7 @@ public class RenderPreviewService {
         JsonNode scene=RenderPreviewScene.snapshot(objects,request.getZoneId());
         if(!scene.equals(expected))throw new BusinessException("当前保存的空间或家具已变化，请重新读取后生成");
         if(request.getConfirmationId()!=null) {
-            scene=request.getDecoration()==null ? confirmations.requireRenderScene(projectId,request.getZoneId(),request.getConfirmationId())
-                : confirmations.requireConfirmedScene(projectId,request.getZoneId(),request.getConfirmationId());
+            scene=confirmations.requireConfirmedScene(projectId,request.getZoneId(),request.getConfirmationId());
             if(!scene.equals(expected))throw new BusinessException("当前房间与已确认方案不一致，请重新确认");
         }
         RenderPreviewScene.validate(scene);
@@ -847,10 +919,28 @@ public class RenderPreviewService {
 
     private static boolean supportsLocation(RenderPreview entry, JsonNode references) {
         return "SUCCEEDED".equals(entry.getStatus()) && entry.getImageUrl() != null && !entry.getImageUrl().isBlank()
-            && "gemini-nano-banana-3".equals(references.at("/modelRoute/modelName").asText())
-            && "DECOR_PRODUCTS".equals(references.at("/promptMetadata/mode").asText())
             && !references.path("bindingGuideUrl").asText("").isBlank() && references.path("furnitureBindings").isArray()
-            && !references.path("furnitureBindings").isEmpty() && !references.hasNonNull("layoutSafeImageUrl");
+            && !references.path("furnitureBindings").isEmpty() && !references.hasNonNull("layoutSafeImageUrl")
+            && !references.path("preserveLayout").asBoolean() && isLocationSource(entry.getModel(),references);
+    }
+
+    private static boolean isLocationSource(String model, JsonNode references) {
+        var name = references.at("/modelRoute/modelName");
+        var mode = references.at("/promptMetadata/mode");
+        if (!name.isMissingNode() && !"gemini-nano-banana-3".equals(name.asText())) return false;
+        if (!mode.isMissingNode() && !"DECOR_PRODUCTS".equals(mode.asText())) return false;
+        if (!name.isMissingNode() && !mode.isMissingNode()) return true;
+        if (!"gemini-nano-banana-3".equals(model) || !references.path("decoration").isObject()
+            || !"decoratedThreeScene".equals(references.path("sourceType").asText())) return false;
+        var roles = new HashSet<String>();
+        for (var image : references.path("generationImages")) {
+            String url = image.path("url").asText("");
+            String role = image.path("role").asText();
+            if (url.isBlank()) continue;
+            if ("FURNITURE_BINDING_GUIDE".equals(role) && !url.equals(references.path("bindingGuideUrl").asText())) return false;
+            roles.add(role);
+        }
+        return roles.containsAll(List.of("DECORATED_THREE_SCENE","FURNITURE_BINDING_GUIDE","PRODUCT_BOARD"));
     }
 
     public ObjectNode retryLocation(String projectId, String previewId) {
@@ -923,11 +1013,12 @@ public class RenderPreviewService {
                 ObjectNode result;
                 try {
                     var references = task.references();
-                    var image = files.read(task.imageUrl());
-                    var guide = files.read(references.path("bindingGuideUrl").asText());
-                    if (location) result = productLocation.locate(task.pending(), image, guide, task.deadline(),
+                    var guideUrl = references.path("bindingGuideUrl").asText();
+                    if (location) result = productLocation.locate(task.pending(), () -> files.read(task.imageUrl()), () -> files.read(guideUrl), task.deadline(),
                         task.renderModelId(), references.path("modelRoute"));
                     else {
+                        var image = files.read(task.imageUrl());
+                        var guide = files.read(guideUrl);
                         List<byte[]> boards = new ArrayList<>();
                         for (var url : references.path("sheetUrls")) boards.add(files.read(url.asText()));
                         result = productAudit.audit(image, guide, boards, RenderFurnitureBindings.from(task.stored()),
@@ -984,6 +1075,8 @@ public class RenderPreviewService {
             if ("product-hotspots-v2".equals(pending.path("version").asText())) startVision(entry.getProjectId(), entry.getPreviewId(), entry);
             return;
         }
+        String imageUrl = entry.getImageUrl(), contentHash = entry.getContentHash();
+        var original = references.deepCopy();
         boolean automatic=RenderPreviewScene.AUTOMATIC_VIEW.equals(entry.getView());
         boolean preserve=references.path("preserveLayout").asBoolean();
         boolean freeCamera=automatic && !preserve && !references.has("decoration");
@@ -1006,14 +1099,33 @@ public class RenderPreviewService {
             var spatial=RenderSpatialControl.prepare(stored,bindings);
             references.set("geometryAudit",geometryAudit.audit(files.read(entry.getImageUrl()),files.read(references.path("guideUrl").asText(references.path("bindingGuideUrl").asText())),files.read(references.path("planGuideUrl").asText()),spatial));
         } catch(BusinessException e) { references.set("geometryAudit",geometryAudit.unavailable()); }
-        entry.setSnapshotJson(encode(stored));entry.setUpdatedAt(LocalDateTime.now());
         inTransaction(()->{
             RenderPreview current=previews.lock(entry.getProjectId(),entry.getPreviewId());
-            if(current!=null&&Objects.equals(current.getImageUrl(),entry.getImageUrl())) {
-                current.setSnapshotJson(entry.getSnapshotJson());current.setUpdatedAt(entry.getUpdatedAt());previews.updateSnapshot(current);
-            }
+            if (current == null || !"SUCCEEDED".equals(current.getStatus()) || !Objects.equals(current.getImageUrl(),imageUrl)
+                || !Objects.equals(current.getContentHash(),contentHash)) return null;
+            var latest = (ObjectNode)decode(current.getSnapshotJson());
+            if (!(latest.get("renderProductReferences") instanceof ObjectNode target)) return null;
+            mergeAudit(target, original, references);
+            current.setSnapshotJson(encode(latest));
+            current.setUpdatedAt(LocalDateTime.now());
+            previews.updateSnapshot(current);
+            entry.setSnapshotJson(current.getSnapshotJson());
             return null;
         });
+    }
+
+    static void mergeAudit(ObjectNode target, ObjectNode original, ObjectNode audited) {
+        boolean unchanged = true;
+        for (String field : List.of("qualityAudit","instanceAudit","geometryAudit")) {
+            if (!target.path(field).equals(original.path(field))) {
+                if (!field.equals("geometryAudit")) unchanged = false;
+            } else if (audited.has(field) && !original.has(field)) target.set(field,audited.get(field));
+        }
+        if (unchanged && audited.has("layoutSafeImageUrl") && !original.has("layoutSafeImageUrl")
+            && !target.has("layoutSafeImageUrl") && !target.has("layoutSafeTone")) {
+            target.set("layoutSafeImageUrl",audited.get("layoutSafeImageUrl"));
+            target.set("layoutSafeTone",audited.get("layoutSafeTone"));
+        }
     }
 
     private boolean needsAudit(RenderPreview entry,JsonNode references) {

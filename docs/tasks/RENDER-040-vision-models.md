@@ -3,7 +3,7 @@
 状态：已编码待验证
 更新日期：2026-12-30
 负责人：张伟旭
-基线/交付版本：基线 `66674aa9`；主体实现提交 `00f5f6fc`；评审修复与测试补全见当前工作区（未提交）
+基线/交付版本：基线 `66674aa9`；主体实现 `00f5f6fc`；评审修复与测试补全 `9ba9a082`；[PR #146](https://github.com/Chen-Minghuan/rsdp-office/pull/146) 合入 `bc35fa08`。后续文件读取失败诊断见 [RENDER-041](RENDER-041-model-access-hardening.md)。
 关联：[RENDER-036 商品定位与审核解耦](RENDER-036-product-location.md)、[RENDER-037 商品定位（历史）](RENDER-037-gemini-product-location.md)、[效果图配置](../render-configuration.md#家具定位-vision-模型)、[架构契约](../architecture.md)
 
 ## 目标与验收
