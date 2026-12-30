@@ -9,7 +9,7 @@ public final class ModelEndpoint {
         if (baseUrl == null) return false;
         try {
             var uri = URI.create(baseUrl);
-            return "https".equals(uri.getScheme()) && uri.getHost() != null && uri.getUserInfo() == null
+            return "https".equalsIgnoreCase(uri.getScheme()) && uri.getHost() != null && uri.getUserInfo() == null
                 && uri.getQuery() == null && uri.getFragment() == null;
         } catch (IllegalArgumentException invalid) {
             return false;

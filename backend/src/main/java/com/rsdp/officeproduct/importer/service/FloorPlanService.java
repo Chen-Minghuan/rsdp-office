@@ -127,7 +127,7 @@ public class FloorPlanService {
     }
 
     private void finishRecognition(FloorPlanAnalysis analysis, FloorPlanSceneRevision revision, JsonNode rawResult, boolean hasCad, String baseUrl) {
-        String recognitionModel = !hasCad && FloorPlanVisionClient.GATEWAY.equals(rawResult.path("recognitionGateway").asText())
+        String recognitionModel = !hasCad && FloorPlanVisionClient.isBuiltInGateway(rawResult.path("recognitionGateway").asText())
             ? rawResult.path("model").asText(null) : null;
         applyFunctionalZones(rawResult, recognitionModel);
         String analysisId = analysis.getAnalysisId();

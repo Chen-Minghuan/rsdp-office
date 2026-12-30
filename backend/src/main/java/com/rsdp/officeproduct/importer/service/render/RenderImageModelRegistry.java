@@ -1,7 +1,9 @@
 package com.rsdp.officeproduct.importer.service.render;
 
 import com.rsdp.officeproduct.importer.common.BusinessException;
+import com.rsdp.officeproduct.importer.config.OpenAiGatewayProperties;
 import com.rsdp.officeproduct.importer.config.RenderProperties;
+import com.rsdp.officeproduct.importer.config.RenderProperties.Connection;
 import com.rsdp.officeproduct.importer.config.RenderProperties.ModelConfig;
 import com.rsdp.officeproduct.importer.service.render.RenderImageModel.Capabilities;
 import com.rsdp.officeproduct.importer.service.render.RenderImageModel.Factory;
@@ -21,35 +23,36 @@ import java.util.stream.Collectors;
 public final class RenderImageModelRegistry implements DisposableBean {
     private final Map<String, RenderImageModel> models = new LinkedHashMap<>();
 
-    public RenderImageModelRegistry(RenderProperties properties, List<Factory> factories) {
-        Map<String, Factory> factoriesByFormat = new HashMap<>();
+    private final OpenAiGatewayProperties sharedGateway;
+    private final Map<String, Factory> factoriesByFormat = new HashMap<>();
+
+    public RenderImageModelRegistry(RenderProperties properties, List<Factory> factories, OpenAiGatewayProperties sharedGateway) {
+        this.sharedGateway = sharedGateway;
         for (Factory factory : factories) {
             String format = canonicalFormat(factory.format());
             if (format.isEmpty() || factoriesByFormat.putIfAbsent(format, factory) != null) {
                 throw new IllegalStateException("生图格式无效或重复注册：" + format);
             }
         }
-        var legacy = properties.getGemini();
-        if (!legacy.isEmpty() && !properties.getTtapi().isEmpty()) {
-            throw new IllegalArgumentException("旧 gemini 与 ttapi 生图列表不能同时配置，请合并到 ttapi");
-        }
         try {
-            register("dashscope", properties.getDashscope(), factoriesByFormat);
-            register("minimax", properties.getMinimax(), factoriesByFormat);
-            register("ttapi", legacy.isEmpty() ? properties.getTtapi() : legacy, factoriesByFormat);
-            register("openAI", properties.getOpenAi(), factoriesByFormat);
+            register("dashscope", properties.getDashscope());
+            register("minimax", properties.getMinimax());
+            register("openAI", properties.getOpenAi());
         } catch (RuntimeException failure) {
             destroy();
             throw failure;
         }
     }
 
-    private void register(String format, List<ModelConfig> definitions, Map<String, Factory> factories) {
+    private void register(String format, List<ModelConfig> definitions) {
         if (definitions.isEmpty()) return;
-        Factory factory = factories.get(format);
+        Factory factory = factoriesByFormat.get(format);
         if (factory == null) throw new IllegalArgumentException("生图格式未绑定模型工厂：" + format);
         for (var definition : definitions) {
-            var settings = settings(factory, definition);
+            if (definition.isUseSharedOpenAiGateway() && !"openAI".equals(format)) {
+                throw new IllegalArgumentException("共用中转站只适用于 OpenAI 兼容生图格式");
+            }
+            var settings = settings(factory, definition, definition.connection(sharedGateway));
             String id = settings.option().id();
             if (models.containsKey(id)) throw new IllegalArgumentException("生图模型 ID 重复：" + id);
             models.put(id, factory.create(settings));
@@ -63,19 +66,23 @@ public final class RenderImageModelRegistry implements DisposableBean {
     }
 
     public static Settings settings(Factory factory, ModelConfig definition) {
+        return settings(factory, definition, definition.connection());
+    }
+
+    private static Settings settings(Factory factory, ModelConfig definition, Connection connection) {
         String name = Objects.toString(definition.getModelName(), "").strip();
         if (name.isBlank()) throw new IllegalArgumentException("生图模型必须配置 model-name");
         String id = modelId(definition);
         String label = Objects.requireNonNullElse(definition.getModelLabel(), name).strip();
         String alternate = definition.getAlternateFormat();
-        if (alternate != null) alternate = migratedFormat(alternate);
+        if (alternate != null) alternate = canonicalFormat(alternate);
         var capabilities = restrict(definition, factory.supported(), id, name);
         var option = new Option(id, label.isEmpty() ? name : label, canonicalFormat(factory.format()), alternate,
             capabilities, Objects.requireNonNull(factory.executionMode()), factory.supportsDeferredDownload(),
             capabilities.decorProducts() && "gemini-nano-banana-3".equals(name));
         var hosts = definition.getAllowedImageHosts().stream().map(RenderImageModelRegistry::exactHost)
             .collect(Collectors.toUnmodifiableSet());
-        return new Settings(option, name, definition.connection(), definition.isEnabled(), definition.getSampleGroup(), hosts,
+        return new Settings(option, name, connection, definition.isEnabled(), definition.getSampleGroup(), hosts,
             Objects.requireNonNull(factory.promptProtocol()));
     }
 
@@ -87,9 +94,8 @@ public final class RenderImageModelRegistry implements DisposableBean {
         return host;
     }
 
-    static String migratedFormat(String value) {
-        String format = canonicalFormat(value);
-        return "gemini".equals(format) ? "ttapi" : format;
+    boolean supportsFormat(String format) {
+        return factoriesByFormat.containsKey(format);
     }
 
     static String canonicalFormat(String value) {

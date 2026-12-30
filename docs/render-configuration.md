@@ -1,6 +1,6 @@
 # 单空间 AI 效果图
 
-更新日期：2026-12-30。空间效果图可选 `gemini-nano-banana-3`（默认走 OpenAI 兼容中转，可另配 TTAPI 专用协议）、MiniMax H3 和 Qwen Image。各模型使用当前空间和家具参考图，结果由后端保存为 PNG。
+更新日期：2026-12-30。空间效果图可选 `gemini-nano-banana-3`（OpenAI 兼容中转）、MiniMax H3 和 Qwen Image。各模型使用当前空间和家具参考图，结果由后端保存为 PNG。
 
 ## 使用方式
 
@@ -21,20 +21,23 @@
 
 [RENDER-041](tasks/RENDER-041-model-access-hardening.md) 兼容缺少 `modelRoute.modelName` 或 `promptMetadata.mode` 的老记录：必须是原 `gemini-nano-banana-3`、装修选品来源、具备底图、匹配地址的编号图和商品板，并在重定位时校验原始家具与商品绑定。已明确为其他模型或模式、保留排版替代图不适用。仅读取旧素材，不批量修改历史记录。原图或编号图读取失败为 `UNAVAILABLE`，双图预检不通过为 `REQUEST_REJECTED`；保留已知实例、预算、推理参数、耗时，不填虚构的 HTTP 状态、请求 ID 或 Token 数。
 
+质量审核缺失、超时或不可用时，编辑者可在已保存的效果图下选择「重新审核布局与商品」。重试复用原成图、编号参考图及商品板，发起一次审核调用。成图仍可查看和下载，定位及逐件复核结果继续显示。生成信息显示各阶段使用或请求的模型与网关主机名。详见 [RENDER-042](tasks/RENDER-042-quality-audit-retry.md)。
+
 #### 家具定位 Vision 模型
 
 在 [application.yml](../backend/src/main/resources/application.yml) 的 `rsdp.vision.models.open-ai` 注册实例，`rsdp.render.product-hotspots.model-id` 选择实例。每个批次的整图与局部共用一个实例；历史重新定位按当前配置选择。Vision 实例不进入生图列表，也不更改图纸识别和 Qwen 审核。见 [RENDER-040](tasks/RENDER-040-vision-models.md)。
 
-**保持旧部署**：`RSDP_RENDER_LOCATION_MODEL_ID` 留空时，仍用 `gemini-4-hydrogen`，不读取独立 Vision 实例。按生图任务的实例 ID 复用 `rsdp.render.open-ai` 下 `gemini-nano-banana-3` 的整组连接，沿用下文的旧变量兼容规则。TTAPI 专用协议及旧 `gemini` 路由使用 ID 为 `gemini-nano-banana-3` 的 OpenAI 实例，不使用 TTAPI 直连密钥。
+**默认共用中转站**。未设置 `RSDP_RENDER_LOCATION_MODEL_ID` 时，商品定位选择 `gemini-hydrogen` 实例，请求模型为 `gemini-4-hydrogen`。配置一次 `RSDP_RENDER_OPENAI_BASE_URL` 和 `RSDP_RENDER_OPENAI_API_KEY`，即可供 Nano Banana 生图、Hydrogen 商品定位和 Gemini/GPT 图纸识别共用。切换生图模型时，商品定位继续选用 Hydrogen。
 
-**切换到独立实例**：在后端环境中设置以下变量，密钥由部署环境注入。重启 Java 后端；Compose 环境变更需重建后端容器。只有显式选择该实例时才会使用下列地址、密钥和模型名。
+**为 Hydrogen 实例配置独立中转站**。默认定位和已启用该实例的参考原图识别共同使用以下覆盖。地址和密钥需要一起配置。只填写一项时该实例不可用。重启 Java 后端后生效。Compose 环境变更需重建后端容器。
 
 ```dotenv
-RSDP_RENDER_LOCATION_MODEL_ID=gemini-hydrogen
 RSDP_VISION_OPENAI_MODEL=gemini-4-hydrogen
 RSDP_VISION_OPENAI_BASE_URL=https://your-gateway.example.com
 RSDP_VISION_OPENAI_API_KEY=your-api-key
 ```
+
+`RSDP_RENDER_LOCATION_MODEL_ID=` 显式留空时启用旧路由，按生图实例匹配 `rsdp.render.open-ai` 下的 Nano Banana 连接。已有部署如果设置了这个空值，删除该行或改为 `gemini-hydrogen` 就可启用默认实例。
 
 `model-name` 是上游请求名，`model-id` 是 Vision 内唯一的实例 ID，`model-label` 为可选名称；后二者省略时取请求名。同名模型可用不同 ID 绑定不同连接。默认 `qwen-vision` 示例已停用，使用前需启用并核实 DashScope 网关兼容性。覆盖 Spring 列表时需提供完整列表。重复 ID、空请求名和未注册协议阻止启动。选中实例缺失、停用、缺密钥或地址无效时定位不可用，不借用生图凭据、不改用其他实例。
 
@@ -62,7 +65,7 @@ RSDP_VISION_OPENAI_API_KEY=your-api-key
 
 ## 后端配置
 
-`rsdp.render` 下的 `dashscope`、`minimax`、`ttapi`、`open-ai` 分别是模型列表。每项必填 `model-name`（上游请求名），可选 `model-id`（全局唯一，创建任务时提交的 `model`）和 `model-label`（界面名称），省略时都取 `model-name`。同一个上游模型走两个地址时至少为其中一个设置不同的 ID，建议两个名称也便于区分。例如：
+`rsdp.render` 下的 `dashscope`、`minimax`、`open-ai` 分别是模型列表。每项必填 `model-name`（上游请求名），可选 `model-id`（全局唯一，创建任务时提交的 `model`）和 `model-label`（界面名称），省略时都取 `model-name`。同一个上游模型走两个地址时至少为其中一个设置不同的 ID，建议两个名称也便于区分。例如：
 
 ```yaml
 rsdp:
@@ -89,9 +92,9 @@ rsdp:
 
 协议 Factory 必须声明 `executionMode()`：`LOCAL_SYNC` 使用本地共享调度器，`REMOTE_ASYNC` 提交远程任务后轮询。模型目录和快照保留 `capabilities.background`，前者为 `true`，后者为 `false`。同步协议若能按原路由安全重下图片，可声明 `supportsDeferredDownload()` 并实现受限下载；默认关闭。这些声明不是 YAML 配置项。详见 [RENDER-028](tasks/RENDER-028-generation-policy.md)。
 
-**旧部署迁移**：将 `rsdp.render.providers.<format>.models` 的每个字符串改为对应协议列表下的一项 `model-name`，复制原连接、能力、采样组和备用格式到各项，原 `openAI` 改用 `open-ai`。不改原 ID 时无需显式填写 `model-id`。内置配置已迁移，沿用[原地址与密钥环境变量](../backend/src/main/resources/application.yml)。Spring 配置覆盖列表时需提供完整列表。移除旧 `RSDP_RENDER_MODEL`、`RSDP_RENDER_TTAPI_PROTOCOL`，不按域名推断协议。没有默认模型，每次新建请求都必须明确选择模型，不自动切换备用地址。
+**旧部署迁移**：将 `rsdp.render.providers.<format>.models` 的每个字符串改为对应协议列表下的一项 `model-name`，复制原连接、能力、采样组和备用格式到各项，原 `openAI` 改用 `open-ai`。不改原 ID 时无需显式填写 `model-id`。内置配置已迁移，沿用[原地址与密钥环境变量](../backend/src/main/resources/application.yml)。Spring 配置覆盖列表时需提供完整列表。按模型列表选择协议。没有默认模型，每次新建请求都必须明确选择模型，不自动切换备用地址。
 
-### gemini-nano-banana-3（OpenAI 中转 / TTAPI 专用生图）
+### gemini-nano-banana-3（OpenAI 中转）
 
 在 Java 启动环境或 `~/.config/rsdp-office/render-openai.properties` 中设置以下变量并重启后端。Docker Compose 从部署环境读取同名变量。地址须为有效的 HTTPS 地址。
 
@@ -100,34 +103,17 @@ RSDP_RENDER_OPENAI_API_KEY=你的密钥
 RSDP_RENDER_OPENAI_BASE_URL=https://ai2.tokenspace.net.cn
 ```
 
-仅内置中转项在两个新变量都为空时回退到 `RSDP_RENDER_TTAPI_BASE_URL` 和 `RSDP_RENDER_TTAPI_API_KEY`（继续加载 `render-ttapi.properties`）。只设新地址不会使用旧密钥；只设新密钥使用默认地址 `https://ai2.tokenspace.net.cn`。迁移自定义地址时请同时更新两项。覆盖整个列表后需自行提供完整连接。模型所在列表决定请求方式，只修改地址不会切换接口：
+只设密钥时使用默认地址 `https://ai2.tokenspace.net.cn`。自定义中转站时同时配置地址和密钥。生图和识图模型可通过 `use-shared-open-ai-gateway: true` 引用共用连接。模型自己的地址和密钥按同一组处理。
 
-- `openAI`：强制使用 OpenAI 兼容接口，地址为 `{baseUrl}/v1/chat/completions`（`baseUrl` 已以 `/v1` 结尾时直接拼接 `/chat/completions`），请求头 `Authorization: Bearer <key>`。配置绑定不区分大小写，运行时和快照统一写成 `openAI`。
-- `ttapi`：TTAPI 专用协议，提交 `POST {baseUrl}/gemini/image/generate`、查询 `GET {baseUrl}/gemini/image/fetch?jobId=…`，请求头 `TT-API-KEY: <key>`。这不是 Google Gemini 原生 `generateContent`，项目未接入后者。默认中转地址不支持 `/gemini/image/*`。
+`openAI` 使用 `{baseUrl}/v1/chat/completions` 和 Bearer 鉴权。基地址已有 `/v1` 时直接拼接 `/chat/completions`。
 
-直连默认关闭（`ttapi: []`），仅设置直连环境变量不会开启。要与中转并存，在 `rsdp.render` 下配置以下列表并单独设置直连密钥。已有直连任务需保留其原 ID 和请求地址；与中转重名时调整另一项的 ID。
-
-```yaml
-ttapi:
-  - model-id: banana-3-direct
-    model-name: gemini-nano-banana-3
-    model-label: Nano Banana 3（TTAPI 直连）
-    base-url: ${RSDP_RENDER_TTAPI_DIRECT_BASE_URL:https://api.ttapi.org}
-    api-key: ${RSDP_RENDER_TTAPI_DIRECT_API_KEY:}
-    sample-group: NB3
-    alternate-format: minimax
-    max-references: 16
-```
-
-弃用的 `gemini` 列表仅映射到 `ttapi`，两列表同时非空会阻止启动。新快照的 `modelRoute` 写入 `format` 与 `modelName`；历史 `format` 或 `protocol` 为 `gemini`、`ttapi` 时均按 `ttapi`，`openai` 按 `openAI` 处理，缺少请求名时沿用原 ID。轮询核对提交地址、格式和请求名，不匹配时需恢复原配置，不自动重发生图。已完成记录不回写。
+历史任务继续按保存时的协议、地址和模型核对。已发布的图片照常读取。旧异步协议已经停用，未完成任务查询时标记失败并提示选用当前模型，系统不会自动重新提交生图。旧配置文件引用和协议列表已从启动配置中移除，部署时使用上方两个 OpenAI 变量配置中转站。
 
 **OpenAI 兼容模式行为**：提交后返回 `SUBMITTING`，通过[共享调度器](#后台生图调度)执行同步请求（HTTP 超时 5 分钟）。使用 `chat.completions` 多模态消息、`stream=false`，文本追加横向 3:2 画幅要求，参考图按顺序传入 `image_url`。结果兼容 `message.images`、`content` 数组、Markdown 图片、Base64、HTTPS 地址以及 `data[].b64_json`。保存 PNG 后置为 `SUCCEEDED`，再异步补写审核（`auditPending`）。异常不自动重发，快照不一致保留为历史预览。
 
-**下载和限额**：OpenAI 默认仅允许实例基地址域名，TTAPI 额外允许 `cdn.ttapi.io` 和 `cloudflarer2.ttapi.io`。如网关返回独立 CDN，可逐项添加 `allowed-image-hosts: [cdn.example.com]`，只接受精确域名。仅 HTTPS 默认端口或 443，不跟随重定向，不转发凭据。TTAPI 提交和查询各限 35 秒；两协议请求体上限 64 MiB、响应上限 2800 万字节。图片上限 2000 万字节、2000 万像素。
+**下载和限额**：默认只允许实例基地址的域名。若中转站返回独立 CDN，可用 `allowed-image-hosts: [cdn.example.com]` 添加精确域名。仅允许 HTTPS 默认端口或 443，禁止跟随重定向及转发凭据。请求体上限 64 MiB，响应上限 2800 万字节，图片上限 2000 万字节、2000 万像素。
 
 密钥生效后，概念预览和正式方案的「生成模型」列表会显示 **gemini-nano-banana-3**，并排在列表第一位。首次进入预览页默认选中列表第一个模型（当前为 **gemini-nano-banana-3**），生成前仍可改选其他模型。Qwen 的 Direct 改写和固定种子实验仍需选择 Qwen，`gemini-nano-banana-3` 不支持这两项参数。
-
-参考 [TTAPI 生图](https://docs.ttapi.io/api/en/gemini/generate.md)和[任务查询](https://docs.ttapi.io/api/en/gemini/fetch.md)（仅 `ttapi` 适用）。
 
 ### MiniMax H3
 
@@ -148,7 +134,7 @@ RSDP_RENDER_MINIMAX_BASE_URL=https://api.minimax.cn/v1
 
 ### 后台生图调度
 
-OpenAI 兼容模式和 MiniMax 在单个 Java 进程内共享工作线程。新版软装（含 TTAPI）的备图、编译和提交也使用该额度；远程等待、定时查询不占用生图线程。标准多图和保留排版仍先准备素材，远程异步提交不进入该队列。多副本各自计数；共用同一账号的多个模型不会合并额度。
+OpenAI 兼容模式和 MiniMax 在单个 Java 进程内共享工作线程。新版软装的备图、编译和提交也使用该额度；远程等待、定时查询不占用生图线程。标准多图和保留排版仍先准备素材，远程异步提交不进入该队列。多副本各自计数；共用同一账号的多个模型不会合并额度。
 
 | `rsdp.render.scheduler` 下的配置 | 环境变量 | 默认值 |
 | --- | --- | ---: |
@@ -195,7 +181,7 @@ Compose 已传入生图配置并为默认图片目录配置独立持久卷。手
 
 原 `POST` 另可传 `expectedDecorationRegions`（按当前顺序排列的启用且可见的布置区 `polygonMm`，无则 `[]`）。传入后同时比较目标空间快照和避让区，允许其他房间单独修改；未传沿用严格画布修订比较。正式任务始终要求楼层确认 ID 有效。受理时返回 `previewId` 和 `SUBMITTING`；排队被拒则可直接返回失败。新增可选 `generationStage`：`QUEUED`、`PREPARING`、`GENERATING`、`SAVING`。`generationTiming` 的 `guideMs` 从服务端解码至受理，`queueWaitMs` 为等待时间，`collectionMs`、`understandingMs` 为商品图片和视觉理解，`drawingMs` 包含场景及制板，`compilationMs` 为提示词编译，单位毫秒。单图不收集商品图片。
 
-仅 `renderProductReferences.decorWorkflow=v1` 的新任务由后端每 5 秒扫描到期记录，每批最多 24 条、并行最多 4 条；详情 GET 不触发供应商请求。等待、准备（15 分钟）、供应商执行分别计时。已获取远程任务 ID 的任务可继续轮询；TTAPI 软装轮询取得 URL 后和 OpenAI 延期下载一样使用私有地址、租约及 5/15/30 秒补下载策略。服务重启不恢复尚未提交的内存队列，到期标记失败；提交结果未知时不重新发起收费请求。详见 [RENDER-039](tasks/RENDER-039-background-decor.md)。
+仅 `renderProductReferences.decorWorkflow=v1` 的新任务由后端每 5 秒扫描到期记录，每批最多 24 条、并行最多 4 条；详情 GET 不触发供应商请求。等待、准备（15 分钟）、供应商执行分别计时。OpenAI 延期下载使用私有地址、租约及 5/15/30 秒补下载策略。服务重启不恢复尚未提交的内存队列，到期标记失败；提交结果未知时不重新发起收费请求。详见 [RENDER-039](tasks/RENDER-039-background-decor.md)。
 
 ## 接口与状态
 
@@ -207,6 +193,8 @@ Compose 已传入生图配置并为默认图片目录配置独立持久卷。手
 | `GET` | 楼层路径 + `/models` | 只返回实例 ID 列表 `models` 与能力目录 `options`；没有后端默认模型，不调用生成服务 |
 | `GET` | 楼层路径 + `?zoneId=…` | 最近 30 条当前空间的任务，含不可变快照；不触发收费生成 |
 | `GET` | 楼层路径 + `/{previewId}` | 项目成员查询进行中的百炼任务时会读取供应商状态，任务成功后下载并保存 PNG。MiniMax 查询本地后台任务状态。OpenAI 已有结果地址时可触发到期补下载。系统管理员巡查只读取已保存的任务状态、结果和审核记录 |
+| `POST` | 楼层路径 + `/{previewId}/quality-audit/retry` | 编辑权限。原图及参考资料齐全且审核缺失或不可用时，排队重做质量审核。审核进行中返回 409 |
+| `POST` | 楼层路径 + `/{previewId}/product-hotspots/retry` | 编辑权限。在支持商品定位的成图上重做定位 |
 
 当前界面提交 `view=AUTO`，无需填写 `style`。45°结构图提供空间和家具的立体参考，平面图提供家具数量、朝向、位置和间距。成图的摄影机位由模型选择。既有客户端仍可提交 `ISOMETRIC` 和非空 `style`。历史 `INTERIOR` 和白模截图任务支持读取。快照字段见前端 `renderPreview.ts` 与后端 `RenderPreviewScene`。
 概念预览记录为 `CONCEPT_PREVIEW`，当前空间、排版或商品改变后标为历史。正式效果图记录为 `CONFIRMED_SCHEME`，保存楼层确认 ID，若确认失效即标为历史，晚到的结果仍绑定原输入。两种记录均包含实际模型、任务 ID、来源快照、参数和时间。
@@ -240,9 +228,9 @@ Compose 已传入生图配置并为默认图片目录配置独立持久卷。手
 
 ### OpenAI 结果补下载
 
-以下为原有非托管任务行为；新版软装的 OpenAI、TTAPI 自动补下载见[软装后台任务](#软装后台任务)。
+以下为原有非托管任务行为；新版软装的 OpenAI 自动补下载见[软装后台任务](#软装后台任务)。
 
-支持延期下载的同步协议（当前仅 OpenAI）成功返回 HTTPS 地址且没有内联 PNG 时，先保存 `provider_request_id`、`provider_image_url` 和供应商完成时间，状态为 `DOWNLOAD_PENDING`。首次立即在原后台线程领取并下载，领取后为 `DOWNLOADING`。`imageUrl` 只返回发布后的本地 PNG；临时签名地址不写入响应或快照。不要开启 `RenderPreviewMapper` 的 SQL 参数调试日志。内联 PNG 直接保存，未启用延期下载的 URL 直接下载，百炼和 TTAPI 仍在轮询成功后下载。
+支持延期下载的同步协议（当前仅 OpenAI）成功返回 HTTPS 地址且没有内联 PNG 时，先保存 `provider_request_id`、`provider_image_url` 和供应商完成时间，状态为 `DOWNLOAD_PENDING`。首次立即在原后台线程领取并下载，领取后为 `DOWNLOADING`。`imageUrl` 只返回发布后的本地 PNG；临时签名地址不写入响应或快照。不要开启 `RenderPreviewMapper` 的 SQL 参数调试日志。内联 PNG 直接保存，未启用延期下载的 URL 直接下载，百炼在轮询成功后下载。
 
 HTTP 408、429、5xx、临时网络或保存失败时，最早在 5、15、30 秒后由成员查询详情触发下一次下载，共最多 4 次。补下载排队最多 30 秒，调度拒绝或排队过期后延迟 5 秒再领取，不计下载次数。执行租约 2 分钟；服务重启后按记录和租约恢复。没有定时扫描，关闭弹窗会暂停后续查询，已领取的下载继续。列表、管理员巡查和重复创建请求不会补下载。链接可能提前失效，建议尽快重新打开弹窗；任务创建满 23 小时后不再启动新下载。
 
@@ -279,7 +267,18 @@ PNG 保存后，系统使用现有 Qwen-VL 配置核对家具数量、相对布�
 
 `spatial-control-v1` 保存世界毫米地面轮廓及立体和平面参考各自的 `0～1000` 地面中心和多边形。`RenderLayoutSemantics` 仅在有证据时描述直线、顺序、间距、旋转和端部居中。偏心端椅与错位排保持原偏移，归属存疑或未被结构覆盖的座椅逐件回退，不按最近主体强行分配。
 
-几何审核阈值可通过 `RSDP_RENDER_GEOMETRY_AUDIT_CENTER_PASS_RATIO`、`CENTER_FAIL_RATIO`、`IOU_PASS`、`IOU_FAIL`、`MIN_CONFIDENCE` 和 `ROOM_IOU_PASS` 配置，完整变量名见 `.env.example`。v10 的观测提示词不提供预期数量或目标坐标，避免审核模型照抄答案；类别仅作为轻量匹配因素。默认值仅为实验起点，必须用真实样本校准。数值坐标和审核不能等价于 ControlNet、蒙版或三维几何硬约束。详见 [RENDER-011](tasks/RENDER-011-spatial-layout-control.md)。
+几何审核使用以下可选环境变量。
+
+| 环境变量 | 默认值 |
+| --- | --- |
+| `RSDP_RENDER_GEOMETRY_AUDIT_CENTER_PASS_RATIO` | `0.04` |
+| `RSDP_RENDER_GEOMETRY_AUDIT_CENTER_FAIL_RATIO` | `0.10` |
+| `RSDP_RENDER_GEOMETRY_AUDIT_IOU_PASS` | `0.45` |
+| `RSDP_RENDER_GEOMETRY_AUDIT_IOU_FAIL` | `0.20` |
+| `RSDP_RENDER_GEOMETRY_AUDIT_MIN_CONFIDENCE` | `0.65` |
+| `RSDP_RENDER_GEOMETRY_AUDIT_ROOM_IOU_PASS` | `0.75` |
+
+v10 的观测提示词不提供预期数量或目标坐标，避免审核模型照抄答案；类别仅作为轻量匹配因素。默认值仅为实验起点，必须用真实样本校准。数值坐标和审核不能等价于 ControlNet、蒙版或三维几何硬约束。详见 [RENDER-011](tasks/RENDER-011-spatial-layout-control.md)。
 
 ## 提示词 A/B/C/D/E 实验与生成计时（2026-11-24）
 

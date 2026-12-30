@@ -5,7 +5,6 @@ import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.config.RenderProperties;
 import com.rsdp.officeproduct.importer.service.render.OpenAiImageModel;
 import com.rsdp.officeproduct.importer.service.render.RenderImageModelRegistry;
-import com.rsdp.officeproduct.importer.service.render.TtapiImageModel;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import javax.imageio.ImageIO;
@@ -56,31 +55,29 @@ class RenderPreviewFilesTest {
         }
     }
 
-    @Test void onlyDirectModelDownloadsTtapiCdnWithoutCredentials() throws Exception {
+    @Test void downloadsOnlyFromConfiguredImageHostsWithoutCredentials() throws Exception {
         var properties = new RenderProperties();
         properties.setStorageDirectory(directory.toString());
         var definition = new RenderProperties.ModelConfig();
         definition.setModelName("shared");
         definition.setBaseUrl("https://relay.test");
         definition.setApiKey("test");
+        definition.setAllowedImageHosts(java.util.Set.of("cdn.example.test"));
         var chat = new OpenAiImageModel.Factory(new ObjectMapper());
-        var direct = new TtapiImageModel.Factory(new ObjectMapper());
         var http = mock(HttpClient.class);
-        String url = "https://cdn.ttapi.io/image.jpg";
+        String url = "https://cdn.example.test/image.jpg";
         HttpResponse<byte[]> response = mock(HttpResponse.class);
         when(response.statusCode()).thenReturn(200);
         when(response.body()).thenReturn(image("jpg"));
         when(http.<byte[]>sendAsync(any(), any())).thenReturn(CompletableFuture.completedFuture(response));
         try (var files = new RenderPreviewFiles(properties, http);
-             var openAi = chat.create(RenderImageModelRegistry.settings(chat, definition));
-             var ttapi = direct.create(RenderImageModelRegistry.settings(direct, definition))) {
-            assertThrows(BusinessException.class, () -> openAi.download(files, "chat", url));
-            for (String invalid : List.of("http://cdn.ttapi.io/a", "https://cdn.ttapi.io:444/a", "https://user@relay.test/a",
-                "https://cdn.ttapi.io.other.test/a", "https://other.test/a")) {
-                assertThrows(BusinessException.class, () -> ttapi.download(files, "direct", invalid));
+             var openAi = chat.create(RenderImageModelRegistry.settings(chat, definition))) {
+            for (String invalid : List.of("http://cdn.example.test/a", "https://cdn.example.test:444/a", "https://user@relay.test/a",
+                "https://cdn.example.test.other.test/a", "https://other.test/a")) {
+                assertThrows(BusinessException.class, () -> openAi.download(files, "chat", invalid));
             }
             verifyNoInteractions(http);
-            var result = files.read(ttapi.download(files, "direct", url));
+            var result = files.read(openAi.download(files, "chat", url));
             RenderImageCodec.validatePng(result);
             verify(http).sendAsync(argThat(request -> request.uri().toString().equals(url) && request.headers().map().isEmpty()), any());
             byte[] png = image("png");

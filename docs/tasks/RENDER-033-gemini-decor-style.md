@@ -16,5 +16,5 @@
 
 ## 验证记录
 
-- JDK 21：`mvn -f backend/pom.xml "-Dtest=Render*Test,OpenAiImage*Test,DashScopeImageModelTest,MiniMaxImageModelTest,TtapiImage*Test" test` 共 208 项，207 通过、1 跳过。16 种组合模拟提交均通过，单图、常规模式和 MiniMax 三图未注入新段落。
+- JDK 21：当时的 Java 定向测试 共 208 项，207 通过、1 跳过。16 种组合模拟提交均通过，单图、常规模式和 MiniMax 三图未注入新段落。
 - `mvn -f backend/pom.xml test` 共 1202 项，1058 通过、144 跳过，0 失败、0 错误。未运行前端构建或 UI，未做真实数据库联调、供应商计费生图或业务验收。

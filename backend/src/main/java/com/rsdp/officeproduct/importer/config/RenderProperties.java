@@ -14,9 +14,6 @@ import java.util.Set;
 public class RenderProperties {
     private List<ModelConfig> dashscope = new ArrayList<>();
     private List<ModelConfig> minimax = new ArrayList<>();
-    private List<ModelConfig> ttapi = new ArrayList<>();
-    @Deprecated
-    private List<ModelConfig> gemini = new ArrayList<>();
     private List<ModelConfig> openAi = new ArrayList<>();
     private String storageDirectory = "uploads/render-previews";
     private ProductAgent productAgent = new ProductAgent();
@@ -40,8 +37,16 @@ public class RenderProperties {
 
         @Override public String toString() { return "Connection[redacted]"; }
 
+        Connection withDefaultBaseUrl(String defaultBaseUrl) {
+            return baseUrl.isEmpty() && defaultBaseUrl != null ? new Connection(defaultBaseUrl, apiKey) : this;
+        }
+
         public boolean validHttps() {
             return ModelEndpoint.validHttps(baseUrl);
+        }
+
+        public String gatewayHost() {
+            return validHttps() ? java.net.URI.create(baseUrl).getHost() : null;
         }
     }
 
@@ -54,7 +59,7 @@ public class RenderProperties {
         private String apiKey;
         private String baseUrl;
         private String defaultBaseUrl;
-        private Connection legacyConnection;
+        private boolean useSharedOpenAiGateway;
         private Set<String> allowedImageHosts = Set.of();
         private boolean enabled = true;
         private String alternateFormat;
@@ -68,12 +73,11 @@ public class RenderProperties {
         private Boolean seed;
 
         public Connection connection() {
-            var selected = new Connection(baseUrl, apiKey);
-            if (selected.baseUrl().isEmpty() && selected.apiKey().isEmpty() && legacyConnection != null) {
-                selected = legacyConnection;
-            }
-            return selected.baseUrl().isEmpty() && defaultBaseUrl != null
-                ? new Connection(defaultBaseUrl, selected.apiKey()) : selected;
+            return new Connection(baseUrl, apiKey).withDefaultBaseUrl(defaultBaseUrl);
+        }
+
+        public Connection connection(OpenAiGatewayProperties gateway) {
+            return useSharedOpenAiGateway ? gateway.resolve(connection()) : connection();
         }
     }
 

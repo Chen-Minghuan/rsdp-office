@@ -2,9 +2,10 @@ package com.rsdp.officeproduct.importer.office.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.rsdp.officeproduct.importer.config.OpenAiGatewayProperties;
 import com.rsdp.officeproduct.importer.config.RenderProperties;
-import com.rsdp.officeproduct.importer.office.service.RenderProductHotspotService.Box;
 import com.rsdp.officeproduct.importer.config.VisionProperties;
+import com.rsdp.officeproduct.importer.office.service.RenderProductHotspotService.Box;
 import com.rsdp.officeproduct.importer.office.service.RenderProductLocationService.Scope;
 import com.rsdp.officeproduct.importer.service.vision.*;
 import org.junit.jupiter.api.Test;
@@ -27,7 +28,6 @@ class RenderProductLocationServiceTest {
     private final ObjectMapper json = new ObjectMapper();
     private final VisionModel vision = mock(VisionModel.class);
     private final RenderLocationModelResolver models = mock(RenderLocationModelResolver.class);
-    private final ObjectNode route = json.createObjectNode().put("format", "openAI");
     private final RenderProperties properties = new RenderProperties();
     private final RenderProductHotspotService hotspots = new RenderProductHotspotService(properties);
     private final RenderProductLocationService service = new RenderProductLocationService(models, hotspots, properties);
@@ -44,13 +44,14 @@ class RenderProductLocationServiceTest {
     @Test void requiresBothImagesAndAnItemsArrayWithoutTrustingModelDiagnostics() {
         var pending = json.createObjectNode();
         pending.putArray("items").addObject().put("furnitureReferenceId", "F1");
-        when(models.resolve("studio", route)).thenReturn(vision);
+        when(models.resolve("studio")).thenReturn(vision);
         when(vision.settings()).thenReturn(new VisionModel.Settings("studio", "custom-vl", null, "openAI", "https://relay.test", "key", true));
         var image = new byte[120];
-        var missingGuide = service.locate(pending, () -> image, () -> null, Long.MAX_VALUE, "studio", route);
+        var missingGuide = service.locate(pending, () -> image, () -> null, Long.MAX_VALUE, "studio");
         assertEquals("REQUEST_REJECTED", missingGuide.path("reason").asText());
         assertEquals("studio", missingGuide.at("/requests/0/modelId").asText());
         assertEquals("openAI", missingGuide.at("/requests/0/protocol").asText());
+        assertEquals("relay.test", missingGuide.at("/requests/0/gatewayHost").asText());
         assertEquals("custom-vl", missingGuide.at("/requests/0/requestedModel").asText());
         assertEquals("custom-vl", missingGuide.at("/requests/0/model").asText());
         assertEquals("medium", missingGuide.at("/requests/0/reasoningEffort").asText());
@@ -63,7 +64,7 @@ class RenderProductLocationServiceTest {
         when(vision.recognize(any())).thenReturn(new VisionResult(content, "custom", "req", json.createObjectNode()));
         for (boolean missing : List.of(true, false)) {
             if (!missing) content.putObject("items");
-            var result = service.locate(pending, () -> image, () -> image, Long.MAX_VALUE, "studio", route);
+            var result = service.locate(pending, () -> image, () -> image, Long.MAX_VALUE, "studio");
             assertEquals("INVALID_RESPONSE", result.path("reason").asText());
             assertFalse(result.toString().contains("private"));
             assertEquals("studio", result.at("/requests/0/modelId").asText());
@@ -77,12 +78,12 @@ class RenderProductLocationServiceTest {
     @Test void failedImageReadsKeepKnownDiagnosticsAndNeverInvokeVision() {
         var pending = json.createObjectNode();
         pending.putArray("items").addObject().put("furnitureReferenceId","F1");
-        when(models.resolve("studio",route)).thenReturn(vision);
+        when(models.resolve("studio")).thenReturn(vision);
         when(vision.settings()).thenReturn(new VisionModel.Settings("loc","custom-vl",null,"openAI","https://relay.test","key",true));
         properties.getProductHotspots().setReasoningEffort(" HIGH ");
         java.util.function.Supplier<byte[]> broken = () -> { throw new com.rsdp.officeproduct.importer.common.BusinessException("private path"); };
         for (boolean first : List.of(true,false)) {
-            var result = service.locate(pending,first ? broken : () -> new byte[120],broken,Long.MAX_VALUE,"studio",route);
+            var result = service.locate(pending,first ? broken : () -> new byte[120],broken,Long.MAX_VALUE,"studio");
             var report = result.at("/requests/0");
             assertEquals("UNAVAILABLE",report.path("reason").asText());
             assertEquals("loc",report.path("modelId").asText());
@@ -99,11 +100,12 @@ class RenderProductLocationServiceTest {
     @Test void unknownInstanceFailureRecordsRequestedModelIdInRequests() {
         var pending = json.createObjectNode();
         pending.putArray("items").addObject().put("furnitureReferenceId", "F1");
-        var registry = new VisionModelRegistry(new VisionProperties(), List.of(new OpenAiVisionModel.Factory(new RestTemplate(), json)));
-        var realResolver = new RenderLocationModelResolver(properties, new VisionModelResolver(registry));
+        var registry = new VisionModelRegistry(new VisionProperties(), new OpenAiGatewayProperties(),
+            List.of(new OpenAiVisionModel.Factory(new RestTemplate(), json)));
+        var realResolver = new RenderLocationModelResolver(properties, new VisionModelResolver(registry), new OpenAiGatewayProperties());
         properties.getProductHotspots().setModelId("missing-instance");
         var locator = new RenderProductLocationService(realResolver, hotspots, properties);
-        var result = locator.locate(pending, () -> fail("不应读图"), () -> fail("不应读图"), Long.MAX_VALUE, "studio", route);
+        var result = locator.locate(pending, () -> fail("不应读图"), () -> fail("不应读图"), Long.MAX_VALUE, "studio");
         assertEquals("UNAVAILABLE", result.path("reason").asText());
         assertEquals("missing-instance", result.at("/requests/0/modelId").asText());
         assertEquals("UNAVAILABLE", result.at("/requests/0/reason").asText());
@@ -131,8 +133,9 @@ class RenderProductLocationServiceTest {
         properties.getOpenAi().add(gateway);
         var http = new RestTemplate();
         var server = MockRestServiceServer.bindTo(http).build();
-        var registry = new VisionModelRegistry(new VisionProperties(), List.of(new OpenAiVisionModel.Factory(http, json)));
-        var resolver = new RenderLocationModelResolver(properties, new VisionModelResolver(registry));
+        var registry = new VisionModelRegistry(new VisionProperties(), new OpenAiGatewayProperties(),
+            List.of(new OpenAiVisionModel.Factory(http, json)));
+        var resolver = new RenderLocationModelResolver(properties, new VisionModelResolver(registry), new OpenAiGatewayProperties());
         var locator = new RenderProductLocationService(resolver, hotspots, properties);
         var pending = json.createObjectNode().put("totalCount", 25);
         var items = pending.putArray("items");
@@ -160,12 +163,12 @@ class RenderProductLocationServiceTest {
         server.expect(requestTo(url)).andExpect(jsonPath("$.max_tokens").value(8192))
             .andRespond(withStatus(HttpStatus.TOO_MANY_REQUESTS));
         var image = png(1200, 800);
-        var failed = locator.locate(pending, () -> image, () -> image, Long.MAX_VALUE, gateway.getModelName(), route);
+        var failed = locator.locate(pending, () -> image, () -> image, Long.MAX_VALUE, gateway.getModelName());
         assertEquals("TOKEN_LIMIT", failed.path("reason").asText());
         assertEquals(25, failed.at("/reasonCounts/TOKEN_LIMIT").asInt());
         assertEquals("length", failed.at("/requests/0/finishReason").asText());
         assertFalse(failed.toString().contains("private"));
-        var complete = locator.locate(pending, () -> image, () -> image, Long.MAX_VALUE, gateway.getModelName(), route);
+        var complete = locator.locate(pending, () -> image, () -> image, Long.MAX_VALUE, gateway.getModelName());
         assertEquals(gateway.getModelName(), complete.at("/requests/0/modelId").asText());
         assertEquals("openAI", complete.at("/requests/0/protocol").asText());
         assertEquals("gemini-4-hydrogen", complete.at("/requests/0/requestedModel").asText());
@@ -176,7 +179,7 @@ class RenderProductLocationServiceTest {
         for (int index = 0; index < 25; index++) {
             assertEquals(items.get(index).path("projectedBbox1000"), complete.path("items").get(index).path("resultBbox1000"));
         }
-        var partial = locator.locate(pending, () -> image, () -> image, Long.MAX_VALUE, gateway.getModelName(), route);
+        var partial = locator.locate(pending, () -> image, () -> image, Long.MAX_VALUE, gateway.getModelName());
         assertEquals(24, partial.path("locatedCount").asInt());
         assertEquals("RATE_LIMITED", partial.at("/requests/1/reason").asText());
         assertEquals("F25", partial.at("/requests/1/targets/0").asText());
@@ -214,7 +217,7 @@ class RenderProductLocationServiceTest {
         observe(full,"F5",800); observe(full,"F99",800);
         var region = json.createObjectNode().put("providerRequestId", "crop").put("model", "gemini-4-hydrogen");
         observe(region,"F1",100); observe(region,"F5",100);
-        when(models.resolve("studio", route)).thenReturn(vision);
+        when(models.resolve("studio")).thenReturn(vision);
         when(vision.settings()).thenReturn(new VisionModel.Settings("studio", "custom-vl", null, "openAI", "https://relay.test", "key", true));
         when(vision.recognize(any())).thenReturn(new VisionResult(full, "gemini-4-hydrogen", "full", json.createObjectNode())).thenAnswer(call -> {
             VisionRequest request = call.getArgument(0);
@@ -229,8 +232,8 @@ class RenderProductLocationServiceTest {
         }).thenThrow(new IllegalStateException());
         var image = png(2000,1000);
         var guide = png(1200,600);
-        var result = service.locate(pending, () -> image, () -> guide, Long.MAX_VALUE, "studio", route);
-        verify(models).resolve("studio", route);
+        var result = service.locate(pending, () -> image, () -> guide, Long.MAX_VALUE, "studio");
+        verify(models).resolve("studio");
         verify(vision).recognize(argThat(request -> request.maxTokens() == 16384));
         verify(vision,times(2)).recognize(argThat(request -> request.maxTokens() == 8192));
         assertEquals("gemini-4-hydrogen", result.at("/requests/0/model").asText());

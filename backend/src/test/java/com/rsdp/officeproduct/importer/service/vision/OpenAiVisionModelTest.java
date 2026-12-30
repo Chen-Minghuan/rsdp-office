@@ -39,7 +39,6 @@ class OpenAiVisionModelTest {
         response.withObject("").put("id", "request-1").put("model", "gemini-4-hydrogen-revision");
         server.expect(requestTo(URL))
             .andExpect(method(HttpMethod.POST)).andExpect(header("Authorization", "Bearer studio-key"))
-            .andExpect(headerDoesNotExist("TT-API-KEY"))
             .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
             .andExpect(content().json("""
                 {"model":"custom-vl","stream":false,"temperature":0,"max_tokens":16384,"reasoning_effort":"medium",

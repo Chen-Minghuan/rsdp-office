@@ -18,6 +18,6 @@
 ## 验证记录
 
 - 首轮 78 项有 1 项新断言失败：快照读取会规范化数值，目录中的整数节点与快照小数节点类型不同。测试改为用同一规则规范化目录后比较，未修改快照处理逻辑。
-- JDK 21：`mvn -f backend/pom.xml "-Dtest=RenderGenerationPolicyTest,RenderPreviewServiceTest,RenderImageModelRegistryTest,RenderImageModelResolverTest,DashScopeImageModelTest,MiniMaxImageModelTest,OpenAiImageModelTest,TtapiImageModelTest,RenderPreviewFilesTest,RenderTaskSchedulerTest,RenderPreviewPostgresTest" test`，97 项，96 通过，1 跳过，0 失败、0 错误。模拟 `studio` 同步协议使用真实路由解析和任务状态机，429 后累计一次生成、两次下载、零次远程轮询；关闭延期下载时直接保存结果。未配置 `RSDP_TEST_POSTGRES_URL`，隔离库测试跳过。
+- JDK 21：当时的 Java 定向测试，97 项，96 通过，1 跳过，0 失败、0 错误。模拟 `studio` 同步协议使用真实路由解析和任务状态机，429 后累计一次生成、两次下载、零次远程轮询；关闭延期下载时直接保存结果。未配置 `RSDP_TEST_POSTGRES_URL`，隔离库测试跳过。
 - `mvn -f backend/pom.xml test` 构建成功，1167 项，1023 通过，144 跳过，0 失败、0 错误。静态检查确认提交、补下载和路由解析不按 OpenAI 名称分流，模型接入层不再引用业务生成参数。新增链接及 `git diff --check` 通过。
 - 未运行前端构建和 UI 回归，未做真实数据库、供应商或 CDN 联调、部署与业务验收。下一步可在授权环境核对真实结果地址、失败恢复及历史任务。

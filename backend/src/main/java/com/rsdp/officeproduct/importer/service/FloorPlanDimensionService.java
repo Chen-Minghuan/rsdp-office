@@ -39,7 +39,8 @@ public class FloorPlanDimensionService {
             raw.path("pageNumber").asInt(1), raw.path("pageCount").asInt(1), raw.path("imageSha256").asText(null));
         String model = raw.path("model").asText();
         JsonNode result = switch (model) {
-            case FloorPlanVisionClient.QWEN_MAX, FloorPlanVisionClient.GEMINI_NEON, FloorPlanVisionClient.GPT_SOL ->
+            case FloorPlanVisionClient.QWEN_MAX, FloorPlanVisionClient.GEMINI_NEON,
+                 FloorPlanVisionClient.GPT_SOL, FloorPlanVisionClient.GPT_ASTRA ->
                 qwen.recognizeDimensions(image, model);
             default -> qwen.recognizeDimensions(image);
         };
@@ -49,6 +50,7 @@ public class FloorPlanDimensionService {
         raw.set("dimensionCalibration", result.path("dimensionCalibration"));
         raw.put("dimensionProviderRequestId", result.path("providerRequestId").asText(null));
         raw.put("dimensionModel", result.path("model").asText(null));
+        raw.put("dimensionRecognitionGateway", result.path("recognitionGateway").asText(null));
         raw.put("dimensionEvidenceImageSha256", image.imageSha256());
         raw.remove("dimensionCalibrationConfirmation");
         DimensionCalibrationReport report = report(raw, analysisId, revision, "mm");
@@ -85,6 +87,7 @@ public class FloorPlanDimensionService {
         raw.put("dimensionProviderRequestId", result.path("providerRequestId").asText(null));
         raw.put("dimensionEvidenceImageSha256", evidenceHash);
         raw.put("dimensionModel", result.path("model").asText(null));
+        raw.put("dimensionRecognitionGateway", result.path("recognitionGateway").asText(null));
         raw.put("dimensionSupplementStatus", "READY");
         ObjectNode versions = raw.path("promptVersions").isObject()
             ? (ObjectNode) raw.path("promptVersions") : raw.putObject("promptVersions");

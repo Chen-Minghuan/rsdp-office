@@ -136,7 +136,7 @@ Office 系统管理员标记存于 `office_user.is_system_admin`，PostgreSQL �
 
 识别上传的历史参数 `projectId` 必须传当前楼层 ID。认证开启时，后端先从楼层查所属项目，再按画布接口的规则检查访问权限。读取识别结果、确认空间及尺寸标定按分析记录对应的楼层鉴权。识别后台任务使用提交时已保存的分析记录执行。
 
-RECOG-016 允许图片/PDF 通过 PR #145 的 OpenAI 兼容网关按任务选择 Qwen4-Max、Gemini 4 Neon 或 GPT-6.2 Sol。标准图缓存与墙线核查为三种模型共用。主请求、独立房名定位和功能分区使用同一所选模型，原始结果保存模型、网关、请求 ID 与响应声明的模型版本。见 [RECOG-016](tasks/RECOG-016-drawing-model-selection.md)。
+RECOG-016 允许图片/PDF 按任务选择 Qwen4-Max、Gemini 4 Neon 或 GPT-6.2 Sol。Qwen4-Max 使用百炼，Gemini 和 GPT 使用共用中转站。主请求、独立房名定位、尺寸读取和功能分区使用所选模型对应的连接。标准图缓存与墙线核查为三种模型共用。原始结果保存模型、网关、请求 ID 与响应声明的模型版本。见 [RECOG-016](tasks/RECOG-016-drawing-model-selection.md)。
 
 任务池 2 个线程/8 个等待位，独立模型池 4 个线程/8 个等待位，满载明确失败。当前后台队列限单 Java 实例；进程重启时，启动扫描将遗留后台任务标为失败并保留底图，需要重新发起。标准 PNG 缓存按源 SHA256、页码、最长边、PDF DPI 和转换版本隔离，30 分钟 TTL、最多 8 项/64 MiB LRU；同键转换合并，不缓存 AI 或人工几何。详见 [RECOG-007](tasks/RECOG-007-progressive-recognition.md)。
 
@@ -235,7 +235,7 @@ Y 轴方向、平移、缩放、旋转使用明确可逆变换处理，不能各
 
 产品画布的页内效果预览使用 `view=AUTO`，模型依据空间用途和可选补充偏好决定材质、配色与光照。`gemini-nano-banana-3` 与 MiniMax H3 的常规任务以立体场景图约束机位，Qwen 的自动构图由模型选择机位。自动模式沿用画面核对。历史固定投影任务继续使用中心偏移和 IoU 指标。
 
-[RENDER-025](tasks/RENDER-025-image-protocols.md) 延续 [RENDER-024](tasks/RENDER-024-image-model-instances.md) 的独立实例。`rsdp.render` 按 `dashscope`、`minimax`、`ttapi`、`open-ai` 分组。每种协议的 Factory 按列表项创建独立 `RenderImageModel`，注册表以全局唯一的 `model-id` 索引。模型绑定上游名称、地址、凭据与能力，业务层显式选 ID，生成请求只传参考图、提示词和参数。`ttapi`、`dashscope` 提交远程任务并轮询，`open-ai`、`minimax` 在本地后台执行同步请求。统一结果经图片校验后落盘并补写审核。
+[RENDER-025](tasks/RENDER-025-image-protocols.md) 延续 [RENDER-024](tasks/RENDER-024-image-model-instances.md) 的独立实例。`rsdp.render` 按 `dashscope`、`minimax`、`open-ai` 分组。每种协议的 Factory 按列表项创建独立 `RenderImageModel`，注册表以全局唯一的 `model-id` 索引。模型绑定上游名称、地址、凭据与能力，业务层显式选 ID，生成请求只传参考图、提示词和参数。`dashscope` 提交远程任务并轮询，`open-ai`、`minimax` 在本地后台执行同步请求。统一结果经图片校验后落盘并补写审核。
 
 [RENDER-026](tasks/RENDER-026-shared-render-scheduler.md) 将本地后台执行从模型移至单 JVM 共享的 `RenderTaskScheduler`。预约与领取均持久化在原任务快照中；调度器只保留标识和生成参数，领取时锁定任务行，提交前按 `generationImages` 顺序读取并核验文件摘要。排队超时和执行租约分开计算，排队与执行均为 `SUBMITTING`。等待队列不跨进程恢复，不自动重发。详见[后台生图调度](render-configuration.md#后台生图调度)。
 
@@ -245,9 +245,9 @@ Y 轴方向、平移、缩放、旋转使用明确可逆变换处理，不能各
 
 [RENDER-027](tasks/RENDER-027-openai-download-recovery.md) 的下载恢复仅用于支持延期下载的本地同步协议返回的 URL（当前为 OpenAI）。`RenderPreviewDownloads` 先提交 `DOWNLOAD_PENDING` 和私有结果地址，再领取 `DOWNLOADING`。成员详情查询可按退避时间重新领取，不调用供应商提交或远程任务查询。事务外下载到令牌命名的临时文件；行锁内核验令牌和租约后发布 PNG，提交 `SUCCEEDED` 后才审核。始终沿用原任务、模型路由和设计快照。详见[下载恢复规则](render-configuration.md#openai-结果补下载)。
 
-`OpenAiImageClient` 与 `TtapiImageClient` 独立处理请求、鉴权和解析，共用 `RenderImageHttpClient` 的限长 HTTP 与 `RenderImageCodec` 的图片校验和转换。下载由实例提供域名规则，`RenderPreviewFiles` 不持有供应商凭据。默认 Nano Banana 走 OpenAI 兼容中转，不是 Google Gemini 原生协议。
+`OpenAiImageClient` 处理兼容中转请求、鉴权和解析，通过 `RenderImageHttpClient` 限制 HTTP 请求和响应，通过 `RenderImageCodec` 校验及转换图片。下载由实例提供域名规则，`RenderPreviewFiles` 不持有供应商凭据。默认 Nano Banana 走 OpenAI 兼容中转，不是 Google Gemini 原生协议。
 
-任务记录保存模型 ID 和提交地址，快照保存 `modelOption`、`modelRoute.format` 和 `modelRoute.modelName`，不保存密钥。轮询核对地址、格式和实际请求名；旧快照缺少请求名时按原 ID 校验，兼容 `protocol`，旧 `gemini` 实为 `ttapi`。配置变化不会触发自动重发。详见[迁移说明](render-configuration.md#后端配置)。
+任务记录保存模型 ID 和提交地址，快照保存 `modelOption`、`modelRoute.format` 和 `modelRoute.modelName`，不保存密钥。轮询核对地址、格式和实际请求名；旧快照缺少请求名时按原 ID 校验，兼容旧字段 `protocol`。已停用协议的任务不再轮询，已保存的效果图继续读取。配置变化不会触发自动重发。详见[迁移说明](render-configuration.md#后端配置)。
 
 `gemini-nano-banana-3` 和 MiniMax H3 可用同一固定机位导出的装修底图生成效果图。Three.js 从保存场景放置可用软装，后端验证画布及方案快照、PNG 和机位，复用任务表、轮询与图片文件。单图模式只向模型发送底图与短提示词。「装修底图＋已选商品」依次发送装修底图、同机位家具编号图和商品板。Gemini 追加带 F 编号和使用朝向的平面核对图，MiniMax 的平面图仅用于核对。质量检查按固定机位检查实例位置及款式。任务记录包含装修设置、实际发送输入图的摘要、机位及用于软装避让的布置区。正式方案入口也保留方案快照校验。详见 [RENDER-021](tasks/RENDER-021-decor-render.md) 和 [RENDER-031](tasks/RENDER-031-decor-orientation.md)。
 
@@ -532,7 +532,7 @@ v9 曾将带F的图1/图2送入生图；真实样本出现编号和椅子复制�
 
 自 [RENDER-040](tasks/RENDER-040-vision-models.md) 起，`VisionModelRegistry` 按协议工厂和独立实例配置注册识图模型。`VisionModelResolver` 按 ID 校验可用性。`OpenAiVisionModel` 接受提示词、有序 PNG、温度、输出预算和推理参数，只解析正常结束的 JSON 对象，返回 `VisionResult` 或脱敏的 `VisionFailure`。新协议实现 `VisionModel.Factory` 和 `VisionModel`，无需改定位逻辑。该目录与生图和图纸识别相互独立，质量审核仍由 Qwen 执行。
 
-`RenderProductLocationService` 每批次通过 `RenderLocationModelResolver` 解析一次[定位实例](render-configuration.md#家具定位-vision-模型)，仅未指定 ID 时沿用 [RENDER-037](tasks/RENDER-037-gemini-product-location.md) 的生图网关匹配。定位业务负责双图顺序、整图与局部预算、提示词和 `items` 数组校验。每次调用在 `requests` 保存来源、目标数、预算、请求推理强度、耗时、实例 ID、协议和可用的模型、请求 ID、HTTP 状态、结束原因与 Token 统计，失败附 `reason`；`model` 未从上游返回时回退为请求名，配置解析或图片预检失败也记录已知的实例 ID 等基础字段。整图失败经 `locationError` 返回，已有有效框时诊断写入 `failedLocation`；补查失败只在对应补查记录报告。诊断不保存请求正文、原始响应或推理文本，不增加数据库列。
+`RenderProductLocationService` 每批次通过 `RenderLocationModelResolver` 解析一次[定位实例](render-configuration.md#家具定位-vision-模型)。默认绑定 Hydrogen 实例，与内置 Nano Banana 生图和 Gemini/GPT 图纸识别共用 `rsdp.open-ai-gateway`。各入口按用途选择模型，连接解析集中处理新旧中转站配置的优先级，百炼使用自身的配置。显式将定位实例 ID 设为空时，沿用 [RENDER-037](tasks/RENDER-037-gemini-product-location.md) 的生图网关匹配。定位业务负责双图顺序、整图与局部预算、提示词和 `items` 数组校验。每次调用在 `requests` 保存来源、目标数、预算、请求推理强度、耗时、实例 ID、协议和可用的模型、请求 ID、HTTP 状态、结束原因与 Token 统计，失败附 `reason`；`model` 未从上游返回时回退为请求名，配置解析或图片预检失败也记录已知的实例 ID 等基础字段。整图失败经 `locationError` 返回，已有有效框时诊断写入 `failedLocation`；补查失败只在对应补查记录报告。诊断不保存请求正文、原始响应或推理文本，不增加数据库列。
 
 仅 Gemini nano-banana-3 的 `DECOR_PRODUCTS` 新任务在现有装修底图 Three.js 导出中，采用与生图一致的透视相机额外离屏绘制家具 instance ID mask，输出完整家具清单的 `VISIBLE / NOT_VISIBLE` 及 0～1000 归一化预估矩形。家具实例 ID 由权威已保存场景验证，框不作为设计几何或商品绑定事实。后台快照在 `productHotspots` 保存商品绑定和预计矩形。
 
@@ -543,6 +543,8 @@ v9 曾将带F的图1/图2送入生图；真实样本出现编号和椅子复制�
 [RENDER-041](tasks/RENDER-041-model-access-hardening.md)：无投影时的普通审核也在事务外执行。锁内比对成图、内容哈希及成功状态，仅合并本次新增且未被并发更新的 `qualityAudit`、`instanceAudit`、`geometryAudit`；保留排版替代结果成对写入，不能覆盖新审核或定位。旧图缺少请求模型名或提示词模式时，仅用原 Nano Banana 实例 ID、装修来源、底图、对应编号图、商品板和可核对绑定判定资格，不推翻明确冲突的元数据。定位实例先解析再读图，读图失败保留已知诊断，不记录原始异常或伪造远程调用数据。
 
 排队的标准多图通过内存中的不可变上下文恢复原操作人，不在公开结果或幂等哈希中增加账号。领取后核对有序参考图摘要，事务外复核目录；正式任务检查全案，概念预览只检查目标空间已选商品。随后按楼层锁、任务行锁顺序核对编辑权限、目标设计、正式确认和执行租约，经核验才在事务外提交。单独变化的其他空间不使概念任务失效。已发出的请求不可撤回；迟到的结果沿用原快照及历史判断。
+
+质量审核可在原成图与参考图仍在时单独重试。已有有效结论时拒绝重复审核，排队前按任务行锁登记 `qualityRun`，执行与回写分别核对原图和批次。`qualityAuditPending` 单独报告质量审核状态。普通成图的逐件审核和几何审核按字段合并到当前快照。生图、定位和质量审核的网关记录只暴露主机名。详见 [RENDER-042](tasks/RENDER-042-quality-audit-retry.md)。
 
 图片与定位框 SVG 共用 viewport 和 zoom/pan transform。按家具实例 ID 锁定的框优先于悬停预览，独立于商品详情面板。圆点按成图观察框换算为屏幕像素，在框内避让。每个可见圆点默认附带一张价格卡片，跟随圆点移动并在可见区域内避让；隐藏卡片不改变圆点与定位框。均不换算为无限画布毫米，不写回项目和下游确认。无定位快照的历史任务与其他生图模式不渲染标记。
 

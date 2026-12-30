@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.rsdp.officeproduct.importer.config.RenderProperties;
+import com.rsdp.officeproduct.importer.config.RenderProperties.Connection;
 import com.rsdp.officeproduct.importer.office.service.RenderProductHotspotService.Box;
 import com.rsdp.officeproduct.importer.service.vision.VisionFailure;
 import com.rsdp.officeproduct.importer.service.vision.VisionModel;
@@ -42,14 +43,14 @@ final class RenderProductLocationService {
     }
 
     ObjectNode locate(ObjectNode pending, Supplier<byte[]> imageSource, Supplier<byte[]> guideSource,
-                      long deadline, String renderId, JsonNode route) {
+                      long deadline, String renderId) {
         long started = System.nanoTime();
         var targets = pending.path("items");
         ObjectNode result;
         VisionModel model = null;
         byte[] image, guide;
         try {
-            model = models.resolve(renderId, route);
+            model = models.resolve(renderId);
             try {
                 image = imageSource.get();
                 guide = guideSource.get();
@@ -78,6 +79,8 @@ final class RenderProductLocationService {
             if (!node.hasNonNull("modelId")) node.put("modelId", settings.id());
             if (!node.hasNonNull("protocol")) node.put("protocol", settings.protocol());
             if (!node.hasNonNull("requestedModel")) node.put("requestedModel", settings.modelName());
+            String gateway = new Connection(settings.baseUrl(), null).gatewayHost();
+            if (gateway != null) node.put("gatewayHost", gateway);
         }
         if (!node.hasNonNull("reasoningEffort")) {
             node.put("reasoningEffort", VisionRequest.normalizeReasoningEffort(limits.getReasoningEffort()));

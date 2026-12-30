@@ -23,7 +23,7 @@
 
 - 原有 `GeminiVisionClient` 已删除并迁移为 `service/vision` 下的通用接入层：`VisionModel` / `VisionModel.Factory` / `OpenAiVisionModel` / `VisionModelRegistry` / `VisionModelResolver` / `VisionRequest` / `VisionResult` / `VisionFailure`。
 - `VisionProperties` 新增 `models`（`rsdp.vision.models.<protocol>`）注册表，与生图 `rsdp.render.open-ai` 和图纸识别连接字段相互独立；`application.yml` 默认提供 `gemini-hydrogen`（启用，需独立地址与密钥）与 `qwen-vision`（默认停用示例）两个条目。
-- `RenderLocationModelResolver` 负责显式 Vision 实例选择及旧生图网关兼容路由（TTAPI/`gemini` 格式按 `route.modelName`，其余按生图实例 `renderId` 匹配 `open-ai` 下 `gemini-nano-banana-3`）。
+- `RenderLocationModelResolver` 负责显式 Vision 实例选择及留空模型 ID 时按生图实例匹配 Nano Banana 的 OpenAI 兼容连接。
 - 依赖：目标网关支持 OpenAI 兼容 `POST /v1/chat/completions`、多图输入、Bearer 鉴权与 `response_format=json_object`；真实调用依赖部署环境注入密钥，本任务未注入真实密钥。
 
 ## 实施步骤
@@ -64,5 +64,17 @@
 
 验收结论与剩余限制：
 - 本地模拟验证通过，状态为「已编码待验证」，不得视为真实模型业务验收通过。
-- 默认 `application.yml` 的 `gemini-hydrogen` 实例默认 `base-url` 与 `api-key` 为空（需显式注入），`qwen-vision` 默认停用，避免影响留空时的旧网关行为。
+- PR #146 合并时，`gemini-hydrogen` 实例需要独立地址与密钥，`qwen-vision` 默认停用。当前默认配置见下方。
 - 下一步：按 [RENDER-036](RENDER-036-product-location.md) 使用获准样本在隔离环境配置真实网关密钥，核对模型名、推理参数支持、Token 消耗与人工标注框 IoU/中心偏移，再决定是否进入已验收。
+
+## 2026-12-30 共用中转站
+
+- [后端配置](../../backend/src/main/resources/application.yml) 将 `RSDP_RENDER_OPENAI_BASE_URL` 和 `RSDP_RENDER_OPENAI_API_KEY` 集中绑定到 `rsdp.open-ai-gateway`。内置 Nano Banana、默认 Hydrogen 定位和标准图片/PDF 识别共用。定位默认绑定 `gemini-hydrogen` 实例，显式空 ID 可保留旧路由。定位专用地址和密钥需成对覆盖。旧中转变量继续供内置生图和定位兼容使用。
+- `mvn -o -f backend/pom.xml test` 共 1346 项，1197 通过、149 跳过、0 失败。新增测试覆盖默认与自定义网关、独立配置缺项及旧配置。两份 Compose 配置用测试值验证了默认实例、显式空值和自定义实例。
+- 使用同一张合成场景及其编号图调用现有中转站的 `gemini-4-hydrogen`。以 `medium` 推理强度提交两张 PNG，HTTP 200，返回合法的 F1 归一化坐标。真实项目样本准确率、容器运行和完整业务验收待验证。
+
+## 2026-12-30 统一连接引用
+
+参考 [Magpie 的供应商与用途绑定](https://usemagpie.ai/docs/zh/start)和 [CC Switch 的供应商字段管理](https://github.com/farion1231/cc-switch/blob/main/docs/user-manual/en/README.md)。Office 由 `rsdp.open-ai-gateway` 解析共用中转站，模型通过 `use-shared-open-ai-gateway` 引用它。内置 Nano Banana、默认 Hydrogen 和 Gemini/GPT 图纸识别使用同一套配置优先级。百炼继续使用独立连接。图纸模型、识图模型和生图协议各自保留既有选择及调用契约。
+
+定向 Java 测试 211 项通过。全量 Java 测试 1,391 项，1,241 项通过，150 项跳过，0 失败。测试用模拟 HTTP 验证中转站供图纸识别使用、独立连接缺项时的隔离及原生生图协议的配置限制。未调用真实网关。

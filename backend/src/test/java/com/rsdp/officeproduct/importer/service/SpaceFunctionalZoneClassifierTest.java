@@ -1,10 +1,13 @@
 package com.rsdp.officeproduct.importer.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.rsdp.officeproduct.importer.config.OpenAiGatewayProperties;
 import com.rsdp.officeproduct.importer.config.VisionProperties;
 import com.rsdp.officeproduct.importer.service.spatial.SpaceFunctionalZones;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.client.MockRestServiceServer;
@@ -33,7 +36,7 @@ class SpaceFunctionalZoneClassifierTest {
         properties.setModel("qwen3-vl-max");
         restTemplate = new RestTemplate();
         server = MockRestServiceServer.bindTo(restTemplate).build();
-        classifier = new SpaceFunctionalZoneClassifier(restTemplate, properties, json, new FloorPlanVisionClient(restTemplate, properties, json));
+        classifier = new SpaceFunctionalZoneClassifier(restTemplate, properties, json, new FloorPlanVisionClient(restTemplate, properties, json, new OpenAiGatewayProperties()));
     }
 
     @Test
@@ -85,20 +88,25 @@ class SpaceFunctionalZoneClassifierTest {
         server.verify();
     }
 
-    @Test
-    void imageClassificationUsesTheSelectedGatewayModel() throws Exception {
+    @ParameterizedTest
+    @CsvSource({
+        "gemini-4-neon, https://drawing-gateway.example.test/v1/chat/completions, gateway-test-key",
+        "qwen4-max, https://ai.example.test/v1/chat/completions, test-key"
+    })
+    void imageClassificationUsesTheSelectedGatewayModel(String modelId, String endpoint, String key) throws Exception {
         properties.setOpenAiApiKey("gateway-test-key");
         properties.setOpenAiBaseUrl("https://drawing-gateway.example.test");
-        String encoded = json.writeValueAsString(Map.of("zones", List.of(Map.of("index", 0, "functionalZone", "会议区"))));
-        server.expect(requestTo("https://drawing-gateway.example.test/v1/chat/completions"))
-            .andExpect(header(HttpHeaders.AUTHORIZATION, "Bearer gateway-test-key"))
-            .andExpect(jsonPath("$.model").value("gemini-4-neon"))
+        var zones = List.of(Map.of("index", 0, "functionalZone", "会议区"));
+        String encoded = json.writeValueAsString(modelId.equals("qwen4-max") ? zones : Map.of("zones", zones));
+        server.expect(requestTo(endpoint))
+            .andExpect(header(HttpHeaders.AUTHORIZATION, "Bearer " + key))
+            .andExpect(jsonPath("$.model").value(modelId))
             .andExpect(jsonPath("$.messages[1].content").value(org.hamcrest.Matchers.containsString("会议室")))
             .andRespond(withSuccess(json.writeValueAsString(Map.of("choices", List.of(Map.of(
                 "finish_reason", "stop", "message", Map.of("content", encoded))))), MediaType.APPLICATION_JSON));
 
         assertEquals(List.of(SpaceFunctionalZones.MEETING), classifier.classify(
-            List.of(new SpaceFunctionalZoneClassifier.RoomBrief("会议室", "MEETING_ROOM")), "gemini-4-neon"));
+            List.of(new SpaceFunctionalZoneClassifier.RoomBrief("会议室", "MEETING_ROOM")), modelId));
         server.verify();
     }
 

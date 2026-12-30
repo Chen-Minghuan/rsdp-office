@@ -3,6 +3,7 @@ package com.rsdp.officeproduct.importer.service;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.rsdp.officeproduct.importer.common.BusinessException;
+import com.rsdp.officeproduct.importer.config.OpenAiGatewayProperties;
 import com.rsdp.officeproduct.importer.config.VisionProperties;
 import com.rsdp.officeproduct.importer.service.spatial.SpatialGeometryService;
 import org.junit.jupiter.api.BeforeEach;
@@ -32,6 +33,7 @@ class QwenVisionClientTest {
     private static final String GATEWAY_BASE = "https://drawing-gateway.example.test";
     private final ObjectMapper mapper = new ObjectMapper();
     private VisionProperties properties;
+    private OpenAiGatewayProperties sharedGateway;
     private RestTemplate restTemplate;
     private MockRestServiceServer server;
     private QwenVisionClient client;
@@ -42,33 +44,69 @@ class QwenVisionClientTest {
     @BeforeEach
     void setup() {
         properties = new VisionProperties();
+        sharedGateway = new OpenAiGatewayProperties();
         properties.setApiKey("test-key");
-        properties.setOpenAiApiKey("gateway-test-key");
-        properties.setOpenAiBaseUrl(GATEWAY_BASE + "/v1/");
+        properties.setDrawingModel(FloorPlanVisionClient.QWEN_MAX);
+        sharedGateway.setApiKey("gateway-test-key");
+        sharedGateway.setBaseUrl(GATEWAY_BASE + "/v1/");
         properties.setRefineRoomContours(false);
         restTemplate = new RestTemplate();
         server = MockRestServiceServer.bindTo(restTemplate).ignoreExpectOrder(true).build();
         executors = new VisionTaskExecutors();
         client = new QwenVisionClient(restTemplate, properties, mapper,
             new VisionImagePreparer(properties), new SpatialGeometryService(), executors,
-            new FloorPlanVisionClient(restTemplate, properties, mapper));
+            new FloorPlanVisionClient(restTemplate, properties, mapper, sharedGateway));
     }
 
     @Test
     void selectsOnlyConfiguredDrawingModels() {
-        var vision = new FloorPlanVisionClient(restTemplate, properties, mapper);
-        properties.setOpenAiApiKey("");
-        assertTrue(vision.modelOptions().models().isEmpty());
+        var vision = new FloorPlanVisionClient(restTemplate, properties, mapper, sharedGateway);
+        sharedGateway.setApiKey("");
+        assertEquals(List.of("qwen4-max"), vision.modelOptions().models());
+        assertEquals("qwen4-max", vision.defaultModel().id());
         assertThrows(BusinessException.class, () -> vision.select("gpt-6.2-sol"));
-        properties.setOpenAiApiKey("gateway-test-key");
-        assertEquals(java.util.List.of("qwen4-max", "gemini-4-neon", "gpt-6.2-sol", "gpt-6.2-astra"), vision.modelOptions().models());
+        sharedGateway.setApiKey("gateway-test-key");
+        assertEquals(List.of("qwen4-max", "gemini-4-neon", "gpt-6.2-sol", "gpt-6.2-astra"), vision.modelOptions().models());
         assertEquals("qwen4-max", vision.modelOptions().defaultModel());
         assertThrows(BusinessException.class, () -> vision.select("qwen3-vl-plus"));
-        properties.setOpenAiBaseUrl("https://drawing-gateway.example.test?key=untrusted");
+        properties.setApiKey("");
+        assertEquals(List.of("gemini-4-neon", "gpt-6.2-sol", "gpt-6.2-astra"), vision.modelOptions().models());
+        assertEquals("gemini-4-neon", vision.modelOptions().defaultModel());
+        assertEquals("gemini-4-neon", vision.defaultModel().id());
+        assertTrue(assertThrows(BusinessException.class, () -> vision.select("qwen4-max"))
+            .getMessage().contains("DASHSCOPE_API_KEY"));
+        sharedGateway.setBaseUrl("https://drawing-gateway.example.test?key=untrusted");
         assertTrue(vision.modelOptions().models().isEmpty());
-        properties.setOpenAiBaseUrl(GATEWAY_BASE);
+        assertNull(vision.modelOptions().defaultModel());
+        properties.setApiKey("test-key");
+        sharedGateway.setBaseUrl(GATEWAY_BASE);
         properties.setUrl("https://recognition.example.test/recognize");
         assertTrue(vision.modelOptions().models().isEmpty());
+    }
+
+    @Test
+    void drawingUsesSharedConnectionAndNeverMixesPartialOverrides() throws Exception {
+        properties.setApiKey("");
+        sharedGateway.setApiKey("shared-test-key");
+        sharedGateway.setBaseUrl("https://shared-gateway.example.test/v1");
+        var vision = new FloorPlanVisionClient(restTemplate, properties, mapper, sharedGateway);
+        assertEquals(List.of("gemini-4-neon", "gpt-6.2-sol", "gpt-6.2-astra"), vision.modelOptions().models());
+
+        server.expect(requestTo("https://shared-gateway.example.test/v1/chat/completions"))
+            .andExpect(header(HttpHeaders.AUTHORIZATION, "Bearer shared-test-key"))
+            .andExpect(jsonPath("$.model").value("gpt-6.2-sol"))
+            .andRespond(withSuccess(completion("{\"rooms\":[]}"), MediaType.APPLICATION_JSON));
+        client.recognize(image(), 1, vision.select("gpt-6.2-sol"));
+
+        sharedGateway.setBaseUrl("https://new-gateway.example.test");
+        sharedGateway.setApiKey("");
+        assertTrue(vision.modelOptions().models().isEmpty());
+        sharedGateway.setApiKey("shared-test-key");
+        properties.setOpenAiBaseUrl("https://dedicated-gateway.example.test");
+        assertTrue(vision.modelOptions().models().isEmpty());
+        properties.setOpenAiApiKey("dedicated-test-key");
+        assertEquals("dedicated-gateway.example.test", vision.requireConfigured(vision.select("gpt-6.2-sol")).gatewayHost());
+        server.verify();
     }
 
     @Test
@@ -82,7 +120,6 @@ class QwenVisionClientTest {
             parts.addObject().put("type", "text").put("text", labels ? "{\"labels\":[]}" : "{\"rooms\":[]}");
             server.expect(requestTo(GATEWAY_BASE + "/v1/chat/completions"))
                 .andExpect(header(HttpHeaders.AUTHORIZATION, "Bearer gateway-test-key"))
-                .andExpect(headerDoesNotExist("TT-API-KEY"))
                 .andExpect(jsonPath("$.model").value("gemini-4-neon"))
                 .andExpect(jsonPath("$.response_format.type").value("json_object"))
                 .andExpect(jsonPath("$.max_tokens").value(labels ? 20480 : 28672))
@@ -90,9 +127,10 @@ class QwenVisionClientTest {
                 .andExpect(jsonPath("$.messages[0].content[1].image_url.url").value(org.hamcrest.Matchers.startsWith("data:image/png;base64,")))
                 .andRespond(withSuccess(response.toString(), MediaType.APPLICATION_JSON));
         }
-        var vision = new FloorPlanVisionClient(restTemplate, properties, mapper);
+        var vision = new FloorPlanVisionClient(restTemplate, properties, mapper, sharedGateway);
         var result = client.recognize(image(), 1, vision.select("gemini-4-neon"));
         assertEquals("gemini-4-neon", result.path("model").asText());
+        assertEquals("openai-compatible", result.path("recognitionGateway").asText());
         assertEquals("gemini-4-neon", result.path("providerModel").asText());
         assertEquals("gemini-rooms", result.path("providerRequestId").asText());
         assertEquals("gemini-labels", result.path("independentLabelLocalization").path("providerRequestId").asText());
@@ -101,7 +139,7 @@ class QwenVisionClientTest {
 
     @Test
     void solUsesReasoningChatParametersAndRecordsItsModel() throws Exception {
-        properties.setOpenAiBaseUrl(GATEWAY_BASE);
+        sharedGateway.setBaseUrl(GATEWAY_BASE);
         server.expect(requestTo(GATEWAY_BASE + "/v1/chat/completions"))
             .andExpect(header(HttpHeaders.AUTHORIZATION, "Bearer gateway-test-key"))
             .andExpect(jsonPath("$.model").value("gpt-6.2-sol"))
@@ -112,7 +150,7 @@ class QwenVisionClientTest {
             .andExpect(jsonPath("$.enable_thinking").doesNotExist())
             .andExpect(jsonPath("$.messages[0].content[1].image_url.url").value(org.hamcrest.Matchers.startsWith("data:image/png;base64,")))
             .andRespond(withSuccess(completion("{\"rooms\":[]}"), MediaType.APPLICATION_JSON));
-        var vision = new FloorPlanVisionClient(restTemplate, properties, mapper);
+        var vision = new FloorPlanVisionClient(restTemplate, properties, mapper, sharedGateway);
         var result = client.recognize(image(), 1, vision.select("gpt-6.2-sol"));
         assertEquals("openai", result.path("recognitionSource").asText());
         assertEquals("gpt-6.2-sol", result.path("model").asText());
@@ -376,7 +414,7 @@ class QwenVisionClientTest {
         properties.getModels().put("open-ai", List.of(gpt, disabled, embedding));
         var registryClient = new QwenVisionClient(restTemplate, properties, mapper,
             new VisionImagePreparer(properties), new SpatialGeometryService(), executors,
-            new FloorPlanVisionClient(restTemplate, properties, mapper));
+            new FloorPlanVisionClient(restTemplate, properties, mapper, sharedGateway));
         var result = registryClient.listLayoutReferenceModels();
         assertEquals("registry", result.source());
         assertEquals("gpt-5-id", result.defaultModel());
@@ -403,7 +441,7 @@ class QwenVisionClientTest {
         properties.getModels().put("open-ai", List.of(gpt, o3));
         var registryClient = new QwenVisionClient(restTemplate, properties, mapper,
             new VisionImagePreparer(properties), new SpatialGeometryService(), executors,
-            new FloorPlanVisionClient(restTemplate, properties, mapper));
+            new FloorPlanVisionClient(restTemplate, properties, mapper, sharedGateway));
         server.expect(requestTo("https://relay.example.com/v1/chat/completions"))
             .andExpect(jsonPath("$.model").value("gpt-5-mini"))
             .andExpect(jsonPath("$.reasoning_effort").value("low"))
@@ -441,10 +479,14 @@ class QwenVisionClientTest {
     @Test
     void ungroundedModelConfidenceIsLoweredEvenWhenNoWallCorrectionWasAttempted() throws Exception {
         properties.setRefineRoomContours(true);
-        server.expect(requestTo(GATEWAY_BASE + "/v1/chat/completions"))
+        server.expect(requestTo(properties.getBaseUrl() + "/chat/completions"))
+            .andExpect(header(HttpHeaders.AUTHORIZATION, "Bearer test-key"))
+            .andExpect(jsonPath("$.model").value("qwen4-max"))
             .andExpect(jsonPath("$.max_tokens").value(4096))
             .andRespond(withSuccess(completion("{\"labels\":[]}"), MediaType.APPLICATION_JSON));
-        server.expect(requestTo(GATEWAY_BASE + "/v1/chat/completions"))
+        server.expect(requestTo(properties.getBaseUrl() + "/chat/completions"))
+            .andExpect(header(HttpHeaders.AUTHORIZATION, "Bearer test-key"))
+            .andExpect(jsonPath("$.model").value("qwen4-max"))
             .andExpect(jsonPath("$.max_tokens").value(12288))
             .andRespond(withSuccess(completion("""
                 {"rooms":[{"label":"开放办公区","roomType":"OPEN_OFFICE","confidence":"high",
@@ -556,7 +598,7 @@ class QwenVisionClientTest {
                 (tokens == 4096 ? labelsResponse : roomsResponse).getBytes(java.nio.charset.StandardCharsets.UTF_8), HttpStatus.OK);
         });
         var parallel = new QwenVisionClient(transport, properties, mapper, new VisionImagePreparer(properties), new SpatialGeometryService(), executors,
-            new FloorPlanVisionClient(transport, properties, mapper));
+            new FloorPlanVisionClient(transport, properties, mapper, sharedGateway));
         var stages = new java.util.ArrayList<String>();
         var progress = new RecognitionProgress(mapper, value -> stages.add(value.path("stage").asText()));
         var result = parallel.recognizePrepared(new VisionImagePreparer(properties).prepare(image(), 1), progress);
@@ -574,12 +616,13 @@ class QwenVisionClientTest {
     }
 
     @Test
-    void usesGatewayQwenAndSameImageForPreviewWithoutInventingPhysicalDimensions() throws Exception {
-        server.expect(requestTo(GATEWAY_BASE + "/v1/chat/completions"))
+    void usesDirectDashScopeQwenAndSameImageForPreviewWithoutInventingPhysicalDimensions() throws Exception {
+        server.expect(requestTo(properties.getBaseUrl() + "/chat/completions"))
             .andExpect(method(HttpMethod.POST))
-            .andExpect(header(HttpHeaders.AUTHORIZATION, "Bearer gateway-test-key"))
+            .andExpect(header(HttpHeaders.AUTHORIZATION, "Bearer test-key"))
             .andExpect(jsonPath("$.model").value("qwen4-max"))
-            .andExpect(jsonPath("$.enable_thinking").doesNotExist())
+            .andExpect(jsonPath("$.enable_thinking").value(false))
+            .andExpect(jsonPath("$.reasoning_effort").doesNotExist())
             .andExpect(jsonPath("$.response_format.type").value("json_object"))
             .andExpect(jsonPath("$.messages[0].content[1].image_url.url").value(org.hamcrest.Matchers.startsWith("data:image/png;base64,")))
             .andRespond(withSuccess(completion("""
@@ -589,7 +632,7 @@ class QwenVisionClientTest {
                 """), MediaType.APPLICATION_JSON));
         JsonNode result = client.recognize(image(), 1);
         assertEquals("qwen", result.path("recognitionSource").asText());
-        assertEquals("openai-compatible", result.path("recognitionGateway").asText());
+        assertEquals("dashscope", result.path("recognitionGateway").asText());
         assertEquals("px", result.path("units").asText());
         assertEquals("NEEDS_REVIEW", result.path("parseStatus").asText());
         assertFalse(result.path("unitResolution").path("confirmed").asBoolean());
@@ -816,9 +859,10 @@ class QwenVisionClientTest {
 
     @Test
     void missingKeyFailsBeforeRequestInsteadOfReturningDemoRooms() throws Exception {
-        properties.setOpenAiApiKey("");
+        properties.setApiKey("");
+        sharedGateway.setApiKey("");
         BusinessException error = assertThrows(BusinessException.class, () -> client.recognize(image(), 1));
-        assertTrue(error.getMessage().contains("RSDP_RENDER_OPENAI_API_KEY"));
+        assertTrue(error.getMessage().contains("DASHSCOPE_API_KEY"));
         server.verify();
     }
 
@@ -902,8 +946,13 @@ class QwenVisionClientTest {
     @Test
     void dimensionOnlyUsesCachedStandardImageAndRequiresDimensionOutput() throws Exception {
         var image = new VisionImagePreparer(properties).prepare(image(), 1);
-        server.expect(jsonPath("$.max_tokens").value(8192)).andRespond(withSuccess(completion("{\"dimensionReferences\":[]}"), MediaType.APPLICATION_JSON));
-        JsonNode result = client.recognizeDimensions(image);
+        server.expect(requestTo(properties.getBaseUrl() + "/chat/completions"))
+            .andExpect(header(HttpHeaders.AUTHORIZATION, "Bearer test-key"))
+            .andExpect(jsonPath("$.model").value("qwen4-max"))
+            .andExpect(jsonPath("$.max_tokens").value(8192))
+            .andRespond(withSuccess(completion("{\"dimensionReferences\":[]}"), MediaType.APPLICATION_JSON));
+        JsonNode result = client.recognizeDimensions(image, "qwen4-max");
+        assertEquals("dashscope", result.path("recognitionGateway").asText());
         assertEquals("NO_DIMENSIONS", result.path("dimensionCalibration").path("status").asText());
         assertFalse(result.has("rooms"));
         server.verify(); server.reset();
@@ -958,7 +1007,10 @@ class QwenVisionClientTest {
             .andExpect(jsonPath("$.messages[0].content[2].image_url.url").exists())
             .andRespond(withSuccess(completion("{\"status\":\"PASS\"}"),MediaType.APPLICATION_JSON));
         var result=client.auditRender("核对商品",List.of(image().getBytes(),image().getBytes()));
-        assertEquals("PASS",result.path("status").asText());assertEquals("test-request",result.path("providerRequestId").asText());server.verify();
+        assertEquals("PASS",result.path("status").asText());assertEquals("test-request",result.path("providerRequestId").asText());
+        assertEquals("dashscope.aliyuncs.com", result.at("/route/gatewayHost").asText());
+        assertEquals("qwen3-vl-max", result.at("/route/requestedModel").asText());
+        server.verify();
     }
 
     @Test
@@ -1056,7 +1108,7 @@ class QwenVisionClientTest {
 
     @Test
     void gptUsesStandardTokenBudgetWithoutQwenThinkingParameter() throws Exception {
-        properties.setModel("gpt-6.2-astra");
+        properties.setDrawingModel("gpt-6.2-astra");
         server.expect(requestTo(GATEWAY_BASE + "/v1/chat/completions"))
             .andExpect(jsonPath("$.model").value("gpt-6.2-astra"))
             .andExpect(jsonPath("$.max_tokens").value(12288))
@@ -1106,6 +1158,7 @@ class QwenVisionClientTest {
 
     @Test
     void spaceRequestOmitsDimensionPromptAndAllDimensionImages() throws Exception {
+        properties.setDrawingModel(FloorPlanVisionClient.GPT_ASTRA);
         server.expect(requestTo(GATEWAY_BASE + "/v1/chat/completions"))
             .andExpect(jsonPath("$.messages[0].content.length()").value(2))
             .andExpect(jsonPath("$.messages[0].content[0].text").value(not(containsString("dimensionReferences"))))

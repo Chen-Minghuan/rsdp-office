@@ -8,7 +8,6 @@ import com.rsdp.officeproduct.importer.service.MiniMaxImageModel;
 import com.rsdp.officeproduct.importer.service.render.OpenAiImageModel;
 import com.rsdp.officeproduct.importer.service.render.RenderImageModel;
 import com.rsdp.officeproduct.importer.service.render.RenderImageModelRegistry;
-import com.rsdp.officeproduct.importer.service.render.TtapiImageModel;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -98,11 +97,11 @@ class RenderGenerationPolicyTest {
         assertThrows(BusinessException.class, () -> resolve(none));
     }
 
-    @Test void ttapiGeminiNeedsFourSlotsOnlyForDecorProducts() {
+    @Test void nanoBananaNeedsFourSlotsOnlyForDecorProducts() {
         var config = new RenderProperties.ModelConfig();
         config.setModelName("gemini-nano-banana-3");
         config.setModelId("custom-instance");
-        var factory = new TtapiImageModel.Factory(null);
+        var factory = new OpenAiImageModel.Factory(null);
         var model = mock(RenderImageModel.class);
         when(model.settings()).thenAnswer(call -> RenderImageModelRegistry.settings(factory, config));
         when(model.capabilities()).thenAnswer(call -> model.settings().option().capabilities());

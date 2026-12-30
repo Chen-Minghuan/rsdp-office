@@ -10,9 +10,11 @@ import com.rsdp.officeproduct.importer.office.mapper.OfficeDesignFloorMapper;
 import com.rsdp.officeproduct.importer.office.service.OfficeProjectAccessService;
 import com.rsdp.officeproduct.importer.office.service.OfficeProjectPermission;
 import com.rsdp.officeproduct.importer.service.spatial.SpatialGeometryService;
+import com.rsdp.officeproduct.importer.service.spatial.SpaceFunctionalZones;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockMultipartFile;
+import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
@@ -25,10 +27,11 @@ class FloorPlanProgressPersistenceTest {
     private final ImageAssetsMapper assets = mock(ImageAssetsMapper.class);
     private final OfficeDesignFloorMapper floors = mock(OfficeDesignFloorMapper.class);
     private final OfficeProjectAccessService projectAccess = mock(OfficeProjectAccessService.class);
+    private final SpaceFunctionalZoneClassifier functionalZones = mock(SpaceFunctionalZoneClassifier.class);
     private final FloorPlanService service = new FloorPlanService(analyses,
         floors, projectAccess, rooms, revisions, assets,
         mock(CadParseClient.class), mock(VisionRecognitionClient.class), mock(FloorPlanDimensionService.class),
-        mock(FloorPlanDesignCorrectionService.class), json, new SpatialGeometryService(), mock(SpaceFunctionalZoneClassifier.class));
+        mock(FloorPlanDesignCorrectionService.class), json, new SpatialGeometryService(), functionalZones);
     private FloorPlanAnalysis analysis;
     private FloorPlanSceneRevision revision;
 
@@ -107,6 +110,20 @@ class FloorPlanProgressPersistenceTest {
 
         verify(analyses, never()).updateById(any(FloorPlanAnalysis.class));
         verifyNoInteractions(rooms, revisions, assets);
+    }
+
+    @Test void directQwenResultKeepsItsModelForFunctionalClassification() throws Exception {
+        var result = json.createObjectNode().put("recognitionGateway", "dashscope")
+            .put("model", "qwen4-max").put("units", "px");
+        result.putArray("rooms").addObject().put("label", "会议室").put("roomType", "MEETING_ROOM");
+        var briefs = List.of(new SpaceFunctionalZoneClassifier.RoomBrief("会议室", "MEETING_ROOM"));
+        when(functionalZones.classify(briefs, "qwen4-max")).thenReturn(List.of(SpaceFunctionalZones.MEETING));
+
+        service.completeBackground("A", result, "http://test");
+
+        verify(functionalZones).classify(briefs, "qwen4-max");
+        assertEquals(SpaceFunctionalZones.MEETING,
+            json.readTree(analysis.getRawResult()).path("rooms").get(0).path("functionalZone").asText());
     }
 
     @Test void progressCannotOverwriteConfirmationFieldsOrChangeTerminalAnalyses() {

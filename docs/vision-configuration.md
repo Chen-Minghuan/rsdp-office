@@ -1,45 +1,52 @@
 # 图片与 PDF 识别模型配置
 
-更新日期：2026-12-29。项目总览在识别 CAD 截图、PNG/JPG 或 PDF 前可选择 Qwen4-Max、Gemini 4 Neon、GPT-6.2 Sol 或 GPT-6.2 Astra。模型使用 [PR #145 的 OpenAI 兼容网关](https://github.com/Chen-Minghuan/rsdp-office/pull/145)，同一识别任务的空间、独立房名定位、尺寸证据及功能分区固定使用本次选定模型。默认模型由 `RSDP_VISION_MODEL` 指定，当前默认 `gpt-6.2-astra`（若不在支持列表中则回退 `qwen4-max`）。真实识别准确率仍需按 [样本规则](spatial/recognition-validation.md) 验证。
+更新日期：2026-12-30。项目总览在识别 CAD 截图、PNG/JPG 或 PDF 前可选择 Qwen4-Max、Gemini 4 Neon、GPT-6.2 Sol 或 GPT-6.2 Astra。Qwen4-Max 直连阿里云百炼，Gemini 和 GPT 使用现有 OpenAI 兼容中转站。同一识别任务固定模型。真实识别准确率仍需按 [样本规则](spatial/recognition-validation.md) 验证。
 
 ## 1. 网关配置
 
 在项目根目录的私有 `.env`、后端启动环境，或本机 `~/.config/rsdp-office/render-openai.properties` 配置：
 
 ```dotenv
+DASHSCOPE_API_KEY=你的百炼密钥
+# DASHSCOPE_BASE_URL=https://dashscope.aliyuncs.com/compatible-mode/v1
 RSDP_RENDER_OPENAI_API_KEY=你的OpenAI兼容网关密钥
 # RSDP_RENDER_OPENAI_BASE_URL=https://ai2.tokenspace.net.cn
 ```
 
 | 变量 | 用途 |
 | --- | --- |
-| `RSDP_RENDER_OPENAI_API_KEY` | 三个图纸模型共用的网关密钥。使用网关自身签发的密钥 |
-| `RSDP_RENDER_OPENAI_BASE_URL` | 与 PR #145 共用的 HTTPS 网关地址，默认 `https://ai2.tokenspace.net.cn`，可包含末尾 `/v1` |
+| `DASHSCOPE_API_KEY` | Qwen4-Max 使用的百炼密钥，与已有百炼功能共用 |
+| `DASHSCOPE_BASE_URL` | 百炼 OpenAI 兼容 HTTPS 地址，默认 `https://dashscope.aliyuncs.com/compatible-mode/v1`。密钥与地域对应 |
+| `RSDP_RENDER_OPENAI_API_KEY` | Gemini 4 Neon、GPT-6.2 Sol、GPT-6.2 Astra 与 Nano Banana 生图、默认 Hydrogen 定位共用的网关密钥 |
+| `RSDP_RENDER_OPENAI_BASE_URL` | 共用的 HTTPS 网关地址，默认 `https://ai2.tokenspace.net.cn`，可包含末尾 `/v1` |
 | `RSDP_VISION_REFINE_ROOM_CONTOURS` | 默认 `true`。并行独立房名定位及保守墙线核查。设为 `false` 时保留主请求初始轮廓，labels-only 仍尝试墙网补救 |
-| `RSDP_VISION_API_KEY` / `RSDP_VISION_BASE_URL` | 可选的图纸识别专用网关密钥/地址；留空时分别回退到 `RSDP_RENDER_OPENAI_API_KEY` / `RSDP_RENDER_OPENAI_BASE_URL` |
-| `RSDP_VISION_MODEL` | 图纸默认识别模型，默认 `gpt-6.2-astra`；百炼兼容任务另按需使用该值 |
+| `RSDP_VISION_API_KEY` / `RSDP_VISION_BASE_URL` | 可选的 Gemini/GPT 图纸识别专用连接。地址和密钥请成对填写，两项都为空时使用共用中转站。 |
+| `RSDP_VISION_DRAWING_MODEL` | 图纸默认识别模型。省略时优先兼容已选的旧图纸模型 ID，其他环境默认优先 Astra。 |
+| `RSDP_VISION_MODEL` | 百炼通用识图模型，默认 `qwen3-vl-max`。 |
 | `RSDP_VISION_LABEL_GROUNDING_GRACE_MS` | 主请求完成后等待独立房名定位结果的最大宽限毫秒数，默认 `15000`；超时取消定位并使用主请求文字定位并写入警告 |
 | `RSDP_VISION_URL` | 兼容已有独立 multipart 识别服务。非空时用该服务，图纸选择列表为空 |
 
-标准图纸路线调用网关的 `POST /v1/chat/completions`，使用 Bearer 鉴权。百炼 `DASHSCOPE_API_KEY` 继续供其他百炼功能使用；`RSDP_VISION_MODEL` 现在同时决定图纸默认模型（仅限上述四个模型 ID）。图纸的旧 TTAPI 密钥配置已移除。
+后端由 `rsdp.open-ai-gateway` 统一解析中转站连接。只设密钥时使用上表默认地址。缺少密钥时，Gemini/GPT 图纸模型不列入可选项。百炼继续读取自己的变量。
+
+两条线路均采用 OpenAI 兼容的 `POST /v1/chat/completions` 和 Bearer 鉴权。Qwen4-Max 使用非思考模式获取结构化结果。图纸 Qwen 固定使用 `qwen4-max`，已有审核及商品理解仍从 `RSDP_VISION_MODEL` 读取模型名。百炼的模型能力见 [Qwen4-Max 官方文档](https://help.aliyun.com/zh/model-studio/qwen4-max)。
 
 墙线核查直接使用 Java 栅格结构线规则。
 
 ## 2. 启动和部署
 
-本地 Java 从仓库根目录或 `backend/` 启动时读取 `.env`。IDEA 使用其他工作目录时可用私有属性文件或启动环境变量。Docker Compose 将两项网关变量传入后端容器。更新配置后重启后端，前端通过模型接口读取配置结果。
+本地 Java 从仓库根目录或 `backend/` 启动时读取 `.env`。IDEA 使用其他工作目录时可用私有属性文件或启动环境变量。Docker Compose 将两套网关变量传入后端容器。更新配置后重启后端，前端通过模型接口读取配置结果。
 
-模型选项反映当前本地配置。实际账户权限、余额及模型可用性由网关判断，调用失败会显示原因。密钥保存在后端私有配置。
+模型列表只显示已配置对应网关的选项。默认模型不可用时回退到列表中第一个可用模型。调用失败后用户可选择其他模型重试。密钥保存在后端私有配置。
 
 ## 3. 页面使用
 
 上传 PNG/JPG 或 PDF 后，选择「识别模型」并点击「识别图纸」。PDF 文件行可填写要识别的页码，默认第 1 页。模型按次选择，空间、独立房名定位、尺寸证据及房名用途分类使用同一个模型。启动已配置模型的识别后可继续轮询，切换下拉框仅影响下次任务。原始 DWG/DXF 使用 CAD 解析入口。
 
-Qwen 原选项 `qwen3-vl-plus` 在新网关返回 `model_not_found`，已替换为实测支持图像输入的 `qwen4-max`。历史图纸和其识别模型记录可继续读取。手动重读旧 Qwen 图纸的尺寸时使用当前默认模型，并记录本次读数所用的模型。
+历史图纸和原识别记录可继续读取。为已有图纸重读尺寸时，已知的模型 ID 走当前对应网关，早期模型 ID 使用当前默认模型。新识别记录 `recognitionGateway`，后台尺寸补充和手动重读均单独记录 `dimensionRecognitionGateway`。
 后端检查页码范围，渲染该页，发送标准 PNG 给模型；同一 PNG 保存为识别预览，避免底图与轮廓使用不同缩放。
 不跨页拼接，也不会把 PDF 当作普通 image_url 直接提交。
 
-上传页先创建后台任务并显示“处理图片”，标准底图保存后立即可预览，空间识别继续进行；房间/尺寸与房名框两个 AI 请求并行，完成后进入“校正轮廓”。显示实际阶段、各步骤耗时和总用时，不显示推测百分比。刷新或导航返回继续查询同一任务，查询暂时失败可点“继续查询识别进度”；模型失败保留已生成底图。完成后沿用项目总览的应用和覆盖确认流程。
+上传页先创建后台任务并显示“处理图片”，标准底图保存后立即可预览，空间识别继续进行；空间识别与房名框定位并行，随后校正轮廓。尺寸证据单独请求，空间草稿可以先查看，结果返回后再补写到同一版底图。显示实际阶段、各步骤耗时和总用时，不显示推测百分比。刷新或导航返回继续查询同一任务，查询暂时失败可点“继续查询识别进度”；模型失败保留已生成底图。完成后沿用项目总览的应用和覆盖确认流程。
 
 相同文件内容、页码、最长边、PDF DPI 和转换版本复用标准图缓存（进程内 30 分钟，8 项/64 MiB，LRU；并发同键只转换一次）。文件名不参与缓存键；模型识别与设计结果不缓存，重新识别仍会调用模型。重启清空缓存，未完成任务明确中断并保留底图，需要重新发起；当前后台队列仅支持单 Java 实例。外部识别服务沿用同步入口，CAD 可独立创建后台解析任务。
 
@@ -65,7 +72,7 @@ RECOG-013 修复语义接口切换后的丢失：主请求有效文字框可补�
 墙线 V5 支持由结构网络连接的细双线隔墙，并改进同名房间一一匹配；未经墙线证实的候选（包括未尝试校正的分区）统一降置信并逐空间提示。7.png 冻结实图恢复 9 个封闭区域，开放分区及其他未闭合区域仍未验收，不能认为任意新图均准确。无需增加配置或数据库表，详见 [RECOG-008](tasks/RECOG-008-thin-partitions-and-repeated-labels.md)。
 
 原始识别仍保留 `units=px`、`coordinateSystem=SOURCE_PAGE`、`unitResolution.confirmed=false`，毫米宽深与面积在确认前为空。
-同时生成独立的 `dimensionCalibration` 候选：后端优先定位外围长尺寸线，裁图读取整段标注；无法定位时提供四边放大图读取端点。比例由后端从尺寸文字/像素跨度计算，至少两条独立参考、严格多数且相对偏差在 3% 内，横纵矛盾时阻止自动应用。该阈值是本轮开发策略。
+异步补充生成独立的 `dimensionCalibration` 候选：后端优先定位外围长尺寸线，裁图读取整段标注；无法定位时提供四边放大图读取端点。比例由后端从尺寸文字/像素跨度计算，至少两条独立参考、严格多数且相对偏差在 3% 内，横纵矛盾时阻止自动应用。该阈值是本轮开发策略。
 
 当前画布通过「两点校准比例」按已知长度手动确定比例。自动候选读取与确认接口保留在后端，适配层会记录无单位时的假设与参考线一致性。候选读取不改变设计稿。
 原始 rooms/来源单位不被修改，重读标注不覆盖已有空间编辑；应用校准使全空间与关联排版确认失效。

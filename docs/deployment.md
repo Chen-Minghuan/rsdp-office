@@ -30,13 +30,28 @@ Jenkins 构建节点与 Docker、部署目录位于同一台 Linux 服务器。�
 
 上级目录 `root:jenkins 0750`，`release`、`backups` 由 Jenkins 账号持有且权限为 `0750`。不把 PostgreSQL 数据目录改成 Jenkins 所有。备份只覆盖数据库，上传文件保留在独立目录；异地备份和定时备份另行配置。
 
-配置模板为 [deploy/.env.example](../deploy/.env.example)。百炼配置从已有后端配置迁移；数据库密码、会话密钥、首个应用账号密码分别生成随机值，不使用 SSH 登录密码。应用初始账号默认 `admin`，密码在服务器 `.env` 的 `RSDP_BOOTSTRAP_PASSWORD` 中。
+本地开发从 [根目录模板](../.env.example) 创建私有 `.env`，按需要填写百炼和共用中转站的密钥。本地 Compose 默认启用登录，使用时填写 `RSDP_AUTH_SECRET`，首次创建账号时填写 `RSDP_BOOTSTRAP_USERNAME` 与 `RSDP_BOOTSTRAP_PASSWORD`。正式部署使用 [服务器模板](../deploy/.env.example)。部署预检要求配置 `POSTGRES_PASSWORD`、`RSDP_AUTH_SECRET` 和 `DASHSCOPE_API_KEY`，首次部署另需 `RSDP_BOOTSTRAP_PASSWORD`。启用共用中转站时填写 `RSDP_RENDER_OPENAI_API_KEY`。数据库密码、会话密钥和首个应用账号密码分别生成随机值。应用初始账号默认 `admin`。
 
 项目需求 AI 总结复用 `DASHSCOPE_API_KEY` 和 `DASHSCOPE_BASE_URL`，模型由 `RSDP_REQUIREMENTS_SUMMARY_MODEL` 指定，默认 `qwen3-vl-plus`。部署 Compose 将该变量传入后端容器；修改服务器 `.env` 后需重新执行部署、重新创建后端容器以应用配置。
 
 项目需求附件保存在 `${RSDP_DATA_DIR}/requirement-attachments`，由部署 Compose 挂入后端私有目录。恢复项目时应使用相互对应的数据库备份和附件目录备份。部署脚本中的 `pg_dump` 仅包含附件元数据与提取正文，原始文件需要随该目录单独备份。
 
 首次部署必须提供引导密码；账号创建后不会在下次启动时覆盖其密码。可清空引导密码，但预检会通过正在运行的 PostgreSQL 检查已有 active 用户；数据库停止时需先恢复数据库或暂留引导配置。
+
+## 进阶环境配置
+
+需要覆盖默认值时，把对应变量加到当前环境的私有 `.env`。已有部署继续沿用自己的配置。直接启动 Java 时可读取项目的 `.env`。使用 Compose 时，后端接收相应 Compose 文件里列出的环境变量。
+
+| 场景 | 可选配置 |
+| --- | --- |
+| 自定义中转站、MiniMax、调度与审核 | [生图配置](render-configuration.md#后端配置)记录地址、密钥、模型以及并发和审核参数。商品定位的模型 ID 省略时使用 Hydrogen，显式空值沿用选中的 Nano Banana 连接。 |
+| 百炼图纸识别、独立识别服务和需求总结 | [图纸识别配置](vision-configuration.md#1-网关配置)记录 `DASHSCOPE_BASE_URL`、`RSDP_VISION_URL` 和 `RSDP_VISION_REFINE_ROOM_CONTOURS`。`RSDP_VISION_MODEL` 默认 `qwen3-vl-max`，用于审核及商品理解。需求总结模型通过 `RSDP_REQUIREMENTS_SUMMARY_MODEL` 指定。 |
+| 服务器端口和数据存储 | `RSDP_HTTP_PORT` 默认 `3001`，`RSDP_OFFICE_SUBPATH_PORT` 默认 `3002`，`RSDP_DATA_DIR` 默认 `/opt/rsdp-office/data`。`POSTGRES_DB` 和 `POSTGRES_USER` 默认为 `office`。[独立测试站](tasks/DEPLOY-005-test-environment.md)有自己的必填值。 |
+| 应用登录 | `RSDP_BOOTSTRAP_USERNAME` 默认 `admin`。`RSDP_AUTH_SESSION_TTL_SECONDS` 和 `RSDP_AUTH_REMEMBER_TTL_SECONDS` 默认分别为 `43200` 和 `2592000` 秒。 |
+| 主项目商品目录 | 使用 `RSDP_MAIN_BASE_URL`、`RSDP_MAIN_USERNAME`、`RSDP_MAIN_PASSWORD` 配置连接。可用 `RSDP_OFFICE_CATALOG_WORKSPACE_ID` 和 `RSDP_OFFICE_CATALOG_FACTORY_CODE` 限定来源。 |
+| 商品入库和同款只读查询 | `RSDP_OFFICE_INTAKE_WORKSPACES` 和 `RSDP_OFFICE_LINK_WORKSPACES` 接受逗号分隔的工作区 ID。`RSDP_OFFICE_INTAKE_KEY` 与主项目一致。`RSDP_OFFICE_LINK_READ_KEY` 至少 32 字节。 |
+| Office 商品同步 | [商品同步配置](tasks/DEV-001-test-product-sync.md)列出所有变量及来源工作区设置。该功能默认关闭。 |
+| 向量搜款 | [本地商品向量配置](tasks/CAT-015-office-local-product-vectors.md)记录启用开关、接口和独立密钥。本地 Compose 可用 `RSDP_OFFICE_POSTGRES_IMAGE` 选择支持 pgvector 的镜像。 |
 
 ## Jenkins 使用
 

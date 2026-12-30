@@ -52,4 +52,8 @@ public class RenderPreviewController {
         access.requireFloorPermission(projectId, OfficeProjectPermission.EDIT);
         return Result.ok(service.retryLocation(projectId, previewId));
     }
+    @PostMapping("/{previewId}/quality-audit/retry")
+    public Result<ObjectNode> retryQualityAudit(@PathVariable String projectId, @PathVariable String previewId) {
+        return Result.ok(service.retryQualityAudit(projectId, previewId));
+    }
 }

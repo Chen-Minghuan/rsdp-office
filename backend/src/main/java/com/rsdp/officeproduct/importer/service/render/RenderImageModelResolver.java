@@ -80,8 +80,13 @@ public class RenderImageModelResolver {
         return binding;
     }
 
+    public boolean hasRetiredProtocol(JsonNode route) {
+        var format = historicalFormat(route, "");
+        return !format.isEmpty() && !registry.supportsFormat(format);
+    }
+
     static String historicalFormat(JsonNode route, String fallback) {
         String value = route.path("format").asText(route.path("protocol").asText(fallback));
-        return RenderImageModelRegistry.migratedFormat(value);
+        return RenderImageModelRegistry.canonicalFormat(value);
     }
 }

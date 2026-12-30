@@ -345,6 +345,26 @@ class OfficeProductBundleRenderServiceTest {
     }
 
     @Test
+    void retiredProtocolStopsPollingAndDownloadWithoutSubmittingAgain() {
+        when(bundles.requireOwned("B1")).thenReturn(bundle(5));
+        when(bundles.currentUserId()).thenReturn("U1");
+        when(mapper.updateRender(any(), anyString())).thenReturn(1);
+        when(models.hasRetiredProtocol(argThat(route -> "gemini".equals(route.path("format").asText())))).thenReturn(true);
+
+        for (String status : List.of("PENDING", "DOWNLOAD_PENDING")) {
+            var previous = row(status, 5);
+            previous.setManifestJson("{\"modelRoute\":{\"format\":\"gemini\"}}");
+            previous.setProviderTaskId("old-task");
+            previous.setProviderImageUrl("https://retired.example.test/image.png");
+            when(mapper.findRender("B1", "U1")).thenReturn(previous);
+            assertEquals("FAILED", service.get("B1").status());
+        }
+        verify(models, never()).polling(any(), any(), any());
+        verify(models, never()).download(any(), any(), any());
+        verifyNoInteractions(client, files, scheduler);
+    }
+
+    @Test
     void lostDownloadResumesFromSavedOpenAiUrlWithoutBilledResubmission() {
         when(bundles.requireOwned("B1")).thenReturn(bundle(5));
         when(bundles.currentUserId()).thenReturn("U1");

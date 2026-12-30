@@ -3,7 +3,7 @@ server:
 
 spring:
   config:
-    import: optional:file:./.env[.properties],optional:file:../.env[.properties],optional:file:${user.home}/.config/rsdp-office/render-minimax.properties,optional:file:${user.home}/.config/rsdp-office/render-ttapi.properties,optional:file:${user.home}/.config/rsdp-office/render-openai.properties
+    import: optional:file:./.env[.properties],optional:file:../.env[.properties],optional:file:${user.home}/.config/rsdp-office/render-minimax.properties,optional:file:${user.home}/.config/rsdp-office/render-openai.properties
   application:
     name: office-product-import
   datasource:
@@ -27,6 +27,10 @@ mybatis-plus:
       logic-delete-value: "now()"
 
 rsdp:
+  open-ai-gateway:
+    base-url: ${RSDP_RENDER_OPENAI_BASE_URL:}
+    api-key: ${RSDP_RENDER_OPENAI_API_KEY:}
+    default-base-url: https://ai2.tokenspace.net.cn
   auth:
     enabled: ${RSDP_AUTH_ENABLED:false}
     secret: ${RSDP_AUTH_SECRET:local-only-change-me}
@@ -70,21 +74,15 @@ rsdp:
         api-key: ${RSDP_RENDER_MINIMAX_API_KEY:}
         sample-group: H3
         max-references: 3
-    ttapi: []
     open-ai:
       - model-name: gemini-nano-banana-3
-        base-url: ${RSDP_RENDER_OPENAI_BASE_URL:}
-        api-key: ${RSDP_RENDER_OPENAI_API_KEY:}
-        default-base-url: https://ai2.tokenspace.net.cn
-        legacy-connection:
-          base-url: ${RSDP_RENDER_TTAPI_BASE_URL:}
-          api-key: ${RSDP_RENDER_TTAPI_API_KEY:}
+        use-shared-open-ai-gateway: true
         alternate-format: minimax
         sample-group: NB3
         max-references: 16
     storage-directory: ${RSDP_RENDER_STORAGE_DIRECTORY:uploads/render-previews}
     product-hotspots:
-      model-id: ${RSDP_RENDER_LOCATION_MODEL_ID:}
+      model-id: ${RSDP_RENDER_LOCATION_MODEL_ID:gemini-hydrogen}
       reasoning-effort: ${RSDP_RENDER_LOCATION_REASONING_EFFORT:medium}
     product-agent:
       enabled: ${RSDP_RENDER_PRODUCT_AGENT_ENABLED:true}
@@ -147,6 +145,7 @@ rsdp:
           layout-reference: true
           base-url: ${RSDP_VISION_OPENAI_BASE_URL:}
           api-key: ${RSDP_VISION_OPENAI_API_KEY:}
+          use-shared-open-ai-gateway: true
           enabled: true
         - model-id: qwen-vision
           model-name: qwen3-vl-max
@@ -160,9 +159,10 @@ rsdp:
     url: ${RSDP_VISION_URL:} # 可选：已有识别接口；配置后优先使用
     api-key: ${DASHSCOPE_API_KEY:}
     base-url: ${DASHSCOPE_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode/v1}
-    model: ${RSDP_VISION_MODEL:gpt-6.2-astra}
-    open-ai-api-key: ${RSDP_VISION_API_KEY:${RSDP_RENDER_OPENAI_API_KEY:}}
-    open-ai-base-url: ${RSDP_VISION_BASE_URL:${RSDP_RENDER_OPENAI_BASE_URL:}}
+    model: ${RSDP_VISION_MODEL:qwen3-vl-max}
+    drawing-model: ${RSDP_VISION_DRAWING_MODEL:}
+    open-ai-api-key: ${RSDP_VISION_API_KEY:}
+    open-ai-base-url: ${RSDP_VISION_BASE_URL:}
     max-image-edge: 3072
     pdf-dpi: 144
 logging:

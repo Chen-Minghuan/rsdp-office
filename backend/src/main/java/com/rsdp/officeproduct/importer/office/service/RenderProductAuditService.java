@@ -67,6 +67,8 @@ public class RenderProductAuditService {
         ObjectNode result=JsonNodeFactory.instance.objectNode();result.put("status","UNAVAILABLE").put("reason","自动检查不可用，请人工核对");return result;
     }
 
+    ObjectNode route() { return vision.renderAuditRoute(); }
+
     ObjectNode normalize(JsonNode raw,RenderFurnitureBindings.Prepared bindings) { return normalize(raw,bindings,null); }
     ObjectNode normalize(JsonNode raw,RenderFurnitureBindings.Prepared bindings,JsonNode layoutFacts) {
         return normalize(raw,bindings,layoutFacts,false);
@@ -146,6 +148,7 @@ public class RenderProductAuditService {
         if(itemsIncomplete)statuses.add("UNCERTAIN");
         String overall=statuses.contains("FAIL")?"FAIL":statuses.contains("UNCERTAIN")?"UNCERTAIN":"PASS";
         result.put("status",overall);result.put("model",raw.path("model").asText(""));
+        if (raw.path("route").isObject()) result.set("route", raw.get("route"));
         if(raw.hasNonNull("providerRequestId")) result.put("providerRequestId",raw.path("providerRequestId").asText());
         return result;
     }

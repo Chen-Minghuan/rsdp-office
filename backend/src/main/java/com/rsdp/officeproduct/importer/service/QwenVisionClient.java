@@ -5,7 +5,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.rsdp.officeproduct.importer.common.BusinessException;
+import com.rsdp.officeproduct.importer.config.OpenAiGatewayProperties;
 import com.rsdp.officeproduct.importer.config.VisionProperties;
+import com.rsdp.officeproduct.importer.config.RenderProperties.Connection;
 import com.rsdp.officeproduct.importer.dto.spatial.SpatialGeometry;
 import com.rsdp.officeproduct.importer.service.prompt.PromptResources;
 import com.rsdp.officeproduct.importer.service.spatial.SpatialGeometryService;
@@ -76,7 +78,7 @@ public class QwenVisionClient {
                      VisionImagePreparer imagePreparer, SpatialGeometryService geometryService,
                      VisionTaskExecutors executors, FloorPlanVisionClient floorPlanVision) {
         this(restTemplate, properties, objectMapper, imagePreparer, geometryService, executors, floorPlanVision,
-            new VisionModelResolver(new VisionModelRegistry(properties,
+            new VisionModelResolver(new VisionModelRegistry(properties, new OpenAiGatewayProperties(),
                 List.of(new OpenAiVisionModel.Factory(restTemplate, objectMapper)))));
     }
 
@@ -104,6 +106,17 @@ public class QwenVisionClient {
 
     /** Generic low-temperature visual comparison for an already generated render; no geometry is inferred into design data. */
     public JsonNode auditRender(String prompt,List<byte[]> pngImages) {
+        return auditRender(prompt, pngImages, 4096);
+    }
+
+    public ObjectNode renderAuditRoute() {
+        var route = objectMapper.createObjectNode().put("protocol", "openAI").put("requestedModel", properties.getModel());
+        String gateway = new Connection(properties.getBaseUrl(), null).gatewayHost();
+        if (gateway != null) route.put("gatewayHost", gateway);
+        return route;
+    }
+
+    public JsonNode auditRender(String prompt,List<byte[]> pngImages, int maxTokens) {
         validateConfiguration();
         if(pngImages==null || pngImages.isEmpty() || pngImages.size()>4) throw new BusinessException("效果图检查需要 1 至 4 张图片");
         ObjectNode payload=objectMapper.createObjectNode();payload.put("model",properties.getModel());payload.put("stream",false);
@@ -124,6 +137,7 @@ public class QwenVisionClient {
             JsonNode text=choice.path("message").path("content");if(!text.isTextual()) throw new BusinessException("效果图检查没有返回文字结果");
             JsonNode parsed=objectMapper.readTree(stripFence(text.asText()));
             if(parsed==null || !parsed.isObject()) throw new BusinessException("效果图检查没有返回有效对象");
+            ((ObjectNode)parsed).set("route", renderAuditRoute());
             ((ObjectNode)parsed).put("providerRequestId",response.path("id").asText("")).put("model",response.path("model").asText(properties.getModel()));return parsed;
         } catch(BusinessException e) { throw e; }
         catch(RestClientException | java.io.IOException e) { throw new BusinessException("效果图自动检查暂时不可用，请人工核对"); }
@@ -570,7 +584,8 @@ public class QwenVisionClient {
                 result.set("dimensionModelOutput", dimensions);
                 result.set("dimensionOriginalModelOutput", modelOutput);
                 result.set("dimensionCalibration", objectMapper.valueToTree(DimensionScaleEstimator.estimate(dimensions.path("dimensionReferences"), image.width(), image.height(), image.imageSha256(), UUID.randomUUID().toString(), "mm")));
-                result.put("providerRequestId", completion.requestId()).put("model", model.id());
+                result.put("providerRequestId", completion.requestId()).put("model", model.id())
+                    .put("recognitionGateway", model.gatewayId());
                 result.set("promptVersions", objectMapper.createObjectNode().put("dimension", DIMENSION_PROMPT.version()));
                 return result;
             }
@@ -602,7 +617,7 @@ public class QwenVisionClient {
             if (progress != null) progress.completed("contours", refineStarted);
             ObjectNode result = adapt(traced, image, completion.requestId());
             result.put("model", model.id()).put("recognitionSource", model.source())
-                .put("recognitionGateway", FloorPlanVisionClient.GATEWAY);
+                .put("recognitionGateway", model.gatewayId());
             if (completion.responseModel() != null) result.put("providerModel", completion.responseModel());
             result.set("initialModelOutput", modelOutput);
             result.set("semanticModelOutput", semanticModelOutput);

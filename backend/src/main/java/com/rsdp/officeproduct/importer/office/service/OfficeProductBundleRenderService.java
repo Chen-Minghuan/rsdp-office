@@ -242,7 +242,11 @@ public class OfficeProductBundleRenderService {
     private OfficeProductBundleRender poll(OfficeProductBundleRender row) {
         String expected = row.getStatus();
         try {
-            var client = models.polling(row.getModel(), row.getProviderBaseUrl(), modelRoute(row));
+            var route = modelRoute(row);
+            if (models.hasRetiredProtocol(route)) {
+                return failed(row, expected, "原生图协议已停用，请选择当前可用模型重新生成");
+            }
+            var client = models.polling(row.getModel(), row.getProviderBaseUrl(), route);
             return saveProviderResult(row, expected, client, client.poll(row.getProviderTaskId()));
         } catch (BusinessException error) {
             throw error;
@@ -275,6 +279,9 @@ public class OfficeProductBundleRenderService {
             RenderImageModel client = submittedClient;
             if (client == null) {
                 var route = modelRoute(row);
+                if (models.hasRetiredProtocol(route)) {
+                    return failed(row, DOWNLOADING, "原生图协议已停用，请选择当前可用模型重新生成");
+                }
                 client = row.getProviderTaskId() == null
                     ? models.download(row.getModel(), row.getProviderBaseUrl(), route)
                     : models.polling(row.getModel(), row.getProviderBaseUrl(), route);

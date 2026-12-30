@@ -36,14 +36,14 @@ class OpenAiImageClientTest {
         assertDoesNotThrow(client::requireConfigured);
     }
 
-    @Test void openAiEndpointDoesNotDuplicateVersionOrSwitchOnOfficialHost() {
-        try (var official = new OpenAiImageClient(new Connection("https://api.ttapi.org/v1/", "test"), new ObjectMapper())) {
+    @Test void openAiEndpointDoesNotDuplicateVersion() {
+        try (var official = new OpenAiImageClient(new Connection("https://relay.test/v1/", "test"), new ObjectMapper())) {
             var request = official.openAiRequest(MODEL, List.of(new byte[]{1}), "布局");
-            assertEquals("https://api.ttapi.org/v1/chat/completions", request.uri().toString());
+            assertEquals("https://relay.test/v1/chat/completions", request.uri().toString());
         }
     }
 
-    @Test void buildsOpenAiChatCompletionsRequestWithBearerKeyAndNoTtapiHeader() throws Exception {
+    @Test void buildsOpenAiChatCompletionsRequestWithBearerKey() throws Exception {
         String prompt = " 保持布局\n输出画面比例：横向 3:2。\n";
         var request = client.openAiRequest(MODEL, List.of(new byte[]{1, 2, 3}, new byte[]{4, 5}), prompt);
         assertEquals("https://ai2.tokenspace.net.cn/v1/chat/completions", request.uri().toString());
@@ -57,7 +57,6 @@ class OpenAiImageClientTest {
         assertEquals(MODEL, payload.path("model").asText());
         assertEquals(3, payload.at("/messages/0/content").size());
         assertFalse(payload.has("refer_images") || payload.has("sync_return"));
-        assertTrue(request.headers().firstValue("TT-API-KEY").isEmpty());
         assertEquals("application/json", request.headers().firstValue("Content-Type").orElseThrow());
         assertThrows(BusinessException.class, () -> client.openAiRequest(MODEL, List.of(), "保持布局"));
     }

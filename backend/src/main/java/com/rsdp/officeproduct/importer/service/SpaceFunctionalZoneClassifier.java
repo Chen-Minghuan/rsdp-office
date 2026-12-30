@@ -64,9 +64,11 @@ public class SpaceFunctionalZoneClassifier {
                 ? classifyWithDashScope(messages, maxTokens)
                 : vision.completeMessages(restTemplate, vision.select(recognitionModel), messages, maxTokens).content();
             JsonNode parsed = objectMapper.readTree(stripFence(content));
-            if (parsed == null || !parsed.isObject() || !parsed.path("zones").isArray()) throw new IllegalArgumentException("模型结果格式无效");
+            if (parsed == null) throw new IllegalArgumentException("模型结果格式无效");
+            JsonNode zones = parsed.isArray() ? parsed : parsed.path("zones");
+            if (!zones.isArray()) throw new IllegalArgumentException("模型结果格式无效");
             Map<Integer, String> byIndex = new HashMap<>();
-            for (JsonNode entry : parsed.path("zones")) {
+            for (JsonNode entry : zones) {
                 if (!entry.isObject()) continue;
                 int index = entry.path("index").asInt(-1);
                 String raw = entry.path("functionalZone").asText("");

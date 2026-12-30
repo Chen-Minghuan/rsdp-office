@@ -1,5 +1,7 @@
 package com.rsdp.officeproduct.importer.service.vision;
 
+import com.rsdp.officeproduct.importer.config.OpenAiGatewayProperties;
+import com.rsdp.officeproduct.importer.config.RenderProperties.Connection;
 import com.rsdp.officeproduct.importer.config.VisionProperties;
 import org.springframework.stereotype.Component;
 import java.util.HashMap;
@@ -16,7 +18,7 @@ public final class VisionModelRegistry {
     private final Map<String, VisionModel> models = new LinkedHashMap<>();
     private final Set<String> layoutReferenceIds = new HashSet<>();
 
-    public VisionModelRegistry(VisionProperties properties, List<VisionModel.Factory> adapters) {
+    public VisionModelRegistry(VisionProperties properties, OpenAiGatewayProperties gateway, List<VisionModel.Factory> adapters) {
         for (var adapter : adapters) {
             String protocol = canonical(adapter.protocol());
             if (protocol.isEmpty() || factories.putIfAbsent(protocol, adapter) != null)
@@ -25,8 +27,10 @@ public final class VisionModelRegistry {
         properties.getModels().forEach((protocol, definitions) -> {
             var factory = factory(protocol);
             for (var definition : definitions) {
+                var connection = new Connection(definition.getBaseUrl(), definition.getApiKey());
+                if (definition.isUseSharedOpenAiGateway()) connection = gateway.resolve(connection);
                 var settings = new VisionModel.Settings(definition.getModelId(), definition.getModelName(), definition.getModelLabel(),
-                    factory.protocol(), definition.getBaseUrl(), definition.getApiKey(), definition.isEnabled());
+                    factory.protocol(), connection.baseUrl(), connection.apiKey(), definition.isEnabled());
                 if (models.containsKey(settings.id())) throw new IllegalArgumentException("识图模型 ID 重复：" + settings.id());
                 models.put(settings.id(), factory.create(settings));
                 if (definition.isLayoutReference()) layoutReferenceIds.add(settings.id());

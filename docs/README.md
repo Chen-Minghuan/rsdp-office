@@ -32,7 +32,6 @@
 | [图片/PDF 识别模型配置](vision-configuration.md) | 模型切换、后端密钥、PDF 页码及识别边界 |
 | [提示词 A/B/C/D 实验](tasks/RENDER-012-prompt-ab-experiment.md) | 完整/精简提示词、平面图贡献与 Prompt Extend 的对照实验 |
 | [MiniMax H3 空间效果图](tasks/RENDER-015-minimax-h3-image.md) | 多图生图、后台任务、历史记录兼容和本机验证 |
-| [TTAPI gemini-nano-banana-3 效果图](tasks/RENDER-019-ttapi-nano-banana-3.md) | 生图模型选择、参考图、异步任务与联调记录 |
 | [统一效果图提示词编译与提交](tasks/RENDER-030-unified-prompt-compiler.md) | 六种模式、图号与实际图片同源、正负向文本保存及协议透传 |
 | [Gemini 装修选品朝向核对](tasks/RENDER-031-decor-orientation.md) | 图4平面核对图、逐件使用朝向与历史三图兼容 |
 | [Gemini 装修选品软装引导](tasks/RENDER-032-gemini-soft-decor.md) | 绿植、墙饰、线性灯按勾选追加提示词，保留布局和商品约束 |
@@ -42,13 +41,14 @@
 | [商品定位与外观审核解耦](tasks/RENDER-036-product-location.md) | 独立定位、密集场景补查、分级展示与历史成图重新定位 |
 | [家具定位 Vision 模型接入](tasks/RENDER-040-vision-models.md) | 独立实例、协议适配、模型切换与旧生图网关兼容 |
 | [生图及商品定位接入层修复](tasks/RENDER-041-model-access-hardening.md) | 并发审核、收费前复核、结果解析、历史定位、诊断及提示词资源外置 |
+| [效果图审核独立重试](tasks/RENDER-042-quality-audit-retry.md) | 复用成图、按阶段重试、模型与网关记录 |
 | [Gemini 4 Hydrogen 商品定位（历史）](tasks/RENDER-037-gemini-product-location.md) | 复用 Nano Banana 3 的 OpenAI 连接，独立识别商品位置 |
 | [效果图商品圆点与价格卡片](tasks/RENDER-038-product-markers.md) | 家具信息开关、悬停预览与点击锁定定位框、右键查看商品详情及标记避让 |
 | [软装预览即时反馈与后台生成](tasks/RENDER-039-background-decor.md) | 站内离页、后台备图与编译、自动查询和保存、收费前复核 |
 | [生图执行、交付与生成策略解耦](tasks/RENDER-028-generation-policy.md) | 协议声明、同步 URL 补下载、生成策略与历史快照兼容 |
 | [OpenAI 结果补下载](tasks/RENDER-027-openai-download-recovery.md) | 结果地址持久化、查询时补下载、次数和计费边界 |
 | [后台生图共享调度器](tasks/RENDER-026-shared-render-scheduler.md) | 单 JVM 并发、按模型限额、有界等待和超时处理 |
-| [生图协议与供应商解耦](tasks/RENDER-025-image-protocols.md) | OpenAI 中转与 TTAPI 专用协议、旧配置迁移、图片下载策略 |
+| [生图协议与供应商解耦](tasks/RENDER-025-image-protocols.md) | OpenAI 中转、旧任务兼容、图片下载策略 |
 | [生图模型独立实例](tasks/RENDER-024-image-model-instances.md) | 按协议分组、同名模型多地址、能力隔离、历史任务与迁移 |
 | [生图模型统一接入层（历史）](tasks/RENDER-023-image-model-adapter.md) | 初版模型注册、协议适配、能力配置、提示词资源和验证记录 |
 | [单图软装预览](tasks/RENDER-021-decor-render.md) | 固定机位装修底图、软装选项与实景排版对照 |

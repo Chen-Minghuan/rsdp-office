@@ -10,6 +10,6 @@
 
 - 通过实际模型名派生 `decorOrientationPlan`，仅在 `DECOR_PRODUCTS` 下追加 `SEMANTIC_PLAN`。仍使用 `GUIDE_PRODUCT` 请求参数，后台从实际输入清单读取四图。提示词版本 `decor-orientation-v1`。参考图上限不足四张时拒绝提交。
 - `RenderFurnitureOrientation` 先按图例区分使用侧，再应用本地镜像和画布顺时针旋转。箭头和逐件提示词使用同一规则。对桌和四人桌按坐人侧标记，横向 L 对桌两席同侧，Y 桌按三个凹口标记。未选款实例也进清单。无正面信息时仅标轴向。
-- JDK 21：首轮 `Render*Test` 174 项，1 项旧模型能力字段数断言失败，1 跳过。更新断言并补充缺图和 TTAPI 上限测试后，`mvn -f backend/pom.xml test` 1186 项，1042 通过、144 跳过、0 失败、0 错误。模拟后台提交核对四图顺序、哈希、箭头像素和已选/未选实例提示词。
+- JDK 21：首轮 `Render*Test` 174 项，1 项旧模型能力字段数断言失败，1 跳过。更新断言并补充缺图和 旧异步供应商 上限测试后，`mvn -f backend/pom.xml test` 1186 项，1042 通过、144 跳过、0 失败、0 错误。模拟后台提交核对四图顺序、哈希、箭头像素和已选/未选实例提示词。
 - 前端 `pnpm build` 和 `pnpm e2e:render-preview` 通过，模拟 API 覆盖 MiniMax 三图、切换 Gemini 后旧记录不误标及新任务图4展示。
 - 未执行真实账号、供应商计费生图或业务验收。后续使用相向工位、不同朝向座椅及柜体逐件对照图4核验。

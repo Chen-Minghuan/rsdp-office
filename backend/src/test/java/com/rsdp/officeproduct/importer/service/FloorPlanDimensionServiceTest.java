@@ -114,12 +114,28 @@ class FloorPlanDimensionServiceTest {
         verify(qwen).recognizeDimensions(argThat(image -> image.width() == 1000 && image.height() == 500));
         verify(revisions, never()).updateByRevision(any());
     }
+    @Test void manualSupplementReusesTheOriginalAstraModel() throws Exception {
+        raw.put("model", FloorPlanVisionClient.GPT_ASTRA);
+        scene.setRawResult(raw.toString());
+        ObjectNode response = json.createObjectNode().put("recognitionGateway", "drawing-gateway.example.test");
+        response.set("dimensionModelOutput", raw.path("modelOutput"));
+        response.set("dimensionCalibration", raw.path("dimensionCalibration"));
+        when(qwen.recognizeDimensions(any(), eq(FloorPlanVisionClient.GPT_ASTRA))).thenReturn(response);
+
+        service.recognize("A", 1);
+
+        verify(qwen).recognizeDimensions(any(), eq(FloorPlanVisionClient.GPT_ASTRA));
+        assertEquals("drawing-gateway.example.test",
+            json.readTree(scene.getRawResult()).path("dimensionRecognitionGateway").asText());
+    }
+
     @Test void backgroundSupplementKeepsSpacesAndRejectsStaleRevisions() throws Exception {
         ObjectNode response = json.createObjectNode();
         response.set("dimensionModelOutput", raw.path("modelOutput"));
         response.set("dimensionOriginalModelOutput", raw.path("modelOutput"));
         response.set("dimensionCalibration", raw.path("dimensionCalibration"));
         response.put("providerRequestId", "dimension-request");
+        response.put("recognitionGateway", "drawing-gateway.example.test");
         response.put("dimensionEvidenceImageSha256", raw.path("imageSha256").asText());
         response.set("promptVersions", json.createObjectNode().put("dimension", "1.0.0"));
 
@@ -130,6 +146,7 @@ class FloorPlanDimensionServiceTest {
         assertEquals("px", saved.path("units").asText());
         assertEquals("READY", saved.path("dimensionCalibration").path("status").asText());
         assertEquals("READY", saved.path("dimensionSupplementStatus").asText());
+        assertEquals("drawing-gateway.example.test", saved.path("dimensionRecognitionGateway").asText());
         assertEquals("1.0.0", saved.path("promptVersions").path("dimension").asText());
         analysis.setWorkingAnalysisRevision(2);
         assertThrows(BusinessException.class, () -> service.completeBackground("A", 1, response));

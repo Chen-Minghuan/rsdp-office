@@ -13,13 +13,12 @@ class OpenAiImageModelTest {
         var http = mock(OpenAiImageClient.class);
         var files = mock(RenderPreviewFiles.class);
         var input = new RenderImageModel.Request(List.of(new byte[]{1}), "布局", new GenerationParameters(false, null));
-        String base = "https://api.ttapi.org";
+        String base = "https://relay.test";
         String url = base + "/image.png";
         byte[] png = {1, 2, 3};
         when(http.generate("chat", input.references(), input.prompt())).thenReturn(
             new OpenAiImageClient.Image("inline", png, null), new OpenAiImageClient.Image("remote", null, url));
-        when(files.download(eq("preview"), eq(url), argThat(policy -> policy.test("api.ttapi.org")
-            && !policy.test("cdn.ttapi.io") && !policy.test("cloudflarer2.ttapi.io")
+        when(files.download(eq("preview"), eq(url), argThat(policy -> policy.test("relay.test")
             && policy.test("cdn.example.test") && !policy.test("sub.cdn.example.test")))).thenReturn("saved.png");
         var config = new com.rsdp.officeproduct.importer.config.RenderProperties.ModelConfig();
         config.setModelName("chat");

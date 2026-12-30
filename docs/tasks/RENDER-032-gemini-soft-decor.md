@@ -12,5 +12,5 @@
 
 - `RenderGenerationPolicy` 复用按实际模型名确定的装修选品四图策略，仅在勾选至少一项时把 `Decoration` 传给提示词上下文，版本为 `decor-orientation-v2-soft-decor`。全不选沿用 `decor-orientation-v1`。不改变请求哈希或接口。
 - `RenderVisualTaskPrompt` 通过 `PromptResources` 加载[绿植](../../backend/src/main/resources/prompts/render/decor-plant.md)、[墙饰](../../backend/src/main/resources/prompts/render/decor-wall-accent.md)、[线性灯](../../backend/src/main/resources/prompts/render/decor-linear-lights.md)和[共用约束](../../backend/src/main/resources/prompts/render/decor-soft-constraints.md)，在装修材质说明后、用户偏好前插入。优先强化已有软装，空间允许时少量补充。
-- JDK 21：`mvn -f backend/pom.xml "-Dtest=Render*Test,OpenAiImage*Test,DashScopeImageModelTest,MiniMaxImageModelTest,TtapiImage*Test" test` 共 199 项，198 通过、1 跳过。模拟后台提交逐项核对八种组合、四图、朝向、商品绑定、共用约束次数、用户偏好和持久化文本；MiniMax 三图无新增段落，单图及常规模式回归通过。
+- JDK 21：当时的 Java 定向测试 共 199 项，198 通过、1 跳过。模拟后台提交逐项核对八种组合、四图、朝向、商品绑定、共用约束次数、用户偏好和持久化文本；MiniMax 三图无新增段落，单图及常规模式回归通过。
 - `mvn -f backend/pom.xml test` 共 1193 项，1049 通过、144 跳过，0 失败、0 错误。未运行前端构建或 UI，未做真实数据库、供应商计费生图或业务验收。

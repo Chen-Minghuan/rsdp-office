@@ -26,6 +26,7 @@ export function useRenderPreviewApi(floorId?: string, expectedUser?: string) {
     get: (id: string) => request<RenderPreview>('/' + encodeURIComponent(id)),
     reviewInstances: (id: string) => request<RenderPreview>('/' + encodeURIComponent(id) + '/instance-audit', {}),
     retryLocation: (id: string) => request<RenderPreview>('/' + encodeURIComponent(id) + '/product-hotspots/retry', {}),
+    retryQualityAudit: (id: string) => request<RenderPreview>('/' + encodeURIComponent(id) + '/quality-audit/retry', {}),
     imageUrl: (path?: string) => path?.startsWith('/uploads/render-previews/') ? API_BASE + path : '',
   }
 }

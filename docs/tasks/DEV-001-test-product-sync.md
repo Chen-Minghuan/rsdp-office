@@ -46,7 +46,7 @@
 
 ## 配置与启动
 
-根目录 `.env`（已忽略入库）配置，完整模板见 [环境示例](../../.env.example)：
+需要同步商品时，将下列变量添加到本机私有 `.env`。
 
 ```dotenv
 RSDP_OFFICE_PRODUCT_SYNC_ENABLED=true

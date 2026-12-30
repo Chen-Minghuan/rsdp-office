@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { locationReason } from '~/utils/renderProductHotspots'
+import type { Ref } from 'vue'
 import { useDecorRenderStore } from '~/stores/decorRender'
 import type { RenderDecoration, RenderFurnitureSpacing, RenderModelOptions, RenderPreview, RenderPreviewRequest } from '~/types/renderPreview'
 import type { FurnitureObject, OfficeObject } from '~/types/office'
@@ -239,7 +240,8 @@ const qualityStatus = (job: RenderPreview) => {
   if (checks.includes('UNAVAILABLE')) return 'UNAVAILABLE'
   return 'PASS'
 }
-const qualityText = (job: RenderPreview) => job.auditPending ? '正在自动核对布局与商品' : ({
+const qualityAuditRunning = (job: RenderPreview) => job.qualityAuditPending ?? job.auditPending ?? false
+const qualityText = (job: RenderPreview) => qualityAuditRunning(job) ? '正在自动核对布局与商品' : ({
   PASS: '布局与商品参考检查通过', FAIL: '布局或商品还原未通过',
   UNCERTAIN: '部分内容需要人工核对', UNAVAILABLE: '自动检查不可用，请人工核对',
 }[qualityStatus(job)])
@@ -318,21 +320,32 @@ function merge(job: RenderPreview) {
 
 const needsPolling = (job: RenderPreview) => renderPreviewActive(job.status) || !!job.auditPending || !!job.locationPending
 const retryingLocation = ref(false)
+const retryingQualityAudit = ref(false)
 
 async function retryLocation(job: RenderPreview) {
   if (!props.canGenerate || auditView.value || !job.canRetryLocation || job.locationPending || retryingLocation.value) return
   if (!window.confirm('将调用视觉模型重新定位商品，可能产生费用（一次整图、最多两次局部识别）。不会重新生图或重新审核商品。继续吗？')) return
+  await runFollowUp(() => api.retryLocation(job.previewId), retryingLocation)
+}
+
+async function retryQualityAudit(job: RenderPreview) {
+  if (!props.canGenerate || auditView.value || !job.canRetryQualityAudit || qualityAuditRunning(job) || retryingQualityAudit.value) return
+  if (!window.confirm('将使用已保存的效果图重新审核布局与商品，可能产生一次视觉审核费用。继续吗？')) return
+  await runFollowUp(() => api.retryQualityAudit(job.previewId), retryingQualityAudit)
+}
+
+async function runFollowUp(request: () => Promise<RenderPreview>, busy: Ref<boolean>) {
   const ticket = sequence
-  retryingLocation.value = true
+  busy.value = true
   error.value = ''
   try {
-    const updated = await api.retryLocation(job.previewId)
+    const updated = await request()
     if (ticket === sequence) {
       merge(updated)
       schedule(ticket)
     }
   } catch (failure) { if (ticket === sequence) error.value = message(failure) }
-  finally { retryingLocation.value = false }
+  finally { busy.value = false }
 }
 
 function schedule(ticket: number) {
@@ -706,10 +719,26 @@ onBeforeUnmount(() => {
                 </button>
                 <span v-if="selected.locationError" role="status">{{ locationReason(selected.locationError) }}<template v-if="selected.productReferences?.productHotspots?.locatedCount || selected.productReferences?.productHotspots?.candidateCount">，已保留原定位结果</template></span>
               </div>
+              <div v-if="qualityAuditRunning(selected) || selected.qualityAudit?.status === 'UNAVAILABLE' || selected.canRetryQualityAudit"
+                class="render-hint flex flex-wrap items-center gap-2">
+                <span v-if="qualityAuditRunning(selected) || retryingQualityAudit" role="status">正在核对布局与商品…</span>
+                <span v-else-if="selected.qualityAudit?.status === 'UNAVAILABLE'" role="status">{{
+                  selected.qualityAudit.failureCode === 'TIMEOUT' ? '审核超时' : selected.qualityAudit.failureCode === 'QUEUE_FULL' ? '审核队列已满' : '自动审核暂不可用'
+                }}</span>
+                <button v-if="props.canGenerate && !auditView && selected.canRetryQualityAudit" type="button" class="underline"
+                  data-testid="retry-render-quality-audit" :disabled="retryingQualityAudit || qualityAuditRunning(selected)" @click="retryQualityAudit(selected)">重新审核布局与商品</button>
+              </div>
               <details class="render-result-info" data-testid="render-result-info">
                 <summary>查看生成信息与审核详情</summary>
                 <div class="render-result-info-body">
               <div class="render-result-heading"><strong>{{ selected.zoneName }} · {{ statusText(selected) }}</strong><span>{{ stale(selected) ? '布局已变化，需重新生成' : '对应当前布局' }}</span></div>
+              <div v-if="selected.productReferences?.modelRoute || selected.qualityAudit?.route || selected.productReferences?.productHotspots?.requests?.length || selected.productReferences?.failedLocation?.requests?.length"
+                class="render-hint" data-testid="render-model-routes">
+                <p v-if="selected.productReferences?.modelRoute">生图 · {{ selected.productReferences.modelRoute.modelName || selected.model }}<template v-if="selected.productReferences.modelRoute.gatewayHost"> · {{ selected.productReferences.modelRoute.gatewayHost }}</template></p>
+                <p v-for="(request, index) in selected.productReferences?.failedLocation?.requests ?? selected.productReferences?.productHotspots?.requests ?? []"
+                  :key="index">商品定位{{ request.source === 'VISION_REGION' ? '补查' : '' }} · {{ request.model || request.requestedModel || '模型未记录' }}<template v-if="request.gatewayHost"> · {{ request.gatewayHost }}</template></p>
+                <p v-if="selected.qualityAudit?.route">质量审核 · {{ selected.qualityAudit.model || selected.qualityAudit.route.requestedModel || '模型未记录' }}<template v-if="selected.qualityAudit.route.gatewayHost"> · {{ selected.qualityAudit.route.gatewayHost }}</template></p>
+              </div>
               <p v-if="selected.generationExperiment && !jobOption(selected)?.capabilities.fixedScene" class="render-hint" data-testid="render-generation-experiment">实验 {{ selected.generationExperiment.sampleGroup }}<template v-if="selected.generationExperiment.sampleIndex">-{{ selected.generationExperiment.sampleIndex }}</template> · {{ selected.generationExperiment.promptMode }} · {{ selected.generationExperiment.referenceMode }} · Prompt Extend {{ selected.generationExperiment.promptExtend ? selected.generationExperiment.promptExtendMode : 'false' }} · Seed {{ selected.generationExperiment.seed ?? '默认' }}</p>
               <div v-if="selected.generationTiming" class="render-timing" data-testid="render-generation-timing"><strong>{{ timingTitle(selected) }}</strong><p v-if="timingDetail(selected)">{{ timingDetail(selected) }}</p><small v-if="selected.generationExperiment?.promptExtendMode === 'direct'">Direct改写包含在本次任务耗时中，当前无法从服务商单独拆出改写耗时。</small></div>
               <p v-if="selected.sourceType === 'whiteModelView'" class="render-hint" data-testid="render-source-type">结构参考：3D 白模视角截图（视角与布局以截图为准）</p>

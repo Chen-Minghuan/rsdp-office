@@ -12,7 +12,7 @@
 
 - [RenderPreviewService](../../backend/src/main/java/com/rsdp/officeproduct/importer/office/service/RenderPreviewService.java) 校验目标快照、机位与正式确认，保存底图、摘要和私有准备参数。返回新任务时不等待商品图库和提示词。前端传入有效布置区毫米多边形；只改变其他空间时不以楼层修订变化单独否决，正式确认仍须有效。未传布置区的旧客户端沿用修订检查。
 - 共享调度器按任务行锁领取；恢复并核对原账号和楼层编辑权限。不同规格的图片收集共用 4 个工作线程，按原顺序合并。复用视觉缓存、图像清单、统一编译器和审核定位；单图跳过商品板及理解。收费前正式方案核验全案目录，概念装修选品重新核验当前规格，公共规格跳过短时有效性缓存。再次检查权限、设计、避让区、确认及准备时限，条件写入最终输入成功才调用模型。
-- [后台检查器](../../backend/src/main/java/com/rsdp/officeproduct/importer/office/service/DecorRenderMonitor.java) 只检查新版软装任务。远程查询按领取时间防旧响应覆盖，TTAPI 结果地址和 OpenAI 延期下载复用私有存储及限次补下载，读历史不会重新发起生图。无需新增表或配置。进程重启不重放内存中的生成请求；已提交且有远程任务 ID 或待下载地址的记录继续检查。详见[接口与时间字段](../render-configuration.md#软装后台任务)。
+- [后台检查器](../../backend/src/main/java/com/rsdp/officeproduct/importer/office/service/DecorRenderMonitor.java) 只检查新版软装任务。远程查询按领取时间防旧响应覆盖，OpenAI 延期下载使用私有存储及限次补下载，读历史不会重新发起生图。无需新增表或配置。进程重启不重放内存中的生成请求；已提交且有远程任务 ID 或待下载地址的记录继续检查。详见[接口与时间字段](../render-configuration.md#软装后台任务)。
 
 ## 验证
 

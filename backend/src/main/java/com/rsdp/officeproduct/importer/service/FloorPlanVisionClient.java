@@ -4,6 +4,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.rsdp.officeproduct.importer.common.BusinessException;
+import com.rsdp.officeproduct.importer.config.OpenAiGatewayProperties;
+import com.rsdp.officeproduct.importer.config.RenderProperties.Connection;
 import com.rsdp.officeproduct.importer.config.VisionProperties;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -17,10 +19,10 @@ import org.springframework.web.client.RestClientResponseException;
 import org.springframework.web.client.RestTemplate;
 
 import java.io.IOException;
-import java.net.URI;
 import java.util.List;
+import java.util.Optional;
 
-/** Drawing recognition through the same OpenAI-compatible gateway connection as render. */
+/** Selects the OpenAI-compatible connection for each drawing model. */
 @Slf4j
 @Service
 @RequiredArgsConstructor
@@ -29,37 +31,64 @@ public class FloorPlanVisionClient {
     public static final String GEMINI_NEON = "gemini-4-neon";
     public static final String GPT_SOL = "gpt-6.2-sol";
     public static final String GPT_ASTRA = "gpt-6.2-astra";
-    static final String GATEWAY = "openai-compatible";
-    private static final String DEFAULT_BASE = "https://ai2.tokenspace.net.cn";
     private static final int NEON_IMAGE_REASONING_TOKENS = 16_384;
 
     private static final List<Model> MODELS = List.of(
-        new Model(QWEN_MAX, "qwen"),
-        new Model(GEMINI_NEON, "gemini"),
-        new Model(GPT_SOL, "openai"),
-        new Model(GPT_ASTRA, "openai")
+        new Model(QWEN_MAX, "qwen", Gateway.DASHSCOPE),
+        new Model(GEMINI_NEON, "gemini", Gateway.SHARED),
+        new Model(GPT_SOL, "openai", Gateway.SHARED),
+        new Model(GPT_ASTRA, "openai", Gateway.SHARED)
     );
 
     private final RestTemplate restTemplate;
     private final VisionProperties properties;
     private final ObjectMapper json;
+    private final OpenAiGatewayProperties sharedGateway;
 
-    public record Model(String id, String source) {}
+    enum Gateway {
+        DASHSCOPE("dashscope", "DASHSCOPE_API_KEY", "DASHSCOPE_BASE_URL"),
+        SHARED("openai-compatible", "RSDP_RENDER_OPENAI_API_KEY", "RSDP_RENDER_OPENAI_BASE_URL");
+
+        final String id;
+        final String keySetting;
+        final String urlSetting;
+
+        Gateway(String id, String keySetting, String urlSetting) {
+            this.id = id;
+            this.keySetting = keySetting;
+            this.urlSetting = urlSetting;
+        }
+    }
+
+    public record Model(String id, String source, Gateway gateway) {
+        String gatewayId() { return gateway.id; }
+    }
     public record ModelOptions(String defaultModel, List<String> models) {}
     record Completion(String content, String requestId, String responseModel) {}
 
+    static boolean isBuiltInGateway(String id) {
+        return Gateway.DASHSCOPE.id.equals(id) || Gateway.SHARED.id.equals(id);
+    }
+
     public ModelOptions modelOptions() {
-        if (StringUtils.hasText(properties.getUrl()) || !available()) return new ModelOptions(null, List.of());
-        return new ModelOptions(defaultModel().id(), MODELS.stream().map(Model::id).toList());
+        if (StringUtils.hasText(properties.getUrl())) return new ModelOptions(null, List.of());
+        var available = MODELS.stream().filter(this::available).toList();
+        return new ModelOptions(defaultFrom(available).map(Model::id).orElse(null), available.stream().map(Model::id).toList());
     }
 
     public Model defaultModel() {
-        String configured = properties.getModel();
-        if (StringUtils.hasText(configured)) {
-            var match = MODELS.stream().filter(option -> option.id().equals(configured.trim())).findFirst();
-            if (match.isPresent()) return match.get();
+        return defaultFrom(MODELS.stream().filter(this::available).toList()).orElse(MODELS.getFirst());
+    }
+
+    private Optional<Model> defaultFrom(List<Model> options) {
+        String desired = properties.getDrawingModel();
+        if (!StringUtils.hasText(desired)) {
+            String legacy = StringUtils.hasText(properties.getModel()) ? properties.getModel().strip() : "";
+            desired = MODELS.stream().anyMatch(model -> model.id().equals(legacy)) ? legacy : GPT_ASTRA;
         }
-        return MODELS.getFirst();
+        String preferred = desired.strip();
+        return options.stream().filter(model -> model.id().equals(preferred)).findFirst()
+            .or(() -> options.stream().findFirst());
     }
 
     public Model select(String modelId) {
@@ -72,14 +101,16 @@ public class FloorPlanVisionClient {
         return model;
     }
 
-    void requireConfigured(Model model) {
+    Connection requireConfigured(Model model) {
         if (!MODELS.contains(model)) throw new BusinessException("该图纸识别模型不可选择，请重新选择模型");
-        if (!StringUtils.hasText(properties.getOpenAiApiKey())) {
-            throw new BusinessException("尚未配置图纸识别网关密钥，请设置 RSDP_RENDER_OPENAI_API_KEY 后重启");
+        var connection = connection(model);
+        if (connection.apiKey().isEmpty()) {
+            throw new BusinessException("图纸识别连接缺少密钥，请检查 " + model.gateway().keySetting + " 后重启");
         }
-        if (endpoint() == null) {
-            throw new BusinessException("图纸识别网关地址无效，请检查 RSDP_RENDER_OPENAI_BASE_URL");
+        if (!connection.validHttps()) {
+            throw new BusinessException("图纸识别连接缺少有效地址，请检查 " + model.gateway().urlSetting);
         }
+        return connection;
     }
 
     Completion complete(Model model, ArrayNode content, int maxTokens) throws IOException {
@@ -91,7 +122,9 @@ public class FloorPlanVisionClient {
     }
 
     Completion completeMessages(RestTemplate transport, Model model, ArrayNode messages, int maxTokens) throws IOException {
-        requireConfigured(model);
+        var connection = requireConfigured(model);
+        String base = connection.baseUrl();
+        String endpoint = base + (base.endsWith("/v1") ? "" : "/v1") + "/chat/completions";
         var payload = json.createObjectNode().put("model", model.id()).put("stream", false);
         payload.putObject("response_format").put("type", "json_object");
         payload.set("messages", messages);
@@ -100,12 +133,13 @@ public class FloorPlanVisionClient {
         } else {
             payload.put("temperature", 0).put("max_tokens", maxTokens);
             if (GEMINI_NEON.equals(model.id())) payload.put("reasoning_effort", "low");
+            if (model.gateway() == Gateway.DASHSCOPE) payload.put("enable_thinking", false);
         }
         var headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
-        headers.setBearerAuth(properties.getOpenAiApiKey().strip());
+        headers.setBearerAuth(connection.apiKey());
         try {
-            var response = transport.postForEntity(endpoint(), new HttpEntity<>(payload.toString(), headers), String.class);
+            var response = transport.postForEntity(endpoint, new HttpEntity<>(payload.toString(), headers), String.class);
             JsonNode body = json.readTree(response.getBody() == null ? "" : response.getBody());
             if (body == null || !body.isObject()) throw new IOException("Missing vision response object");
             String gatewayId = response.getHeaders().getFirst("x-oneapi-request-id");
@@ -113,7 +147,7 @@ public class FloorPlanVisionClient {
             return chatCompletion(model, body, gatewayId, maxTokens);
         } catch (RestClientResponseException failure) {
             int status = failure.getStatusCode().value();
-            log.warn("图纸识别网关请求失败 model={} status={}", model.id(), status);
+            log.warn("图纸识别网关请求失败 gateway={} model={} status={}", model.gatewayId(), model.id(), status);
             String detail = switch (status) {
                 case 401, 403 -> "密钥无效或模型权限不足，请检查后端配置";
                 case 402 -> "账户额度不足，请检查网关余额";
@@ -154,20 +188,16 @@ public class FloorPlanVisionClient {
         return new Completion(text, body.path("id").asText(gatewayId), body.path("model").asText(null));
     }
 
-    private boolean available() {
-        return StringUtils.hasText(properties.getOpenAiApiKey()) && endpoint() != null;
+    private boolean available(Model model) {
+        var connection = connection(model);
+        return !connection.apiKey().isEmpty() && connection.validHttps();
     }
 
-    private String endpoint() {
-        String setting = properties.getOpenAiBaseUrl();
-        String base = StringUtils.hasText(setting) ? setting.strip().replaceAll("/+$", "") : DEFAULT_BASE;
-        try {
-            URI uri = URI.create(base);
-            if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null || uri.getUserInfo() != null
-                || uri.getQuery() != null || uri.getFragment() != null) return null;
-            return base + (base.endsWith("/v1") ? "" : "/v1") + "/chat/completions";
-        } catch (IllegalArgumentException invalid) {
-            return null;
+    private Connection connection(Model model) {
+        if (model.gateway() == Gateway.DASHSCOPE) {
+            return new Connection(properties.getBaseUrl(), properties.getApiKey());
         }
+        var override = new Connection(properties.getOpenAiBaseUrl(), properties.getOpenAiApiKey());
+        return sharedGateway.resolve(override);
     }
 }

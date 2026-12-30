@@ -1,11 +1,14 @@
 package com.rsdp.officeproduct.importer.office.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.rsdp.officeproduct.importer.config.OpenAiGatewayProperties;
 import com.rsdp.officeproduct.importer.config.RenderProperties;
 import com.rsdp.officeproduct.importer.config.VisionProperties;
+import com.rsdp.officeproduct.importer.service.FloorPlanVisionClient;
 import com.rsdp.officeproduct.importer.service.vision.*;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.boot.env.YamlPropertySourceLoader;
 import org.springframework.core.io.ClassPathResource;
@@ -27,13 +30,13 @@ class RenderLocationModelResolverTest {
     private final RenderProperties render = new RenderProperties();
     private final VisionProperties vision = new VisionProperties();
     private final ObjectMapper json = new ObjectMapper();
-    private final ObjectNode route = json.createObjectNode().put("modelName", BANANA);
     private final RestTemplate http = new RestTemplate();
     private final MockRestServiceServer server = MockRestServiceServer.bindTo(http).build();
     private final List<VisionModel.Factory> factories = List.of(new OpenAiVisionModel.Factory(http, json));
 
     private RenderLocationModelResolver resolver() {
-        return new RenderLocationModelResolver(render, new VisionModelResolver(new VisionModelRegistry(vision, factories)));
+        return new RenderLocationModelResolver(render,
+            new VisionModelResolver(new VisionModelRegistry(vision, new OpenAiGatewayProperties(), factories)), new OpenAiGatewayProperties());
     }
 
     private RenderProperties.ModelConfig gateway(String id, String base, String key) {
@@ -57,32 +60,100 @@ class RenderLocationModelResolverTest {
 
     private void expect(String url, String key, String name) {
         server.expect(requestTo(url + "/v1/chat/completions"))
-            .andExpect(header("Authorization", "Bearer " + key)).andExpect(headerDoesNotExist("TT-API-KEY"))
+            .andExpect(header("Authorization", "Bearer " + key))
             .andExpect(jsonPath("$.model").value(name))
             .andRespond(withSuccess("""
                 {"choices":[{"finish_reason":"stop","message":{"content":"{}"}}]}
                 """, MediaType.APPLICATION_JSON));
     }
 
-    @Test void bindsIndependentVisionAndDrawingGatewaysFromApplicationYaml() throws Exception {
+    private MockEnvironment applicationEnvironment() throws Exception {
         var environment = new MockEnvironment();
         new YamlPropertySourceLoader().load("config", new ClassPathResource("application.yml"))
             .forEach(environment.getPropertySources()::addLast);
+        return environment;
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "https://shared.test/v1"})
+    void defaultHydrogenSharesRenderAndDrawingGateway(String configuredAddress) throws Exception {
+        var environment = applicationEnvironment().withProperty("RSDP_RENDER_OPENAI_API_KEY", "shared-key")
+            .withProperty("RSDP_RENDER_OPENAI_BASE_URL", configuredAddress);
         var binder = Binder.get(environment);
-        assertEquals("", binder.bind("rsdp.render", RenderProperties.class).get().getProductHotspots().getModelId());
+        var rendering = binder.bind("rsdp.render", RenderProperties.class).get();
+        var properties = binder.bind("rsdp.vision", VisionProperties.class).get();
+        var gateway = binder.bind("rsdp.open-ai-gateway", OpenAiGatewayProperties.class).get();
+        var connection = rendering.getOpenAi().getFirst().connection(gateway);
+        assertEquals(gateway.connection(), connection);
+        var drawings = new FloorPlanVisionClient(http, properties, json, gateway);
+        assertEquals(List.of("gemini-4-neon", "gpt-6.2-sol", "gpt-6.2-astra"), drawings.modelOptions().models());
+        assertEquals("gemini-hydrogen", rendering.getProductHotspots().getModelId());
+        assertFalse(gateway.toString().contains("shared-key"));
+
+        var resolver = new RenderLocationModelResolver(rendering,
+            new VisionModelResolver(new VisionModelRegistry(properties, gateway, factories)), gateway);
+        var model = resolver.resolve("another-render-model");
+        assertEquals("gemini-hydrogen", model.id());
+        assertEquals(connection.apiKey(), model.settings().apiKey());
+        assertEquals(connection.baseUrl(), model.settings().baseUrl());
+        expect(connection.baseUrl().replaceFirst("/v1$", ""), connection.apiKey(), LEGACY_MODEL_NAME);
+        model.recognize(new VisionRequest("test", List.of(new byte[120]), 512, 0, "off"));
+        server.verify();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"BASE_URL", "API_KEY"})
+    void partialDedicatedConnectionDoesNotBorrowSharedCredentials(String suffix) throws Exception {
+        var environment = applicationEnvironment().withProperty("RSDP_RENDER_OPENAI_API_KEY", "shared-key")
+            .withProperty("RSDP_RENDER_OPENAI_BASE_URL", "https://shared.test")
+            .withProperty("RSDP_VISION_OPENAI_" + suffix, "BASE_URL".equals(suffix) ? "https://dedicated.test" : "dedicated-key");
+        var binder = Binder.get(environment);
+        var properties = binder.bind("rsdp.vision", VisionProperties.class).get();
+        var gateway = binder.bind("rsdp.open-ai-gateway", OpenAiGatewayProperties.class).get();
+        var models = new VisionModelResolver(new VisionModelRegistry(properties, gateway, factories));
+        assertThrows(VisionFailure.class, () -> models.resolve("gemini-hydrogen"));
+        server.verify();
+    }
+
+    @Test void explicitlyBlankLocationModelUsesTheConfiguredRenderInstance() throws Exception {
+        var environment = applicationEnvironment().withProperty("RSDP_RENDER_OPENAI_API_KEY", "shared-key")
+            .withProperty("RSDP_RENDER_OPENAI_BASE_URL", "https://shared.test");
+        var binder = Binder.get(environment);
+        var rendering = binder.bind("rsdp.render", RenderProperties.class).get();
+        var properties = binder.bind("rsdp.vision", VisionProperties.class).get();
+        var gateway = binder.bind("rsdp.open-ai-gateway", OpenAiGatewayProperties.class).get();
+        var models = new VisionModelResolver(new VisionModelRegistry(properties, gateway, factories));
+        var connection = rendering.getOpenAi().getFirst().connection(gateway);
+        var drawings = new FloorPlanVisionClient(http, properties, json, gateway);
+        assertEquals(List.of("gemini-4-neon", "gpt-6.2-sol", "gpt-6.2-astra"), drawings.modelOptions().models());
+        assertEquals("https://shared.test", connection.baseUrl());
+        assertEquals("shared-key", connection.apiKey());
+        assertEquals(connection.baseUrl(), models.resolve("gemini-hydrogen").settings().baseUrl());
+        assertEquals(connection.apiKey(), models.resolve("gemini-hydrogen").settings().apiKey());
+        environment.setProperty("RSDP_RENDER_LOCATION_MODEL_ID", "");
+        var legacyRendering = binder.bind("rsdp.render", RenderProperties.class).get();
+        var legacyModel = new RenderLocationModelResolver(legacyRendering, models, gateway).resolve(BANANA);
+        assertEquals(connection.baseUrl(), legacyModel.settings().baseUrl());
+        assertEquals(connection.apiKey(), legacyModel.settings().apiKey());
+    }
+
+    @Test void bindsIndependentVisionAndDrawingGatewaysFromApplicationYaml() throws Exception {
+        var environment = applicationEnvironment();
+        var binder = Binder.get(environment);
         environment.getPropertySources().addFirst(new SystemEnvironmentPropertySource("systemEnvironment", Map.of(
             "RSDP_RENDER_LOCATION_MODEL_ID", "gemini-hydrogen", "RSDP_VISION_OPENAI_MODEL", "other-vl",
             "RSDP_VISION_OPENAI_API_KEY", "vision-secret", "RSDP_VISION_OPENAI_BASE_URL", "https://vision.test",
             "RSDP_RENDER_OPENAI_API_KEY", "drawing-secret", "RSDP_RENDER_OPENAI_BASE_URL", "https://drawing.test")));
         var properties = binder.bind("rsdp.vision", VisionProperties.class).get();
         var rendering = binder.bind("rsdp.render", RenderProperties.class).get();
-        assertEquals("drawing-secret", properties.getOpenAiApiKey());
-        assertEquals("https://drawing.test", properties.getOpenAiBaseUrl());
         assertFalse(properties.toString().contains("vision-secret"));
-        var models = new VisionModelResolver(new VisionModelRegistry(properties, factories));
+        var gateway = binder.bind("rsdp.open-ai-gateway", OpenAiGatewayProperties.class).get();
+        assertEquals("drawing-secret", gateway.connection().apiKey());
+        assertEquals("https://drawing.test", gateway.connection().baseUrl());
+        var models = new VisionModelResolver(new VisionModelRegistry(properties, gateway, factories));
         assertThrows(VisionFailure.class, () -> models.resolve("qwen-vision"));
-        var resolver = new RenderLocationModelResolver(rendering, models);
-        var model = resolver.resolve("unrelated", route);
+        var resolver = new RenderLocationModelResolver(rendering, models, gateway);
+        var model = resolver.resolve("unrelated");
         assertEquals("gemini-hydrogen", model.id());
         assertFalse(model.toString().contains("vision-secret"));
         expect("https://vision.test", "vision-secret", "other-vl");
@@ -104,14 +175,14 @@ class RenderLocationModelResolverTest {
         expect("https://second.test", "second-key", "custom-vl");
         for (var id : List.of("custom-vl", "studio")) {
             render.getProductHotspots().setModelId(id);
-            var model = resolver.resolve(BANANA, route);
-            assertSame(model, resolver.resolve("other", route));
+            var model = resolver.resolve(BANANA);
+            assertSame(model, resolver.resolve("other"));
             assertEquals(id, model.id());
             model.recognize(new VisionRequest("test", List.of(new byte[120]), 512, 0, "off"));
         }
         for (var id : List.of("removed", "disabled", "partial", "insecure", "no-url")) {
             render.getProductHotspots().setModelId(id);
-            var failure = assertThrows(VisionFailure.class, () -> resolver.resolve(BANANA, route));
+            var failure = assertThrows(VisionFailure.class, () -> resolver.resolve(BANANA));
             assertEquals("UNAVAILABLE", failure.getMessage());
             assertEquals(id, failure.report().path("modelId").asText());
             assertFalse(failure.report().toString().contains("secret"));
@@ -132,26 +203,27 @@ class RenderLocationModelResolverTest {
         config.setModelId("valid");
         vision.getModels().put("unsupported", List.of(config));
         assertThrows(IllegalArgumentException.class, this::resolver);
-        assertThrows(IllegalStateException.class, () -> new VisionModelRegistry(vision, List.of(factories.getFirst(), factories.getFirst())));
+        assertThrows(IllegalStateException.class, () -> new VisionModelRegistry(vision, new OpenAiGatewayProperties(),
+            List.of(factories.getFirst(), factories.getFirst())));
     }
 
     @Test void legacyRoutesUseMatchingOpenAiGatewayAndWholeConnection() {
-        gateway(null, "", "").setLegacyConnection(new RenderProperties.Connection("https://legacy.test/", "legacy-key"));
+        gateway(null, "https://default.test/", "default-key");
         gateway("studio", "https://studio.test", "studio-key");
         gateway("disabled", "https://disabled.test", "key").setEnabled(false);
         gateway("other", "https://other.test", "key").setModelName("other");
         gateway("insecure", "http://insecure.test", "key");
-        gateway("partial", "https://new.test", "").setLegacyConnection(new RenderProperties.Connection("https://old.test", "old"));
+        gateway("partial", "https://new.test", "");
         var resolver = resolver();
         for (String id : List.of("removed", "disabled", "other", "insecure", "partial")) {
-            assertThrows(VisionFailure.class, () -> resolver.resolve(id, route));
+            assertThrows(VisionFailure.class, () -> resolver.resolve(id));
         }
         expect("https://studio.test", "studio-key", "gemini-4-hydrogen");
-        expect("https://legacy.test", "legacy-key", "gemini-4-hydrogen");
+        expect("https://default.test", "default-key", "gemini-4-hydrogen");
         var request = new VisionRequest("test", List.of(new byte[120]), 512, 0, "off");
-        resolver.resolve("studio", route).recognize(request);
-        assertEquals(BANANA, resolver.resolve("direct", route.put("protocol", "gemini")).id());
-        resolver.resolve("direct", route.put("format", "ttapi")).recognize(request);
+        resolver.resolve("studio").recognize(request);
+        assertEquals(BANANA, resolver.resolve(BANANA).id());
+        resolver.resolve(BANANA).recognize(request);
         server.verify();
     }
 
@@ -159,14 +231,7 @@ class RenderLocationModelResolverTest {
         render.getOpenAi().add(new RenderProperties.ModelConfig());
         render.getOpenAi().add(new RenderProperties.ModelConfig());
         var resolver = resolver();
-        for (var r : List.of(route.deepCopy().put("format", "ttapi"), route.deepCopy().put("format", "gemini"))) {
-            var failure = assertThrows(VisionFailure.class, () -> resolver.resolve("missing-render", r));
-            assertEquals("UNAVAILABLE", failure.getMessage());
-            assertEquals(BANANA, failure.report().path("modelId").asText());
-            assertEquals(LEGACY_MODEL_NAME, failure.report().path("requestedModel").asText());
-            assertEquals("openAI", failure.report().path("protocol").asText());
-        }
-        var openAiMissing = assertThrows(VisionFailure.class, () -> resolver.resolve("missing-render", route));
+        var openAiMissing = assertThrows(VisionFailure.class, () -> resolver.resolve("missing-render"));
         assertEquals("missing-render", openAiMissing.report().path("modelId").asText());
         assertEquals(LEGACY_MODEL_NAME, openAiMissing.report().path("requestedModel").asText());
     }

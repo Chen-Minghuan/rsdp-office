@@ -2,6 +2,7 @@ package com.rsdp.officeproduct.importer.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.rsdp.officeproduct.importer.config.OpenAiGatewayProperties;
 import com.rsdp.officeproduct.importer.config.VisionProperties;
 import com.rsdp.officeproduct.importer.service.spatial.SpatialGeometryService;
 import org.junit.jupiter.api.Test;
@@ -27,8 +28,7 @@ class QwenVisionClientLabelTimeoutTest {
         ObjectMapper mapper = new ObjectMapper();
         VisionProperties properties = new VisionProperties();
         properties.setApiKey("test-key");
-        properties.setOpenAiApiKey("gateway-key");
-        properties.setOpenAiBaseUrl("https://drawing-gateway.example.test");
+        properties.setBaseUrl("https://drawing-gateway.example.test/v1");
         properties.setModel(FloorPlanVisionClient.QWEN_MAX);
         properties.setRefineRoomContours(true);
         properties.setLabelGroundingGraceMs(50);
@@ -39,7 +39,7 @@ class QwenVisionClientLabelTimeoutTest {
         CountDownLatch releaseLabels = new CountDownLatch(1);
         try {
             QwenVisionClient client = new QwenVisionClient(restTemplate, properties, mapper,
-                new VisionImagePreparer(properties), new SpatialGeometryService(), executors, new FloorPlanVisionClient(restTemplate, properties, mapper));
+                new VisionImagePreparer(properties), new SpatialGeometryService(), executors, new FloorPlanVisionClient(restTemplate, properties, mapper, new OpenAiGatewayProperties()));
             server.expect(org.springframework.test.web.client.ExpectedCount.twice(), requestTo("https://drawing-gateway.example.test/v1/chat/completions")).andRespond(request -> {
                 String body = request.getBody().toString();
                 if (body.contains("房名文字定位器")) {
@@ -78,8 +78,7 @@ class QwenVisionClientLabelTimeoutTest {
         ObjectMapper mapper = new ObjectMapper();
         VisionProperties properties = new VisionProperties();
         properties.setApiKey("test-key");
-        properties.setOpenAiApiKey("gateway-key");
-        properties.setOpenAiBaseUrl("https://drawing-gateway.example.test");
+        properties.setBaseUrl("https://drawing-gateway.example.test/v1");
         properties.setModel(FloorPlanVisionClient.QWEN_MAX);
         properties.setRefineRoomContours(true);
         RestTemplate restTemplate = new RestTemplate();
@@ -88,7 +87,7 @@ class QwenVisionClientLabelTimeoutTest {
         org.mockito.Mockito.when(executors.model(org.mockito.ArgumentMatchers.any()))
             .thenThrow(new java.util.concurrent.RejectedExecutionException("模型队列满"));
         QwenVisionClient client = new QwenVisionClient(restTemplate, properties, mapper,
-            new VisionImagePreparer(properties), new SpatialGeometryService(), executors, new FloorPlanVisionClient(restTemplate, properties, mapper));
+            new VisionImagePreparer(properties), new SpatialGeometryService(), executors, new FloorPlanVisionClient(restTemplate, properties, mapper, new OpenAiGatewayProperties()));
         server.expect(requestTo("https://drawing-gateway.example.test/v1/chat/completions"))
             .andRespond(withSuccess(completion(mapper, properties, "{\"rooms\":[],\"warnings\":[]}"), MediaType.APPLICATION_JSON));
 

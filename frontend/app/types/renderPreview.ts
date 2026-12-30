@@ -14,6 +14,11 @@ export interface RenderSceneReference {
 }
 
 export type RenderImageBox = [number, number, number, number]
+interface RenderModelRoute {
+  gatewayHost?: string
+  requestedModel?: string
+  protocol?: string
+}
 export type RenderInstanceProjection = { furnitureId: string } & (
   { visibility: 'VISIBLE'; bbox1000: RenderImageBox } | { visibility: 'NOT_VISIBLE' }
 )
@@ -31,7 +36,7 @@ export interface RenderProductHotspots {
   validBoxCount?: number
   recoveredCount?: number
   reasonCounts?: Record<string, number>
-  requests?: Array<{
+  requests?: Array<RenderModelRoute & {
     source: 'VISION_FULL' | 'VISION_REGION'
     modelId?: string
     protocol?: string
@@ -128,6 +133,9 @@ export interface RenderModelOption {
 
 export interface RenderQualityAudit {
   status: 'PASS' | 'FAIL' | 'UNCERTAIN' | 'UNAVAILABLE'
+  model?: string
+  route?: RenderModelRoute
+  failureCode?: 'QUEUE_FULL' | 'TIMEOUT' | 'UNAVAILABLE'
   reason?: string
   furnitureCount?: { expected: number; observed?: number; status: 'PASS' | 'FAIL' | 'UNCERTAIN' }
   layout?: { status: 'PASS' | 'FAIL' | 'UNCERTAIN'; reason?: string }
@@ -249,11 +257,14 @@ export interface RenderPreview {
   generationTiming?: { requestStartedAt: number; submitStartedAt?: number; submittedAt?: number; firstRunningAt?: number; lastPolledAt?: number; providerCompletedAt?: number; readyAt?: number; failedAt?: number; totalMs: number; preparationMs?: number; submitMs?: number; providerMs?: number; downloadMs?: number; guideMs?: number; collectionMs?: number; understandingMs?: number; drawingMs?: number; compilationMs?: number; queueWaitMs?: number }
   generationExperiment?: { promptMode: string; promptVersion: string; referenceMode: string; promptExtend: boolean; promptExtendMode?: string; seed?: number; sampleGroup: string; sampleIndex?: number; planHasInstanceLabels?: boolean }
   auditPending?: boolean
+  qualityAuditPending?: boolean
+  canRetryQualityAudit?: boolean
   locationPending?: boolean
   locationError?: string
   canRetryLocation?: boolean
   productReferences?: {
     version: string
+    modelRoute?: { modelName?: string; gatewayHost?: string; format?: string }
     productHotspots?: RenderProductHotspots
     previousProductHotspots?: RenderProductHotspots
     failedLocation?: RenderProductHotspots

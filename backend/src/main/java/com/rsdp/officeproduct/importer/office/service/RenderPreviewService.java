@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.rsdp.officeproduct.importer.common.BusinessException;
+import com.rsdp.officeproduct.importer.config.RenderProperties.Connection;
 import com.rsdp.officeproduct.importer.common.AccessDeniedException;
 import com.rsdp.officeproduct.importer.util.CurrentUserContext;
 import com.rsdp.officeproduct.importer.office.dto.RenderPreviewRequest;
@@ -687,10 +688,15 @@ public class RenderPreviewService {
 
     public ObjectNode get(String projectId,String previewId) {
         project(projectId);id(previewId,"预览 ID");access.requireFloorAccess(projectId);
-        RenderPreview saved = previews.findByFloorAndId(projectId,previewId);
-        if (saved == null) throw new BusinessException("效果预览不存在或不属于当前项目");
+        RenderPreview saved = requireSavedPreview(projectId, previewId);
         if (access.isSystemAdminView() || managedDecor(saved)) return response(saved);
         return response(advance(projectId,previewId));
+    }
+
+    private RenderPreview requireSavedPreview(String projectId, String previewId) {
+        var saved = previews.findByFloorAndId(projectId, previewId);
+        if (saved == null) throw new BusinessException("效果预览不存在或不属于当前项目");
+        return saved;
     }
 
     private boolean managedDecor(RenderPreview entry) {
@@ -769,7 +775,9 @@ public class RenderPreviewService {
         if("POLLING".equals(status)&&entry.getUpdatedAt()!=null&&entry.getUpdatedAt().isAfter(LocalDateTime.now().minusMinutes(2)))return new PollStart(entry,false,null);
         var references = submissionReferences(entry);
         var timing = references.path("generationTiming");
-        if(entry.getCreatedAt().isBefore(LocalDateTime.now().minusHours(23))) {
+        if (models.hasRetiredProtocol(decode(entry.getSnapshotJson()).at("/renderProductReferences/modelRoute"))) {
+            failSubmission(entry, "原生图协议已停用，请选择当前可用模型重新生成");
+        } else if(entry.getCreatedAt().isBefore(LocalDateTime.now().minusHours(23))) {
             failSubmission(entry, "任务已超过可查询时限，请重新生成");
         } else if (waiting(timing)) {
             if (System.currentTimeMillis() >= timing.path("queueDeadlineAt").asLong()) {
@@ -844,6 +852,10 @@ public class RenderPreviewService {
         JsonNode references=snapshot.remove("renderProductReferences");
         if (references instanceof ObjectNode visible) {
             if (supportsLocation(entry, references)) result.put("canRetryLocation", true);
+            if (visible.get("modelRoute") instanceof ObjectNode route) {
+                String gateway = new Connection(entry.getProviderBaseUrl(), null).gatewayHost();
+                if (gateway != null) route.put("gatewayHost", gateway);
+            }
             if ("v1".equals(visible.path("decorWorkflow").asText())) {
                 var timing = visible.path("generationTiming");
                 switch (entry.getStatus()) {
@@ -876,7 +888,7 @@ public class RenderPreviewService {
             boolean recent = entry.getUpdatedAt() != null && entry.getUpdatedAt().isAfter(LocalDateTime.now().minusMinutes(11));
             if (visible.has("qualityRun")) {
                 if (active(visible.path("qualityRun"))) result.put("auditPending", true);
-                else result.set("qualityAudit", productAudit.unavailable());
+                else result.set("qualityAudit", unavailableAudit(visible.path("qualityRun"), "TIMEOUT"));
             } else if (!"product-hotspots-v2".equals(visible.at("/productHotspots/version").asText())
                 && (option.at("/capabilities/background").asBoolean() || result.path("preserveLayout").asBoolean() || visible.has("productHotspots"))
                 && recent && !visible.has("locationRun") && !visible.has("locationError") && needsAudit(entry, visible)) result.put("auditPending", true);
@@ -889,6 +901,11 @@ public class RenderPreviewService {
                 if (pending) visible.set("productHotspots", RenderProductHotspotService.unavailable((ObjectNode)visible.get("productHotspots"), "TIMEOUT"));
                 result.put("locationError", "TIMEOUT");
             } else if (visible.has("locationError")) result.set("locationError", visible.get("locationError"));
+            boolean qualityPending = result.path("auditPending").asBoolean()
+                && (active(visible.path("qualityRun")) || !visible.has("qualityAudit"));
+            result.put("qualityAuditPending", qualityPending);
+            if (supportsQualityAudit(entry, visible) && !qualityPending
+                && retryableQualityAudit(result.path("qualityAudit"))) result.put("canRetryQualityAudit", true);
         }
         boolean stale=true;
         try {
@@ -943,11 +960,36 @@ public class RenderPreviewService {
         return roles.containsAll(List.of("DECORATED_THREE_SCENE","FURNITURE_BINDING_GUIDE","PRODUCT_BOARD"));
     }
 
+    private static boolean supportsQualityAudit(RenderPreview entry, JsonNode references) {
+        return "SUCCEEDED".equals(entry.getStatus()) && entry.getImageUrl() != null && !entry.getImageUrl().isBlank()
+            && hasAuditBindings(references) && !auditGuide(references).isBlank() && references.path("items").isArray()
+            && (references.path("items").isEmpty() || !references.path("sheetUrls").isEmpty());
+    }
+
+    private static boolean retryableQualityAudit(JsonNode audit) {
+        return !audit.isObject() || "UNAVAILABLE".equals(audit.path("status").asText());
+    }
+
+    private static boolean hasAuditBindings(JsonNode references) {
+        return List.of("furniture-product-v1","furniture-product-v2").contains(references.path("bindingVersion").asText());
+    }
+
+    private static String auditGuide(JsonNode references) {
+        return references.path("bindingGuideUrl").asText(references.path("guideUrl").asText());
+    }
+
     public ObjectNode retryLocation(String projectId, String previewId) {
         project(projectId); id(previewId, "预览 ID");
         access.requireFloorPermission(projectId, OfficeProjectPermission.EDIT);
         startVision(projectId, previewId, null);
-        return response(previews.findByFloorAndId(projectId, previewId));
+        return response(requireSavedPreview(projectId, previewId));
+    }
+
+    public ObjectNode retryQualityAudit(String projectId, String previewId) {
+        project(projectId); id(previewId, "预览 ID");
+        access.requireFloorPermission(projectId, OfficeProjectPermission.EDIT);
+        enqueueVision(claimQualityAudit(projectId, previewId, null), false);
+        return response(requireSavedPreview(projectId, previewId));
     }
 
     private ObjectNode retryTargets(ObjectNode stored, ObjectNode references) {
@@ -974,13 +1016,18 @@ public class RenderPreviewService {
     private void startVision(String projectId, String previewId, RenderPreview initial) {
         var task = inTransaction(() -> {
             var current = previews.lock(projectId, previewId);
-            if (current == null) throw new BusinessException("效果预览不存在或不属于当前项目");
+            if (current == null) {
+                if (initial != null) return null;
+                throw new BusinessException("效果预览不存在或不属于当前项目");
+            }
             var stored = (ObjectNode)decode(current.getSnapshotJson());
-            if (!(stored.get("renderProductReferences") instanceof ObjectNode references) || !supportsLocation(current, references))
+            if (!(stored.get("renderProductReferences") instanceof ObjectNode references) || !supportsLocation(current, references)) {
+                if (initial != null) return null;
                 throw new BusinessException("该效果图缺少原始资料或不支持重新定位");
+            }
             ObjectNode pending;
             if (initial != null) {
-                if (!Objects.equals(current.getImageUrl(), initial.getImageUrl()) || !Objects.equals(current.getContentHash(), initial.getContentHash())
+                if (!sameCompletedImage(current, initial.getImageUrl(), initial.getContentHash())
                     || references.has("locationRun") || !"PENDING".equals(references.at("/productHotspots/status").asText())) return null;
                 pending = (ObjectNode)references.get("productHotspots");
             } else {
@@ -992,8 +1039,9 @@ public class RenderPreviewService {
             }
             String batch = UUID.randomUUID().toString();
             long deadline = System.currentTimeMillis() + TimeUnit.MINUTES.toMillis(11);
-            var run = references.putObject("locationRun").put("id", batch).put("deadline", deadline);
-            if (initial != null && !references.has("qualityAudit")) references.set("qualityRun", run.deepCopy());
+            references.putObject("locationRun").put("id", batch).put("deadline", deadline);
+            if (initial != null && supportsQualityAudit(current, references) && !references.has("qualityAudit") && !references.has("qualityRun"))
+                recordQualityRun(references, batch, deadline);
             references.remove("locationError");
             current.setSnapshotJson(encode(stored));
             current.setUpdatedAt(LocalDateTime.now());
@@ -1003,49 +1051,109 @@ public class RenderPreviewService {
         });
         if (task == null) return;
         enqueueVision(task, true);
-        if (initial != null && task.references().has("qualityRun")) enqueueVision(task, false);
+        if (initial != null && task.id().equals(task.references().at("/qualityRun/id").asText())) enqueueVision(task, false);
+    }
+
+    private VisionRun claimQualityAudit(String projectId, String previewId, RenderPreview initial) {
+        return inTransaction(() -> {
+            var current = previews.lock(projectId, previewId);
+            if (current == null) {
+                if (initial != null) return null;
+                throw new BusinessException("效果预览不存在或不属于当前项目");
+            }
+            var stored = (ObjectNode)decode(current.getSnapshotJson());
+            if (!(stored.get("renderProductReferences") instanceof ObjectNode references) || !supportsQualityAudit(current, references)) {
+                if (initial != null) return null;
+                throw new BusinessException("该效果图缺少原始资料或不支持重新审核");
+            }
+            if (initial != null) {
+                if (!sameCompletedImage(current, initial.getImageUrl(), initial.getContentHash())
+                    || references.has("qualityRun") || references.has("qualityAudit")) return null;
+            } else {
+                if (active(references.path("qualityRun"))) throw new BusinessException(409, "效果图正在审核，请稍后刷新记录");
+                if (!retryableQualityAudit(references.path("qualityAudit"))) throw new BusinessException("该效果图已有审核结论");
+            }
+            String batch = UUID.randomUUID().toString();
+            long deadline = System.currentTimeMillis() + TimeUnit.MINUTES.toMillis(11);
+            recordQualityRun(references, batch, deadline);
+            current.setSnapshotJson(encode(stored));
+            current.setUpdatedAt(LocalDateTime.now());
+            previews.updateSnapshot(current);
+            return new VisionRun(projectId, previewId, current.getImageUrl(), current.getContentHash(), current.getModel(),
+                batch, deadline, stored, references, null);
+        });
+    }
+
+    private void recordQualityRun(ObjectNode references, String id, long deadline) {
+        var run = references.putObject("qualityRun").put("id", id).put("deadline", deadline);
+        var route = productAudit.route();
+        if (route != null) run.set("route", route);
+    }
+
+    private ObjectNode unavailableAudit(JsonNode run, String code) {
+        var outcome = productAudit.unavailable().deepCopy().put("failureCode", code);
+        if (run.has("route")) outcome.set("route", run.get("route"));
+        return outcome;
     }
 
     private void enqueueVision(VisionRun task, boolean location) {
         try {
-            visionTasks.executeJob(() -> {
-                if (System.currentTimeMillis() >= task.deadline()) return;
-                ObjectNode result;
-                try {
-                    var references = task.references();
-                    var guideUrl = references.path("bindingGuideUrl").asText();
-                    if (location) result = productLocation.locate(task.pending(), () -> files.read(task.imageUrl()), () -> files.read(guideUrl), task.deadline(),
-                        task.renderModelId(), references.path("modelRoute"));
-                    else {
-                        var image = files.read(task.imageUrl());
-                        var guide = files.read(guideUrl);
-                        List<byte[]> boards = new ArrayList<>();
-                        for (var url : references.path("sheetUrls")) boards.add(files.read(url.asText()));
-                        result = productAudit.audit(image, guide, boards, RenderFurnitureBindings.from(task.stored()),
-                            (ArrayNode)references.path("items"), references.path("layoutContext"), false);
-                    }
-                } catch (RuntimeException failure) {
-                    log.warn("{} unavailable for {} ({})", location ? "Location" : "Audit", task.previewId(), failure.getClass().getSimpleName());
-                    result = location ? RenderProductHotspotService.unavailable(task.pending(), "UNAVAILABLE") : productAudit.unavailable();
-                }
-                saveVision(task, location, result);
-            });
+            visionTasks.executeJob(() -> runVision(task, location));
         } catch (java.util.concurrent.RejectedExecutionException rejected) {
-            saveVision(task, location, location ? RenderProductHotspotService.unavailable(task.pending(), "QUEUE_FULL") : productAudit.unavailable());
+            saveVision(task, location, visionUnavailable(task, location, "QUEUE_FULL"));
         }
+    }
+
+    private void runVision(VisionRun task, boolean location) {
+        var current = previews.findByFloorAndId(task.projectId(), task.previewId());
+        String key = location ? "locationRun" : "qualityRun";
+        if (!sameCompletedImage(current, task.imageUrl(), task.contentHash())) return;
+        if (!ownsVisionRun(decode(current.getSnapshotJson()).path("renderProductReferences").path(key), task)) return;
+        ObjectNode result;
+        try {
+            var references = task.references();
+            if (location) {
+                result = productLocation.locate(task.pending(), () -> files.read(task.imageUrl()),
+                    () -> files.read(references.path("bindingGuideUrl").asText()), task.deadline(), task.renderModelId());
+            } else {
+                var image = files.read(task.imageUrl());
+                List<byte[]> boards = new ArrayList<>();
+                for (var url : references.path("sheetUrls")) boards.add(files.read(url.asText()));
+                boolean freeCamera = RenderPreviewScene.AUTOMATIC_VIEW.equals(current.getView())
+                    && !references.path("preserveLayout").asBoolean() && !references.has("decoration");
+                result = productAudit.audit(image, files.read(auditGuide(references)), boards, RenderFurnitureBindings.from(task.stored()),
+                    (ArrayNode)references.path("items"), references.path("layoutContext"), freeCamera);
+            }
+        } catch (RuntimeException failure) {
+            log.warn("{} unavailable for {} ({})", location ? "Location" : "Audit", task.previewId(), failure.getClass().getSimpleName());
+            result = visionUnavailable(task, location, "UNAVAILABLE");
+        }
+        saveVision(task, location, result);
+    }
+
+    private ObjectNode visionUnavailable(VisionRun task, boolean location, String code) {
+        return location ? RenderProductHotspotService.unavailable(task.pending(), code)
+            : unavailableAudit(task.references().path("qualityRun"), code);
+    }
+
+    private static boolean ownsVisionRun(JsonNode run, VisionRun task) {
+        return task.id().equals(run.path("id").asText()) && active(run);
     }
 
     private void saveVision(VisionRun task, boolean location, ObjectNode outcome) {
         inTransaction(() -> {
             var current = previews.lock(task.projectId(), task.previewId());
-            if (current == null || !"SUCCEEDED".equals(current.getStatus()) || !Objects.equals(current.getImageUrl(), task.imageUrl())
-                || !Objects.equals(current.getContentHash(), task.contentHash())) return null;
+            if (!sameCompletedImage(current, task.imageUrl(), task.contentHash())) return null;
             var latest = (ObjectNode)decode(current.getSnapshotJson());
             String key = location ? "locationRun" : "qualityRun";
-            if (!(latest.get("renderProductReferences") instanceof ObjectNode target) || !task.id().equals(target.path(key).path("id").asText())
-                || !active(target.path(key))) return null;
+            if (!(latest.get("renderProductReferences") instanceof ObjectNode target) || !ownsVisionRun(target.path(key), task)) return null;
             target.remove(key);
-            if (!location) target.set("qualityAudit", outcome);
+            if (!location) {
+                if (target.path("qualityAudit").equals(task.references().path("qualityAudit"))) {
+                    target.set("qualityAudit", outcome);
+                    if (layoutAuditsPassed(target)) target.remove(List.of("layoutSafeImageUrl", "layoutSafeTone"));
+                }
+            }
             else {
                 var old = target.path("productHotspots");
                 boolean retain = old.path("locatedCount").asInt() + old.path("candidateCount").asInt() > 0;
@@ -1067,54 +1175,55 @@ public class RenderPreviewService {
     }
 
     private void auditResult(RenderPreview entry) {
-        ObjectNode stored=(ObjectNode)decode(entry.getSnapshotJson());
-        JsonNode referencesNode=stored.path("renderProductReferences");
-        if(!(referencesNode instanceof ObjectNode references))return;
-        if(!needsAudit(entry,references)) return;
-        if (references.get("productHotspots") instanceof ObjectNode pending && "PENDING".equals(pending.path("status").asText())) {
+        var initialReferences = decode(entry.getSnapshotJson()).path("renderProductReferences");
+        if (!needsAudit(entry, initialReferences)) return;
+        if (initialReferences.get("productHotspots") instanceof ObjectNode pending && "PENDING".equals(pending.path("status").asText())) {
             if ("product-hotspots-v2".equals(pending.path("version").asText())) startVision(entry.getProjectId(), entry.getPreviewId(), entry);
             return;
         }
-        String imageUrl = entry.getImageUrl(), contentHash = entry.getContentHash();
-        var original = references.deepCopy();
-        boolean automatic=RenderPreviewScene.AUTOMATIC_VIEW.equals(entry.getView());
-        boolean preserve=references.path("preserveLayout").asBoolean();
-        boolean freeCamera=automatic && !preserve && !references.has("decoration");
-        var bindings=RenderFurnitureBindings.from(stored);
-        if(!references.has("qualityAudit")) try {
-            List<byte[]> boards=new ArrayList<>();for(JsonNode url:references.path("sheetUrls")) boards.add(files.read(url.asText()));
-            ObjectNode audit=productAudit.audit(files.read(entry.getImageUrl()),files.read(references.path("bindingGuideUrl").asText(references.path("guideUrl").asText())),boards,bindings,(ArrayNode)references.path("items"),references.path("layoutContext"),freeCamera);
-            references.set("qualityAudit",audit);
-        } catch(BusinessException e) { references.set("qualityAudit",productAudit.unavailable()); }
-        if(preserve&&!references.has("instanceAudit")) references.set("instanceAudit",inspectInstances(entry,stored,true));
-        if(preserve&&(!"PASS".equals(references.path("instanceAudit").path("status").asText())
-            ||!"PASS".equals(references.path("qualityAudit").path("status").asText()))) {
+        var task = claimQualityAudit(entry.getProjectId(), entry.getPreviewId(), entry);
+        if (task != null) runVision(task, false);
+        var refreshed = previews.findByFloorAndId(entry.getProjectId(), entry.getPreviewId());
+        if (!sameCompletedImage(refreshed, entry.getImageUrl(), entry.getContentHash())) return;
+        entry.setSnapshotJson(refreshed.getSnapshotJson());
+        entry.setUpdatedAt(refreshed.getUpdatedAt());
+        var stored = decode(entry.getSnapshotJson());
+        var references = stored.path("renderProductReferences");
+        var updates = json.createObjectNode();
+        boolean preserve = references.path("preserveLayout").asBoolean();
+        JsonNode instance = references.path("instanceAudit");
+        if (preserve && !instance.isObject()) {
+            instance = inspectInstances(entry, stored, true);
+            updates.set("instanceAudit", instance);
+        }
+        if (preserve && (!auditPassed(instance) || !auditPassed(references.path("qualityAudit")))) {
             String guide=references.path("guideUrl").asText();
             try {
                 byte[] safe=RenderLayoutTone.apply(files.read(guide),files.read(entry.getImageUrl()));
-                references.put("layoutSafeImageUrl",files.reference(entry.getPreviewId()+"-layout-safe",safe)).put("layoutSafeTone",true);
-            } catch(BusinessException unavailable) { references.put("layoutSafeImageUrl",guide).put("layoutSafeTone",false); }
+                updates.put("layoutSafeImageUrl",files.reference(entry.getPreviewId()+"-layout-safe",safe)).put("layoutSafeTone",true);
+            } catch(BusinessException unavailable) { updates.put("layoutSafeImageUrl",guide).put("layoutSafeTone",false); }
         }
-        if(!automatic&&!references.has("geometryAudit")&&references.has("spatialControl")) try {
-            var spatial=RenderSpatialControl.prepare(stored,bindings);
-            references.set("geometryAudit",geometryAudit.audit(files.read(entry.getImageUrl()),files.read(references.path("guideUrl").asText(references.path("bindingGuideUrl").asText())),files.read(references.path("planGuideUrl").asText()),spatial));
-        } catch(BusinessException e) { references.set("geometryAudit",geometryAudit.unavailable()); }
-        inTransaction(()->{
-            RenderPreview current=previews.lock(entry.getProjectId(),entry.getPreviewId());
-            if (current == null || !"SUCCEEDED".equals(current.getStatus()) || !Objects.equals(current.getImageUrl(),imageUrl)
-                || !Objects.equals(current.getContentHash(),contentHash)) return null;
+        if (!RenderPreviewScene.AUTOMATIC_VIEW.equals(entry.getView()) && !references.has("geometryAudit") && references.has("spatialControl")) try {
+            var spatial=RenderSpatialControl.prepare(stored,RenderFurnitureBindings.from(stored));
+            updates.set("geometryAudit",geometryAudit.audit(files.read(entry.getImageUrl()),files.read(references.path("guideUrl").asText(references.path("bindingGuideUrl").asText())),files.read(references.path("planGuideUrl").asText()),spatial));
+        } catch(BusinessException e) { updates.set("geometryAudit",geometryAudit.unavailable()); }
+        if (updates.isEmpty()) return;
+        inTransaction(() -> {
+            var current = previews.lock(entry.getProjectId(), entry.getPreviewId());
+            if (!sameCompletedImage(current, entry.getImageUrl(), entry.getContentHash())) return null;
             var latest = (ObjectNode)decode(current.getSnapshotJson());
             if (!(latest.get("renderProductReferences") instanceof ObjectNode target)) return null;
-            mergeAudit(target, original, references);
+            mergeAudit(target, references, updates);
             current.setSnapshotJson(encode(latest));
             current.setUpdatedAt(LocalDateTime.now());
             previews.updateSnapshot(current);
             entry.setSnapshotJson(current.getSnapshotJson());
+            entry.setUpdatedAt(current.getUpdatedAt());
             return null;
         });
     }
 
-    static void mergeAudit(ObjectNode target, ObjectNode original, ObjectNode audited) {
+    static void mergeAudit(ObjectNode target, JsonNode original, ObjectNode audited) {
         boolean unchanged = true;
         for (String field : List.of("qualityAudit","instanceAudit","geometryAudit")) {
             if (!target.path(field).equals(original.path(field))) {
@@ -1122,14 +1231,27 @@ public class RenderPreviewService {
             } else if (audited.has(field) && !original.has(field)) target.set(field,audited.get(field));
         }
         if (unchanged && audited.has("layoutSafeImageUrl") && !original.has("layoutSafeImageUrl")
-            && !target.has("layoutSafeImageUrl") && !target.has("layoutSafeTone")) {
+            && !target.has("layoutSafeImageUrl") && !target.has("layoutSafeTone") && !layoutAuditsPassed(target)) {
             target.set("layoutSafeImageUrl",audited.get("layoutSafeImageUrl"));
             target.set("layoutSafeTone",audited.get("layoutSafeTone"));
         }
     }
 
+    private static boolean sameCompletedImage(RenderPreview current, String imageUrl, String contentHash) {
+        return current != null && "SUCCEEDED".equals(current.getStatus()) && Objects.equals(current.getImageUrl(), imageUrl)
+            && Objects.equals(current.getContentHash(), contentHash);
+    }
+
+    private static boolean auditPassed(JsonNode audit) {
+        return "PASS".equals(audit.path("status").asText());
+    }
+
+    private static boolean layoutAuditsPassed(JsonNode references) {
+        return auditPassed(references.path("qualityAudit")) && auditPassed(references.path("instanceAudit"));
+    }
+
     private boolean needsAudit(RenderPreview entry,JsonNode references) {
-        return List.of("furniture-product-v1","furniture-product-v2").contains(references.path("bindingVersion").asText())
+        return hasAuditBindings(references)
             && (!references.has("qualityAudit") || references.path("preserveLayout").asBoolean()&&!references.has("instanceAudit") || !RenderPreviewScene.AUTOMATIC_VIEW.equals(entry.getView())
                 &&references.has("spatialControl")&&!references.has("geometryAudit"));
     }

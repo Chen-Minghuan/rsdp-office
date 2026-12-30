@@ -21,8 +21,8 @@
 
 | 环境 | 命令与结果 | 覆盖边界 |
 | --- | --- | --- |
-| JDK 21，修复前复现 | `mvn -f backend/pom.xml test "-Dtest=RenderPreviewServiceTest#standardQueueRechecksBillingAndRestoresActor+ordinaryAuditDoesNotReplaceConcurrentChanges+legacyDecorUsesOriginalRolesAndBindingsWithoutNewMetadata,OpenAiImageClientTest,RenderImageModelRegistryTest"`：30 项，15 失败、0 错误 | 复现审核覆盖、排队失效仍提交、历史任务资格、混合图片、网关报错及能力冲突 |
-| JDK 21，修复中专项 | `mvn -f backend/pom.xml test "-Dtest=RenderPreviewServiceTest,RenderProductLocationServiceTest,RenderLocationModelResolverTest,OpenAiVisionModelTest,RenderImageModelRegistryTest,RenderImageModelResolverTest,OpenAiImageClientTest,RenderTaskSchedulerTest,RenderPreviewFilesTest,RenderPreviewPostgresTest,RenderGenerationPolicyTest,RenderProductAuditServiceTest,OpenAiImageModelTest,MiniMaxImageModelTest,TtapiImageClientTest,TtapiImageModelTest,DashScopeImageModelTest,RenderImageHttpClientTest,RenderPromptCompilerTest,QwenVisionClientTest"`：282 项，281 通过、1 跳过、0 失败、0 错误 | 模拟模型；未设置隔离库 URL，数据库用例后续单跑 |
+| JDK 21，修复前复现 | 当时的 Java 定向测试：30 项，15 失败、0 错误 | 复现审核覆盖、排队失效仍提交、历史任务资格、混合图片、网关报错及能力冲突 |
+| JDK 21，修复中专项 | 当时的 Java 定向测试：282 项，281 通过、1 跳过、0 失败、0 错误 | 模拟模型；未设置隔离库 URL，数据库用例后续单跑 |
 | JDK 21，最终全量 | `mvn -f backend/pom.xml test`：1360 项，1207 通过、153 跳过、0 失败、0 错误 | 含后续追加的过期执行者和数据库用例；环境型跳过不作为联调证据 |
 | 隔离 PostgreSQL | 临时 `postgres:16-alpine`、回环随机端口及随机 schema，`mvn -f backend/pom.xml test -Dtest=RenderPreviewPostgresTest` 与最终 `mvn -f backend/pom.xml surefire:test -Dtest=RenderPreviewPostgresTest` 均 2 项通过，无跳过 | 真实 MyBatis、事务和行锁，模型及商品目录模拟。覆盖并发写入定位批次与审核合并、重复执行、设计失效不再提交、迁移重放及下载持久化；临时容器已移除 |
 | 前端构建 | `frontend/` 下 `pnpm build` 通过，有既有重复导入和依赖弃用警告 | 不等同于独立类型检查 |

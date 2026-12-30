@@ -24,6 +24,7 @@ public class VisionProperties {
         @ToString.Exclude
         private String apiKey;
         private boolean enabled = true;
+        private boolean useSharedOpenAiGateway;
         private boolean layoutReference;
     }
 
@@ -40,6 +41,7 @@ public class VisionProperties {
     private String openAiBaseUrl;
     private String baseUrl = "https://dashscope.aliyuncs.com/compatible-mode/v1";
     private String model = "qwen3-vl-max";
+    private String drawingModel;
     private int maxImageEdge = 3072;
     private int pdfDpi = 144;
     /** Independently locate labels, then ground closed wall regions; independent from dimension calibration. */

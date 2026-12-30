@@ -31,7 +31,7 @@ const furniture = { id: 'F1', kind: 'furniture', zoneId: zone.id, x: -5500, y: -
 let saved = { revision: 3, mode: 'design', designZoneId: zone.id, objects: [zone, furniture], files: [], blank: false }
 let boundProduct = false
 let jobs = [], submissions = [], polls = 0, mode = 'RUNNING', failedSubmission = false, loseFirstResponse = true
-let locationAttempts = 0
+let locationAttempts = 0, qualityAttempts = 0
 let canvasGate
 let spacingReads = 0
 const catalogReads = []
@@ -177,6 +177,16 @@ try {
       job.locationPending = true
       return respond(job)
     }
+    if (path.endsWith('/quality-audit/retry')) {
+      const job = jobs.find(item => path.endsWith(`/${item.previewId}/quality-audit/retry`))
+      assert.equal(req.method(), 'POST')
+      assert.deepEqual(req.postDataJSON(), {})
+      qualityAttempts++
+      delete job.canRetryQualityAudit
+      job.auditPending = true
+      job.qualityAuditPending = true
+      return respond(job)
+    }
     if (path.includes('/render-previews/RPRE-')) {
       polls++
       if (mode === 'ERROR') return respond(null, 400, '暂时无法查询，请稍后重试')
@@ -185,6 +195,11 @@ try {
       if (mode === 'SUCCEEDED') delete job.generationStage
       if (mode === 'SUCCEEDED') job.imageUrl = '/uploads/render-previews/result.png'
       const locations = job.productReferences?.productHotspots
+      if (job.auditPending && job.previewId === 'RPRE-NO-LOCATION') {
+        delete job.auditPending
+        job.qualityAuditPending = false
+        job.qualityAudit = { status: 'PASS', model: 'qwen3-vl-max', route: { gatewayHost: 'dashscope.aliyuncs.com' } }
+      }
       if (job.locationPending) {
         delete job.locationPending
         if (locationAttempts === 1) {
@@ -824,6 +839,8 @@ try {
   noLocation.previewId = 'RPRE-NO-LOCATION'
   noLocation.createdAt = '2024-01-01T00:00:00Z'
   noLocation.stale = true
+  noLocation.qualityAudit = { status: 'UNAVAILABLE', failureCode: 'TIMEOUT' }
+  noLocation.canRetryQualityAudit = true
   noLocation.productReferences.items[0].name = '历史快照商品'
   const noBoxes = noLocation.productReferences.productHotspots
   Object.assign(noBoxes, { status: 'UNAVAILABLE', locatedCount: 0 })
@@ -839,6 +856,21 @@ try {
   await canvas.getByRole('button', { name: '查看商品清单' }).click()
   await panel.getByText('历史快照商品').click()
   await panel.getByText(/未可靠定位/).waitFor()
+  const generatedBeforeAudit = submissions.length
+  const locationBeforeAudit = locationAttempts
+  const confirmQuality = page.waitForEvent('dialog', { timeout: 5000 }).then(async dialog => {
+    assert.match(dialog.message(), /已保存的效果图.*一次视觉审核费用/)
+    await dialog.accept()
+  })
+  await page.getByTestId('retry-render-quality-audit').click()
+  await confirmQuality
+  await page.getByText('正在核对布局与商品…', { exact: true }).waitFor()
+  await canvas.getByText(/已定位 0\/1 件商品/).waitFor()
+  await openInfo()
+  await page.getByTestId('render-model-routes').getByText(/质量审核.*qwen3-vl-max.*dashscope.aliyuncs.com/).waitFor()
+  assert.equal(qualityAttempts, 1)
+  assert.equal(submissions.length, generatedBeforeAudit)
+  assert.equal(locationAttempts, locationBeforeAudit)
   await page.locator('.render-history-item').first().click()
   await marker.waitFor()
   assert.equal(await hotspot.count(), 0)

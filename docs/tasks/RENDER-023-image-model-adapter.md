@@ -10,7 +10,7 @@
 仅重构效果图弹窗对应的生图接口和调用链。以配置的模型 ID、供应商连接和协议选择统一 Client；将模型能力返回给弹窗；保留三种现用模型的生成、任务查询、图片落盘、历史显示和提示词行为。
 
 - [x] 新增模型注册表、协议 Client 工厂和能力描述。
-- [x] 现有 DashScope、MiniMax、TTAPI/OpenAI 网关进入统一提交/结果路由。
+- [x] 现有 DashScope、MiniMax、旧异步供应商/OpenAI 网关进入统一提交/结果路由。
 - [x] 弹窗用能力字段控制构图、软装、逐件审核和状态文案。
 - [x] 当前生图提示词迁移到 Markdown 资源。
 - [x] 适配既有 Java 服务测试夹具并通过 Java 全量测试（144 项跳过）。
@@ -22,9 +22,9 @@
 - 统一调用契约收敛到 `RenderImageClient`；DashScope、MiniMax、Gemini 和 OpenAI 兼容协议由具体 Client 直接实现，移除仅做转发的 `RenderImageModelAdapter` 及四个 Adapter 包装类。
 - 模型目录直接逐项返回所有已启用且本地连接配置完整的模型，不因供应商相同或有变体而隐藏模型项。
 - 不再配置全局默认模型；打开弹窗后保持未选择，用户选定模型前不能生成。旧 `RSDP_RENDER_MODEL` 不再用于效果图选择。
-- 新任务快照保存 `modelOption` 和 `modelRoute.format`，轮询核验格式和提交地址。旧 `protocol` 仅供历史读取，`ttapi` 映射为 `gemini`，`openai` 规范为 `openAI`。已完成的记录不必迁移。
-- 删除独立协议字段、顶层连接回退、`TtapiImageClient` 别名和自动推断。Compose 与示例不再设置旧协议和默认模型变量。原生网关部署需先迁移模型列表与地址，详见[迁移说明](../render-configuration.md#后端配置)。
-- `OpenAiImageClient` 的 URL 结果复用 `downloadTtapi` 及其网关域名和图片校验；MiniMax 线程池和 HTTP 连接由统一 `close()` 释放。注册失败时关闭已创建的 Client。
+- 新任务快照保存 `modelOption` 和 `modelRoute.format`，轮询核验格式和提交地址。旧 `protocol` 仅供历史读取，`openai` 规范为 `openAI`。已完成的记录不必迁移。
+- 删除独立协议字段、顶层连接回退、旧客户端别名和自动推断。Compose 与示例不再设置旧协议和默认模型变量。原生网关部署需先迁移模型列表与地址，详见[迁移说明](../render-configuration.md#后端配置)。
+- `OpenAiImageClient` 的 URL 结果复用 统一的网关域名和图片校验；MiniMax 线程池和 HTTP 连接由统一 `close()` 释放。注册失败时关闭已创建的 Client。
 
 ### 收尾前验证记录（历史）
 - `pnpm build` 通过；`pnpm e2e:render-preview` 通过，使用模拟 API；mock 模型显示名与配置模型 ID 一致。
