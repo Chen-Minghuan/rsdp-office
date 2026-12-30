@@ -25,6 +25,14 @@ export interface LayoutReferenceTask {
   dismissed: boolean
   /** done 结果已进入参考草稿；后续跨页面只恢复编辑快照，不重复消费原始识别项。 */
   consumed: boolean
+  /** 点击开始识别时的时间戳（毫秒），用于跨页面续上实时秒表。 */
+  startedAt?: number
+  /** 底图读取与裁图准备耗时（毫秒）。 */
+  prepareDurationMs?: number
+  /** 识别接口调用与后处理耗时（毫秒）。 */
+  recognizeDurationMs?: number
+  /** 本次端到端总耗时（毫秒）。 */
+  durationMs?: number
   updatedAt: number
 }
 
@@ -126,8 +134,11 @@ export const useLayoutReferenceStore = defineStore('layoutReference', {
       sourceSignature: string
       layoutSignature: string
       isValid: (mark: LayoutReferenceMark) => boolean
+      postProcess?: (marks: LayoutReferenceMark[]) => LayoutReferenceMark[]
       hints?: LayoutReferenceLegendHint[]
       spaceContext?: LayoutReferenceSpaceContext
+      model?: string
+      startedAt?: number
     }): Promise<void> {
       const scope = taskScope()
       const key = keyFor(scope, params.zoneId, params.analysisId, params.revision)
@@ -135,6 +146,7 @@ export const useLayoutReferenceStore = defineStore('layoutReference', {
       // 已放弃的旧请求仍在飞行时不复用：允许取消后立即重新识别，旧结果落地时按记录身份丢弃。
       if (existing && this.tasks[key] && !this.tasks[key].dismissed) return existing
       this.ensureHydrated()
+      const clickStartedAt = params.startedAt ?? Date.now()
       const record: LayoutReferenceTask = {
         zoneId: params.zoneId,
         analysisId: params.analysisId,
@@ -148,6 +160,7 @@ export const useLayoutReferenceStore = defineStore('layoutReference', {
         layoutSignature: params.layoutSignature,
         dismissed: false,
         consumed: false,
+        startedAt: clickStartedAt,
         updatedAt: Date.now(),
       }
       this.tasks[key] = record
@@ -155,23 +168,43 @@ export const useLayoutReferenceStore = defineStore('layoutReference', {
       const token = Symbol(key)
       runTokens.set(key, token)
       const promise = (async () => {
+        const apiStartedAt = Date.now()
         try {
-          const detected = await useOfficeApi().recognizeLayoutReference(params.upload, params.analysisId, params.revision, params.hints, params.spaceContext)
-          const valid = detected.filter(params.isValid)
+          const detected = await useOfficeApi().recognizeLayoutReference(params.upload, params.analysisId, params.revision, params.hints, params.spaceContext, params.model)
+          const filtered = detected.filter(params.isValid)
+          const valid = params.postProcess ? params.postProcess(filtered) : filtered
+          const finishedAt = Date.now()
+          const prepareDurationMs = Math.max(0, apiStartedAt - clickStartedAt)
+          const recognizeDurationMs = Math.max(0, finishedAt - apiStartedAt)
+          const durationMs = Math.max(0, finishedAt - clickStartedAt)
           const current = this.tasks[key]
           if (!current || runTokens.get(key) !== token) return
           if (current.dismissed) { this.clear(key); return }
           current.status = 'done'
           current.marks = valid
-          current.message = valid.length ? `识别到 ${valid.length} 件家具，请核对后应用` : '裁图中未识别到可靠家具'
+          current.prepareDurationMs = prepareDurationMs
+          current.recognizeDurationMs = recognizeDurationMs
+          current.durationMs = durationMs
+          const totalText = `${(durationMs / 1000).toFixed(1)} 秒`
+          const prepareText = `${(prepareDurationMs / 1000).toFixed(1)} 秒`
+          const recognizeText = `${(recognizeDurationMs / 1000).toFixed(1)} 秒`
+          current.message = valid.length
+            ? `总耗时 ${totalText}：准备 ${prepareText} + 识别 ${recognizeText}`
+            : `裁图中未识别到可靠家具（总耗时 ${totalText}）`
           current.updatedAt = Date.now()
           this.persistRecord(current, key, current)
         } catch (error) {
+          const finishedAt = Date.now()
+          const durationMs = Math.max(0, finishedAt - clickStartedAt)
           const current = this.tasks[key]
           if (!current || runTokens.get(key) !== token) return
           if (current.dismissed) { this.clear(key); return }
           current.status = 'error'
-          current.message = error instanceof Error ? error.message : '识别失败，请重试'
+          current.prepareDurationMs = Math.max(0, apiStartedAt - clickStartedAt)
+          current.recognizeDurationMs = Math.max(0, finishedAt - apiStartedAt)
+          current.durationMs = durationMs
+          const baseMessage = error instanceof Error ? error.message : '识别失败，请重试'
+          current.message = `${baseMessage}（已耗时 ${(durationMs / 1000).toFixed(1)} 秒）`
           current.updatedAt = Date.now()
           this.persistRecord(current, key, current)
         } finally {
