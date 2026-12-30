@@ -218,4 +218,31 @@ class OpenAiVisionModelTest {
             vision.recognize(new VisionRequest("p", List.of(new byte[20_000_001]), 100, 0, "low"))).getMessage());
         server.verify();
     }
+
+    @Test void sendsSystemPromptAndCustomImageMimeType() {
+        server.expect(requestTo(URL))
+            .andExpect(jsonPath("$.messages[0].role").value("system"))
+            .andExpect(jsonPath("$.messages[0].content").value("fixed rules"))
+            .andExpect(jsonPath("$.messages[1].role").value("user"))
+            .andExpect(jsonPath("$.messages[1].content[0].text").value("dynamic user prompt"))
+            .andExpect(jsonPath("$.messages[1].content[1].image_url.url").value(org.hamcrest.Matchers.startsWith("data:image/jpeg;base64,")))
+            .andRespond(withSuccess(completion("{\"items\":[]}"), MediaType.APPLICATION_JSON));
+        var result = vision.recognize(new VisionRequest("fixed rules", "dynamic user prompt",
+            List.of(new byte[120]), List.of("image/jpeg"), 1000, 0, "off"));
+        assertTrue(result.content().has("items"));
+        server.verify();
+    }
+
+    @Test void claudeModelSkipsResponseFormatAndAcceptsEndTurn() {
+        var claude = new OpenAiVisionModel.Factory(http, json).create(new VisionModel.Settings(
+            "claude-id", "claude-sonnet-4", null, "openAI", "https://relay.test/api/v1/", "studio-key", true));
+        var response = json.createObjectNode();
+        response.putArray("choices").addObject().put("finish_reason", "end_turn").putObject("message").put("content", "{\"items\":[]}");
+        server.expect(requestTo(URL))
+            .andExpect(jsonPath("$.response_format").doesNotExist())
+            .andRespond(withSuccess(response.toString(), MediaType.APPLICATION_JSON));
+        var result = claude.recognize(new VisionRequest("prompt", List.of(new byte[120]), 1000, 0, "off"));
+        assertTrue(result.content().has("items"));
+        server.verify();
+    }
 }

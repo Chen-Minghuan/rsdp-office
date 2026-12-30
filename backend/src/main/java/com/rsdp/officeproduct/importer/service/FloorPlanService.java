@@ -400,6 +400,38 @@ public class FloorPlanService {
         return response;
     }
 
+    /** 轻量查询参考图底图 URL：不加载 raw_result 大 JSON、房间列表或尺寸校准，避免 /source 接口耗时抖动。 */
+    private FloorPlanAnalysis requireLayoutReferenceAnalysis(String floorId, String analysisId, int revision) {
+        if (revision < 1) throw new BusinessException("图纸版本无效");
+        FloorPlanAnalysis analysis = analysisMapper.selectOne(new QueryWrapper<FloorPlanAnalysis>()
+            .select("analysis_id", "project_id", "image_id", "preview_image_id",
+                "working_analysis_revision", "active_analysis_revision", "latest_analysis_revision")
+            .eq("analysis_id", analysisId));
+        if (analysis == null) {
+            throw new BusinessException("分析批次不存在: " + analysisId);
+        }
+        projectAccess.requireFloorAccess(analysis.getProjectId());
+        Integer targetRevision = analysis.getWorkingAnalysisRevision() != null
+            ? analysis.getWorkingAnalysisRevision()
+            : (analysis.getActiveAnalysisRevision() != null
+                ? analysis.getActiveAnalysisRevision()
+                : (analysis.getLatestAnalysisRevision() != null ? analysis.getLatestAnalysisRevision() : 1));
+        if (!floorId.equals(analysis.getProjectId()) || !Integer.valueOf(revision).equals(targetRevision)) {
+            throw new BusinessException("当前图纸版本不属于此楼层");
+        }
+        return analysis;
+    }
+
+    public void requireLayoutReferencePlan(String floorId, String analysisId, int revision) {
+        requireLayoutReferenceAnalysis(floorId, analysisId, revision);
+    }
+
+    public String getLayoutReferenceSourceUrl(String floorId, String analysisId, int revision) {
+        FloorPlanAnalysis analysis = requireLayoutReferenceAnalysis(floorId, analysisId, revision);
+        String previewUrl = resolveImageUrl(analysis.getPreviewImageId());
+        return previewUrl != null ? previewUrl : resolveImageUrl(analysis.getImageId());
+    }
+
     /**
      * 人工校正/确认空间列表（整体替换语义）。
      */

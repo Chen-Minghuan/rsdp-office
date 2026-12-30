@@ -9,15 +9,21 @@ import com.rsdp.officeproduct.importer.config.VisionProperties;
 import com.rsdp.officeproduct.importer.dto.spatial.SpatialGeometry;
 import com.rsdp.officeproduct.importer.service.prompt.PromptResources;
 import com.rsdp.officeproduct.importer.service.spatial.SpatialGeometryService;
-import lombok.RequiredArgsConstructor;
+import com.rsdp.officeproduct.importer.service.vision.OpenAiVisionModel;
+import com.rsdp.officeproduct.importer.service.vision.VisionFailure;
+import com.rsdp.officeproduct.importer.service.vision.VisionModel;
+import com.rsdp.officeproduct.importer.service.vision.VisionModelRegistry;
+import com.rsdp.officeproduct.importer.service.vision.VisionModelResolver;
+import com.rsdp.officeproduct.importer.service.vision.VisionRequest;
+import com.rsdp.officeproduct.importer.service.vision.VisionResult;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 import org.springframework.web.client.RestClientException;
-import org.springframework.web.client.RestClientResponseException;
 import org.springframework.web.client.RestTemplate;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -34,7 +40,6 @@ import java.util.UUID;
 /** 百炼读取来源图像轮廓与尺寸证据，实际尺度必须经确定性校验和用户确认。 */
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class QwenVisionClient {
     private final RestTemplate restTemplate;
     private final VisionProperties properties;
@@ -43,6 +48,30 @@ public class QwenVisionClient {
     private final SpatialGeometryService geometryService;
     private final VisionTaskExecutors executors;
     private final FloorPlanVisionClient floorPlanVision;
+    private final VisionModelResolver visionModels;
+
+    @Autowired
+    public QwenVisionClient(RestTemplate restTemplate, VisionProperties properties, ObjectMapper objectMapper,
+                            VisionImagePreparer imagePreparer, SpatialGeometryService geometryService,
+                            VisionTaskExecutors executors, FloorPlanVisionClient floorPlanVision,
+                            VisionModelResolver visionModels) {
+        this.restTemplate = restTemplate;
+        this.properties = properties;
+        this.objectMapper = objectMapper;
+        this.imagePreparer = imagePreparer;
+        this.geometryService = geometryService;
+        this.executors = executors;
+        this.floorPlanVision = floorPlanVision;
+        this.visionModels = visionModels;
+    }
+
+    QwenVisionClient(RestTemplate restTemplate, VisionProperties properties, ObjectMapper objectMapper,
+                     VisionImagePreparer imagePreparer, SpatialGeometryService geometryService,
+                     VisionTaskExecutors executors, FloorPlanVisionClient floorPlanVision) {
+        this(restTemplate, properties, objectMapper, imagePreparer, geometryService, executors, floorPlanVision,
+            new VisionModelResolver(new VisionModelRegistry(properties,
+                List.of(new OpenAiVisionModel.Factory(restTemplate, objectMapper)))));
+    }
 
     private static final Set<String> ROOM_TYPES = Set.of("OPEN_OFFICE", "MEETING_ROOM", "RECEPTION",
         "EXECUTIVE_OFFICE", "COLLABORATION", "LOUNGE", "KITCHEN", "BATHROOM", "HALLWAY", "STUDY",
@@ -162,7 +191,12 @@ public class QwenVisionClient {
     }
 
     public record FurnitureMark(String templateId, String categoryId, String group, double x, double y,
-                                double width, double depth, int rotation, String confidence) {}
+                                double width, double depth, int rotation, String confidence, Boolean mirrorX) {
+        public FurnitureMark(String templateId, String categoryId, String group, double x, double y,
+                             double width, double depth, int rotation, String confidence) {
+            this(templateId, categoryId, group, x, y, width, depth, rotation, confidence, null);
+        }
+    }
 
     /** Legend entry carried in from the client; name and size anchor the visual match, never reach the output. */
     public record LegendHint(String templateId, String categoryId, String name, int widthMm, int depthMm) {}
@@ -179,16 +213,21 @@ public class QwenVisionClient {
     private record OrientationEvidence(int rotation, boolean reliable) {}
 
     private static final String FURNITURE_PROMPT_TEMPLATE = PromptResources.load("prompts/vision/furniture-recognition.md");
-    private static final String LEGEND_PLACEHOLDER = "{{LEGEND_LIST}}";
-    private static final String SPATIAL_PLACEHOLDER = "{{SPATIAL_CONTEXT}}";
 
     /** Static fallback mirroring frontend REFERENCE_TEMPLATES/furnitureById when no legend hints arrive. */
     private static final List<LegendHint> DEFAULT_LEGENDS = List.of(
         new LegendHint("desk-straight", "workstation", "职员直线桌", 1200, 600),
-        new LegendHint("desk-straight", "workstation", "职员直线桌", 1400, 600),
+        new LegendHint("desk-straight", "workstation", "职员直线桌", 1400, 700),
+        new LegendHint("desk-straight", "workstation", "职员直线桌", 1600, 700),
+        new LegendHint("desk-pair", "workstation", "职员直线对桌", 1200, 1200),
+        new LegendHint("desk-four-hidden", "workstation", "职员四人桌", 2400, 1200),
         new LegendHint("desk-l", "workstation", "职员 L 桌", 1400, 1400),
+        new LegendHint("desk-l-pair", "workstation", "职员L型对桌", 1400, 2800),
+        new LegendHint("desk-y", "workstation", "职员 Y 桌", 2312, 2010),
         new LegendHint("desk-manager", "workstation",    "主管直线桌", 1400, 600),
+        new LegendHint("desk-manager-double", "workstation", "主管双侧桌", 1600, 700),
         new LegendHint("desk-manager-l", "workstation", "主管 L 桌", 1800, 1600),
+        new LegendHint("desk-manager-side", "workstation", "带副柜主管桌", 1800, 1400),
         new LegendHint("desk-executive", "workstation", "高管直线桌", 2000, 800),
         new LegendHint("desk-executive-l", "workstation", "高管 L 桌", 2000, 1600),
         new LegendHint("chair-office", "workstation", "办公转椅", 650, 650),
@@ -197,28 +236,43 @@ public class QwenVisionClient {
         new LegendHint("cabinet-low", "entry", "底抽柜", 1200, 450),
         new LegendHint("cabinet-high", "entry", "高柜", 1200, 450),
         new LegendHint("cabinet-short", "entry", "矮柜", 1200, 450),
+        new LegendHint("cabinet-mobile", "entry", "活动柜", 420, 500),
+        new LegendHint("cabinet-side", "entry", "边柜", 800, 400),
+        new LegendHint("counter-straight", "entry", "直线前台", 2200, 700),
+        new LegendHint("counter-l", "entry", "L 形前台", 2200, 1500),
+        new LegendHint("sofa-meeting-single", "sofa", "单人接待沙发", 780, 760),
         new LegendHint("sofa-double", "sofa", "双人沙发", 1600, 850),
         new LegendHint("coffee-round", "sofa", "圆形茶几", 700, 700),
         new LegendHint("coffee-rect", "sofa", "长方形茶几", 1100, 550),
+        new LegendHint("coffee-meeting-side", "sofa", "座间边几", 450, 450),
         new LegendHint("chair-lounge", "sofa", "休闲单椅", 850, 850),
         new LegendHint("sofa-triple", "lounge", "三人沙发", 2100, 850),
         new LegendHint("chair-lounge", "lounge", "休闲单椅", 850, 850),
         new LegendHint("coffee-round", "lounge", "圆形茶几", 700, 700),
         new LegendHint("coffee-rect", "lounge", "长方形茶几", 1100, 550),
+        new LegendHint("table-meeting-square", "meeting", "方形洽谈桌", 900, 900),
+        new LegendHint("table-conference-four", "meeting", "四席矩形会议桌", 1400, 800),
         new LegendHint("table-conference-rect", "meeting", "八席矩形会议桌", 2400, 1100),
+        new LegendHint("table-conference-long", "meeting", "十四席长会议桌", 4200, 1400),
+        new LegendHint("table-meeting-round", "meeting", "四人洽谈圆桌", 900, 900),
+        new LegendHint("table-conference-round", "meeting", "圆形会议桌", 2000, 2000),
+        new LegendHint("table-meeting-boat", "meeting", "八席船型会议桌", 2600, 1200),
+        new LegendHint("whiteboard", "meeting", "白板", 1800, 100),
         new LegendHint("chair-meeting", "meeting", "会议椅", 550, 580),
         new LegendHint("chair-meeting-mid-back", "meeting", "中背转椅", 620, 620),
+        new LegendHint("chair-meeting-booth", "meeting", "单人卡座", 720, 700),
         new LegendHint("table-tea-rect", "tea", "长方形茶桌", 1200, 600),
         new LegendHint("chair-visitor", "tea", "访客椅", 620, 620),
         new LegendHint("table-dining-rect", "dining", "四人餐桌", 1400, 800),
+        new LegendHint("table-dining-round", "dining", "圆形餐桌", 1800, 1800),
         new LegendHint("chair-visitor", "dining", "访客椅", 620, 620),
         new LegendHint("counter-bar", "bar", "吧台", 1800, 600),
+        new LegendHint("counter-l", "bar", "L 形前台", 2200, 1500),
         new LegendHint("chair-bar", "bar", "吧椅", 500, 500),
         new LegendHint("table-game", "leisure", "休闲娱乐桌", 1400, 700),
-        new LegendHint("chair-lounge", "leisure", "休闲单椅", 850, 850),
-        new LegendHint("plant", "leisure", "绿植", 500, 500));
+        new LegendHint("chair-lounge", "leisure", "休闲单椅", 850, 850));
 
-    private String furniturePrompt(List<LegendHint> hints, SpatialScale scale) {
+    private String furnitureUserPrompt(List<LegendHint> hints, SpatialScale scale) {
         var legends = hints == null || hints.isEmpty() ? DEFAULT_LEGENDS : hints;
         var grouped = new LinkedHashMap<String, List<String>>();
         for (var legend : legends) {
@@ -226,12 +280,13 @@ public class QwenVisionClient {
             grouped.computeIfAbsent(legend.categoryId(), key -> new ArrayList<>())
                 .add(legend.templateId() + " " + legend.name() + " " + legend.widthMm() + "×" + legend.depthMm() + "mm");
         }
-        if (grouped.isEmpty()) return furniturePrompt(null, scale);
+        if (grouped.isEmpty()) return furnitureUserPrompt(null, scale);
         var lines = new ArrayList<String>();
         for (var entry : grouped.entrySet()) lines.add("- " + entry.getKey() + ": " + String.join("；", entry.getValue()));
-        return FURNITURE_PROMPT_TEMPLATE
-            .replace(LEGEND_PLACEHOLDER, String.join("\n", lines))
-            .replace(SPATIAL_PLACEHOLDER, spatialContextBlock(scale));
+        return "可用图例清单（templateId 名称 宽×深mm）：\n"
+            + String.join("\n", lines)
+            + "\n\n"
+            + spatialContextBlock(scale);
     }
 
     /** 提示词只接收校验后的有限数值，不拼接客户端原始文本。 */
@@ -263,6 +318,13 @@ public class QwenVisionClient {
         "sofa-double", "sofa-triple", "cabinet-entry", "cabinet-low", "cabinet-high", "cabinet-short", "counter-bar");
 
     private static OrientationEvidence orientationEvidence(JsonNode mark, String template) {
+        JsonNode angleNode = mark.get("directionAngleDeg");
+        if (angleNode != null && angleNode.isNumber() && Double.isFinite(angleNode.asDouble())) {
+            int rotation = Math.floorMod((int) Math.round(angleNode.asDouble()), 360);
+            if (template.startsWith("chair-meeting-")) rotation = (rotation + 180) % 360;
+            boolean reliable = !L_DESK_TEMPLATES.contains(template);
+            return new OrientationEvidence(rotation, reliable);
+        }
         String direction = enumValue(mark.get("featureDirection"));
         String axis = enumValue(mark.get("longAxis"));
         int rotation = switch (direction) {
@@ -272,8 +334,8 @@ public class QwenVisionClient {
             case "RIGHT" -> 270;
             default -> "VERTICAL".equals(axis) ? 90 : 0;
         };
-        // S04 参考线稿以靠背向上为 0°，与普通椅子及沙发图例相差 180°。
-        if ("chair-meeting-mid-back".equals(template)) rotation = (rotation + 180) % 360;
+        // S 系列参考线稿以靠背向上为 0°，与普通椅子及沙发图例相差 180°。
+        if (template.startsWith("chair-meeting-")) rotation = (rotation + 180) % 360;
         boolean reliable = !L_DESK_TEMPLATES.contains(template) && switch (direction) {
             case "DOWN", "LEFT", "UP", "RIGHT" -> true;
             case "NONE" -> !DIRECTIONAL_TEMPLATES.contains(template) && Set.of("HORIZONTAL", "VERTICAL", "NONE").contains(axis);
@@ -291,10 +353,10 @@ public class QwenVisionClient {
     }
 
     /** 比例只由裁图实际毫米范围与模型实际收到的像素帧计算；任一校验失败则降级为无比例识别。 */
-    private SpatialScale scaleFor(SpaceContext context, VisionImagePreparer.PreparedImage image) {
-        if (context == null || image.width() <= 0 || image.height() <= 0) return null;
-        double sx = context.cropWidthMm() / image.width();
-        double sy = context.cropDepthMm() / image.height();
+    private SpatialScale scaleFor(SpaceContext context, int imageWidth, int imageHeight) {
+        if (context == null || imageWidth <= 0 || imageHeight <= 0) return null;
+        double sx = context.cropWidthMm() / imageWidth;
+        double sy = context.cropDepthMm() / imageHeight;
         if (!Double.isFinite(sx) || !Double.isFinite(sy) || sx < 0.01 || sx > 5000 || sy < 0.01 || sy > 5000) return null;
         // 裁图与图像应等比；3% 容差吸收 canvas 取整和后端等比缩放误差。
         if (Math.abs(sx - sy) / Math.max(sx, sy) > 0.03) return null;
@@ -305,7 +367,7 @@ public class QwenVisionClient {
             double roomBoxArea = roomWidth * roomDepth / 1_000_000.0;
             if (!Double.isFinite(roomBoxArea) || roomArea <= 0 || roomArea > roomBoxArea * 1.05) return null;
         }
-        return new SpatialScale(context.cropWidthMm(), context.cropDepthMm(), image.width(), image.height(),
+        return new SpatialScale(context.cropWidthMm(), context.cropDepthMm(), imageWidth, imageHeight,
             sx, sy, roomWidth, roomDepth, roomArea);
     }
 
@@ -319,63 +381,128 @@ public class QwenVisionClient {
         return recognizeFurniture(crop, hints, null);
     }
 
+    /** 参考图布局可用模型列表与默认模型。 */
+    public record LayoutReferenceModelsResult(String defaultModel, List<String> models, String source) {}
+
+    /** 查询统一视觉模型注册中心中已启用的参考图布局模型（无注册模型时回退兼容百炼配置）。 */
+    public LayoutReferenceModelsResult listLayoutReferenceModels() {
+        List<VisionModel> registered = visionModels.listAvailable();
+        if (!registered.isEmpty()) {
+            List<String> ids = registered.stream().map(VisionModel::id).toList();
+            return new LayoutReferenceModelsResult(ids.getFirst(), ids, "registry");
+        }
+        String fallbackModel = properties.getModel() == null ? "" : properties.getModel().trim();
+        if (StringUtils.hasText(properties.getApiKey()) && StringUtils.hasText(properties.getBaseUrl())
+            && StringUtils.hasText(fallbackModel)) {
+            return new LayoutReferenceModelsResult(fallbackModel, List.of(fallbackModel), "dashscope");
+        }
+        return new LayoutReferenceModelsResult("", List.of(), "registry");
+    }
+
+    private VisionModel resolveLayoutReferenceModel(String requestedModel) {
+        String trimmed = StringUtils.hasText(requestedModel) ? requestedModel.trim() : null;
+        if (trimmed != null && !trimmed.matches("[A-Za-z0-9._:/-]{1,120}")) {
+            throw new BusinessException("模型名称格式无效");
+        }
+        List<VisionModel> registered = visionModels.listAvailable();
+        if (trimmed != null) {
+            var matched = visionModels.findAvailable(trimmed);
+            if (matched.isPresent()) return matched.get();
+            if (!registered.isEmpty()) {
+                throw new BusinessException("模型「" + trimmed + "」未注册或未启用，请切换其他模型");
+            }
+        } else if (!registered.isEmpty()) {
+            return registered.getFirst();
+        }
+        if (!StringUtils.hasText(properties.getApiKey()) || !StringUtils.hasText(properties.getBaseUrl())) {
+            throw new BusinessException("尚未配置参考图布局识别模型，请检查 rsdp.vision.models 或百炼配置后重启后端");
+        }
+        String modelName = trimmed != null ? trimmed : (properties.getModel() == null ? "" : properties.getModel().trim());
+        if (!StringUtils.hasText(modelName)) {
+            throw new BusinessException("尚未配置参考图布局识别模型");
+        }
+        return visionModels.resolve(new VisionModel.Settings("layout-reference-legacy", modelName, null, "openAI",
+            properties.getBaseUrl(), properties.getApiKey(), true));
+    }
+
     /** Read observed symbols on one room crop. Output coordinates are relative to that crop. */
     public List<FurnitureMark> recognizeFurniture(MultipartFile crop, List<LegendHint> hints, SpaceContext spaceContext) {
-        validateConfiguration();
-        if (crop == null || crop.isEmpty() || crop.getSize() > 5_000_000 || !"image/png".equals(crop.getContentType())) {
-            throw new BusinessException("参考识别需要 5 MB 以内的 PNG 房间裁图");
-        }
-        var image = imagePreparer.prepare(crop, 1);
-        var scale = scaleFor(spaceContext, image);
-        ObjectNode payload = objectMapper.createObjectNode();
-        payload.put("model", properties.getModel()).put("stream", false).put("enable_thinking", false)
-            .put("temperature", 0).put("max_tokens", 6000);
-        payload.putObject("response_format").put("type", "json_object");
-        ArrayNode content = payload.putArray("messages").addObject().put("role", "user").putArray("content");
-        content.addObject().put("type", "text").put("text", furniturePrompt(hints, scale));
-        content.addObject().put("type", "image_url").putObject("image_url").put("url", image.dataUri());
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.APPLICATION_JSON);
-        headers.setBearerAuth(properties.getApiKey().trim());
+        return recognizeFurniture(crop, hints, spaceContext, null);
+    }
+
+    /** Read observed symbols on one room crop with an optional model override. */
+    public List<FurnitureMark> recognizeFurniture(MultipartFile crop, List<LegendHint> hints, SpaceContext spaceContext, String requestedModel) {
+        VisionModel visionModel;
         try {
-            String endpoint = properties.getBaseUrl().trim().replaceAll("/+$", "") + "/chat/completions";
-            String body = restTemplate.postForObject(endpoint, new HttpEntity<>(payload.toString(), headers), String.class);
-            JsonNode choice = objectMapper.readTree(body == null ? "" : body).path("choices").path(0);
-            if (!"stop".equals(choice.path("finish_reason").asText())) throw new BusinessException("家具识别返回不完整，请重试或手动标注");
-            JsonNode result = objectMapper.readTree(stripFence(choice.path("message").path("content").asText()));
-            if (result == null || !result.path("furniture").isArray()) throw new BusinessException("家具识别没有返回有效列表");
-            Set<String> groupIds = new HashSet<>();
-            for (JsonNode mark : result.path("furniture")) {
-                String group = mark.path("group").asText();
-                if (group.matches("[a-zA-Z0-9_-]{1,24}")) groupIds.add(group);
-            }
-            List<FurnitureMark> marks = new ArrayList<>();
-            for (JsonNode mark : result.path("furniture")) {
-                if (marks.size() >= 60) break;
-                JsonNode box = mark.path("bbox");
-                if (!box.isArray() || box.size() != 4 || !box.get(0).isNumber() || !box.get(1).isNumber() || !box.get(2).isNumber() || !box.get(3).isNumber()) continue;
-                double x = box.get(0).asDouble(), y = box.get(1).asDouble(), right = box.get(2).asDouble(), bottom = box.get(3).asDouble();
-                if (!(x >= 0 && y >= 0 && right <= 1000 && bottom <= 1000 && right > x && bottom > y)) continue;
-                String template = mark.path("templateId").asText(), category = mark.path("categoryId").asText();
-                if (!template.matches("[a-z0-9-]{1,45}") || !category.matches("[a-z]{1,20}")) continue;
-                String group = mark.path("group").asText();
-                if (!group.matches("[a-zA-Z0-9_-]{1,24}")) {
-                    int suffix = marks.size();
-                    do { group = "item-" + suffix++; } while (groupIds.contains(group));
-                }
-                groupIds.add(group);
-                OrientationEvidence orientation = orientationEvidence(mark, template);
-                String confidence = mark.path("confidence").asText();
-                String normalizedConfidence = scale != null && orientation.reliable() && Set.of("high", "mid").contains(confidence)
-                    ? confidence : "low";
-                marks.add(new FurnitureMark(template, category, group,
-                    x / 1000, y / 1000, (right - x) / 1000, (bottom - y) / 1000,
-                    orientation.rotation(), normalizedConfidence));
-            }
-            return marks;
-        } catch (RestClientException | java.io.IOException failure) {
-            throw new BusinessException("暂时无法识别原图家具，可重试或手动标注");
+            visionModel = resolveLayoutReferenceModel(requestedModel);
+        } catch (VisionFailure failure) {
+            throw new BusinessException("尚未配置参考图布局识别模型，请检查 rsdp.vision.models 或百炼配置后重启后端");
         }
+        String contentType = crop == null || crop.getContentType() == null ? "" : crop.getContentType().toLowerCase(Locale.ROOT);
+        if (crop == null || crop.isEmpty() || crop.getSize() > 5_000_000
+            || (!"image/png".equals(contentType) && !"image/jpeg".equals(contentType) && !"image/jpg".equals(contentType))) {
+            throw new BusinessException("参考识别需要 5 MB 以内的 PNG 或 JPEG 房间裁图");
+        }
+        var image = imagePreparer.prepareLayoutReferenceCrop(crop);
+        var scale = scaleFor(spaceContext, image.width(), image.height());
+        String lowerModel = visionModel.settings().modelName().toLowerCase(Locale.ROOT);
+        boolean lowReasoning = lowerModel.startsWith("gemini-") || lowerModel.startsWith("o1")
+            || lowerModel.startsWith("o3") || lowerModel.startsWith("o4") || lowerModel.startsWith("gpt-5");
+        String reasoningEffort = lowReasoning ? "low" : "off";
+        int maxTokens = lowReasoning ? 32768 : 6000;
+        var visionRequest = new VisionRequest(FURNITURE_PROMPT_TEMPLATE, furnitureUserPrompt(hints, scale),
+            List.of(image.bytes()), List.of(image.mimeType()), maxTokens, 0.0, reasoningEffort);
+        long startedAt = System.nanoTime();
+        log.info("参考图布局调用识别模型: modelId={}, model={}, image={}x{}, mime={}, imageBytes={}, hints={}",
+            visionModel.id(), visionModel.settings().modelName(), image.width(), image.height(),
+            image.mimeType(), image.bytes().length, hints == null ? 0 : hints.size());
+        VisionResult visionResult;
+        try {
+            visionResult = visionModel.recognize(visionRequest);
+        } catch (VisionFailure failure) {
+            String reason = failure.report().path("reason").asText("UNAVAILABLE");
+            if (Set.of("TOKEN_LIMIT", "INVALID_RESPONSE", "EMPTY_RESPONSE").contains(reason)) {
+                throw new BusinessException("家具识别返回不完整（model=" + visionModel.id() + "，原因=" + reason + "），请切换模型重试或手动标注");
+            }
+            throw new BusinessException("模型「" + visionModel.id() + "」调用失败（" + reason + "），请切换其他模型或重试");
+        }
+        JsonNode result = visionResult.content();
+        if (result == null || !result.path("furniture").isArray()) throw new BusinessException("家具识别没有返回有效列表");
+        Set<String> groupIds = new HashSet<>();
+        for (JsonNode mark : result.path("furniture")) {
+            String group = mark.path("group").asText();
+            if (group.matches("[a-zA-Z0-9_-]{1,24}")) groupIds.add(group);
+        }
+        List<FurnitureMark> marks = new ArrayList<>();
+        for (JsonNode mark : result.path("furniture")) {
+            if (marks.size() >= 60) break;
+            JsonNode box = mark.path("bbox");
+            if (!box.isArray() || box.size() != 4 || !box.get(0).isNumber() || !box.get(1).isNumber() || !box.get(2).isNumber() || !box.get(3).isNumber()) continue;
+            double x = box.get(0).asDouble(), y = box.get(1).asDouble(), right = box.get(2).asDouble(), bottom = box.get(3).asDouble();
+            if (!(x >= 0 && y >= 0 && right <= 1000 && bottom <= 1000 && right > x && bottom > y)) continue;
+            String template = mark.path("templateId").asText(), category = mark.path("categoryId").asText();
+            if (!template.matches("[a-z0-9-]{1,45}") || !category.matches("[a-z]{1,20}") || "plant".equals(template)) continue;
+            String group = mark.path("group").asText();
+            if (!group.matches("[a-zA-Z0-9_-]{1,24}")) {
+                int suffix = marks.size();
+                do { group = "item-" + suffix++; } while (groupIds.contains(group));
+            }
+            groupIds.add(group);
+            OrientationEvidence orientation = orientationEvidence(mark, template);
+            String confidence = mark.path("confidence").asText();
+            String normalizedConfidence = scale != null && orientation.reliable() && Set.of("high", "mid").contains(confidence)
+                ? confidence : "low";
+            boolean rawMirrorX = mark.path("mirrorX").isBoolean() && mark.path("mirrorX").asBoolean();
+            // 2D SVG 中 counter-l 的 0° 默认是上横+左竖（┌），与 desk-l 的 ┐ 左右相反，统一翻转一次基准。
+            boolean effectiveMirrorX = "counter-l".equals(template) ? !rawMirrorX : rawMirrorX;
+            Boolean mirrorX = effectiveMirrorX ? Boolean.TRUE : null;
+            marks.add(new FurnitureMark(template, category, group,
+                x / 1000, y / 1000, (right - x) / 1000, (bottom - y) / 1000,
+                orientation.rotation(), normalizedConfidence, mirrorX));
+        }
+        log.info("参考图布局识别完成: modelId={}, marks={}, elapsedMs={}, diagnostics={}",
+            visionModel.id(), marks.size(), (System.nanoTime() - startedAt) / 1_000_000L, visionResult.diagnostics());
+        return marks;
     }
 
     public JsonNode recognizePrepared(VisionImagePreparer.PreparedImage image, RecognitionProgress progress) {

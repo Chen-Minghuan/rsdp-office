@@ -4,7 +4,6 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.common.Result;
-import com.rsdp.officeproduct.importer.dto.response.FloorPlanAnalysisResponse;
 import com.rsdp.officeproduct.importer.office.service.OfficeProjectAccessService;
 import com.rsdp.officeproduct.importer.office.service.OfficeProjectPermission;
 import com.rsdp.officeproduct.importer.service.FloorPlanService;
@@ -40,13 +39,25 @@ public class OfficeLayoutReferenceController {
     private final QwenVisionClient vision;
     private final ObjectMapper objectMapper;
 
+    @GetMapping("/models")
+    public Result<QwenVisionClient.LayoutReferenceModelsResult> models(@PathVariable String floorId) {
+        access.requireFloorAccess(floorId);
+        return Result.ok(vision.listLayoutReferenceModels());
+    }
+
     @PostMapping("/recognize")
     public Result<List<QwenVisionClient.FurnitureMark>> recognize(@PathVariable String floorId,
         @RequestParam String analysisId, @RequestParam int revision, @RequestParam MultipartFile image,
-        @RequestParam(required = false) String hints, @RequestParam(required = false) String spaceContext) {
+        @RequestParam(required = false) String hints, @RequestParam(required = false) String spaceContext,
+        @RequestParam(required = false) String model) {
         access.requireFloorPermission(floorId, OfficeProjectPermission.EDIT);
-        requirePlan(floorId, analysisId, revision);
-        return Result.ok(vision.recognizeFurniture(image, parseHints(hints), parseSpaceContext(spaceContext)));
+        floorPlans.requireLayoutReferencePlan(floorId, analysisId, revision);
+        var parsedHints = parseHints(hints);
+        var parsedContext = parseSpaceContext(spaceContext);
+        if (StringUtils.hasText(model)) {
+            return Result.ok(vision.recognizeFurniture(image, parsedHints, parsedContext, model));
+        }
+        return Result.ok(vision.recognizeFurniture(image, parsedHints, parsedContext));
     }
 
     /** 客户端携带的图例描述仅作提示词语义锚点；任一项非法或解析失败则整体回落到静态清单。 */
@@ -54,7 +65,7 @@ public class OfficeLayoutReferenceController {
         if (!StringUtils.hasText(hints)) return List.of();
         try {
             JsonNode root = objectMapper.readTree(hints);
-            if (!root.isArray() || root.size() > 60) return List.of();
+            if (!root.isArray() || root.size() > 150) return List.of();
             List<QwenVisionClient.LegendHint> legends = new ArrayList<>();
             for (JsonNode item : root) {
                 String templateId = item.path("templateId").asText("");
@@ -63,7 +74,7 @@ public class OfficeLayoutReferenceController {
                 JsonNode width = item.path("widthMm"), depth = item.path("depthMm");
                 if (!templateId.matches("[a-z0-9-]{1,45}") || !categoryId.matches("[a-z]{1,20}")
                     || name.isEmpty() || name.length() > 30 || !width.isInt() || !depth.isInt()
-                    || width.asInt() < 100 || width.asInt() > 5000 || depth.asInt() < 100 || depth.asInt() > 5000) {
+                    || width.asInt() < 100 || width.asInt() > 8000 || depth.asInt() < 100 || depth.asInt() > 8000) {
                     return List.of();
                 }
                 legends.add(new QwenVisionClient.LegendHint(templateId, categoryId, name, width.asInt(), depth.asInt()));
@@ -107,8 +118,8 @@ public class OfficeLayoutReferenceController {
 
     @GetMapping("/source")
     public ResponseEntity<Resource> source(@PathVariable String floorId, @RequestParam String analysisId, @RequestParam int revision) {
-        var plan = requirePlan(floorId, analysisId, revision);
-        String url = plan.getPreviewUrl() != null ? plan.getPreviewUrl() : plan.getImageUrl();
+        access.requireFloorAccess(floorId);
+        String url = floorPlans.getLayoutReferenceSourceUrl(floorId, analysisId, revision);
         if (url == null) throw new BusinessException("当前图纸没有可裁切的底图");
         try {
             String assetPath = URI.create(url).getPath();
@@ -124,20 +135,12 @@ public class OfficeLayoutReferenceController {
                 case "webp" -> "image/webp";
                 default -> "image/jpeg";
             };
-            return ResponseEntity.ok().contentType(MediaType.parseMediaType(mime)).cacheControl(CacheControl.noStore())
+            return ResponseEntity.ok()
+                .contentType(MediaType.parseMediaType(mime))
+                .cacheControl(CacheControl.maxAge(1, java.util.concurrent.TimeUnit.HOURS).cachePrivate().immutable())
                 .body(new FileSystemResource(image));
         } catch (IOException | IllegalArgumentException failure) {
             throw new BusinessException("当前图纸底图不可用");
         }
-    }
-
-    private FloorPlanAnalysisResponse requirePlan(String floorId, String analysisId, int revision) {
-        access.requireFloorAccess(floorId);
-        if (revision < 1) throw new BusinessException("图纸版本无效");
-        var plan = floorPlans.getAnalysis(analysisId, null);
-        if (!floorId.equals(plan.getProjectId()) || !Integer.valueOf(revision).equals(plan.getAnalysisRevision())) {
-            throw new BusinessException("当前图纸版本不属于此楼层");
-        }
-        return plan;
     }
 }

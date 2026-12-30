@@ -52,7 +52,7 @@ const manualPlacementUrl = await moduleUrl('../app/utils/officeManualPlacement.t
 })
 const { officeFurnitureFootprintWithinRoom, officePlacementHardProblem } = await import(manualPlacementUrl)
 const scoringUrl = await moduleUrl('../app/utils/layoutScoring.ts', { './spatial/layoutRegions': regionsUrl, './spatial/obstacles': obstaclesUrl })
-const { planMixedLayout, referenceLayoutSnapshot, referenceFurniture, mixedOfficeSeats, mixedOfficeUnits, mixedPlacementProblem, rotateReferenceSelection, deleteReferenceSelection, resizeReferenceSelection, replaceReferenceSelection, mirrorReferenceSelection, duplicateReferenceSelection } = await import(await moduleUrl('../app/utils/mixedLayout.ts', {
+const { planMixedLayout, referenceLayoutSnapshot, referenceFurniture, referenceLegendHints, mixedOfficeSeats, mixedOfficeUnits, mixedPlacementProblem, rotateReferenceSelection, deleteReferenceSelection, resizeReferenceSelection, replaceReferenceSelection, mirrorReferenceSelection, duplicateReferenceSelection } = await import(await moduleUrl('../app/utils/mixedLayout.ts', {
   './manualFurniture': manualUrl,
   './meetingReferenceLayout': meetingLayoutUrl,
   './furnitureFootprint': footprintUrl,
@@ -314,4 +314,13 @@ for (const rotation of [90, 270]) {
   assert.ok(Math.abs(item.x + item.w / 2 - 1300) < .001, '旋转前后中心 X 不变')
   assert.ok(Math.abs(item.y + item.h / 2 - 1700) < .001, '旋转前后中心 Y 不变')
 }
+
+const fullHints = referenceLegendHints()
+const meetingHints = referenceLegendHints(['meeting'])
+assert.ok(meetingHints.length > 0 && meetingHints.length < fullHints.length, '按空间分类裁剪后图例数量应小于全量')
+assert.ok(meetingHints.some(hint => hint.categoryId === 'meeting'))
+assert.ok(meetingHints.some(hint => hint.categoryId === 'entry'))
+assert.equal(fullHints.some(hint => hint.templateId === 'plant'), false, '参考原图摆位图例不包含绿植')
+assert.equal(meetingHints.some(hint => hint.templateId === 'plant'), false)
+assert.equal(meetingHints.some(hint => hint.categoryId === 'bar' || hint.categoryId === 'dining' || hint.categoryId === 'workstation'), false)
 console.log('混合布局算法通过：组合搜索、房型模板、座位口径、对称净距、建筑约束及原图参考。')

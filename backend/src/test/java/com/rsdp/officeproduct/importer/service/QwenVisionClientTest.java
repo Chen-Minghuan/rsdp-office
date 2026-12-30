@@ -172,6 +172,48 @@ class QwenVisionClientTest {
     }
 
     @Test
+    void referenceFurnitureSupportsObliqueDirectionAngleDeg() throws Exception {
+        server.expect(requestTo(properties.getBaseUrl() + "/chat/completions"))
+            .andRespond(withSuccess(completion("""
+                {"furniture":[
+                  {"templateId":"chair-visitor","categoryId":"dining","group":"1","bbox":[100,100,200,200],"featureDirection":"DOWN","directionAngleDeg":30,"longAxis":"NONE","confidence":"high"},
+                  {"templateId":"chair-visitor","categoryId":"dining","group":"1","bbox":[300,100,400,200],"featureDirection":"UP","directionAngleDeg":150,"longAxis":"NONE","confidence":"mid"},
+                  {"templateId":"chair-meeting-mid-back","categoryId":"meeting","group":"1","bbox":[500,100,600,200],"featureDirection":"DOWN","directionAngleDeg":30,"longAxis":"NONE","confidence":"high"},
+                  {"templateId":"desk-l","categoryId":"workstation","group":"2","bbox":[600,100,800,300],"featureDirection":"DOWN","directionAngleDeg":45,"longAxis":"NONE","confidence":"high"}
+                ]}
+                """), MediaType.APPLICATION_JSON));
+        var marks = client.recognizeFurniture(image(), List.of(),
+            new QwenVisionClient.SpaceContext(4000, 2000, null, null, null));
+        assertEquals(List.of(30, 150, 210, 45),
+            marks.stream().map(QwenVisionClient.FurnitureMark::rotation).toList());
+        assertEquals(List.of("high", "mid", "high", "low"),
+            marks.stream().map(QwenVisionClient.FurnitureMark::confidence).toList());
+        server.verify();
+    }
+
+    @Test
+    void referenceFurniturePassesMirrorXAndRotatesSeriesMeetingChairs() throws Exception {
+        server.expect(requestTo(properties.getBaseUrl() + "/chat/completions"))
+            .andRespond(withSuccess(completion("""
+                {"furniture":[
+                  {"templateId":"desk-executive-l","categoryId":"workstation","group":"1","bbox":[100,100,300,300],"featureDirection":"LEFT","longAxis":"NONE","confidence":"high","mirrorX":true},
+                  {"templateId":"desk-l","categoryId":"workstation","group":"2","bbox":[400,100,600,300],"featureDirection":"DOWN","longAxis":"NONE","confidence":"high","mirrorX":false},
+                  {"templateId":"chair-meeting-booth","categoryId":"meeting","group":"3","bbox":[700,100,800,200],"featureDirection":"DOWN","longAxis":"NONE","confidence":"high"},
+                  {"templateId":"counter-l","categoryId":"bar","group":"4","bbox":[100,400,300,600],"featureDirection":"UP","longAxis":"NONE","confidence":"high","mirrorX":false},
+                  {"templateId":"counter-l","categoryId":"bar","group":"5","bbox":[400,400,600,600],"featureDirection":"UP","longAxis":"NONE","confidence":"high","mirrorX":true}
+                ]}
+                """), MediaType.APPLICATION_JSON));
+        var marks = client.recognizeFurniture(image(), List.of(),
+            new QwenVisionClient.SpaceContext(4000, 2000, null, null, null));
+        assertEquals(Boolean.TRUE, marks.get(0).mirrorX());
+        assertNull(marks.get(1).mirrorX());
+        assertEquals(180, marks.get(2).rotation());
+        assertEquals(Boolean.TRUE, marks.get(3).mirrorX());
+        assertNull(marks.get(4).mirrorX());
+        server.verify();
+    }
+
+    @Test
     void referenceFurnitureFallbackGroupsAvoidExistingAndFutureIds() throws Exception {
         server.expect(requestTo(properties.getBaseUrl() + "/chat/completions"))
             .andRespond(withSuccess(completion("""
@@ -188,20 +230,22 @@ class QwenVisionClientTest {
 
     @Test
     void referenceFurniturePromptDefinesDirectionEvidence() throws Exception {
-        String promptPath = "$.messages[0].content[0].text";
+        String systemPath = "$.messages[0].content";
         server.expect(requestTo(properties.getBaseUrl() + "/chat/completions"))
-            .andExpect(jsonPath(promptPath).value(containsString("featureDirection 只描述家具在图像中的可见方向证据")))
-            .andExpect(jsonPath(promptPath).value(containsString("L 型桌看突出部分方向")))
-            .andExpect(jsonPath(promptPath).value(containsString("不得输出或换算 rotation")))
-            .andExpect(jsonPath(promptPath).value(containsString("longAxis 取 HORIZONTAL/VERTICAL/NONE/UNKNOWN")))
-            .andExpect(jsonPath(promptPath).value(containsString("不能因 bbox 为正方形就把 featureDirection 写成 NONE")))
-            .andExpect(jsonPath(promptPath).value(containsString("featureDirection=UNKNOWN 且 confidence=low")))
-            .andExpect(jsonPath(promptPath).value(containsString("该家具的宽深必须固定为这条记录的 widthMm/depthMm")))
-            .andExpect(jsonPath(promptPath).value(containsString("同一 templateId 有多条规格时也必须选定其中最接近的一条")))
-            .andExpect(jsonPath(promptPath).value(containsString("不得因为图上画得偏大、偏小、遮挡或边缘裁切而缩放、拉伸或另造尺寸")))
-            .andExpect(jsonPath(promptPath).value(containsString("先由可见家具占地外框确定中心，再按固定宽深生成同中心的 bbox")))
-            .andExpect(jsonPath(promptPath).value(containsString("\"bbox\":[600,150,760,330],\"featureDirection\":\"RIGHT\",\"longAxis\":\"VERTICAL\"")))
-            .andExpect(jsonPath(promptPath).value(not(containsString("\"rotation\":"))))
+            .andExpect(jsonPath("$.messages[0].role").value("system"))
+            .andExpect(jsonPath("$.messages[1].role").value("user"))
+            .andExpect(jsonPath(systemPath).value(containsString("featureDirection 只描述家具在图像中的可见方向证据")))
+            .andExpect(jsonPath(systemPath).value(containsString("L 型桌看突出部分方向")))
+            .andExpect(jsonPath(systemPath).value(containsString("不得输出或换算 rotation")))
+            .andExpect(jsonPath(systemPath).value(containsString("longAxis 取 HORIZONTAL/VERTICAL/NONE/UNKNOWN")))
+            .andExpect(jsonPath(systemPath).value(containsString("不能因 bbox 为正方形就把 featureDirection 写成 NONE")))
+            .andExpect(jsonPath(systemPath).value(containsString("featureDirection=UNKNOWN 且 confidence=low")))
+            .andExpect(jsonPath(systemPath).value(containsString("该家具的宽深必须固定为这条记录的 widthMm/depthMm")))
+            .andExpect(jsonPath(systemPath).value(containsString("同一 templateId 有多条规格时也必须选定其中最接近的一条")))
+            .andExpect(jsonPath(systemPath).value(containsString("不得因为图上画得偏大、偏小、遮挡或边缘裁切而缩放、拉伸或另造尺寸")))
+            .andExpect(jsonPath(systemPath).value(containsString("先由可见家具占地外框确定中心，再按固定宽深生成同中心的 bbox")))
+            .andExpect(jsonPath(systemPath).value(containsString("\"bbox\":[600,150,760,330],\"featureDirection\":\"RIGHT\",\"longAxis\":\"VERTICAL\"")))
+            .andExpect(jsonPath(systemPath).value(not(containsString("\"rotation\":"))))
             .andRespond(withSuccess(completion("{\"furniture\":[]}"), MediaType.APPLICATION_JSON));
         assertEquals(0, client.recognizeFurniture(image()).size());
         server.verify();
@@ -220,8 +264,10 @@ class QwenVisionClientTest {
 
     @Test
     void referenceFurniturePromptEmbedsCropScaleAndRoomContext() throws Exception {
-        String promptPath = "$.messages[0].content[0].text";
+        String promptPath = "$.messages[1].content[0].text";
         server.expect(requestTo(properties.getBaseUrl() + "/chat/completions"))
+            .andExpect(jsonPath("$.messages[0].role").value("system"))
+            .andExpect(jsonPath("$.messages[1].role").value("user"))
             .andExpect(content().string(containsString("200×100 px")))
             .andExpect(content().string(containsString("4000×2000 mm")))
             .andExpect(content().string(containsString("20.00 mm/px")))
@@ -287,8 +333,79 @@ class QwenVisionClientTest {
         server.expect(requestTo(properties.getBaseUrl() + "/chat/completions"))
             .andExpect(content().string(containsString("未提供裁图与房间的实际尺度")))
             .andRespond(withSuccess(completion("{\"furniture\":[]}"), MediaType.APPLICATION_JSON));
-        client.recognizeFurniture(image(), List.of(),
+        var marks = client.recognizeFurniture(image(), List.of(),
             new QwenVisionClient.SpaceContext(4000, 2000, 3800.0, 1900.0, 20.0));
+        assertEquals(0, marks.size());
+        server.verify();
+    }
+
+    @Test
+    void referenceFurnitureAcceptsJpegWithoutReencodingToPng() throws Exception {
+        var img = new BufferedImage(200, 100, BufferedImage.TYPE_INT_RGB);
+        var out = new ByteArrayOutputStream();
+        ImageIO.write(img, "jpg", out);
+        var jpeg = new MockMultipartFile("file", "room.jpg", "image/jpeg", out.toByteArray());
+        server.expect(requestTo(properties.getBaseUrl() + "/chat/completions"))
+            .andExpect(jsonPath("$.messages[0].role").value("system"))
+            .andExpect(jsonPath("$.messages[1].role").value("user"))
+            .andExpect(jsonPath("$.messages[1].content[1].image_url.url").value(org.hamcrest.Matchers.startsWith("data:image/jpeg;base64,")))
+            .andRespond(withSuccess(completion("{\"furniture\":[]}"), MediaType.APPLICATION_JSON));
+        assertEquals(0, client.recognizeFurniture(jpeg).size());
+        server.verify();
+    }
+
+    @Test
+    void listLayoutReferenceModelsUsesUnifiedRegistry() {
+        var gpt = new VisionProperties.ModelConfig();
+        gpt.setModelId("gpt-5-id");
+        gpt.setModelName("gpt-5-mini");
+        gpt.setBaseUrl("https://relay.example.com");
+        gpt.setApiKey("relay-key");
+        gpt.setEnabled(true);
+        var disabled = new VisionProperties.ModelConfig();
+        disabled.setModelId("disabled-id");
+        disabled.setModelName("qwen3-vl-max");
+        disabled.setBaseUrl("https://relay.example.com");
+        disabled.setApiKey("relay-key");
+        disabled.setEnabled(false);
+        properties.getModels().put("open-ai", List.of(gpt, disabled));
+        var registryClient = new QwenVisionClient(restTemplate, properties, mapper,
+            new VisionImagePreparer(properties), new SpatialGeometryService(), executors,
+            new FloorPlanVisionClient(restTemplate, properties, mapper));
+        var result = registryClient.listLayoutReferenceModels();
+        assertEquals("registry", result.source());
+        assertEquals("gpt-5-id", result.defaultModel());
+        assertEquals(List.of("gpt-5-id"), result.models());
+    }
+
+    @Test
+    void relayReasoningModelsReceiveLowReasoningEffort() throws Exception {
+        var gpt = new VisionProperties.ModelConfig();
+        gpt.setModelId("gpt-5-id");
+        gpt.setModelName("gpt-5-mini");
+        gpt.setBaseUrl("https://relay.example.com");
+        gpt.setApiKey("relay-key");
+        gpt.setEnabled(true);
+        var o3 = new VisionProperties.ModelConfig();
+        o3.setModelId("o3-id");
+        o3.setModelName("o3-mini");
+        o3.setBaseUrl("https://relay.example.com");
+        o3.setApiKey("relay-key");
+        o3.setEnabled(true);
+        properties.getModels().put("open-ai", List.of(gpt, o3));
+        var registryClient = new QwenVisionClient(restTemplate, properties, mapper,
+            new VisionImagePreparer(properties), new SpatialGeometryService(), executors,
+            new FloorPlanVisionClient(restTemplate, properties, mapper));
+        server.expect(requestTo("https://relay.example.com/v1/chat/completions"))
+            .andExpect(jsonPath("$.model").value("gpt-5-mini"))
+            .andExpect(jsonPath("$.reasoning_effort").value("low"))
+            .andRespond(withSuccess(completion("{\"furniture\":[]}"), MediaType.APPLICATION_JSON));
+        server.expect(requestTo("https://relay.example.com/v1/chat/completions"))
+            .andExpect(jsonPath("$.model").value("o3-mini"))
+            .andExpect(jsonPath("$.reasoning_effort").value("low"))
+            .andRespond(withSuccess(completion("{\"furniture\":[]}"), MediaType.APPLICATION_JSON));
+        assertEquals(0, registryClient.recognizeFurniture(image()).size());
+        assertEquals(0, registryClient.recognizeFurniture(image(), List.of(), null, "o3-id").size());
         server.verify();
     }
 

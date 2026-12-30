@@ -3,6 +3,7 @@ package com.rsdp.officeproduct.importer.service.vision;
 import com.rsdp.officeproduct.importer.config.VisionProperties;
 import org.springframework.stereotype.Component;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -10,7 +11,7 @@ import java.util.Map;
 @Component
 public final class VisionModelRegistry {
     private final Map<String, VisionModel.Factory> factories = new HashMap<>();
-    private final Map<String, VisionModel> models = new HashMap<>();
+    private final Map<String, VisionModel> models = new LinkedHashMap<>();
 
     public VisionModelRegistry(VisionProperties properties, List<VisionModel.Factory> adapters) {
         for (var adapter : adapters) {
@@ -40,4 +41,8 @@ public final class VisionModelRegistry {
     }
 
     VisionModel find(String id) { return models.get(id); }
+
+    List<VisionModel> listAvailable() {
+        return models.values().stream().filter(model -> model.settings().available()).toList();
+    }
 }

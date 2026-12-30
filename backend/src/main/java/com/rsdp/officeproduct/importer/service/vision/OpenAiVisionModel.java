@@ -19,6 +19,7 @@ import java.net.SocketTimeoutException;
 import java.net.http.HttpTimeoutException;
 import java.util.Base64;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 
 @Slf4j
@@ -77,14 +78,29 @@ public record OpenAiVisionModel(VisionModel.Settings settings, RestTemplate http
     }
 
     private ObjectNode payload(VisionRequest request) {
+        String lowerModel = settings.modelName().toLowerCase(Locale.ROOT);
         var payload = json.createObjectNode().put("model", settings.modelName()).put("stream", false)
             .put("temperature", request.temperature()).put("max_tokens", request.maxTokens());
         if (!"off".equals(request.reasoningEffort())) payload.put("reasoning_effort", request.reasoningEffort());
-        payload.putObject("response_format").put("type", "json_object");
-        var content = payload.putArray("messages").addObject().put("role", "user").putArray("content");
+        if (settings.baseUrl().contains("dashscope.aliyuncs.com") && "off".equals(request.reasoningEffort())) {
+            payload.put("enable_thinking", false);
+        }
+        if (!lowerModel.startsWith("claude")) {
+            payload.putObject("response_format").put("type", "json_object");
+        }
+        var messages = payload.putArray("messages");
+        if (!request.systemPrompt().isBlank()) {
+            messages.addObject().put("role", "system").put("content", request.systemPrompt());
+        }
+        var content = messages.addObject().put("role", "user").putArray("content");
         content.addObject().put("type", "text").put("text", request.prompt());
-        for (byte[] image : request.pngImages()) {
-            content.addObject().put("type", "image_url").putObject("image_url").put("url", "data:image/png;base64," + Base64.getEncoder().encodeToString(image));
+        var images = request.pngImages();
+        var mimeTypes = request.imageMimeTypes();
+        for (int i = 0; i < images.size(); i++) {
+            String mime = i < mimeTypes.size() && mimeTypes.get(i) != null && !mimeTypes.get(i).isBlank()
+                ? mimeTypes.get(i) : "image/png";
+            content.addObject().put("type", "image_url").putObject("image_url")
+                .put("url", "data:" + mime + ";base64," + Base64.getEncoder().encodeToString(images.get(i)));
         }
         return payload;
     }
@@ -110,6 +126,7 @@ public record OpenAiVisionModel(VisionModel.Settings settings, RestTemplate http
         identifier(report, "model", body.path("model").textValue());
         var usage = body.path("usage");
         tokens(report, "promptTokens", usage.path("prompt_tokens"));
+        tokens(report, "cachedTokens", usage.at("/prompt_tokens_details/cached_tokens"));
         tokens(report, "completionTokens", usage.path("completion_tokens"));
         tokens(report, "reasoningTokens", usage.at("/completion_tokens_details/reasoning_tokens"));
         var choice = body.at("/choices/0");
@@ -117,7 +134,7 @@ public record OpenAiVisionModel(VisionModel.Settings settings, RestTemplate http
         identifier(report, "finishReason", finish);
         if ("length".equals(finish)) throw new VisionFailure("TOKEN_LIMIT", report);
         if (body.path("choices").isArray() && body.path("choices").isEmpty()) throw new VisionFailure("EMPTY_RESPONSE", report);
-        if (!"stop".equals(finish)) throw new VisionFailure("INVALID_RESPONSE", report);
+        if (!"stop".equalsIgnoreCase(finish) && !"end_turn".equalsIgnoreCase(finish)) throw new VisionFailure("INVALID_RESPONSE", report);
         var content = choice.at("/message/content");
         String value = content.isTextual() ? content.textValue().strip() : "";
         if (content.isArray()) {
