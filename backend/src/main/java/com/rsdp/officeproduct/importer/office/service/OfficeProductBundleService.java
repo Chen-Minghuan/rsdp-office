@@ -23,15 +23,88 @@ import java.util.stream.Collectors;
 public class OfficeProductBundleService {
     private final OfficeProductBundleMapper bundles;
     private final CurrentUserService users;
+    private final OfficeProjectAccessService projectAccess;
+    private final OfficeFavoriteService favoriteFolders;
+    private final OfficeFavoriteTagService favoriteTags;
     private final OfficeService office;
     private final LocalProductService localProducts;
     private final ObjectMapper json;
 
     public List<Bundle> list() {
         var catalog = new CatalogLookup();
-        return bundles.list(userId()).stream().map(this::decode).map(bundle -> new Bundle(
+        String userId = userId();
+        var favorites = favorites(userId);
+        return bundles.list(userId).stream().map(this::decode).map(bundle -> withFavorites(bundle, favorites)).map(bundle -> new Bundle(
             bundle.bundleId(), bundle.name(), bundle.revision(), bundle.items().stream().map(item ->
-                resolveItem(new Item(item.rspuId(), item.variantId(), item.quantity()), item, catalog)).toList())).toList();
+                resolveItem(new Item(item.rspuId(), item.variantId(), item.quantity()), item, catalog)).toList(),
+            bundle.personalFavorite(), bundle.projectFavoriteIds())).toList();
+    }
+
+    @org.springframework.transaction.annotation.Transactional
+    public FavoriteState setFavorite(String bundleId, FavoriteSave request) {
+        validId(bundleId);
+        if (request == null || request.scope() == null || request.selected() == null) {
+            throw new BusinessException("组合收藏状态无效");
+        }
+        String userId = userId();
+        favoriteTags.lock(OfficeFavoriteTagService.BUNDLE, bundleId);
+        if (bundles.findById(bundleId, userId) == null) throw new BusinessException("商品组合不存在");
+        String scope = request.scope().strip().toUpperCase(java.util.Locale.ROOT);
+        String projectId = "";
+        if ("PROJECT".equals(scope)) {
+            projectId = request.projectId() == null ? "" : request.projectId().strip();
+            validId(projectId);
+            projectAccess.requireMember(projectId);
+        } else if (!"PERSONAL".equals(scope)) {
+            throw new BusinessException("组合收藏类型无效");
+        }
+        if (request.selected()) bundles.addFavorite(bundleId, userId, scope, projectId);
+        else {
+            bundles.removeFavorite(bundleId, userId, scope, projectId);
+            if ("PERSONAL".equals(scope)) {
+                bundles.deleteFavoriteFolders(bundleId, userId);
+                favoriteTags.remove(OfficeFavoriteTagService.BUNDLE, bundleId);
+            }
+        }
+        return new FavoriteState(bundleId, scope, projectId, request.selected());
+    }
+
+    public List<String> listFavoriteFolderIds(String bundleId) {
+        validId(bundleId);
+        String userId = userId();
+        if (bundles.findById(bundleId, userId) == null) throw new BusinessException("商品组合不存在");
+        return bundles.listFavoriteFolderIds(bundleId, userId);
+    }
+
+    @org.springframework.transaction.annotation.Transactional
+    public List<String> saveFavoriteFolders(String bundleId, List<String> folderIds) {
+        validId(bundleId);
+        String userId = userId();
+        favoriteTags.lock(OfficeFavoriteTagService.BUNDLE, bundleId);
+        if (bundles.findById(bundleId, userId) == null) throw new BusinessException("商品组合不存在");
+        List<String> selected = favoriteFolders.requireOwnedFolderIds(folderIds);
+        bundles.deleteFavoriteFolders(bundleId, userId);
+        if (selected.isEmpty()) {
+            bundles.removeFavorite(bundleId, userId, "PERSONAL", "");
+            favoriteTags.remove(OfficeFavoriteTagService.BUNDLE, bundleId);
+        } else {
+            bundles.addFavorite(bundleId, userId, "PERSONAL", "");
+            for (String folderId : selected) bundles.addFavoriteFolder(bundleId, userId, folderId);
+        }
+        return selected;
+    }
+
+    private List<OfficeProductBundleMapper.FavoriteRow> favorites(String userId) {
+        var rows = bundles.listFavorites(userId);
+        return rows == null ? List.of() : rows;
+    }
+
+    private Bundle withFavorites(Bundle bundle, List<OfficeProductBundleMapper.FavoriteRow> rows) {
+        var matches = rows.stream().filter(row -> row.bundleId().equals(bundle.bundleId())).toList();
+        boolean personal = matches.stream().anyMatch(row -> "PERSONAL".equals(row.scope()));
+        var projects = matches.stream().filter(row -> "PROJECT".equals(row.scope()))
+            .map(OfficeProductBundleMapper.FavoriteRow::projectId).distinct().toList();
+        return new Bundle(bundle.bundleId(), bundle.name(), bundle.revision(), bundle.items(), personal, projects);
     }
 
     /** 一次列表/保存只查询被引用的商品，相同规格在多个组合中复用结果。 */
@@ -48,6 +121,17 @@ public class OfficeProductBundleService {
             if (!shared.containsKey(key)) shared.put(key, office.currentProductVariant(item.rspuId(), item.variantId()));
             return shared.get(key);
         }
+    }
+
+    public Bundle requireOwned(String bundleId) {
+        validId(bundleId);
+        var row = bundles.findById(bundleId, userId());
+        if (row == null) throw new BusinessException("商品组合不存在");
+        return decode(row);
+    }
+
+    public String currentUserId() {
+        return userId();
     }
 
     public Bundle save(String bundleId, Save request) {
@@ -68,12 +152,14 @@ public class OfficeProductBundleService {
         var row = new OfficeProductBundleMapper.Row(bundleId, userId, name, request.revision(), encode(items));
         int writes = request.revision() == 0 ? bundles.create(row) : bundles.update(row);
         if (writes != 1) throw new BusinessException("商品组合已变化，请重新读取后编辑");
-        return new Bundle(bundleId, name, request.revision() + 1, items);
+        return withFavorites(new Bundle(bundleId, name, request.revision() + 1, items, false, List.of()), favorites(userId));
     }
 
+    @org.springframework.transaction.annotation.Transactional
     public void delete(String bundleId, int revision) {
         validId(bundleId);
         if (bundles.delete(bundleId, userId(), revision) != 1) throw new BusinessException("商品组合已变化或不存在");
+        favoriteTags.remove(OfficeFavoriteTagService.BUNDLE, bundleId);
     }
 
     private static String itemKey(SavedItem item) {
@@ -151,7 +237,7 @@ public class OfficeProductBundleService {
     private Bundle decode(OfficeProductBundleMapper.Row row) {
         try {
             return new Bundle(row.bundleId(), row.name(), row.revision(),
-                json.readValue(row.itemsJson(), new TypeReference<List<SavedItem>>() {}));
+                json.readValue(row.itemsJson(), new TypeReference<List<SavedItem>>() {}), false, List.of());
         } catch (JsonProcessingException error) {
             throw new BusinessException("无法读取商品组合");
         }

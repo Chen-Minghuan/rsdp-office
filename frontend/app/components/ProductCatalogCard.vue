@@ -16,7 +16,7 @@ const props = defineProps<{
   linkQuery?: Record<string, string>
 }>()
 
-const emit = defineEmits<{ personal: []; project: []; bundle: [] }>()
+const emit = defineEmits<{ personal: [anchor: HTMLElement]; project: [anchor: HTMLElement]; bundle: [] }>()
 const to = computed<RouteLocationRaw>(() => {
   const target = catalogProductPath(props.product.rspuId)
   if (!props.linkQuery || !Object.keys(props.linkQuery).length) return target
@@ -59,12 +59,12 @@ function dragProduct(event: DragEvent) {
       :aria-label="`加入组合 ${name}`" :disabled="!bundleAvailable" @click="emit('bundle')">加入组合</button>
     <button v-if="!isDataEntry" type="button" class="favorite-action absolute top-2 left-2 z-10 grid size-8 place-items-center border border-neutral-200 bg-white text-accent-ink disabled:opacity-40"
       :class="{ 'is-saved': projectFavorite }" :aria-label="`项目收藏${product.productName || '商品'}`"
-      :aria-pressed="projectFavorite" :disabled="!projectAvailable" :title="projectActionTitle" @click="emit('project')">
+      :aria-pressed="projectFavorite" :disabled="!projectAvailable" :title="projectActionTitle" @click="emit('project', $event.currentTarget as HTMLElement)">
       <AppIcon name="plus" size="5" />
     </button>
     <button type="button" class="favorite-action absolute top-2 right-2 z-10 grid size-8 place-items-center border border-neutral-200 bg-white text-accent-ink"
       :class="{ 'is-saved': personalFavorite }" :aria-label="`个人收藏${product.productName || '商品'}`"
-      :aria-pressed="personalFavorite" :title="personalFavorite ? '已收藏，点击取消收藏' : '添加到个人收藏夹'" @click="emit('personal')">
+      :aria-pressed="personalFavorite" :title="personalFavorite ? '已收藏，点击取消收藏' : '选择分组并添加到个人收藏'" @click="emit('personal', $event.currentTarget as HTMLElement)">
       <AppIcon :name="personalFavorite ? 'heartSolid' : 'heart'" size="5" />
     </button>
   </ProductCatalogTile>

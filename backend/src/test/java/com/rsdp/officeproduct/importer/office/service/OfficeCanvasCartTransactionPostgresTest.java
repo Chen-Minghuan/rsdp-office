@@ -104,6 +104,45 @@ class OfficeCanvasCartTransactionPostgresTest {
     }
 
     @Test
+    void furnitureCopyRollsBackOnEitherWriteAndRejectsOnlyTheOffSaleCopy() throws Exception {
+        withDatabase((jdbc, service, catalog, proposals) -> {
+            var room = zone("A", 0);
+            var original = furniture("original", "A", 500, "shared");
+            var copy = furniture("copy", "A", 2000, "shared");
+            jdbc.update("""
+                insert into office_canvas(project_id, revision, scheme_token, objects_json)
+                values (?, 8, 'initial', cast(? as jsonb))
+                """, FLOOR, json.writeValueAsString(List.of(room, original)));
+            service.addCartItem(FLOOR, row("shared", "A", 1), "initial");
+            var initial = service.getCanvas(FLOOR);
+            var originalCart = service.listCart(FLOOR);
+            var copies = List.of(room, original, copy);
+            var increasedCart = List.of(row("shared", "A", 2));
+
+            jdbc.execute("alter table office_cart add constraint reject_copy_qty check (qty < 2)");
+            assertThrows(DataIntegrityViolationException.class, () ->
+                service.saveCanvasAndCart(FLOOR, change(initial, copies, originalCart, increasedCart)));
+            assertEquals(initial, service.getCanvas(FLOOR));
+            assertEquals(originalCart, service.listCart(FLOOR));
+            jdbc.execute("alter table office_cart drop constraint reject_copy_qty");
+
+            jdbc.execute("alter table office_canvas add constraint reject_copy_revision check (revision < 9)");
+            assertThrows(DataIntegrityViolationException.class, () ->
+                service.saveCanvasAndCart(FLOOR, change(initial, copies, originalCart, increasedCart)));
+            assertEquals(initial, service.getCanvas(FLOOR));
+            assertEquals(originalCart, service.listCart(FLOOR));
+            jdbc.execute("alter table office_canvas drop constraint reject_copy_revision");
+
+            when(catalog.variant("OFFICE-LOCAL-PRODUCT", PRODUCT)).thenReturn(null);
+            var saved = service.saveCanvasAndCart(FLOOR, change(initial, copies, originalCart, increasedCart));
+            assertEquals(PRODUCT, savedObject(saved.canvas(), "original").path("productId").asText());
+            assertEquals("", savedObject(saved.canvas(), "copy").path("productId").asText());
+            assertFalse(savedObject(saved.canvas(), "copy").has("productSelection"));
+            assertEquals(originalCart, service.listCart(FLOOR));
+        });
+    }
+
+    @Test
     void recognitionSnapshotRejectsAnotherSaveAtTheSameRevision() throws Exception {
         withDatabase((jdbc, service, catalog, proposals) -> {
             var first = zone("A", 0);

@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { productSchemeRoute } from '~/utils/projectBenchRoutes'
-import { countStructureSpaces, NEUTRAL_SPACE_COLOR, sidebarSpacesForFloor } from '~/utils/spaceStructureDraft'
+import { countStructureSpaces, moveSpaceId, NEUTRAL_SPACE_COLOR, sidebarSpacesForFloor, withFloorSpaceOrder } from '~/utils/spaceStructureDraft'
 import { authEnabled, useAuth } from '~/composables/useAuth'
-import { projectSettingsAccess } from '~/utils/projectPermissions'
+import { projectPermissionsFor, projectSettingsAccess } from '~/utils/projectPermissions'
 import { zoneSpaceColor } from '~/utils/spatial/spaceCategories'
 import type { WorkspaceFloor } from '~/types/workspace'
 
@@ -47,6 +47,149 @@ const drawSpaceId = computed(() => typeof route.query.drawSpaceId === 'string' ?
 const activeSpaceId = computed(() => {
   if (isCanvasOverview.value) return drawSpaceId.value ? `planned:${drawSpaceId.value}` : office.activeZoneId
   return office.designZoneId
+})
+
+const workspaceApi = useWorkspaceApi()
+const notify = useNotify()
+const reorderSaving = ref(false)
+const canEditProject = computed(() => !workspace.currentProject?.auditView && (!authEnabled || user.value?.role === 'DEALER'
+  || projectPermissionsFor(workspace.currentProject, user.value?.userId).includes('EDIT')))
+const canDragSpaces = computed(() => canEditProject.value && !keyword.value && !!structure.value && !reorderSaving.value)
+
+interface PointerSpaceSession {
+  pointerId: number
+  floorId: string
+  spaceId: string
+  startX: number
+  startY: number
+  active: boolean
+}
+
+const pointerSession = ref<PointerSpaceSession | null>(null)
+const dropTarget = ref<{ spaceId: string, placement: 'before' | 'after' } | null>(null)
+let suppressClick = false
+let suppressClickTimer: ReturnType<typeof setTimeout> | undefined
+
+function onSpacePointerDown(event: PointerEvent, space: { spaceId: string | null }, floorId: string) {
+  if (event.button !== 0 || !canDragSpaces.value || !space.spaceId || reorderSaving.value) return
+  pointerSession.value = { pointerId: event.pointerId, floorId, spaceId: space.spaceId, startX: event.clientX, startY: event.clientY, active: false }
+  dropTarget.value = null
+  window.addEventListener('pointermove', onWindowPointerMove, { passive: false })
+  window.addEventListener('pointerup', onWindowPointerUp)
+  window.addEventListener('pointercancel', onWindowPointerCancel)
+}
+
+function stopPointerTracking() {
+  window.removeEventListener('pointermove', onWindowPointerMove)
+  window.removeEventListener('pointerup', onWindowPointerUp)
+  window.removeEventListener('pointercancel', onWindowPointerCancel)
+}
+
+function updateDropTarget(clientX: number, clientY: number, floorId: string) {
+  const element = document.elementFromPoint(clientX, clientY) as HTMLElement | null
+  const row = element?.closest<HTMLElement>('[data-order-floor-id]')
+  if (!row || row.dataset.orderFloorId !== floorId || !row.dataset.orderSpaceId) {
+    dropTarget.value = null
+    return
+  }
+  const rect = row.getBoundingClientRect()
+  dropTarget.value = {
+    spaceId: row.dataset.orderSpaceId,
+    placement: clientY < rect.top + rect.height / 2 ? 'before' : 'after',
+  }
+}
+
+function onWindowPointerMove(event: PointerEvent) {
+  const session = pointerSession.value
+  if (!session || event.pointerId !== session.pointerId) return
+  if (!session.active) {
+    if (Math.hypot(event.clientX - session.startX, event.clientY - session.startY) < 5) return
+    session.active = true
+  }
+  event.preventDefault()
+  updateDropTarget(event.clientX, event.clientY, session.floorId)
+}
+
+function onWindowPointerUp(event: PointerEvent) {
+  finishPointerDrag(event, false)
+}
+
+function onWindowPointerCancel(event: PointerEvent) {
+  finishPointerDrag(event, true)
+}
+
+function finishPointerDrag(event: PointerEvent, cancelled: boolean) {
+  const session = pointerSession.value
+  if (!session || event.pointerId !== session.pointerId) return
+  const target = dropTarget.value
+  stopPointerTracking()
+  pointerSession.value = null
+  dropTarget.value = null
+  if (cancelled || !session.active) return
+
+  // 拖拽结束后浏览器仍可能派发一次 click，只吞掉这一次。
+  suppressClick = true
+  if (suppressClickTimer) clearTimeout(suppressClickTimer)
+  suppressClickTimer = setTimeout(() => { suppressClick = false }, 50)
+  if (!target || target.spaceId === session.spaceId || !structure.value) return
+
+  const floor = structure.value.floors.find(item => item.floorId === session.floorId)
+  if (!floor) return
+  const ids = sidebarSpacesForFloor(floor, office.zones)
+    .map(item => item.spaceId)
+    .filter((id): id is string => Boolean(id))
+  const nextIds = moveSpaceId(ids, session.spaceId, target.spaceId, target.placement)
+  if (nextIds.join('|') !== ids.join('|')) void commitFloorOrder(session.floorId, nextIds)
+}
+
+async function commitFloorOrder(floorId: string, nextIds: string[]) {
+  const projectId = workspace.currentProject?.projectId
+  const previous = workspace.spaceStructure
+  if (!projectId || workspace.spaceStructureProjectId !== projectId || !previous || reorderSaving.value) return
+  reorderSaving.value = true
+  const optimistic = withFloorSpaceOrder(previous, floorId, nextIds)
+  workspace.spaceStructure = optimistic
+  try {
+    const saved = await workspaceApi.reorderSpaceFloor(projectId, floorId, previous.revision ?? 0, nextIds)
+    if (workspace.currentProjectId === projectId && workspace.spaceStructureProjectId === projectId && workspace.spaceStructure === optimistic) {
+      workspace.spaceStructure = saved
+    }
+  } catch (cause) {
+    if (workspace.currentProjectId !== projectId) return
+    if (workspace.spaceStructureProjectId === projectId && workspace.spaceStructure === optimistic) {
+      workspace.spaceStructure = previous
+    }
+    const detail = cause as { data?: { message?: string } } | null
+    const message = detail?.data?.message || (cause instanceof Error ? cause.message : '空间排序保存失败，请重试')
+    notify.notify({ type: 'error', scopeId: 'space-structure-order', message })
+    void workspace.loadSpaceStructure(projectId, true)
+  } finally {
+    reorderSaving.value = false
+  }
+}
+
+function onRowClick(space: { id: string, spaceId: string | null, bound: boolean }, floorId: string) {
+  if (suppressClick) {
+    suppressClick = false
+    if (suppressClickTimer) clearTimeout(suppressClickTimer)
+    return
+  }
+  void selectSpace(space, floorId)
+}
+
+function isDraggingRow(space: { spaceId: string | null }, floorId: string) {
+  const session = pointerSession.value
+  return Boolean(session?.active && session.floorId === floorId && session.spaceId === space.spaceId)
+}
+
+function isDropTarget(space: { spaceId: string | null }, placement: 'before' | 'after') {
+  return Boolean(pointerSession.value?.active && dropTarget.value?.placement === placement
+    && dropTarget.value.spaceId === space.spaceId)
+}
+
+onBeforeUnmount(() => {
+  stopPointerTracking()
+  if (suppressClickTimer) clearTimeout(suppressClickTimer)
 })
 
 function floorSpaces(floor: WorkspaceFloor) {
@@ -170,12 +313,17 @@ async function selectSpace(space: { id: string, spaceId: string | null, bound: b
                 :key="space.id"
                 type="button"
                 class="row"
-                :class="{ active: space.id === activeSpaceId, 'pending-manual': space.pendingManual }"
+                :class="{ active: space.id === activeSpaceId, 'pending-manual': space.pendingManual,
+                  'can-drag': canDragSpaces, 'dragging-row': isDraggingRow(space, floor.floorId),
+                  'drop-before': isDropTarget(space, 'before'), 'drop-after': isDropTarget(space, 'after') }"
                 :data-space-id="space.id"
                 :data-review-space-id="space.id"
+                :data-order-floor-id="floor.floorId"
+                :data-order-space-id="space.spaceId || ''"
                 :aria-label="`选择空间 ${space.name}`"
                 :aria-current="space.id === activeSpaceId ? 'page' : undefined"
-                @click="selectSpace(space, floor.floorId)"
+                @pointerdown="onSpacePointerDown($event, space, floor.floorId)"
+                @click="onRowClick(space, floor.floorId)"
               >
                 <span class="truncate">{{ space.name }}</span>
                 <SpaceColorSwatch class="row-swatch" :color="space.color" :stroke-color="space.strokeColor" />
@@ -217,6 +365,10 @@ async function selectSpace(space: { id: string, spaceId: string | null, bound: b
 .children { position: relative; margin-left: 9px; padding-left: 13px; }
 .children::before { content: ''; position: absolute; left: 0; top: 0; bottom: 10px; width: 1px; background: #e2dfdf; }
 .row { position: relative; display: flex; align-items: center; gap: 6px; width: 100%; height: 23px; padding: 0 6px; border: 0; background: transparent; font-size: 13.5px; color: #232327; text-align: left; cursor: pointer; }
+.row.can-drag { cursor: grab; user-select: none; }
+.row.dragging-row { opacity: .55; cursor: grabbing; }
+.row.drop-before { box-shadow: inset 0 2px 0 #7b33a2; }
+.row.drop-after { box-shadow: inset 0 -2px 0 #7b33a2; }
 .row-swatch { margin-left: auto; }
 .floor-line > span, .row > span:not(.space-dot) { min-width: 0; }
 .row::before { content: ''; position: absolute; left: -13px; top: 50%; width: 9px; height: 1px; background: #e2dfdf; }

@@ -197,6 +197,8 @@ const dimensions = computed(() => {
   const space = selected.value
   if (!space || !props.showDimensions || space.designGeometry.coordinateSystem !== 'WORLD_MM') return []
   const ring = space.designGeometry.outer
+  const center = labelPosition(space)
+  if (!center) return []
   const activeEdit = editingSpace.value?.spaceId === space.spaceId
   const vIdx = activeEdit ? selectedVertexIndex.value : -1
   const incidentEdges = vIdx >= 0 ? new Set([(vIdx - 1 + ring.length) % ring.length, vIdx]) : null
@@ -209,7 +211,6 @@ const dimensions = computed(() => {
     const start = pointToSvg({ x: a[0], y: a[1] }), end = pointToSvg({ x: b[0], y: b[1] })
     const dx = end.x - start.x, dy = end.y - start.y, screenLength = Math.hypot(dx, dy)
     if (screenLength < (isIncident ? 20 : 40)) return null
-    const center = labelPosition(space)!
     const midpoint = { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 }
     let nx = -dy / screenLength, ny = dx / screenLength
     if (nx * (midpoint.x - center.x) + ny * (midpoint.y - center.y) < 0) { nx = -nx; ny = -ny }

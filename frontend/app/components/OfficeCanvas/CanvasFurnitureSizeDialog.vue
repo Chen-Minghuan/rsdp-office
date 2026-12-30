@@ -190,14 +190,14 @@ function mirrorCurrent(axis: 'x' | 'y' = 'x') {
   reportOperation(result, message)
 }
 
-function duplicateCurrent() {
+async function duplicateCurrent() {
   const item = currentItem()
   if (!item) return
   error.value = ''
   const target = referenceTarget.value
   const result = target
     ? duplicateReferenceSelection(target.state, target.index)
-    : store.duplicateFurniture(item.id)
+    : await store.duplicateFurniture(item.id)
   reportOperation(result, isReference.value ? '已复制草稿家具' : '已复制当前模块', '已复制')
 }
 
@@ -378,11 +378,10 @@ function isTypingTarget(target: EventTarget | null) {
   return !!element.closest('input, textarea, select, [contenteditable], [role="textbox"], [role="combobox"], [role="spinbutton"]')
 }
 
-/** 其它弹层或原生 showModal/3D 白模在上层时，不越层操作画布。 */
 function anotherModalIsOpen() {
   const modals = Array.from(document.querySelectorAll('[aria-modal="true"]'))
   if (modals.some(element => element !== dialogElement.value)) return true
-  return !!document.querySelector('dialog:modal, [data-testid="white-model-preview"]')
+  return !!document.querySelector('dialog:modal')
 }
 
 /** 撤销/恢复会替换实时对象，同步输入框并放弃未提交的旋转预览。 */

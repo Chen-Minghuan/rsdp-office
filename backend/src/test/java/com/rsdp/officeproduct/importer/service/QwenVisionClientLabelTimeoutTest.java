@@ -27,6 +27,9 @@ class QwenVisionClientLabelTimeoutTest {
         ObjectMapper mapper = new ObjectMapper();
         VisionProperties properties = new VisionProperties();
         properties.setApiKey("test-key");
+        properties.setOpenAiApiKey("gateway-key");
+        properties.setOpenAiBaseUrl("https://drawing-gateway.example.test");
+        properties.setModel(FloorPlanVisionClient.QWEN_MAX);
         properties.setRefineRoomContours(true);
         properties.setLabelGroundingGraceMs(50);
         RestTemplate restTemplate = new RestTemplate();
@@ -36,8 +39,8 @@ class QwenVisionClientLabelTimeoutTest {
         CountDownLatch releaseLabels = new CountDownLatch(1);
         try {
             QwenVisionClient client = new QwenVisionClient(restTemplate, properties, mapper,
-                new VisionImagePreparer(properties), new SpatialGeometryService(), executors);
-            server.expect(org.springframework.test.web.client.ExpectedCount.twice(), requestTo(properties.getBaseUrl() + "/chat/completions")).andRespond(request -> {
+                new VisionImagePreparer(properties), new SpatialGeometryService(), executors, new FloorPlanVisionClient(restTemplate, properties, mapper));
+            server.expect(org.springframework.test.web.client.ExpectedCount.twice(), requestTo("https://drawing-gateway.example.test/v1/chat/completions")).andRespond(request -> {
                 String body = request.getBody().toString();
                 if (body.contains("房名文字定位器")) {
                     labelEntered.countDown();
@@ -75,6 +78,9 @@ class QwenVisionClientLabelTimeoutTest {
         ObjectMapper mapper = new ObjectMapper();
         VisionProperties properties = new VisionProperties();
         properties.setApiKey("test-key");
+        properties.setOpenAiApiKey("gateway-key");
+        properties.setOpenAiBaseUrl("https://drawing-gateway.example.test");
+        properties.setModel(FloorPlanVisionClient.QWEN_MAX);
         properties.setRefineRoomContours(true);
         RestTemplate restTemplate = new RestTemplate();
         MockRestServiceServer server = MockRestServiceServer.bindTo(restTemplate).build();
@@ -82,8 +88,8 @@ class QwenVisionClientLabelTimeoutTest {
         org.mockito.Mockito.when(executors.model(org.mockito.ArgumentMatchers.any()))
             .thenThrow(new java.util.concurrent.RejectedExecutionException("模型队列满"));
         QwenVisionClient client = new QwenVisionClient(restTemplate, properties, mapper,
-            new VisionImagePreparer(properties), new SpatialGeometryService(), executors);
-        server.expect(requestTo(properties.getBaseUrl() + "/chat/completions"))
+            new VisionImagePreparer(properties), new SpatialGeometryService(), executors, new FloorPlanVisionClient(restTemplate, properties, mapper));
+        server.expect(requestTo("https://drawing-gateway.example.test/v1/chat/completions"))
             .andRespond(withSuccess(completion(mapper, properties, "{\"rooms\":[],\"warnings\":[]}"), MediaType.APPLICATION_JSON));
 
         JsonNode result = client.recognizePrepared(image(properties), null);

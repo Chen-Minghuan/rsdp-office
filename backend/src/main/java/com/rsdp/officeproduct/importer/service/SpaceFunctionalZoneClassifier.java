@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.config.VisionProperties;
 import com.rsdp.officeproduct.importer.service.spatial.SpaceFunctionalZones;
 import com.rsdp.officeproduct.importer.service.prompt.PromptResources;
@@ -31,53 +32,38 @@ public class SpaceFunctionalZoneClassifier {
     private static final PromptResources.VersionedPrompt PROMPT =
         PromptResources.loadVersioned("prompts/vision/functional-zone-classification.md");
 
-    public static String promptVersion() {
-        return PROMPT.version();
-    }
+    public static String promptVersion() { return PROMPT.version(); }
 
     private final RestTemplate restTemplate;
     private final VisionProperties properties;
     private final ObjectMapper objectMapper;
+    private final FloorPlanVisionClient vision;
 
     public SpaceFunctionalZoneClassifier(@Qualifier("functionalZoneRestTemplate") RestTemplate restTemplate,
-                                         VisionProperties properties, ObjectMapper objectMapper) {
+                                         VisionProperties properties, ObjectMapper objectMapper, FloorPlanVisionClient vision) {
         this.restTemplate = restTemplate;
         this.properties = properties;
         this.objectMapper = objectMapper;
+        this.vision = vision;
     }
 
     public List<String> classify(List<RoomBrief> rooms) {
+        return classify(rooms, null);
+    }
+
+    public List<String> classify(List<RoomBrief> rooms, String recognitionModel) {
         if (rooms == null || rooms.isEmpty()) return List.of();
         List<String> fallback = new ArrayList<>();
         for (int i = 0; i < rooms.size(); i++) fallback.add(SpaceFunctionalZones.OTHER);
-        if (!StringUtils.hasText(properties.getApiKey()) || !StringUtils.hasText(properties.getBaseUrl()) || !StringUtils.hasText(properties.getModel())) {
-            log.warn("功能分区自动分类未执行：模型配置为空，空间默认归其他区");
-            return fallback;
-        }
         try {
-            ObjectNode payload = objectMapper.createObjectNode();
-            payload.put("model", properties.getModel().trim())
-                .put("stream", false)
-                .put("temperature", 0)
-                .put("max_tokens", Math.min(8192, Math.max(1024, rooms.size() * 40)));
-            if (properties.getModel().trim().toLowerCase(java.util.Locale.ROOT).startsWith("qwen")) {
-                payload.put("enable_thinking", false);
-            }
-            payload.putObject("response_format").put("type", "json_object");
-            ArrayNode messages = payload.putArray("messages");
+            var messages = objectMapper.createArrayNode();
             messages.addObject().put("role", "system").put("content", PROMPT.body());
             messages.addObject().put("role", "user").put("content", buildInput(rooms));
-            HttpHeaders headers = new HttpHeaders();
-            headers.setContentType(MediaType.APPLICATION_JSON);
-            headers.setBearerAuth(properties.getApiKey().trim());
-            String endpoint = properties.getBaseUrl().trim().replaceAll("/+$", "") + "/chat/completions";
-            String body = restTemplate.postForObject(endpoint, new HttpEntity<>(payload.toString(), headers), String.class);
-            JsonNode response = objectMapper.readTree(body == null ? "" : body);
-            JsonNode choice = response.path("choices").path(0);
-            if (!"stop".equals(choice.path("finish_reason").asText())) throw new IllegalArgumentException("模型输出不完整");
-            JsonNode content = choice.path("message").path("content");
-            if (!content.isTextual()) throw new IllegalArgumentException("模型没有返回文本结果");
-            JsonNode parsed = objectMapper.readTree(stripFence(content.asText()));
+            int maxTokens = Math.min(8192, Math.max(1024, rooms.size() * 40));
+            String content = recognitionModel == null
+                ? classifyWithDashScope(messages, maxTokens)
+                : vision.completeMessages(restTemplate, vision.select(recognitionModel), messages, maxTokens).content();
+            JsonNode parsed = objectMapper.readTree(stripFence(content));
             if (parsed == null || !parsed.isObject() || !parsed.path("zones").isArray()) throw new IllegalArgumentException("模型结果格式无效");
             Map<Integer, String> byIndex = new HashMap<>();
             for (JsonNode entry : parsed.path("zones")) {
@@ -91,10 +77,34 @@ public class SpaceFunctionalZoneClassifier {
             }
             for (int i = 0; i < fallback.size(); i++) fallback.set(i, byIndex.getOrDefault(i, SpaceFunctionalZones.OTHER));
             return fallback;
-        } catch (RestClientException | java.io.IOException | IllegalArgumentException failure) {
+        } catch (BusinessException | RestClientException | java.io.IOException | IllegalArgumentException failure) {
             log.warn("功能分区自动分类失败，空间默认归其他区: {}", failure.getClass().getSimpleName());
             return fallback;
         }
+    }
+
+    private String classifyWithDashScope(ArrayNode messages, int maxTokens) throws java.io.IOException {
+        if (!StringUtils.hasText(properties.getApiKey()) || !StringUtils.hasText(properties.getBaseUrl())
+            || !StringUtils.hasText(properties.getModel())) {
+            throw new BusinessException("百炼功能分区配置为空");
+        }
+        ObjectNode payload = objectMapper.createObjectNode().put("model", properties.getModel().trim())
+            .put("stream", false).put("temperature", 0).put("max_tokens", maxTokens);
+        if (properties.getModel().trim().toLowerCase(java.util.Locale.ROOT).startsWith("qwen")) payload.put("enable_thinking", false);
+        payload.putObject("response_format").put("type", "json_object");
+        payload.set("messages", messages);
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.setBearerAuth(properties.getApiKey().trim());
+        String endpoint = properties.getBaseUrl().strip().replaceAll("/+$", "") + "/chat/completions";
+        String body = restTemplate.postForObject(endpoint, new HttpEntity<>(payload.toString(), headers), String.class);
+        JsonNode response = objectMapper.readTree(body == null ? "" : body);
+        if (response == null) throw new IllegalArgumentException("模型没有返回结果");
+        JsonNode choice = response.path("choices").path(0);
+        if (!"stop".equals(choice.path("finish_reason").asText())) throw new IllegalArgumentException("模型输出不完整");
+        JsonNode content = choice.path("message").path("content");
+        if (!content.isTextual()) throw new IllegalArgumentException("模型没有返回文本结果");
+        return content.asText();
     }
 
     private String buildInput(List<RoomBrief> rooms) {

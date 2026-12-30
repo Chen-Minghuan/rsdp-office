@@ -269,10 +269,10 @@ try {
     })
   }), null)
 
-  // 清空后跨标签页识别；回来只恢复草稿，不过滤 low、不写正式家具。
+  // 识别期间保留原家具，成功后才清空；跨标签页回来只恢复草稿。
   await page.getByTestId('reference-clear-and-recognize').click()
   await page.getByTestId('reference-clear-confirm-ok').click()
-  await page.waitForFunction(() => !(JSON.parse(localStorage.getItem('rsdp-office-v01:MOCK-USER:OFFICE-PROJECT-001')).objects || []).some(object => object.kind === 'furniture'))
+  assert.ok((await state()).objects.some(object => object.kind === 'furniture'), '模型返回前不清空原家具')
   await page.waitForFunction(() => document.querySelector('[data-testid="mixed-layout-reference"]')?.textContent === '正在识别…')
   assert.equal(await referenceButton.isDisabled(), true)
   assert.equal(recognizeCalls, 1)

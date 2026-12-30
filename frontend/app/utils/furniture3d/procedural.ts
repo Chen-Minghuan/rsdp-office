@@ -2,6 +2,7 @@ import * as THREE from 'three'
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
 import { yDeskGeometry } from '../yDeskGeometry'
 import { lPairDeskGeometry } from '../lPairDeskGeometry'
+import { furnitureById } from '../manualFurniture'
 
 /**
  * 类别默认示意模型（RENDER-004 P2）：按家具类别用参数化几何体拼装的轻量模型，
@@ -278,8 +279,9 @@ function buildChair(p: ProceduralFurnitureParams): THREE.Group {
   const seatW = p.w * 0.76, seatD = p.d * 0.64
   const fabric = tint(COLORS.chair, p.seed)
   const weave = weaveTexture()
-  // S04 线稿的椅背在画布上方，对应 three +z；通用椅背在 -z。
-  const backDirection = p.templateId === 'chair-meeting-mid-back' ? 1 : -1
+  // 带 reference（S01–S14，含 S04 中背转椅）的 2D 线稿椅背在画布上方，对应 three +z；通用椅背在 -z。
+  const isReferenceChair = !!furnitureById.get(p.templateId || '')?.reference
+  const backDirection = (p.templateId === 'chair-meeting-mid-back' || isReferenceChair) ? 1 : -1
   g.add(box(seatW, 90, seatD, fabric, 0, seatH, 0, { map: weave, roughness: 0.95, radius: 26 }))
   const backH = Math.max(320, p.heightMm - seatH - 60)
   const back = box(seatW, backH, 70, fabric, 0, 0, 0, { map: weave, roughness: 0.95, radius: 30 })

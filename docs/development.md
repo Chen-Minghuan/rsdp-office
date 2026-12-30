@@ -62,7 +62,7 @@
 | 项目列表刷新回归 | 在 `frontend/` 执行 `pnpm e2e:project-refresh` | 先 `pnpm build`；脚本自起 `.output` 服务并拦截 API，验证确认/失效/新增楼层后阶段与进度刷新 |
 | 家具产品组合/上锁纯函数 | 在 `frontend/` 执行 `pnpm test:furniture-product-groups`、`pnpm test:furniture-product-locks` | Node 22.13+；验证组合/锁定集合规则、失效记录保留、组合刚体旋转/镜像与手动组回退 |
 | 家具选品角标全量回归 | 在 `frontend/` 执行 `pnpm e2e:furniture-selection-badges` | 先 `pnpm build`。直接读取家具注册表，检查选品勾、不透明主题浅紫底、18px 角标高度、动态组号、逐件选品、旋转、镜像、画布视角、缩放和图例。50% 缩放时核对密集排布的组号字形与相邻角标底色是否相交 |
-| Java 测试 | `mvn -f backend/pom.xml test` | Java/Maven 和测试依赖可用 |
+| Java 测试 | `mvn -f backend/pom.xml test` | Java/Maven 和测试依赖可用；`pom.xml` 要求 JDK 21，若环境变量 `JAVA_HOME` 仍指向 JDK 17 需先切到 JDK 21 再执行（否则类文件版本 65.0 报错、0 项运行） |
 | CAD 测试 | `dotnet test backend/cad-parser/tests/RsdpCadParser.Tests/RsdpCadParser.Tests.csproj` | 当前目标 `net7.0`；核对金样本是否实际存在 |
 | 差异检查 | `git diff --check`，检查相关文件差异 | 不混入无关、临时和生成文件 |
 | 文档检查 | 本地链接、命令、目标/现状及状态表一致性检查 | Markdown-only 变更适用 |

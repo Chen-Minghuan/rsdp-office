@@ -127,6 +127,35 @@ export interface ProductBundle {
   name: string
   revision: number
   items: BundleDisplayItem[]
+  personalFavorite?: boolean
+  projectFavoriteIds?: string[]
+}
+
+export type ProductBundleFavoriteScope = 'PERSONAL' | 'PROJECT'
+
+export interface ProductBundleFavoriteState {
+  bundleId: string
+  scope: ProductBundleFavoriteScope
+  projectId: string
+  selected: boolean
+}
+
+export type ProductBundleRenderStatus = 'EMPTY' | 'PREPARING' | 'SUBMITTING' | 'PENDING' | 'RUNNING' | 'POLLING' | 'DOWNLOAD_PENDING' | 'DOWNLOADING' | 'SUCCEEDED' | 'FAILED'
+
+export interface ProductBundleRender {
+  renderId: string
+  bundleId: string
+  bundleRevision: number
+  status: ProductBundleRenderStatus
+  clientChangeId: string
+  prompt: string
+  style: 'modern' | 'natural' | 'premium'
+  angle: 'perspective' | 'wide' | 'detail'
+  lighting: 'daylight' | 'warm' | 'soft'
+  imageUrl: string | null
+  errorMessage: string | null
+  stale: boolean
+  updatedAt: string | null
 }
 
 export interface ProposalConfirmation {

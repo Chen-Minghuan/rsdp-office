@@ -1,7 +1,7 @@
 # RECOG-004 图纸识别预检、提示词与非阻塞尺寸优化
 
-日期：2026-12-29  
-分支：`yxj/optimize-drawing`
+日期：2026-12-29
+原开发分支：`yxj/optimize-drawing`（交付分支 `yxj/vision-dimension-async`，已合并最新 `upstream/main`）
 
 ## 目标与范围
 

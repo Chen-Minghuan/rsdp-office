@@ -30,6 +30,15 @@ class FloorPlanJobServiceTest {
     private final QwenVisionClient qwen = mock(QwenVisionClient.class);
     private final FloorPlanDimensionService dimensions = mock(FloorPlanDimensionService.class);
 
+    private final CadParseClient cadParser = mock(CadParseClient.class);
+
+    private Path cadSource() throws Exception {
+        Path path = directory.resolve("floor1-saved.dwg");
+        Files.write(path, "cad-bytes".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        when(plans.beginCadBackground(any(), anyString(), anyString(), anyString()))
+            .thenReturn(new FloorPlanService.AnalysisWork("CAD-A", path, "floor1.dxf", "application/dxf"));
+        return path;
+    }
     private MockMultipartFile source() throws Exception {
         var bytes = new ByteArrayOutputStream();
         ImageIO.write(new BufferedImage(100, 80, BufferedImage.TYPE_INT_RGB), "png", bytes);
@@ -61,7 +70,7 @@ class FloorPlanJobServiceTest {
         }).when(plans).updateProgress(eq("A"), any());
         var executors = new VisionTaskExecutors();
         try {
-            var service = new FloorPlanJobService(plans, analyses, new VisionImagePreparer(new VisionProperties()), qwen, dimensions, executors, json);
+        var service = new FloorPlanJobService(plans, analyses, new VisionImagePreparer(new VisionProperties()), qwen, cadParser, dimensions, executors, json);
             assertEquals("A", service.start(file, "P", "source", "http://test", 1).get("analysisId"));
             assertTrue(entered.await(5, TimeUnit.SECONDS));
             verify(plans, never()).completeBackground(anyString(), any(), anyString());
@@ -81,7 +90,7 @@ class FloorPlanJobServiceTest {
         var executors = mock(VisionTaskExecutors.class);
         doAnswer(call -> { ((Runnable) call.getArgument(0)).run(); return null; }).when(executors).executeJob(any());
         when(qwen.recognizePrepared(any(), any())).thenThrow(new BusinessException("模型超时"));
-        var service = new FloorPlanJobService(plans, analyses, new VisionImagePreparer(new VisionProperties()), qwen, dimensions, executors, json);
+        var service = new FloorPlanJobService(plans, analyses, new VisionImagePreparer(new VisionProperties()), qwen, cadParser, dimensions, executors, json);
         service.start(file, "P", "source", "http://test", 1);
         var order = inOrder(plans);
         order.verify(plans).publishPreview(eq("A"), any(), anyString());
@@ -110,7 +119,7 @@ class FloorPlanJobServiceTest {
         }).when(plans).updateProgress(eq("A"), any());
         var executors = new VisionTaskExecutors();
         try {
-            var service = new FloorPlanJobService(plans, analyses, new VisionImagePreparer(new VisionProperties()), qwen, dimensions, executors, json);
+            var service = new FloorPlanJobService(plans, analyses, new VisionImagePreparer(new VisionProperties()), qwen, cadParser, dimensions, executors, json);
             service.start(file, "P", "source", "http://test", 1);
             assertTrue(dimensionEntered.await(5, TimeUnit.SECONDS));
             assertTrue(mainDone.await(5, TimeUnit.SECONDS));
@@ -132,7 +141,7 @@ class FloorPlanJobServiceTest {
         var executors = mock(VisionTaskExecutors.class);
         doAnswer(call -> { ((Runnable) call.getArgument(0)).run(); return null; }).when(executors).executeJob(any());
         when(executors.model(any())).thenThrow(new java.util.concurrent.RejectedExecutionException("模型队列满"));
-        var service = new FloorPlanJobService(plans, analyses, new VisionImagePreparer(new VisionProperties()), qwen, dimensions, executors, json);
+        var service = new FloorPlanJobService(plans, analyses, new VisionImagePreparer(new VisionProperties()), qwen, cadParser, dimensions, executors, json);
 
         service.start(file, "P", "source", "http://test", 1);
 
@@ -148,7 +157,7 @@ class FloorPlanJobServiceTest {
         var file = source();
         var executors = mock(VisionTaskExecutors.class);
         doThrow(new java.util.concurrent.RejectedExecutionException()).when(executors).executeJob(any());
-        var service = new FloorPlanJobService(plans, analyses, new VisionImagePreparer(new VisionProperties()), qwen, dimensions, executors, json);
+        var service = new FloorPlanJobService(plans, analyses, new VisionImagePreparer(new VisionProperties()), qwen, cadParser, dimensions, executors, json);
         service.start(file, "P", "source", "http://test", 1);
         verify(plans).failBackground(eq("A"), contains("繁忙"), any());
         var interrupted = new FloorPlanAnalysis();
@@ -161,5 +170,55 @@ class FloorPlanJobServiceTest {
         service.markInterruptedJobs();
         verify(plans).failBackground(eq("INTERRUPTED"), contains("服务重启"), argThat(value -> "FAILED".equals(value.path("stage").asText())));
         verify(plans, never()).failBackground(eq("LEGACY"), anyString(), any());
+    }
+
+    @Test
+    void cadTaskReturnsBeforeParserFinishesAndCompletesWithOriginalDxfName() throws Exception {
+        Path saved = cadSource();
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var done = new CountDownLatch(1);
+        when(cadParser.parse(any())).thenAnswer(call -> {
+            org.springframework.web.multipart.MultipartFile sent = call.getArgument(0);
+            assertEquals("cad", sent.getName());
+            assertEquals("floor1.dxf", sent.getOriginalFilename());
+            assertArrayEquals(Files.readAllBytes(saved), sent.getBytes());
+            entered.countDown();
+            assertTrue(release.await(5, TimeUnit.SECONDS));
+            return json.createObjectNode().put("geometrySource", "cad_geometry");
+        });
+        doAnswer(call -> {
+            if ("DONE".equals(((ObjectNode) call.getArgument(1)).path("stage").asText())) done.countDown();
+            return null;
+        }).when(plans).updateProgress(eq("CAD-A"), any());
+        var executors = new VisionTaskExecutors();
+        try {
+            var service = new FloorPlanJobService(plans, analyses, new VisionImagePreparer(new VisionProperties()), qwen, cadParser, dimensions, executors, json);
+            var file = new MockMultipartFile("cad", "floor1.dxf", "application/dxf", "cad-bytes".getBytes());
+            assertEquals("CAD-A", service.startCad(file, "FLOOR-1", "floor1.dxf", "http://test").get("analysisId"));
+            assertTrue(entered.await(5, TimeUnit.SECONDS));
+            verify(plans, never()).completeCadBackground(anyString(), any(), anyString());
+            release.countDown();
+            assertTrue(done.await(5, TimeUnit.SECONDS));
+            verify(plans).completeCadBackground(eq("CAD-A"), any(), eq("http://test"));
+            verify(plans, never()).completeBackground(anyString(), any(), anyString());
+        } finally { release.countDown(); executors.destroy(); }
+    }
+
+    @Test
+    void cadParserFailureAndRejectedQueueMarkCadTaskFailed() throws Exception {
+        cadSource();
+        var executors = mock(VisionTaskExecutors.class);
+        doAnswer(call -> { ((Runnable) call.getArgument(0)).run(); return null; }).when(executors).executeJob(any());
+        when(cadParser.parse(any())).thenThrow(new BusinessException("CAD 解析失败: 文件损坏"));
+        var service = new FloorPlanJobService(plans, analyses, new VisionImagePreparer(new VisionProperties()), qwen, cadParser, dimensions, executors, json);
+        var file = new MockMultipartFile("cad", "floor1.dwg", "application/octet-stream", new byte[10]);
+        service.startCad(file, "FLOOR-1", "floor1.dwg", "http://test");
+        verify(plans).failBackground(eq("CAD-A"), eq("CAD 解析失败: 文件损坏"), argThat(v -> "FAILED".equals(v.path("stage").asText())));
+        verify(plans, never()).completeCadBackground(anyString(), any(), anyString());
+
+        doThrow(new java.util.concurrent.RejectedExecutionException()).when(executors).executeJob(any());
+        service.startCad(file, "FLOOR-1", "floor1.dwg", "http://test");
+        verify(plans).failBackground(eq("CAD-A"), contains("繁忙"), any());
     }
 }

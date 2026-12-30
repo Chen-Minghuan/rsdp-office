@@ -168,3 +168,22 @@ export interface SpaceDocumentInspect {
 }
 
 export const DEFAULT_WORKSPACE_ID = 'OFFICE-PROJECT-001'
+
+export interface CanvasStructureSpace {
+  spaceId: string
+  zoneId: string | null
+  name: string
+  sortOrder: number
+  canvasZoneId: string | null
+  functionalZone: string | null
+}
+
+export interface CanvasStructureRestore {
+  expectedSpaces: CanvasStructureSpace[]
+  spaces: CanvasStructureSpace[]
+}
+
+export interface CanvasStructureChange {
+  previousSpaces: CanvasStructureSpace[]
+  currentSpaces: CanvasStructureSpace[]
+}

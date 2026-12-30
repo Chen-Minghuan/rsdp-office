@@ -46,11 +46,8 @@ class RenderFurnitureSpacingToolTest {
         assertTrue(spatial.spacingDescription().contains("边到边净距0 mm"));
         assertTrue(spatial.spacingDescription().contains("1000 mm"));
 
-        var physical = new RenderLayoutContext.Prepared(json.createObjectNode(), "");
-        for (var options : new RenderGenerationOptions[]{RenderGenerationOptions.baseline(),
-            RenderGenerationOptions.from("CONCISE_V11", "GUIDE_PLAN_PRODUCT", false, null, null)}) {
-            String prompt = RenderPromptCompiler.compile(scene, "现代", "", bindings, physical,
-                RenderProductReferences.Prepared.empty(), spatial, options);
+        for (var mode : new RenderPromptMode[]{RenderPromptMode.TECHNICAL, RenderPromptMode.CONCISE}) {
+            String prompt = RenderPromptCompilerTest.compileScene(scene, mode, "ISOMETRIC", "");
             assertTrue(prompt.contains(spatial.spacingDescription()));
         }
     }

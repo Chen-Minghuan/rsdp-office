@@ -37,6 +37,7 @@ public class OfficeFavoriteService {
     private final ProductQueryService productQueryService;
     private final OfficeFavoriteFolderMapper folderMapper;
     private final OfficeFavoriteItemMapper itemMapper;
+    private final OfficeFavoriteTagService favoriteTags;
 
     @Transactional
     public List<OfficeFavoriteFolderDto> listFolders(String rspuId) {
@@ -44,8 +45,7 @@ public class OfficeFavoriteService {
         ensureDefaultFolder(userId);
         List<OfficeFavoriteFolder> folders = folderMapper.selectList(new QueryWrapper<OfficeFavoriteFolder>()
             .eq("user_id", userId)
-            .orderByDesc("is_default")
-            .orderByAsc("created_at", "folder_id"));
+            .orderByAsc("sort_order", "created_at", "folder_id"));
         List<OfficeFavoriteItem> items = itemMapper.findByUserId(userId);
         Map<String, Long> counts = items.stream().collect(Collectors.groupingBy(
             OfficeFavoriteItem::getFolderId, Collectors.counting()));
@@ -80,6 +80,56 @@ public class OfficeFavoriteService {
             throw new BusinessException("收藏夹名称已存在", exception);
         }
         return new OfficeFavoriteFolderDto(folder.getFolderId(), folder.getName(), 0, false, false);
+    }
+
+    @Transactional
+    public void renameFolder(String folderId, String name) {
+        String userId = requireUserId();
+        OfficeFavoriteFolder folder = ownedFolder(folderId, userId);
+        String normalized = normalizeFolderName(name);
+        folder.setName(normalized);
+        folder.setUpdatedAt(LocalDateTime.now());
+        try {
+            folderMapper.updateById(folder);
+        } catch (DuplicateKeyException exception) {
+            throw new BusinessException("收藏夹名称已存在", exception);
+        }
+    }
+
+    @Transactional
+    public void reorderFolders(List<String> folderIds) {
+        String userId = requireUserId();
+        List<OfficeFavoriteFolder> existing = folderMapper.selectList(new QueryWrapper<OfficeFavoriteFolder>().eq("user_id", userId));
+        LinkedHashSet<String> ordered = new LinkedHashSet<>(folderIds == null ? List.of() : folderIds);
+        if (ordered.size() != existing.size() || (folderIds != null && ordered.size() != folderIds.size())
+            || !ordered.equals(existing.stream().map(OfficeFavoriteFolder::getFolderId).collect(Collectors.toSet()))) {
+            throw new BusinessException("收藏夹排序列表已变化，请刷新后重试");
+        }
+        int index = 0;
+        for (String folderId : ordered) {
+            OfficeFavoriteFolder folder = existing.stream().filter(item -> folderId.equals(item.getFolderId())).findFirst().orElseThrow();
+            folder.setSortOrder(index++);
+            folder.setUpdatedAt(LocalDateTime.now());
+            folderMapper.updateById(folder);
+        }
+    }
+
+    /** Shared validation for cross-type favorites such as product bundles. */
+    public List<String> requireOwnedFolderIds(List<String> folderIds) {
+        String userId = requireUserId();
+        if (folderIds == null) throw new BusinessException("收藏夹选择不能为空");
+        LinkedHashSet<String> selected = new LinkedHashSet<>();
+        for (String folderId : folderIds) {
+            if (!StringUtils.hasText(folderId)) throw new BusinessException("收藏夹不能为空");
+            selected.add(folderId);
+        }
+        List<String> requested = new ArrayList<>(selected);
+        List<OfficeFavoriteFolder> folders = requested.isEmpty() ? List.of() : folderMapper.selectBatchIds(requested);
+        if (folders.size() != requested.size()) throw new BusinessException("收藏夹不存在");
+        if (folders.stream().anyMatch(folder -> !userId.equals(folder.getUserId()))) {
+            throw new AccessDeniedException("无权使用其他用户的收藏夹");
+        }
+        return requested;
     }
 
     @Transactional
@@ -124,6 +174,7 @@ public class OfficeFavoriteService {
                 itemMapper.insertIgnore(folderId, rspuId);
             }
         }
+        if (requested.isEmpty()) favoriteTags.remove(OfficeFavoriteTagService.PRODUCT, rspuId);
     }
 
     public List<String> listFavoriteProductIds() {
@@ -179,8 +230,28 @@ public class OfficeFavoriteService {
         if (Boolean.TRUE.equals(folder.getDefaultFolder())) {
             throw new BusinessException("默认收藏夹不能删除");
         }
+        itemMapper.findByUserId(userId).stream()
+            .filter(item -> folderId.equals(item.getFolderId()))
+            .map(OfficeFavoriteItem::getRspuId).distinct().sorted()
+            .forEach(rspuId -> itemMapper.lockProduct(userId, rspuId));
         itemMapper.deleteByFolderId(folderId);
         folderMapper.deleteById(folderId);
+        favoriteTags.removeOrphanedProducts();
+    }
+
+    private OfficeFavoriteFolder ownedFolder(String folderId, String userId) {
+        if (!StringUtils.hasText(folderId)) throw new BusinessException("收藏夹不能为空");
+        OfficeFavoriteFolder folder = folderMapper.selectById(folderId);
+        if (folder == null) throw new BusinessException("收藏夹不存在");
+        if (!userId.equals(folder.getUserId())) throw new AccessDeniedException("无权使用其他用户的收藏夹");
+        return folder;
+    }
+
+    private String normalizeFolderName(String name) {
+        String normalized = name == null ? "" : name.trim();
+        if (normalized.isEmpty()) throw new BusinessException("收藏夹名称不能为空");
+        if (normalized.length() > 50) throw new BusinessException("收藏夹名称不能超过50个字符");
+        return normalized;
     }
 
     private OfficeFavoriteFolder ensureDefaultFolder(String userId) {

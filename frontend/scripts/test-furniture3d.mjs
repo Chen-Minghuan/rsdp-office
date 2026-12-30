@@ -11,15 +11,30 @@ async function moduleUrl(path, dependencies = {}) {
 
 const registry = await import(await moduleUrl('../app/utils/furniture3d/modelRegistry.ts'))
 const selection = await import(await moduleUrl('../app/utils/furniture3d/selection.ts'))
-const { furnitureKeyboardDelta } = await import(await moduleUrl('../app/utils/furniture3d/keyboard.ts'))
+const { furnitureKeyboardDelta, cameraKeyboardDelta } = await import(await moduleUrl('../app/utils/furniture3d/keyboard.ts'))
+const { cameraViewStorageKey, parseCameraViewSnapshot, serializeCameraViewSnapshot, cameraViewSnapshotKey } = await import(await moduleUrl('../app/utils/furniture3d/cameraView.ts'))
+const { cameraViewImageMatches, cameraViewImageStorageId } = await import(await moduleUrl('../app/utils/furniture3d/cameraViewImageStorage.ts'))
 const threeUrl = new URL('../node_modules/three/build/three.module.js', import.meta.url).href
 const roundedBoxUrl = new URL('../node_modules/three/examples/jsm/geometries/RoundedBoxGeometry.js', import.meta.url).href
 const procedural = await import(await moduleUrl('../app/utils/furniture3d/procedural.ts', {
   'three/addons/geometries/RoundedBoxGeometry.js': roundedBoxUrl, three: threeUrl,
   '../yDeskGeometry': await moduleUrl('../app/utils/yDeskGeometry.ts'),
   '../lPairDeskGeometry': await moduleUrl('../app/utils/lPairDeskGeometry.ts'),
+  '../manualFurniture': await moduleUrl('../app/utils/manualFurniture.ts', {
+    '~/utils/manualLayoutGeometry': await moduleUrl('../app/utils/manualLayoutGeometry.ts'),
+    './meetingFurnitureCatalog': await moduleUrl('../app/utils/meetingFurnitureCatalog.ts'),
+  }),
 }))
 const THREE = await import(threeUrl)
+const { visibleInstanceBoxes } = await import(await moduleUrl('../app/utils/furniture3d/captureInstanceProjection.ts', { three: threeUrl }))
+const mask = new Uint8Array(4 * 4 * 4)
+mask[0] = mask[4] = 1
+mask[60] = 2
+assert.deepEqual(visibleInstanceBoxes(mask, 4, 4, ['desk', 'chair', 'hidden']), [
+  { furnitureId: 'desk', visibility: 'VISIBLE', bbox1000: [0, 750, 500, 1000] },
+  { furnitureId: 'chair', visibility: 'VISIBLE', bbox1000: [750, 0, 1000, 250] },
+  { furnitureId: 'hidden', visibility: 'NOT_VISIBLE' },
+])
 const { buildWindowModel } = await import(await moduleUrl('../app/utils/furniture3d/windowModel.ts', { three: threeUrl }))
 const { buildDoorModel } = await import(await moduleUrl('../app/utils/furniture3d/doorModel.ts', { three: threeUrl }))
 const polygonUrl = new URL('../node_modules/polygon-clipping/dist/polygon-clipping.esm.js', import.meta.url).href
@@ -38,17 +53,33 @@ assert.equal(reconcileSelection('A', ['A', 'B']), 'A', '家具仍在则保持选
 assert.equal(reconcileSelection('A', ['B']), '', '家具删除后清空选中')
 assert.equal(reconcileSelection('A', []), '', '切换空间清空选中')
 
-// 方向键遵循相机地面方向；旋转视角后重新映射，默认/快移/微调都使用毫米。
-assert.deepEqual(furnitureKeyboardDelta({ key: 'ArrowRight' }, { x: 4, y: 3 }), { dx: 8, dy: 6 })
-assert.deepEqual(furnitureKeyboardDelta({ key: 'ArrowUp' }, { x: 4, y: 3 }), { dx: -6, dy: 8 })
-assert.deepEqual(furnitureKeyboardDelta({ key: 'ArrowDown', shiftKey: true }, { x: 4, y: 3 }), { dx: 60, dy: -80 })
-assert.deepEqual(furnitureKeyboardDelta({ key: 'ArrowLeft', altKey: true }, { x: 4, y: 3 }), { dx: -0.8, dy: -0.6 })
-assert.deepEqual(furnitureKeyboardDelta({ key: 'ArrowRight' }, { x: 0, y: 1 }), { dx: 0, dy: 10 }, '相机旋转 90°，屏幕向右对应另一设计轴')
-assert.equal(furnitureKeyboardDelta({ key: 'ArrowRight', ctrlKey: true }, { x: 1, y: 0 }), null)
-assert.equal(furnitureKeyboardDelta({ key: 'ArrowLeft', metaKey: true }, { x: 1, y: 0 }), null)
+// WASD 遵循相机地面方向；旋转视角后重新映射，默认/快移/微调都使用毫米。
+assert.deepEqual(furnitureKeyboardDelta({ key: 'd' }, { x: 4, y: 3 }), { dx: 8, dy: 6 })
+assert.deepEqual(furnitureKeyboardDelta({ key: 'w' }, { x: 4, y: 3 }), { dx: -6, dy: 8 })
+assert.deepEqual(furnitureKeyboardDelta({ key: 's', shiftKey: true }, { x: 4, y: 3 }), { dx: 60, dy: -80 })
+assert.deepEqual(furnitureKeyboardDelta({ key: 'a', altKey: true }, { x: 4, y: 3 }), { dx: -0.8, dy: -0.6 })
+assert.deepEqual(furnitureKeyboardDelta({ key: 'D' }, { x: 0, y: 1 }), { dx: 0, dy: 10 }, '相机旋转 90°，屏幕向右对应另一设计轴')
+assert.equal(furnitureKeyboardDelta({ key: 'd', ctrlKey: true }, { x: 1, y: 0 }), null)
+assert.equal(furnitureKeyboardDelta({ key: 'a', metaKey: true }, { x: 1, y: 0 }), null)
+assert.equal(furnitureKeyboardDelta({ key: 'ArrowRight' }, { x: 1, y: 0 }), null, '方向键不再移动家具')
 assert.equal(furnitureKeyboardDelta({ key: 'x' }, { x: 1, y: 0 }), null)
-assert.equal(furnitureKeyboardDelta({ key: 'ArrowRight' }, { x: 0, y: 0 }), null)
-assert.equal(furnitureKeyboardDelta({ key: 'ArrowRight' }, { x: NaN, y: 0 }), null)
+assert.equal(furnitureKeyboardDelta({ key: 'd' }, { x: 0, y: 0 }), null)
+assert.equal(furnitureKeyboardDelta({ key: 'd' }, { x: NaN, y: 0 }), null)
+
+// 视角导航沿用同一地面方向；相机步长独立于家具微调，且不响应 Ctrl/Command。
+assert.deepEqual(cameraKeyboardDelta({ key: 'd' }, { x: 4, y: 3 }), { dx: 80, dy: 60 })
+assert.deepEqual(cameraKeyboardDelta({ key: 'a' }, { x: 1, y: 0 }), { dx: -100, dy: 0 })
+assert.deepEqual(cameraKeyboardDelta({ key: 'w' }, { x: 1, y: 0 }), { dx: 0, dy: 100 })
+assert.deepEqual(cameraKeyboardDelta({ key: 's' }, { x: 1, y: 0 }), { dx: 0, dy: -100 })
+assert.deepEqual(cameraKeyboardDelta({ key: 'W', shiftKey: true }, { x: 4, y: 3 }), { dx: -300, dy: 400 }, 'Shift/W 大写键帽同样生效')
+assert.deepEqual(cameraKeyboardDelta({ key: 'a', altKey: true }, { x: 4, y: 3 }), { dx: -8, dy: -6 })
+assert.deepEqual(cameraKeyboardDelta({ key: 'd' }, { x: 0, y: 1 }), { dx: 0, dy: 100 }, '视角旋转 90° 后仍按画面向右平移')
+assert.equal(cameraKeyboardDelta({ key: 'd', ctrlKey: true }, { x: 1, y: 0 }), null)
+assert.equal(cameraKeyboardDelta({ key: 'a', metaKey: true }, { x: 1, y: 0 }), null)
+assert.equal(cameraKeyboardDelta({ key: 'ArrowRight' }, { x: 1, y: 0 }), null, '方向键不再平移视角')
+assert.equal(cameraKeyboardDelta({ key: 'x' }, { x: 1, y: 0 }), null)
+assert.equal(cameraKeyboardDelta({ key: 'd' }, { x: 0, y: 0 }), null)
+assert.equal(cameraKeyboardDelta({ key: 'd' }, { x: NaN, y: 0 }), null)
 
 // ---- 模型注册与解析回退链 ----
 clearFurnitureModelRegistry()
@@ -110,6 +141,9 @@ const verticalChairFootprint = footprintOf(verticalChair)
 assert.ok(verticalChairFootprint.w <= 650.01 && verticalChairFootprint.d <= 650.01 && verticalChairFootprint.minY >= -0.01, '垂直镜像不改变椅子占地或落地高度')
 assert.ok(verticalChairFootprint.box3.max.z > 650 / 2 - 130, '垂直镜像后靠背应翻到 +z 侧，而不是只移动椅位')
 
+const meetingVisitor = footprintOf(buildProceduralFurniture({ kind: 'chair', templateId: 'chair-meeting-visitor', w: 510, d: 540, heightMm: 850 }))
+assert.ok(meetingVisitor.box3.max.z > 540 / 2 - 80, 'S01 参考椅背须与线稿同向')
+assert.ok(meetingVisitor.box3.min.z > -540 / 2 + 60, 'S01 不保留通用椅背方向')
 const midBackChair = buildProceduralFurniture({ kind: 'chair', templateId: 'chair-meeting-mid-back', w: 620, d: 620, heightMm: 850 })
 const midBackFootprint = footprintOf(midBackChair)
 assert.ok(midBackFootprint.box3.max.z > 620 / 2 - 80, 'S04 靠背在 +z 侧，对应 2D 线稿上方')
@@ -306,4 +340,31 @@ for (const opensTo of [-1, 1]) {
   const bounds = new THREE.Box3().setFromObject(model)
   assert.ok(bounds.min.y >= -0.01 && bounds.max.y <= 2115, '推拉门落地且不超出门套高度')
 }
-console.log('PASS: 家具 3D 模型注册/解析回退/缩放 + 选中/拖动 + 示意模型占地/朝向/提亮 + 窗洞贯通/墙垛/窗楣/立体窗斜墙对齐 + 双开门/推拉门 3D 建模')
+
+// 产品画布视角持久化：键隔离、往返序列化与损坏数据容错
+assert.notEqual(cameraViewStorageKey('W1', 'Z1'), cameraViewStorageKey('W2', 'Z1'), '不同工作区视角键隔离')
+assert.notEqual(cameraViewStorageKey('W1', 'Z1'), cameraViewStorageKey('W1', 'Z2'), '不同空间视角键隔离')
+assert.equal(cameraViewStorageKey('', 'Z1'), cameraViewStorageKey('default', 'Z1'), '空工作区回退 default 命名空间')
+const snapshot = { position: [1200.5, 1600, -3400.25], target: [-200, 1380, -900] }
+const rawSnapshot = serializeCameraViewSnapshot(snapshot)
+assert.deepEqual(parseCameraViewSnapshot(rawSnapshot), snapshot, '视角序列化/解析往返保持位置与目标点')
+assert.equal(parseCameraViewSnapshot(null), null)
+assert.equal(parseCameraViewSnapshot('not-json'), null)
+assert.equal(parseCameraViewSnapshot('{"position":[0,1],"target":[0,0,0]}'), null, '坐标维度不足拒绝')
+assert.equal(parseCameraViewSnapshot('{"position":[0,"x",0],"target":[0,0,0]}'), null, '非数值坐标拒绝')
+assert.equal(parseCameraViewSnapshot('{"position":[1e12,0,0],"target":[0,0,0]}'), null, '超范围坐标拒绝')
+assert.equal(parseCameraViewSnapshot('{"position":[10,20,30],"target":[10,20,30]}'), null, '相机与目标重合拒绝')
+assert.equal(parseCameraViewSnapshot('{"position":[10,20,30],"target":[10,20,31]}'), null, '目标距离过近拒绝')
+
+// 视角截图仅在相同工作区/空间、布局与机位下复用，布局或机位变化即视为失效
+const viewImageRecord = { workspaceId: 'W1', zoneId: 'Z1', sceneKey: 'scene-a', cameraKey: cameraViewSnapshotKey(snapshot) }
+const viewImageExpected = { workspaceId: 'W1', zoneId: 'Z1', sceneKey: 'scene-a', camera: snapshot }
+assert.equal(cameraViewImageMatches(viewImageRecord, viewImageExpected, cameraViewSnapshotKey), true, '匹配的视角截图可复用')
+assert.equal(cameraViewImageMatches({ ...viewImageRecord, sceneKey: 'scene-b' }, viewImageExpected, cameraViewSnapshotKey), false, '布局变化后视角截图失效')
+assert.equal(cameraViewImageMatches(viewImageRecord, { ...viewImageExpected, camera: { ...snapshot, target: [0, 0, 0] } }, cameraViewSnapshotKey), false, '机位变化后视角截图失效')
+assert.equal(cameraViewImageMatches(viewImageRecord, { ...viewImageExpected, zoneId: 'Z2' }, cameraViewSnapshotKey), false, '跨空间不复用视角截图')
+assert.equal(cameraViewImageMatches(viewImageRecord, { ...viewImageExpected, workspaceId: 'W2' }, cameraViewSnapshotKey), false, '跨工作区不复用视角截图')
+assert.equal(cameraViewImageMatches({ ...viewImageRecord, workspaceId: 'default' }, { ...viewImageExpected, workspaceId: '' }, cameraViewSnapshotKey), true, '空工作区按 default 归一')
+assert.notEqual(cameraViewImageStorageId('W1', 'Z1'), cameraViewImageStorageId('W2', 'Z1'), '不同工作区视角截图键隔离')
+
+console.log('PASS: 家具 3D 模型注册/解析回退/缩放 + 选中/拖动 + 示意模型占地/朝向/提亮 + 窗洞贯通/墙垛/窗楣/立体窗斜墙对齐 + 双开门/推拉门 3D 建模 + 产品画布视角存储与截图匹配校验')

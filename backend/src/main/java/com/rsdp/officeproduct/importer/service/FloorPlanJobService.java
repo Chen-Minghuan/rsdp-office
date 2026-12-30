@@ -28,16 +28,16 @@ public class FloorPlanJobService {
     private final FloorPlanAnalysisMapper analyses;
     private final VisionImagePreparer images;
     private final QwenVisionClient qwen;
+    private final CadParseClient cadParser;
     private final FloorPlanDimensionService dimensions;
     private final VisionTaskExecutors executors;
     private final ObjectMapper json;
 
-    public Map<String, String> start(MultipartFile file, String projectId, String sourceName, String baseUrl, int page) {
-        // The source and task are committed before submission; never retain the servlet's temporary upload.
-        var work = plans.beginBackground(file, projectId, sourceName, baseUrl, page);
+    public Map<String, String> startCad(MultipartFile file, String projectId, String sourceName, String baseUrl) {
+        var work = plans.beginCadBackground(file, projectId, sourceName, baseUrl);
         var progress = new RecognitionProgress(json, value -> plans.updateProgress(work.analysisId(), value));
         progress.stage("QUEUED");
-        try { executors.executeJob(() -> run(work, baseUrl, page, progress)); }
+        try { executors.executeJob(() -> runCad(work, baseUrl, progress)); }
         catch (RuntimeException full) {
             progress.stage("FAILED");
             plans.failBackground(work.analysisId(), "识别任务繁忙，请稍后重试", progress.snapshot());
@@ -45,30 +45,67 @@ public class FloorPlanJobService {
         return Map.of("analysisId", work.analysisId(), "taskId", "TASK-" + work.analysisId());
     }
 
-    private void run(FloorPlanService.AnalysisWork work, String baseUrl, int page, RecognitionProgress progress) {
+    private void runCad(FloorPlanService.AnalysisWork work, String baseUrl, RecognitionProgress progress) {
+        try {
+            progress.stage("RECOGNIZING");
+            var raw = cadParser.parse(new StoredFile(work.sourceFile(), work.filename(), work.contentType(), "cad"));
+            progress.stage("SAVING");
+            plans.completeCadBackground(work.analysisId(), raw, baseUrl);
+            progress.stage("DONE");
+            log.info("CAD 图纸后台识别完成 analysisId={}", work.analysisId());
+        } catch (Exception failure) {
+            progress.stage("FAILED");
+            String message = failure instanceof BusinessException ? failure.getMessage() : "CAD 后台识别未完成，请重试";
+            plans.failBackground(work.analysisId(), message, progress.snapshot());
+            log.warn("CAD 图纸后台识别失败 analysisId={} type={} message={}", work.analysisId(), failure.getClass().getSimpleName(), failure.getMessage());
+        }
+    }
+
+    public Map<String, String> start(MultipartFile file, String projectId, String sourceName, String baseUrl, int page) {
+        return start(file, projectId, sourceName, baseUrl, page, null);
+    }
+
+    public Map<String, String> start(MultipartFile file, String projectId, String sourceName, String baseUrl, int page,
+                                     FloorPlanVisionClient.Model model) {
+        // The source and task are committed before submission; never retain the servlet's temporary upload.
+        var work = plans.beginBackground(file, projectId, sourceName, baseUrl, page);
+        var progress = new RecognitionProgress(json, value -> plans.updateProgress(work.analysisId(), value));
+        progress.stage("QUEUED");
+        try { executors.executeJob(() -> run(work, baseUrl, page, progress, model)); }
+        catch (RuntimeException full) {
+            progress.stage("FAILED");
+            plans.failBackground(work.analysisId(), "识别任务繁忙，请稍后重试", progress.snapshot());
+        }
+        return Map.of("analysisId", work.analysisId(), "taskId", "TASK-" + work.analysisId());
+    }
+
+    private void run(FloorPlanService.AnalysisWork work, String baseUrl, int page, RecognitionProgress progress,
+                     FloorPlanVisionClient.Model model) {
         java.util.concurrent.CompletableFuture<com.fasterxml.jackson.databind.JsonNode> dimensionTask = null;
         long dimensionStarted = 0;
         try {
             progress.stage("PREPARING");
             long started = System.nanoTime();
-            var preparation = images.prepareCached(new StoredFile(work.sourceFile(), work.filename(), work.contentType()), page);
+            var preparation = images.prepareCached(new StoredFile(work.sourceFile(), work.filename(), work.contentType(), "image"), page);
             progress.cacheHit(preparation.cacheHit());
             var image = preparation.image();
             ObjectNode raw = json.createObjectNode().put("imageSha256", image.imageSha256()).put("sourceSha256", image.sourceSha256());
             var bounds = raw.putObject("drawingBounds").put("minX", 0).put("minY", 0).put("maxX", image.width()).put("maxY", image.height());
             raw.putObject("preview").put("width", image.width()).put("height", image.height()).put("pngBase64", image.base64()).set("bounds", bounds.deepCopy());
             raw.putObject("unitResolution").put("canonicalUnit", "px").put("confirmed", false).put("pageNumber", image.pageNumber()).put("pageCount", image.pageCount());
+            if (model != null) raw.put("model", model.id());
             raw.set("processing", progress.snapshot());
             plans.publishPreview(work.analysisId(), raw, baseUrl);
             progress.completed("prepare", started);
-
             dimensionStarted = System.nanoTime();
             try {
-                dimensionTask = executors.model(() -> qwen.recognizeDimensions(image));
+                dimensionTask = executors.model(() -> model == null ? qwen.recognizeDimensions(image)
+                    : qwen.recognizeDimensions(image, model.id()));
             } catch (RuntimeException submissionFailure) {
                 log.warn("尺寸任务提交失败 analysisId={} type={}", work.analysisId(), submissionFailure.getClass().getSimpleName());
             }
-            ObjectNode result = (ObjectNode) qwen.recognizePrepared(image, progress);
+            ObjectNode result = (ObjectNode) (model == null ? qwen.recognizePrepared(image, progress)
+                : qwen.recognizePrepared(image, progress, model));
             progress.stage("SAVING");
             started = System.nanoTime();
             result.set("processing", progress.snapshot());
@@ -107,8 +144,8 @@ public class FloorPlanJobService {
         }
     }
 
-    private record StoredFile(Path path, String filename, String contentType) implements MultipartFile {
-        public String getName() { return "image"; }
+    private record StoredFile(Path path, String filename, String contentType, String fieldName) implements MultipartFile {
+        public String getName() { return fieldName; }
         public String getOriginalFilename() { return filename; }
         public String getContentType() { return contentType; }
         public boolean isEmpty() { return getSize() == 0; }

@@ -1738,10 +1738,13 @@ function selectCopiedFurniture(before: Set<string>) {
   selectedId.value = ids.length === 1 ? ids[0]! : null
 }
 
-function duplicateSelection() {
+async function duplicateSelection() {
   if (props.readOnly || mode.value !== 'design' || !store.designZoneId || !selectedFurnitureIds.value.length) return
   const before = new Set(store.objects.map(item => item.id))
-  const result = store.duplicateFurnitureGroup(selectedFurnitureIds.value, store.designZoneId)
+  const zoneId = store.designZoneId, floorId = store.workspaceId
+  const account = useAuth().storageScope.value
+  const result = await store.duplicateFurnitureGroup(selectedFurnitureIds.value, zoneId)
+  if (store.workspaceId !== floorId || store.designZoneId !== zoneId || useAuth().storageScope.value !== account) return
   report(result, result?.startsWith('已复制') ? 'warning' : 'error')
   if (!result || result.startsWith('已复制')) selectCopiedFurniture(before)
 }
@@ -1834,7 +1837,9 @@ async function pasteSelection() {
   if (!canvasWindow.value || !canPasteFurniture() || recognitionGuard.contextKey.value !== context
     || store.furnitureClipboard !== clipboard) return
   const before = new Set(store.objects.map(item => item.id))
-  const result = store.pasteFurnitureClipboard(zoneId)
+  const floorId = store.workspaceId, account = useAuth().storageScope.value
+  const result = await store.pasteFurnitureClipboard(zoneId)
+  if (store.workspaceId !== floorId || store.designZoneId !== zoneId || useAuth().storageScope.value !== account) return
   report(result, result?.startsWith('已粘贴') ? 'warning' : 'error')
   if (!result || result.startsWith('已粘贴')) selectCopiedFurniture(before)
 }
@@ -3909,7 +3914,7 @@ function onWindowBlur() {
 
 function onPolygonHistoryShortcut(e: KeyboardEvent) {
   if (!sketchActive.value || annotationLocked.value || !e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || e.key.toLowerCase() !== 'z') return
-  if (e.defaultPrevented || store.canvasCartBusy || props.updatingScheme || props.readOnly || document.querySelector('[aria-modal="true"], dialog:modal, [data-testid="white-model-preview"]')) return
+  if (e.defaultPrevented || store.canvasCartBusy || props.updatingScheme || props.readOnly || document.querySelector('[aria-modal="true"], dialog:modal')) return
   const target = e.target instanceof HTMLElement ? e.target : null
   if (target?.isContentEditable || target?.closest('input, textarea, select, [contenteditable], [role="textbox"], [role="combobox"], [role="spinbutton"]')) return
   // 工具栏在 window 冒泡阶段执行全局撤销；草稿 Ctrl+Z 须先拦截，只撤回上一个点。

@@ -1,3 +1,4 @@
+import type { CanvasStructureChange, CanvasStructureRestore } from '~/types/workspace'
 import type { ModuleRecommendation, ModuleRecommendationRequest, ModuleProductSelection, ModuleStyleRecommendationRequest } from '~/types/moduleRecommendation'
 import type { LayoutReferenceLegendHint, LayoutReferenceMark, LayoutReferenceSpaceContext } from '~/types/layoutPlanning'
 import type { OfficeObject, CartItem, CustomerComment, Product, ProjectFile, ProjectQuotationPreview, QuotationPricingMode, ProjectQuotationRecord, ProjectQuotationLatest, ProjectQuotationMatch, ConfirmQuotationRequest } from '~/types/office'
@@ -5,9 +6,10 @@ import type { CatalogBrowseFacets, CatalogBrowsePage, CatalogCapabilities, Catal
 import { FILTER_KEYS } from '~/utils/productFilter'
 import { localProductId } from '~/utils/catalogProductReference'
 import type { ProposalCsvTable } from '~/utils/proposalCsv'
-import type { FavoriteFolder, ProjectFavoriteState } from '~/types/favorites'
+import type { FavoriteFolder, FavoriteItemTags, FavoriteTagItemType, ProjectFavoriteState } from '~/types/favorites'
 import type { WorkspaceType } from '~/utils/workspaceType'
-import type { BundleItem, ProductBundle, ProposalConfirmation, RoomProductPreview, RoomSchemeResult, RoomSchemeSlots, RoomSchemeState, SchemeProductTargetPreview, SchemeSlot, SchemeVersion } from '~/types/productScheme'
+import type { RenderModelOptions } from '~/types/renderPreview'
+import type { BundleItem, ProductBundle, ProductBundleFavoriteScope, ProductBundleFavoriteState, ProductBundleRender, ProposalConfirmation, RoomProductPreview, RoomSchemeResult, RoomSchemeSlots, RoomSchemeState, SchemeProductTargetPreview, SchemeSlot, SchemeVersion } from '~/types/productScheme'
 import type { ProductCanvasContext } from '~/types/productCanvas'
 import type {
   LocalProductInput, LocalProductCatalogItem, LocalProductDetail, LocalProductWorkbookPreview,
@@ -221,13 +223,23 @@ export function useOfficeApi() {
     return store.workspaceId === floorId ? store.schemeToken : null
   }
 
-  async function recognizeLayoutReference(image: Blob, analysisId: string, revision: number, hints: LayoutReferenceLegendHint[] = [], spaceContext?: LayoutReferenceSpaceContext) {
+  async function listLayoutReferenceModels() {
+    const response = await $fetch<ApiResponse<{ defaultModel: string; models: string[]; source: string }>>(
+      apiUrl(`/api/v1/office/floors/${requireProjectId()}/layout-reference/models`),
+      { credentials: 'include' },
+    )
+    if (response.code !== 200) throw new Error(response.message || '获取参考图识别模型列表失败')
+    return response.data
+  }
+
+  async function recognizeLayoutReference(image: Blob, analysisId: string, revision: number, hints: LayoutReferenceLegendHint[] = [], spaceContext?: LayoutReferenceSpaceContext, model?: string) {
     const form = new FormData()
-    form.set('image', image, 'room.png')
+    form.set('image', image, image.type === 'image/jpeg' ? 'room.jpg' : 'room.png')
     form.set('analysisId', analysisId)
     form.set('revision', String(revision))
     if (hints.length) form.set('hints', JSON.stringify(hints))
     if (spaceContext) form.set('spaceContext', JSON.stringify(spaceContext))
+    if (model) form.set('model', model)
     const response = await $fetch<ApiResponse<LayoutReferenceMark[]>>(apiUrl(`/api/v1/office/floors/${requireProjectId()}/layout-reference/recognize`), {
       method: 'POST', body: form, credentials: 'include',
     })
@@ -235,9 +247,10 @@ export function useOfficeApi() {
     return response.data
   }
 
-  function layoutReferenceSource(analysisId: string, revision: number) {
-    return $fetch<Blob>(apiUrl(`/api/v1/office/floors/${requireProjectId()}/layout-reference/source`), {
-      query: { analysisId, revision }, credentials: 'include', responseType: 'blob',
+  async function layoutReferenceSource(analysisId: string, revision: number) {
+    const projectId = requireProjectId()
+    return $fetch<Blob>(apiUrl(`/api/v1/office/floors/${projectId}/layout-reference/source`), {
+      query: { analysisId, revision }, credentials: 'include', responseType: 'blob', cache: 'no-store',
     })
   }
 
@@ -265,6 +278,9 @@ export function useOfficeApi() {
     schemeToken?: string | null
     blank: boolean
     clearCart?: boolean
+    replaceStructureSpaces?: boolean
+    expectedStructureRevision?: number
+    restoreStructure?: CanvasStructureRestore
     expectedCanvasRevision?: number
     expectedCanvasVersion?: string
   }, workspaceId?: string): Promise<CanvasDto | null> {
@@ -289,11 +305,11 @@ export function useOfficeApi() {
   async function saveCanvasAndCart(floorId: string, canvas: Parameters<typeof saveCanvas>[0],
     previousCart: CartItem[], cart: CartItem[]) {
     const toDto = ({ id, productId, zoneId, zoneName, qty }: CartItem): CartDto => ({ lineId: id, productId, zoneId, zoneName, qty })
-    const result = await request<{ canvas: CanvasDto; cart: CartDto[] }>('PUT',
+    const result = await request<{ canvas: CanvasDto; cart: CartDto[]; structureChange?: CanvasStructureChange }>('PUT',
       `/api/v1/office/projects/${encodeURIComponent(floorId)}/canvas/cart-transaction`, {
         canvas, previousCart: previousCart.map(toDto), cart: cart.map(toDto),
       }, undefined, 15_000)
-    return { canvas: result.canvas, cart: result.cart.map(cartItem) }
+    return { ...result, cart: result.cart.map(cartItem) }
   }
 
   function saveCustomerComment(floorId: string, zoneId: string, payload: {
@@ -356,6 +372,53 @@ export function useOfficeApi() {
 
   function saveProductBundle(bundleId: string, payload: { name: string; revision: number; items: BundleItem[] }) {
     return request<ProductBundle>('PUT', `${bundlesPath}/${encodeURIComponent(bundleId)}`, payload)
+  }
+
+  function saveProductBundleFavorite(bundleId: string, payload: {
+    scope: ProductBundleFavoriteScope
+    projectId?: string
+    selected: boolean
+  }) {
+    return request<ProductBundleFavoriteState>('PUT', `${bundlesPath}/${encodeURIComponent(bundleId)}/favorite`, payload)
+  }
+
+  function normalizeProductBundleRender(render: ProductBundleRender) {
+    return { ...render, imageUrl: render.imageUrl ? apiUrl(render.imageUrl) : null }
+  }
+
+  function loadProductBundleRenderModels() {
+    return request<RenderModelOptions>('GET', `${bundlesPath}/render-models`)
+  }
+
+  async function loadProductBundleRender(bundleId: string) {
+    const render = await request<ProductBundleRender>('GET', `${bundlesPath}/${encodeURIComponent(bundleId)}/render`)
+    return normalizeProductBundleRender(render)
+  }
+
+  async function saveProductBundleRender(bundleId: string, payload: {
+    clientChangeId: string
+    bundleRevision: number
+    model: string
+    prompt: string
+    style: ProductBundleRender['style']
+    angle: ProductBundleRender['angle']
+    lighting: ProductBundleRender['lighting']
+  }) {
+    const render = await request<ProductBundleRender>('PUT', `${bundlesPath}/${encodeURIComponent(bundleId)}/render`, payload)
+    return normalizeProductBundleRender(render)
+  }
+
+  async function clearProductBundleRender(bundleId: string) {
+    const render = await request<ProductBundleRender>('DELETE', `${bundlesPath}/${encodeURIComponent(bundleId)}/render`)
+    return normalizeProductBundleRender(render)
+  }
+
+  function loadProductBundleFavoriteFolders(bundleId: string) {
+    return request<string[]>('GET', `${bundlesPath}/${encodeURIComponent(bundleId)}/favorite-folders`)
+  }
+
+  function saveProductBundleFavoriteFolders(bundleId: string, folderIds: string[]) {
+    return request<string[]>('PUT', `${bundlesPath}/${encodeURIComponent(bundleId)}/favorite-folders`, { folderIds })
   }
 
   function deleteProductBundle(bundleId: string, revision: number) {
@@ -422,10 +485,11 @@ export function useOfficeApi() {
     await request<void>('DELETE', `/api/v1/office/projects/${encodeURIComponent(targetFloorId)}/cart/${encodeURIComponent(lineId)}`, undefined, cartHeaders(targetFloorId, schemeToken))
   }
 
-  async function loadProducts(floorId: string): Promise<Product[]> {
-    const list = await request<ProductDto[]>('GET', `/api/v1/office/products?floorId=${encodeURIComponent(floorId)}`, undefined, undefined, 15_000)
+  async function loadProducts(floorId: string, selectedOnly = false): Promise<Product[]> {
+    const query = `floorId=${encodeURIComponent(floorId)}${selectedOnly ? '&selectedOnly=true' : ''}`
+    const list = await request<ProductDto[]>('GET', `/api/v1/office/products?${query}`, undefined, undefined, 15_000)
     // 已选公共规格可能只有报价摘要。保留已核验的项目单价，缺少的尺寸不能作为排版依据。
-    return list.filter(p => p.projectPriced || (p.widthCm != null && p.widthCm > 0 && p.depthCm != null && p.depthCm > 0
+    return list.filter(p => selectedOnly || p.projectPriced || (p.widthCm != null && p.widthCm > 0 && p.depthCm != null && p.depthCm > 0
       && (p.price > 0 || localProductId(p.rspuId || '')))).map((p) => ({
       id: p.id, rspuId: p.rspuId, variantId: p.variantId, widthMm: p.widthMm, depthMm: p.depthMm, heightMm: p.heightMm,
       colorPrimaryName: p.colorPrimaryName,
@@ -636,8 +700,25 @@ export function useOfficeApi() {
     await request<void>('PUT', `/api/v1/office/favorites/products/${encodeURIComponent(rspuId)}`, { folderIds })
   }
 
+  async function renameFavoriteFolder(folderId: string, name: string): Promise<void> {
+    await request<void>('PUT', `/api/v1/office/favorites/folders/${encodeURIComponent(folderId)}`, { name })
+  }
+
+  async function reorderFavoriteFolders(folderIds: string[]): Promise<void> {
+    await request<void>('PUT', '/api/v1/office/favorites/folders/order', { folderIds })
+  }
+
   async function deleteFavoriteFolder(folderId: string): Promise<void> {
     await request<void>('DELETE', `/api/v1/office/favorites/folders/${encodeURIComponent(folderId)}`)
+  }
+
+  function loadFavoriteTags(): Promise<FavoriteItemTags[]> {
+    return request<FavoriteItemTags[]>('GET', '/api/v1/office/favorites/tags')
+  }
+
+  function saveFavoriteTags(itemType: FavoriteTagItemType, itemId: string, tags: string[]): Promise<FavoriteItemTags> {
+    return request<FavoriteItemTags>('PUT',
+      `/api/v1/office/favorites/tags/${encodeURIComponent(itemType)}/${encodeURIComponent(itemId)}`, { tags })
   }
 
   async function loadFavoriteProductIds(): Promise<string[]> {
@@ -859,6 +940,7 @@ export function useOfficeApi() {
   }
 
   return {
+    listLayoutReferenceModels,
     recognizeLayoutReference,
     layoutReferenceSource,
     get projectId() { return selectedProjectId() },
@@ -876,7 +958,14 @@ export function useOfficeApi() {
     loadProposalConfirmation,
     confirmProposal,
     loadProductBundles,
+    loadProductBundleRenderModels,
     saveProductBundle,
+    saveProductBundleFavorite,
+    loadProductBundleRender,
+    saveProductBundleRender,
+    clearProductBundleRender,
+    loadProductBundleFavoriteFolders,
+    saveProductBundleFavoriteFolders,
     deleteProductBundle,
     confirmSpaceReview,
     confirmAllSpaceReviews,
@@ -911,9 +1000,13 @@ export function useOfficeApi() {
     loadFavoriteFolders,
     createFavoriteFolder,
     saveProductFavoriteFolders,
+    renameFavoriteFolder,
+    reorderFavoriteFolders,
     deleteFavoriteFolder,
     loadFavoriteProductIds,
     loadFavoriteItems,
+    loadFavoriteTags,
+    saveFavoriteTags,
     loadProjectFavoriteProductIds,
     loadProjectFavoriteItems,
     loadProjectFavorite,

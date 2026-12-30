@@ -6,12 +6,12 @@ import { convexPartsOverlap, footprintsOverlap, furnitureFootprintRings } from '
 type Point = [number, number]
 type Footprint = Pick<FurnitureObject, 'x' | 'y' | 'w' | 'h' | 'rotation' | 'furnitureTemplateId' | 'moduleSnapshot' | 'mirrorX' | 'mirrorY' | 'wingWidthMm'>
 const V_TABLE = 'table-meeting-video-v'
-const ROUND_TABLES = ['table-meeting-round', 'table-meeting-round-two']
+const ROUND_TABLES = ['table-meeting-round', 'table-meeting-round-two', 'table-conference-round', 'table-dining-round', 'coffee-round']
 
 const glyphId = (item: Footprint) => item.moduleSnapshot?.glyphTemplateId || item.furnitureTemplateId || ''
 
 function hasMeetingGeometry(id: string) {
-  return id.startsWith('chair-meeting-') || id.startsWith('table-meeting-') || id.startsWith('table-conference-')
+  return id.startsWith('chair-meeting-') || id.startsWith('table-meeting-') || id.startsWith('table-conference-') || ROUND_TABLES.includes(id)
 }
 
 /** Convex parts used for furniture-to-furniture checks. Ring openings remain reserved. */

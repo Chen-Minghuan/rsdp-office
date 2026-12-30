@@ -2,6 +2,7 @@ import type {
   FloorPlanAnalysisResponse,
   FloorPlanAnalyzeResponse,
   FloorPlanConfirmRequest,
+  FloorPlanModelOptions,
 } from '~/types/floorPlan'
 import { requestOfficeApi } from '~/composables/useOfficeApi'
 
@@ -13,6 +14,7 @@ export function useFloorPlanApi() {
     floorId: string
     sourceName?: string
     pageNumber?: number
+    modelId?: string
   }): Promise<FloorPlanAnalyzeResponse> {
     const formData = new FormData()
     if (params.image) formData.append('image', params.image)
@@ -21,7 +23,8 @@ export function useFloorPlanApi() {
     formData.append('projectId', params.floorId)
     if (params.sourceName) formData.append('sourceName', params.sourceName)
     if (params.pageNumber !== undefined) formData.append('pageNumber', String(params.pageNumber))
-    if (params.image) formData.append('background', 'true')
+    formData.append('background', 'true')
+    if (params.image && params.modelId) formData.append('modelId', params.modelId)
 
     return requestOfficeApi<FloorPlanAnalyzeResponse>('POST', '/api/v1/floor-plan/analyze', { body: formData })
   }
@@ -38,8 +41,13 @@ export function useFloorPlanApi() {
     return requestOfficeApi<FloorPlanAnalysisResponse>('PUT', `/api/v1/floor-plan/${analysisId}/rooms`, { body: request })
   }
 
+  function getModels(signal?: AbortSignal): Promise<FloorPlanModelOptions> {
+    return requestOfficeApi<FloorPlanModelOptions>('GET', '/api/v1/floor-plan/models', { signal })
+  }
+
   return {
     analyzeFloorPlan,
+    getModels,
     getFloorPlan,
     confirmFloorPlanRooms,
   }

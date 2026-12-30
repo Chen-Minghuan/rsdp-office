@@ -51,8 +51,9 @@ class RenderArchitecturalOpeningsTest {
         assertEquals("DOOR_CLEARANCE",result.manifest().get(1).path("kind").asText());assertEquals(3,result.manifest().get(1).path("wallIndex").asInt());
         assertEquals("ESTIMATED",result.manifest().get(1).path("heightSource").asText());
         var facts=RenderLayoutContext.measure(scene);assertTrue(facts.path("openingsKnown").asBoolean());assertEquals(2,facts.path("openings").size());
-        assertTrue(RenderLayoutContext.describe(facts).contains("必须保留在同一墙面"));assertFalse(RenderLayoutContext.describe(facts).contains("没有可靠依据的门窗"));
-        assertTrue(RenderLayoutContext.describe(facts).contains("成图按实体墙表现这些墙面"));
+        String description = RenderLayoutContext.describeArchitecture(facts, "图1");
+        assertTrue(description.contains("必须保留在同一墙面"));assertFalse(description.contains("没有可靠依据的门窗"));
+        assertFalse(description.contains("实体墙") || description.contains("剖视"));
         byte[] without=RenderSceneGuide.png(this.scene(),"ISOMETRIC"),with=RenderSceneGuide.png(scene,"ISOMETRIC");assertFalse(Arrays.equals(without,with));
         String example=System.getProperty("rsdp.render.openingsExample");if(example!=null) java.nio.file.Files.write(java.nio.file.Path.of(example),with);
     }
@@ -149,7 +150,7 @@ class RenderArchitecturalOpeningsTest {
         var scene=scene();door(scene,2000,1500);var result=RenderArchitecturalOpenings.from(scene);
         assertFalse(result.known());assertEquals("D1",result.unresolved().get(0).asText());assertEquals(1,result.unresolved().size());
         var facts=RenderLayoutContext.measure(scene);assertFalse(facts.path("openingsKnown").asBoolean());
-        assertTrue(RenderLayoutContext.describe(facts).contains("不得在任意墙面猜测补洞"));
+        assertTrue(RenderLayoutContext.describeArchitecture(facts, "图1").contains("不得在任意墙面猜测补洞"));
     }
 
     @Test void leavesWindowUnresolvedWhenItsMarkIsAwayFromTheWalls() {

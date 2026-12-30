@@ -17,6 +17,7 @@ public class OfficeFavoriteFolder {
     private String name;
     @TableField("is_default")
     private Boolean defaultFolder;
+    private int sortOrder;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 }

@@ -1,3 +1,4 @@
+import type { CanvasStructureChange, CanvasStructureRestore, SpaceStructure } from '~/types/workspace'
 import { defineStore } from 'pinia'
 import type { RoomSchemeResult, SchemeSlot } from '~/types/productScheme'
 import type {
@@ -78,7 +79,9 @@ import { mirrorFurnitureItemsWithProductGroups, rotateFurnitureItemsWithProductG
 import { planManualFurnitureGrowth, type ManualGrowthCombination, type ManualGrowthHandle, type ManualGrowthType } from '~/utils/manualFurnitureGrowth'
 import { rekeyAppliedProposalFurniture } from '~/utils/autoLayoutDeskGroups'
 import { hasSelectedProduct } from '~/utils/catalogSelection'
+import { isRenderPage } from '~/utils/projectBenchRoutes'
 import { createRoomLayoutClipboard, createRoomLayoutPreview, planRoomLayoutPaste, type RoomLayoutClipboard } from '~/utils/roomLayoutPaste'
+import { planFurnitureCopySelection } from '~/utils/furnitureCopySelection'
 import { applyFurnitureStyle, captureFurnitureStyle, furnitureStyleFootprintChanged, sameFurnitureStyle, type FurnitureStyleSnapshot } from '~/utils/furnitureStyle'
 import { furnitureLockedProblem } from '~/utils/furnitureLock'
 
@@ -173,7 +176,9 @@ let cartMutationQueue = Promise.resolve()
 const floorSyncQueues = new Map<string, Promise<void>>()
 let persistTimer: ReturnType<typeof setTimeout> | null = null
 const cartLineIdAliases = new Map<string, string>()
-const catalogRequests = new WeakMap<object, symbol>()
+type CatalogRequest = { key: string; promise: Promise<void>; changed?: boolean; newerPrices?: Product[] }
+type CatalogRequests = { full?: CatalogRequest; selected?: CatalogRequest }
+const catalogRequests = new WeakMap<object, CatalogRequests>()
 const canvasCartOperations = new WeakMap<object, Promise<boolean>>()
 
 function cancelScheduledPersist() {
@@ -288,6 +293,7 @@ interface OfficeState {
   panY: number
   products: Product[]
   catalogStatus: ProductCatalogStatus
+  selectedCatalog: { products: Product[]; status: ProductCatalogStatus } | null
   combos: ProductCombo[]
   apiReady: boolean
   loading: boolean
@@ -300,8 +306,8 @@ interface OfficeState {
   spaceTemplateDirty: boolean
   customModules: CustomOfficeModule[]
   furniturePlacement: OfficeFurniturePlacement | null
-  /** Session-only 家具复制快照；粘贴时生成新 ID，不保留商品选品。 */
-  furnitureClipboard: { zoneId: string; items: FurnitureObject[] } | null
+  /** Session-only 家具复制快照；粘贴时生成新 ID，保留有效商品选品并同步清单。 */
+  furnitureClipboard: { zoneId: string; items: FurnitureObject[]; cart?: CartItem[] } | null
   /** Session-only 单件家具样式快照；只包含约定样式字段，按楼层隔离，不随刷新保存。 */
   furnitureStyleClipboard: { floorId: string; sourceId: string; style: FurnitureStyleSnapshot } | null
   /** Session-only 房间家具方案：保留有效选品快照，跨房间粘贴由用户确认位置。 */
@@ -335,6 +341,7 @@ type ReviewGeometryEdit = {
   reviewAll?: boolean
 }
 type CanvasHistorySnapshot = Pick<CanvasHistoryState, 'objects' | 'blank' | 'floorPlan' | 'spaceTemplate' | 'cart'> & {
+  restoreStructure?: CanvasStructureRestore
   files?: ProjectFile[]
   traceDrawingId?: string
   trace?: ProjectFile['trace']
@@ -345,7 +352,7 @@ type CanvasSyncState = Pick<OfficeState, 'workspaceId' | 'schemeToken'>
 type CanvasSyncContext = CanvasSyncState & { storageScope: string }
 type RecognitionCommitResult =
   | { ok: true }
-  | { ok: false; error: string; conflict?: boolean; remoteBaseline?: string; confirmationRooms?: StoredRecognitionTask['confirmationRooms'] }
+  | { ok: false; error: string; conflict?: boolean; remoteBaseline?: string; expectedStructureRevision?: number; confirmationRooms?: StoredRecognitionTask['confirmationRooms'] }
 
 type SpaceReviewSource = 'MANUAL' | 'SYSTEM_AUTO'
 type ReviewApi = ReturnType<typeof useOfficeApi>
@@ -369,7 +376,7 @@ function isCanvasConflictError(error: unknown) {
   const candidate = error as { statusCode?: number; status?: number; data?: { code?: number; message?: string }; message?: string } | null
   if (candidate?.statusCode === 409 || candidate?.status === 409 || candidate?.data?.code === 409) return true
   const message = typeof candidate?.data?.message === 'string' ? candidate.data.message : candidate?.message || ''
-  return /画布已变化|画布或房间方案已变化|画布版本已过期/.test(message)
+  return /画布已变化|画布或房间方案已变化|画布版本已过期|空间结构已更新/.test(message)
 }
 
 function canvasSavePayload(state: OfficeState) {
@@ -490,6 +497,7 @@ function defaultState(): OfficeState {
     panY: 0,
     products: [],
     catalogStatus: 'idle',
+    selectedCatalog: null,
     combos: [],
     apiReady: false,
     loading: false,
@@ -559,7 +567,8 @@ function planFurnitureCopies(zone: ZoneObject, items: FurnitureObject[], existin
         ...item, x: item.x + dx, y: item.y + dy,
         layoutGroupId: undefined, layoutClusterId: undefined,
         mixedBundleId: undefined, layoutReference: undefined,
-        productId: '', productSelection: undefined, layoutConfirmed: false,
+        productSelection: item.productSelection ? JSON.parse(JSON.stringify(item.productSelection)) : undefined,
+        layoutConfirmed: false,
         locked: undefined,
       }
       if (furnitureChannelProblem(candidate, channelBlockers)
@@ -681,7 +690,7 @@ function loadLocalState(workspaceId: string): Partial<OfficeState> {
     } else if (workspaceId === LEGACY_WORKSPACE_ID && !authEnabled) {
       localStorage.removeItem(LEGACY_STORAGE_KEY)
     }
-    const { undoStack, redoStack, workspaceId: storedWorkspaceId, initialized, loading, apiReady, products, catalogStatus, canvasCartBusy, annotationLockedZoneId, ...rest } = parsed
+    const { undoStack, redoStack, workspaceId: storedWorkspaceId, initialized, loading, apiReady, products, catalogStatus, selectedCatalog, canvasCartBusy, annotationLockedZoneId, ...rest } = parsed
     return { ...rest, customModules: restoreCustomModules(rest.customModules), furniturePlacement: null, furnitureClipboard: null, furnitureStyleClipboard: null, roomLayoutClipboard: null, pendingRoomLayoutPaste: null, channelClipboard: null, channelPlacement: null, obstacleClipboard: null, obstaclePlacement: null }
   } catch {
     return {}
@@ -706,6 +715,13 @@ export const useOfficeStore = defineStore('office', {
   state: (): OfficeState => ({ ...defaultState(), initialized: false, loading: false, floorPlanLoading: false, syncState: 'idle', syncError: null }),
 
   getters: {
+    selectedProductIds(state): Set<string> {
+      const ids = new Set(state.cart.map(item => item.productId))
+      for (const item of state.objects) {
+        if (item.kind === 'furniture' && item.productId) ids.add(item.productId)
+      }
+      return ids
+    },
     drawingName: (state): string => state.files[0]?.name || state.floorPlan?.sourceName || '办公空间',
     canEditCurrentFloor: (state): boolean => canEditFloor(state.workspaceId),
     annotationsLockedForZone: state => (zoneId: string) =>
@@ -824,7 +840,7 @@ export const useOfficeStore = defineStore('office', {
       if (canEditFloor(workspaceId)) this.$patch(loadLocalState(workspaceId))
       this.loading = true
       const api = useOfficeApi()
-      void this.loadProductCatalog()
+      void this.loadProductCatalog(false, isRenderPage(useRouter().currentRoute.value))
       try {
         const [canvasResult, cart] = await Promise.all([
           api.loadCanvas().then(canvas => ({ available: true, canvas })).catch(() => ({ available: false, canvas: null })),
@@ -919,43 +935,106 @@ export const useOfficeStore = defineStore('office', {
       this.initialized = true
     },
 
-    async loadProductCatalog(reprice = false) {
+    loadProductCatalog(reprice = false, selectedOnly = false, changed = false): Promise<void> | undefined {
       const workspace = useWorkspaceStore()
       const floorId = this.workspaceId
       if (!floorId || workspace.currentFloorId !== floorId) return
-      if (!reprice && (this.catalogStatus === 'loading' || this.catalogStatus === 'ready')) return
-      const { storageScope } = useAuth()
-      const scope = storageScope.value
-      const token = Symbol()
-      catalogRequests.set(this, token)
-      // 清单后台核价时保留当前显示，等新价格到齐再替换，避免单价和小计闪成零。
-      const previous = reprice ? new Set(this.products) : null
-      if (!reprice || this.catalogStatus !== 'ready') this.catalogStatus = 'loading'
-      const isCurrent = () => catalogRequests.get(this) === token
-        && this.workspaceId === floorId && workspace.currentFloorId === floorId && storageScope.value === scope
-      try {
-        const products = await useOfficeApi().loadProducts(floorId)
-        if (!isCurrent()) return
+      const { storageScope, sessionGeneration } = useAuth()
+      const requestKey = () => JSON.stringify([storageScope.value, sessionGeneration.value, floorId])
+      const key = requestKey()
+      const kind = selectedOnly ? 'selected' : 'full'
+      const requests: CatalogRequests = catalogRequests.get(this) ?? {}
+      catalogRequests.set(this, requests)
+      const pending = requests[kind]
+      if (pending?.key === key) {
+        if (changed) pending.changed = true
+        return pending.promise
+      }
+      if (!selectedOnly && requests.selected?.key === key) {
+        const selected = requests.selected
+        return selected.promise.then(() => this.loadProductCatalog(reprice, false, changed))
+      }
+      if (!reprice && (this.catalogStatus === 'ready' || (selectedOnly && this.selectedCatalog?.status === 'ready'))) return
+      const previous = selectedOnly ? null : new Set(this.products)
+      const selectedAtStart = requests.selected
+      const fullAtStart = requests.full
+      const route = useRouter().currentRoute
+      if (selectedOnly) {
+        if (this.catalogStatus !== 'ready' && this.selectedCatalog?.status !== 'ready') {
+          this.selectedCatalog = { products: [], status: 'loading' }
+        }
+        if (reprice && requests.full) {
+          delete requests.full
+          if (this.catalogStatus === 'loading') this.catalogStatus = 'idle'
+        }
+      } else if (this.catalogStatus !== 'ready') {
+        this.catalogStatus = 'loading'
+      }
+      const isCurrent = () => catalogRequests.get(this) === requests && requests[kind] === request
+        && this.workspaceId === floorId && workspace.currentFloorId === floorId && requestKey() === key
+      const promise = useOfficeApi().loadProducts(floorId, selectedOnly).then(products => {
+        if (!isCurrent() || request.changed) return
+        if (selectedOnly) {
+          if (fullAtStart && requests.full === fullAtStart) fullAtStart.newerPrices = products
+          if (this.catalogStatus === 'ready') {
+            this.mergeSelectedPrices(products)
+            this.selectedCatalog = null
+          } else this.selectedCatalog = { products, status: 'ready' }
+          return
+        }
         const available = products.length || authEnabled ? products : SAMPLE_PRODUCTS
         const byId = new Map(available.map(product => [product.id, product]))
-        // 保留等待期间用户新选的、已经由后端核验过的商品。
         for (const product of this.products) {
           if (!previous?.has(product)) byId.set(product.id, product)
         }
+        if (selectedAtStart && requests.selected === selectedAtStart) delete requests.selected
         this.products = [...byId.values()]
+        if (request.newerPrices) this.mergeSelectedPrices(request.newerPrices)
         this.catalogStatus = 'ready'
-      } catch {
-        if (isCurrent()) {
-          if (reprice) this.products = []
+        this.selectedCatalog = null
+      }).catch(() => {
+        if (!isCurrent() || request.changed) return
+        if (selectedOnly) {
+          if (requests.full === fullAtStart) delete requests.full
+          this.$patch({ products: [], catalogStatus: requests.full ? 'loading' : 'idle', selectedCatalog: { products: [], status: 'error' } })
+        } else {
+          this.products = []
           this.catalogStatus = 'error'
+          if (!request.newerPrices && this.selectedCatalog?.status === 'ready') this.selectedCatalog = null
         }
-      }
+      }).finally(() => {
+        const repeat = request.changed && isCurrent()
+        if (requests[kind] === request) delete requests[kind]
+        if (repeat) void this.loadProductCatalog(true, isRenderPage(route.value))
+      })
+      const request: CatalogRequest = { key, promise }
+      requests[kind] = request
+      return promise
     },
 
-    refreshProductCatalog() {
+    mergeSelectedPrices(products: Product[]) {
+      const selected = this.selectedProductIds
+      const updates = new Map(products.filter(product => selected.has(product.id)).map(product => [product.id, product]))
+      const merged: Product[] = []
+      for (const product of this.products) {
+        if (!selected.has(product.id)) merged.push(product)
+        else {
+          const update = updates.get(product.id)
+          if (update) merged.push({ ...product, price: update.price, projectPriced: update.projectPriced })
+          updates.delete(product.id)
+        }
+      }
+      this.products = [...merged, ...updates.values()]
+    },
+
+    invalidateProductCatalog() {
       catalogRequests.delete(this)
-      this.$patch({ products: [], catalogStatus: 'idle' })
-      return this.loadProductCatalog()
+      this.$patch({ products: [], catalogStatus: 'idle', selectedCatalog: null })
+    },
+
+    refreshProductCatalog(selectedOnly = false) {
+      this.invalidateProductCatalog()
+      return this.loadProductCatalog(false, selectedOnly)
     },
 
     async refreshCanvasAfterStructureRename(floorId: string) {
@@ -995,13 +1074,14 @@ export const useOfficeStore = defineStore('office', {
         } catch { /* The floor-scoped local draft remains available when the remote save is unavailable. */ }
       }
       if (previous.storageScope !== useAuth().storageScope.value || this.workspaceId !== previous.workspaceId) return
+      catalogRequests.delete(this)
       this.$patch({ ...defaultState(), workspaceId })
       await this.init()
     },
 
     saveLocal() {
       if (typeof window === 'undefined' || !this.workspaceId || !canEditFloor(this.workspaceId)) return
-      const { furniturePlacement, furnitureClipboard, furnitureStyleClipboard, roomLayoutClipboard, pendingRoomLayoutPaste, channelClipboard, channelPlacement, obstacleClipboard, obstaclePlacement, syncState, syncError, canvasCartBusy, annotationLockedZoneId, lastManualFurnitureEdit, reviewFocusZoneId, pendingAutoConfirmAll, pendingAutoConfirmZoneIds, redoStack, products, catalogStatus, ...persisted } = this.$state
+      const { furniturePlacement, furnitureClipboard, furnitureStyleClipboard, roomLayoutClipboard, pendingRoomLayoutPaste, channelClipboard, channelPlacement, obstacleClipboard, obstaclePlacement, syncState, syncError, canvasCartBusy, annotationLockedZoneId, lastManualFurnitureEdit, reviewFocusZoneId, pendingAutoConfirmAll, pendingAutoConfirmZoneIds, redoStack, products, catalogStatus, selectedCatalog, ...persisted } = this.$state
       const trace = this.files[0]?.trace
       const payload = { ...persisted, floorPlan: trace?.id === this.floorPlan?.analysisId ? null : this.floorPlan, undoStack: [] }
       try {
@@ -1479,22 +1559,45 @@ export const useOfficeStore = defineStore('office', {
       const localRevision = this.canvasRevision
       const localBaseline = canvasSnapshotFingerprint(this)
       const localChanged = () => this.canvasRevision !== localRevision || canvasSnapshotFingerprint(this) !== localBaseline
+      const projectId = useWorkspaceStore().currentProjectId
+      const replaceStructure = task.overwriteZones === true || task.requiresConfirmation === true
       const api = useOfficeApi()
-      const [remote, cart] = await Promise.all([api.loadCanvas(floorId), api.loadCart(floorId)])
+      const remoteState = (readStructure: boolean) => Promise.all([
+        api.loadCanvas(floorId), api.loadCart(floorId),
+        readStructure ? useWorkspaceApi().getSpaceStructure(projectId) : Promise.resolve(null),
+      ])
+      const [remote, cart, structure] = await remoteState(replaceStructure)
       if (!current()) return { ok: false, error: '当前楼层或图纸已变化，请重新核对' }
       if (!remote || !recognitionTaskMatchesDrawing(task, remote.files[0])) {
         return { ok: false, error: '服务端图纸已变更或尚未保存，请核对当前图纸后重试' }
       }
       if (!remote.canvasVersion) return { ok: false, error: '无法核对服务端画布版本，请稍后重试' }
+      if (replaceStructure && !Number.isInteger(structure?.revision)) {
+        return { ok: false, error: '无法核对服务端空间结构版本，请稍后重试' }
+      }
 
+      const conflict = (canvas: typeof remote, currentCart: CartItem[], tree: SpaceStructure | null): RecognitionCommitResult => {
+        const floor = tree?.floors.find(item => item.floorId === floorId)
+        const pending = floor
+          ? [...floor.ungroupedSpaces, ...floor.zones.flatMap(zone => zone.spaces)].filter(space => !space.canvasZoneId) : []
+        return {
+          ok: false, conflict: true, remoteBaseline: canvasSnapshotFingerprint({ ...canvas, cart: currentCart }),
+          expectedStructureRevision: tree?.revision,
+          confirmationRooms: [
+            ...canvas.objects.flatMap(object => object.kind === 'zone' ? [{ name: object.name, locked: !!object.locked }] : []),
+            ...pending.map(space => ({ name: space.name + '（待画）', locked: false })),
+          ],
+          error: replaceStructure && tree?.revision !== task.expectedStructureRevision
+            ? '空间结构已更新，请核对本楼层空间后重新确认是否覆盖'
+            : '画布已被其他成员修改，请核对最新画布后重新确认是否覆盖',
+        }
+      }
       const baseline = canvasSnapshotFingerprint({ ...remote, cart })
-      const conflict = (): RecognitionCommitResult => ({
-        ok: false, conflict: true, remoteBaseline: baseline,
-        confirmationRooms: remote.objects.flatMap(object => object.kind === 'zone'
-          ? [{ name: object.name, locked: !!object.locked }] : []),
-        error: '画布已被其他成员修改，请核对最新画布后重新确认是否覆盖',
-      })
-      if (baseline !== task.overwriteBaseline || localChanged()) return conflict()
+      if (baseline !== task.overwriteBaseline || localChanged()
+        || (replaceStructure && structure?.revision !== task.expectedStructureRevision)) {
+        const tree = structure ?? await useWorkspaceApi().getSpaceStructure(projectId).catch(() => null)
+        return conflict(remote, cart, tree)
+      }
       if (remote.objects.some(object => object.kind === 'zone' && object.locked)) {
         return { ok: false, error: '存在已锁定空间，请先解锁后再清空' }
       }
@@ -1517,7 +1620,7 @@ export const useOfficeStore = defineStore('office', {
         ? await useFloorPlanApi().getFloorPlan(historyDrawing.analysisId).catch(() => null) : null
       const previousPlan = capturedPlan ?? (fetchedPlan && fetchedPlan.analysisId === historyDrawing.analysisId
         ? { ...fetchedPlan, sourceDrawingId: historyDrawing.drawingId } : null)
-      if (!current() || localChanged()) return conflict()
+      if (!current() || localChanged()) return conflict(remote, cart, structure)
       const plan = { ...source, sourceDrawingId: drawing.drawingId }
       const snapshot = canvasHistorySnapshot({
         objects: remote.objects, cart, files: previousFiles, blank: remote.blank,
@@ -1550,19 +1653,24 @@ export const useOfficeStore = defineStore('office', {
           spaceTemplate: null,
           cart: cart.filter(row => !row.zoneId || !existingZoneIds.has(row.zoneId)),
         }
-        return { target, recordHistory: () => {
-          pushHistorySnapshot(this.undoStack, { ...snapshot, atomicCart: true })
+        return { target, recordHistory: (change?: CanvasStructureChange) => {
+          pushHistorySnapshot(this.undoStack, { ...snapshot, atomicCart: true,
+            ...(change ? { restoreStructure: { expectedSpaces: change.currentSpaces, spaces: change.previousSpaces } } : {}),
+          })
           this.redoStack = []
         } }
       }, {
         forceOverview: true,
+        expectedStructureRevision: replaceStructure ? structure?.revision : undefined,
         remote: { revision: remote.revision, version: remote.canvasVersion, schemeToken: remote.schemeToken, cart },
         onError: error => { commitError = error },
       })
       if (!applied) {
-        if (changedLocally) return conflict()
-        if (isCanvasConflictError(commitError)) return {
-          ok: false, conflict: true, error: '画布已被其他成员修改，请核对最新画布后重新确认是否覆盖',
+        if (changedLocally) return conflict(remote, cart, structure)
+        if (isCanvasConflictError(commitError)) {
+          const fresh = await remoteState(true).catch(() => null)
+          if (fresh?.[0] && current()) return conflict(fresh[0], fresh[1], fresh[2])
+          return { ok: false, conflict: true, error: '画布或空间结构已更新，请核对后重新确认是否覆盖' }
         }
         return { ok: false, error: this.syncError || '清空空间并应用识别结果失败，请稍后重试' }
       }
@@ -1572,9 +1680,10 @@ export const useOfficeStore = defineStore('office', {
       return { ok: true }
     },
 
-    async commitCanvasCart(prepare: () => { target: CanvasHistorySnapshot; recordHistory: () => void } | null,
+    async commitCanvasCart(prepare: () => { target: CanvasHistorySnapshot; recordHistory: (change?: CanvasStructureChange) => void } | null,
       options: {
         forceOverview?: boolean
+        expectedStructureRevision?: number
         remote?: { revision: number; version: string; schemeToken: string | null; cart: CartItem[] }
         onError?: (error: unknown) => void
       } = {}) {
@@ -1608,6 +1717,9 @@ export const useOfficeStore = defineStore('office', {
         syncDrawingAnalysisId(files, target.floorPlan || tracePlanForFile(files[0]), target.objects.filter(item => item.kind === 'zone'))
         const result = await useOfficeApi().saveCanvasAndCart(context.workspaceId, {
           objects: target.objects, files, blank: target.blank, mode, designZoneId,
+          ...(options.expectedStructureRevision !== undefined
+            ? { replaceStructureSpaces: true, expectedStructureRevision: options.expectedStructureRevision } : {}),
+          ...(target.restoreStructure ? { restoreStructure: target.restoreStructure } : {}),
           revision, expectedCanvasRevision,
           expectedCanvasVersion: options.remote?.version,
           schemeToken: options.remote ? options.remote.schemeToken : context.schemeToken,
@@ -1621,7 +1733,7 @@ export const useOfficeStore = defineStore('office', {
           const comboId = comboIds.get(row.id)
           return comboId ? { ...row, comboId } : row
         })
-        recordHistory()
+        recordHistory(result.structureChange)
         this.applyCanvasHistory({ ...target, objects: result.canvas.objects, cart: committedCart })
         this.files = result.canvas.files
         this.canvasMode = result.canvas.mode
@@ -2293,34 +2405,81 @@ export const useOfficeStore = defineStore('office', {
       return warning ? `${mergedPair ? '已合并为对桌' : `已新增 ${unitText}`}；提示：${warning}，请现场复核` : null
     },
 
-    duplicateFurniture(id: string): string | null {
+    async duplicateFurniture(id: string): Promise<string | null> {
       const item = this.objects.find((object): object is FurnitureObject => object.kind === 'furniture' && object.id === id)
       return item ? this.duplicateFurnitureGroup([id], item.zoneId) : '所选家具无效'
     },
 
-    duplicateFurnitureGroup(ids: string[], zoneId: string): string | null {
-      if (!canEditFloor(this.workspaceId)) return '当前为只读查看模式'
-      const zone = this.zones.find(zone => zone.id === zoneId)
-      if (!zone) return '家具所属空间无效'
+    duplicateFurnitureGroup(ids: string[], zoneId: string): Promise<string | null> {
       const selected = new Set(ids)
-      const current = this.furnitureForZone(zoneId)
-      const items = current.filter(item => selected.has(item.id))
-      if (!items.length || items.length !== selected.size) return '所选家具无效'
-      const copies = planFurnitureCopies(zone, items, current)
-      if (typeof copies === 'string') return copies
-      const idFactory = (prefix: string) => {
-        let id = uid(prefix)
-        while (this.objects.some(object => object.id === id)) id = uid(prefix)
-        return id
-      }
-      const rekeyed = rekeyManualFurnitureCopies(prepareManualFurnitureCopies(copies, current), idFactory)
-      this.lastManualFurnitureEdit = { zoneId, at: Date.now() }
-      this.objectUpdate(() => {
-        this.objects.push(...rekeyed)
-        current.forEach(entry => { entry.layoutConfirmed = false })
+      return this.commitFurnitureCopies(zoneId, '复制', (zone, current) => {
+        const items = current.filter(item => selected.has(item.id))
+        if (!items.length || items.length !== selected.size) return '所选家具无效'
+        const copies = planFurnitureCopies(zone, items, current)
+        return typeof copies === 'string' ? copies : prepareManualFurnitureCopies(copies, current)
       })
-      const warning = officeFurnitureMoveWarning(zone, rekeyed)
-      return warning ? `已复制；提示：${warning}，请现场复核` : null
+    },
+
+    async commitFurnitureCopies(zoneId: string, action: '复制' | '粘贴',
+      prepare: (zone: ZoneObject, current: FurnitureObject[]) => FurnitureObject[] | string, sourceCart?: CartItem[],
+    ): Promise<string | null> {
+      if (!canEditFloor(this.workspaceId)) return '当前为只读查看模式'
+      if (this.canvasCartBusy) return '画布正在保存，请稍后重试'
+      let copiedIds: string[] = []
+      let selectedCount = 0
+      let warning = ''
+      let problem: string | null = null
+      const committed = await this.commitCanvasCart(() => {
+        const zone = this.zones.find(item => item.id === zoneId)
+        if (!zone || zone.locked) {
+          problem = zone ? `「${zone.name}」已锁定，请先解锁后再${action}家具` : '家具所属空间无效'
+          return null
+        }
+        const current = this.furnitureForZone(zoneId)
+        const proposed = prepare(zone, current)
+        if (typeof proposed === 'string') {
+          problem = proposed
+          return null
+        }
+        const snapshot = canvasHistorySnapshot(this)
+        const ids = new Set(snapshot.objects.map(item => item.id))
+        const idFactory = (prefix: string) => {
+          let id = uid(prefix)
+          while (ids.has(id)) id = uid(prefix)
+          ids.add(id)
+          return id
+        }
+        const copies = rekeyManualFurnitureCopies(proposed, idFactory)
+        const selection = planFurnitureCopySelection({
+          copies, zone, cart: snapshot.cart, sourceCart,
+          canvasRevision: Math.max(this.canvasRevision, this.savedCanvasRevision) + 1, idFactory: uid,
+        })
+        copiedIds = selection.copies.map(item => item.id)
+        selectedCount = selection.copiedSelectionCount + selection.skippedSelectionCount
+        warning = officeFurnitureMoveWarning(zone, selection.copies) || ''
+        const objects = snapshot.objects.map(item => item.kind === 'furniture' && item.zoneId === zoneId
+          ? { ...item, layoutConfirmed: false } : item)
+        return {
+          target: { ...snapshot, objects: [...objects, ...selection.copies], cart: selection.nextCart },
+          recordHistory: () => {
+            pushHistorySnapshot(this.undoStack, { ...snapshot, atomicCart: true })
+            this.redoStack = []
+          },
+        }
+      })
+      if (!committed) {
+        if (problem && this.canvasRevision > this.savedCanvasRevision) this.schedulePersist()
+        return problem || this.syncError || `${action}家具失败，请重试`
+      }
+      this.lastManualFurnitureEdit = { zoneId, at: Date.now() }
+      const retainedSelections = this.furnitureForZone(zoneId)
+        .filter(item => copiedIds.includes(item.id) && item.productId && item.productSelection?.cartLineId).length
+      const skipped = selectedCount - retainedSelections
+      const notes = [
+        skipped > 0 ? `${skipped} 件原选品已失效或无法沿用，请重新选品` : '',
+        warning ? `提示：${warning}，请现场复核` : '',
+      ].filter(Boolean)
+      return notes.length ? `已${action}；${notes.join('；')}` : null
     },
 
     zoneLockedProblem(zoneId: string, action = '修改'): string | null {
@@ -2505,7 +2664,11 @@ export const useOfficeStore = defineStore('office', {
       const items = current.filter(item => selected.has(item.id))
       if (!items.length || items.length !== selected.size) return false
       const copies = prepareManualFurnitureCopies(items, current)
-      this.furnitureClipboard = { zoneId, items: JSON.parse(JSON.stringify(copies)) as FurnitureObject[] }
+      this.furnitureClipboard = {
+        zoneId,
+        items: JSON.parse(JSON.stringify(copies)) as FurnitureObject[],
+        cart: JSON.parse(JSON.stringify(this.cart)) as CartItem[],
+      }
       this.channelClipboard = null
       this.channelPlacement = null
       return true
@@ -2519,26 +2682,13 @@ export const useOfficeStore = defineStore('office', {
       return typeof plan === 'string' ? plan : null
     },
 
-    pasteFurnitureClipboard(zoneId: string): string | null {
-      if (!canEditFloor(this.workspaceId)) return '当前为只读查看模式'
-      if (this.zoneLockedProblem(zoneId, '粘贴家具')) return '已锁定，请先解锁后再粘贴家具'
-      const zone = this.zones.find(zone => zone.id === zoneId)
-      const current = this.furnitureForZone(zoneId)
-      const plan = planFurnitureClipboardPaste(zoneId, this.furnitureClipboard, zone, current)
-      if (typeof plan === 'string') return plan
-      const idFactory = (prefix: string) => {
-        let id = uid(prefix)
-        while (this.objects.some(object => object.id === id)) id = uid(prefix)
-        return id
-      }
-      const copies = rekeyManualFurnitureCopies(plan.copies, idFactory)
-      this.lastManualFurnitureEdit = { zoneId, at: Date.now() }
-      this.objectUpdate(() => {
-        this.objects.push(...copies)
-        current.forEach(entry => { entry.layoutConfirmed = false })
-      })
-      const warning = officeFurnitureMoveWarning(plan.zone, copies)
-      return warning ? `已粘贴；提示：${warning}，请现场复核` : null
+    pasteFurnitureClipboard(zoneId: string): Promise<string | null> {
+      const clipboard = this.furnitureClipboard
+      return this.commitFurnitureCopies(zoneId, '粘贴', (zone, current) => {
+        if (this.furnitureClipboard !== clipboard) return '剪贴板内容已变化，请重新粘贴'
+        const plan = planFurnitureClipboardPaste(zoneId, clipboard, zone, current)
+        return typeof plan === 'string' ? plan : plan.copies
+      }, clipboard?.cart)
     },
 
     mirrorFurnitureGroup(ids: string[], zoneId: string, axis: 'x' | 'y' = 'x'): string | null {
@@ -2662,11 +2812,13 @@ export const useOfficeStore = defineStore('office', {
         return this.commitCanvasCart(() => {
           if (changesLockedAnnotations(this, target)) return null
           const inverse = canvasHistorySnapshot(this)
-          return { target, recordHistory: () => {
+          return { target, recordHistory: change => {
             from.pop()
-            pushHistorySnapshot(to, { ...inverse, atomicCart: true })
+            pushHistorySnapshot(to, { ...inverse, atomicCart: true,
+              ...(change ? { restoreStructure: { expectedSpaces: change.currentSpaces, spaces: change.previousSpaces } } : {}),
+            })
           } }
-        })
+        }, { forceOverview: !!target.restoreStructure })
       }
       const previousCart = this.cart.map(item => ({ ...item }))
       from.pop()

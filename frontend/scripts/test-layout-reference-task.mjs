@@ -64,14 +64,14 @@ const zone = {
   id: 'ZONE-1', x: 0, y: 0, w: 16000, h: 10000, reviewUnit: 'mm', mmPerSourceUnit: 1,
   polygon: [[0, 0], [16000, 0], [16000, 10000], [0, 10000]],
 }
-// 空间外扩仍被原图边界截断；大图最长边缩至 1600 px，世界毫米 crop 不随输出像素缩放。
+// 空间外扩仍被原图边界截断；大图最长边缩至 1280 px，世界毫米 crop 不随输出像素缩放。
 assert.deepEqual(layoutReferenceCropGeometry(plan, zone, 800, 500), {
   sourceX: 0, sourceY: 0, sourceWidth: 800, sourceHeight: 500, outputWidth: 800, outputHeight: 500,
   crop: { x: 0, y: 0, w: 16000, h: 10000 },
 })
 const resized = layoutReferenceCropGeometry(plan, zone, 8000, 5000)
-assert.equal(resized.outputWidth, 1600)
-assert.equal(resized.outputHeight, 1000)
+assert.equal(resized.outputWidth, 1280)
+assert.equal(resized.outputHeight, 800)
 assert.deepEqual(resized.crop, { x: 0, y: 0, w: 16000, h: 10000 })
 const partialZone = { ...zone, x: 1000, y: 1000, w: 14000, h: 8000, polygon: [[1000, 1000], [15000, 1000], [15000, 9000], [1000, 9000]] }
 const partial = layoutReferenceCropGeometry(plan, partialZone, 800, 500)
@@ -101,4 +101,4 @@ const otherRegion = { ...region, regionId: 'R2', polygonMm: [[8000, 0], [12000, 
 assert.notEqual(regionSignature([otherRegion]), regionSignature([region]))
 assert.equal(regionSignature([region, otherRegion]), regionSignature([otherRegion, region]))
 
-console.log('PASS: 参考识别任务键与快照、排版/来源签名、尺度上下文、120mm 裁图边距/边界截断/1600px 输出限制')
+console.log('PASS: 参考识别任务键与快照、排版/来源签名、尺度上下文、120mm 裁图边距/边界截断/1280px 输出限制')
