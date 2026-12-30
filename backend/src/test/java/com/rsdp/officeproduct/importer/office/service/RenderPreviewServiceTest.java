@@ -1363,7 +1363,7 @@ class RenderPreviewServiceTest {
         audit.putObject("composition").put("status","PASS");
         audit.putArray("items").addObject().put("furnitureReferenceId","F1").put("observedProductReferenceId","P1")
             .put("identityStatus","CONFIRMED").put("visibility","VISIBLE").set("resultBbox1000",json.readTree("[110,210,405,705]"));
-        var call = when(location.locate(any(),any(),any(),anyLong(),eq("studio")));
+        var call = when(location.locate(any(),any(),any(),anyLong(),eq("studio"),any()));
         if (scenario.equals("unavailable")) call.thenThrow(new BusinessException("视觉服务不可用"));
         else call.thenAnswer(invocation -> new RenderProductHotspotService(properties).resolve(invocation.getArgument(0), audit));
         if (scenario.equals("auditFailed")) when(productAudit.audit(any(),any(),anyList(),any(),any(),any(),eq(false))).thenThrow(new BusinessException("商品板缺失"));
@@ -1401,9 +1401,9 @@ class RenderPreviewServiceTest {
             var retry = service.get("PROJECT", id);
             assertEquals("product-hotspots-v1", retry.at("/productReferences/previousProductHotspots/version").asText());
             assertEquals("product-hotspots-v2", retry.at("/productReferences/productHotspots/version").asText());
-            verify(location, times(2)).locate(any(),any(),any(),anyLong(),eq("studio"));
+            verify(location, times(2)).locate(any(),any(),any(),anyLong(),eq("studio"),any());
             doAnswer(invocation -> RenderProductHotspotService.unavailable(invocation.getArgument(0), "TOKEN_LIMIT"))
-                .when(location).locate(any(),any(),any(),anyLong(),eq("studio"));
+                .when(location).locate(any(),any(),any(),anyLong(),eq("studio"),any());
             service.retryLocation("PROJECT", id);
             verify(visionTasks, times(2)).executeJob(task.capture());
             task.getValue().run();
@@ -1418,7 +1418,7 @@ class RenderPreviewServiceTest {
             records.get(id).setSnapshotJson(historical.toString());
             clearInvocations(visionTasks);
             doAnswer(invocation -> new RenderProductHotspotService(properties).resolve(invocation.getArgument(0), audit))
-                .when(location).locate(any(),any(),any(),anyLong(),eq("studio"));
+                .when(location).locate(any(),any(),any(),anyLong(),eq("studio"),any());
             service.retryLocation("PROJECT", id);
             verify(visionTasks).executeJob(task.capture());
             var late = task.getValue();

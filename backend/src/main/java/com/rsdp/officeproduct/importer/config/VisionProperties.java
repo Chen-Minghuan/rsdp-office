@@ -4,11 +4,27 @@ import lombok.Data;
 import lombok.ToString;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.stereotype.Component;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 
 @Data
 @Component
 @ConfigurationProperties(prefix = "rsdp.vision")
 public class VisionProperties {
+
+    private Map<String, List<ModelConfig>> models = new LinkedHashMap<>();
+
+    @Data
+    public static class ModelConfig {
+        private String modelId;
+        private String modelName;
+        private String modelLabel;
+        private String baseUrl;
+        @ToString.Exclude
+        private String apiKey;
+        private boolean enabled = true;
+    }
 
     /**
      * RSDP AI 图纸识别服务地址。

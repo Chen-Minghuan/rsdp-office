@@ -6,9 +6,9 @@ import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.rsdp.officeproduct.importer.config.RenderProperties;
 import com.rsdp.officeproduct.importer.office.service.RenderProductHotspotService.Box;
-import com.rsdp.officeproduct.importer.service.GeminiVisionClient;
-import com.rsdp.officeproduct.importer.service.GeminiVisionClient.LocationFailure;
-import com.rsdp.officeproduct.importer.service.GeminiVisionClient.Scope;
+import com.rsdp.officeproduct.importer.service.vision.VisionFailure;
+import com.rsdp.officeproduct.importer.service.vision.VisionModel;
+import com.rsdp.officeproduct.importer.service.vision.VisionRequest;
 import com.rsdp.officeproduct.importer.service.prompt.PromptResources;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -20,41 +20,63 @@ import java.util.*;
 @Service
 @Slf4j
 final class RenderProductLocationService {
-    private final GeminiVisionClient vision;
+    enum Scope {
+        VISION_FULL, VISION_REGION;
+
+        int maxTokens(int count) {
+            return this == VISION_FULL ? Math.clamp(8192L + count * 200L, 16384, 32768)
+                : Math.clamp(4096L + count * 200L, 8192, 16384);
+        }
+    }
+
+    private final RenderLocationModelResolver models;
     private final RenderProductHotspotService hotspots;
     private final RenderProperties.ProductHotspots limits;
 
-    RenderProductLocationService(GeminiVisionClient vision, RenderProductHotspotService hotspots, RenderProperties properties) {
-        this.vision = vision;
+    RenderProductLocationService(RenderLocationModelResolver models, RenderProductHotspotService hotspots, RenderProperties properties) {
+        this.models = models;
         this.hotspots = hotspots;
         limits = properties.getProductHotspots();
     }
 
-    ObjectNode locate(ObjectNode pending, byte[] image, byte[] guide, long deadline, String gatewayId) {
+    ObjectNode locate(ObjectNode pending, byte[] image, byte[] guide, long deadline, String renderId, JsonNode route) {
         var targets = pending.path("items");
         ObjectNode result;
+        VisionModel model;
         try {
-            result = hotspots.resolve(pending, request(gatewayId, targets, image, guide, Scope.VISION_FULL));
-        } catch (LocationFailure failure) {
+            model = models.resolve(renderId, route);
+            result = hotspots.resolve(pending, request(model, targets, image, guide, Scope.VISION_FULL));
+        } catch (VisionFailure failure) {
             result = RenderProductHotspotService.unavailable(pending, failure.report().path("reason").asText());
-            result.putArray("requests").add(failure.report());
+            result.putArray("requests").add(report(failure.report(), Scope.VISION_FULL, targets.size()));
             return result;
         }
         if (targets.size() >= limits.getDenseThreshold() && limits.getMaxRegionRequests() > 0) {
             var groups = regions(targets, result.path("items"));
-            if (!groups.isEmpty()) supplement(result, groups, image, guide, deadline, gatewayId);
+            if (!groups.isEmpty()) supplement(result, groups, image, guide, deadline, model);
         }
         log.info("Location raw={}, valid={}, recovered={}, located={}, candidates={}, reasons={}", result.get("rawBoxCount"),
             result.get("validBoxCount"), result.get("recoveredCount"), result.get("locatedCount"), result.get("candidateCount"), result.get("reasonCounts"));
         return result;
     }
 
-    private JsonNode request(String gatewayId, JsonNode targets, byte[] image, byte[] guide, Scope scope) {
+    private static ObjectNode report(ObjectNode diagnostics, Scope scope, int count) {
+        return diagnostics.deepCopy().put("source", scope.name()).put("targetCount", count).put("maxTokens", scope.maxTokens(count));
+    }
+
+    private JsonNode request(VisionModel model, JsonNode targets, byte[] image, byte[] guide, Scope scope) {
+        if (image == null || guide == null || image.length == 0 || guide.length == 0)
+            throw new VisionFailure("REQUEST_REJECTED", JsonNodeFactory.instance.objectNode());
         var manifest = JsonNodeFactory.instance.arrayNode();
         for (var item : targets) manifest.addObject().put("furnitureReferenceId", item.path("furnitureReferenceId").asText())
             .put("type", item.path("type").asText());
         var prompt = PromptResources.load("prompts/render/product-hotspots.md") + "\n本次目标清单：" + manifest;
-        return vision.locateProducts(gatewayId, prompt, List.of(image, guide), scope, targets.size());
+        var response = model.recognize(new VisionRequest(prompt, List.of(image, guide), scope.maxTokens(targets.size()), 0, limits.getReasoningEffort()));
+        var items = response.content().path("items");
+        if (!items.isArray()) throw new VisionFailure("INVALID_RESPONSE", response.diagnostics().deepCopy());
+        var raw = JsonNodeFactory.instance.objectNode().put("model", response.model()).put("providerRequestId", response.providerRequestId());
+        raw.set("items", items);
+        return raw.set("diagnostics", report(response.diagnostics(), scope, targets.size()));
     }
 
     private List<Map.Entry<Integer,ArrayNode>> regions(JsonNode targets, JsonNode items) {
@@ -84,7 +106,7 @@ final class RenderProductLocationService {
     }
 
     private void supplement(ObjectNode result, List<Map.Entry<Integer,ArrayNode>> groups, byte[] image, byte[] guide,
-                            long deadline, String gatewayId) {
+                            long deadline, VisionModel model) {
         try {
             var full = ImageIO.read(new ByteArrayInputStream(image));
             var labels = ImageIO.read(new ByteArrayInputStream(guide));
@@ -100,10 +122,10 @@ final class RenderProductLocationService {
                 var ids = report.putArray("targets");
                 targets.forEach(item -> ids.add(item.path("furnitureReferenceId")));
                 try {
-                    var raw = request(gatewayId, targets, crop.png(full), RenderLocationCrop.of(labels, region).png(labels), Scope.VISION_REGION);
+                    var raw = request(model, targets, crop.png(full), RenderLocationCrop.of(labels, region).png(labels), Scope.VISION_REGION);
                     hotspots.supplement(result, targets, raw, report, crop);
-                } catch (LocationFailure failure) {
-                    report.setAll(failure.report());
+                } catch (VisionFailure failure) {
+                    report.setAll(report(failure.report(), Scope.VISION_REGION, targets.size()));
                 } catch (IOException | RuntimeException failure) {
                     report.put("reason", "UNAVAILABLE");
                 }
