@@ -1,3 +1,5 @@
+2026-12-30 [RENDER-040 家具定位 Vision 模型接入](tasks/RENDER-040-vision-models.md) 已编码待验证（提交 `00f5f6fc` 加当前工作区评审修复）。整图、局部和历史重新定位可选择独立识图实例；留空保持旧网关规则。评审补齐了失败路径 `requests` 诊断（`modelId`/`reasoningEffort`/`elapsedMs` 及 `model` 回退请求名）并新增 5 项测试。JDK 21（需显式设置 `JAVA_HOME` 指向 JDK 21，本机默认 JDK 17 会导致 Maven 0 项运行）全量 1341 项，1189 通过、152 跳过、0 失败、0 错误；两份 Compose 五项定位环境变量传递验证通过。未调用真实模型，定位准确率待验收。
+
 2026-12-29 本地 `main` 合入 [PR #145](https://github.com/Chen-Minghuan/rsdp-office/pull/145) 的产品画布和统一生图。保留 [RECOG-016](tasks/RECOG-016-drawing-model-selection.md#2026-12-29-合并-pr-145) 图纸识别模型切换及共用网关配置。Java 打包、前端构建、识别与效果图模拟回归及独立 PostgreSQL 升级验证通过。白模与模拟冒烟在 PR 单独版本复现相同失败。前后端已重启并完成本机检查。
 
 2026-12-29 [RECOG-016 图纸识别统一网关](tasks/RECOG-016-drawing-model-selection.md)。图片/PDF 使用 PR #145 的 OpenAI 兼容网关。旧 Qwen 模型在网关返回 404，改用已验证的 Qwen4-Max。Gemini 4 Neon 和 GPT-6.2 Sol 保留，识别、尺寸和功能分区共用本次选择。Java、构建及识别专项通过，三个模型的 PNG 与 PDF 第 2 页隔离联调完成，真实项目图纸待验收。
