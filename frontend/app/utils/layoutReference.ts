@@ -1,5 +1,5 @@
 import type { FloorPlanAnalysisResponse } from '~/types/floorPlan'
-import type { LayoutReference, LayoutReferenceEditing, LayoutReferenceSpaceContext } from '~/types/layoutPlanning'
+import type { LayoutReference, LayoutReferenceEditing, LayoutReferenceMark, LayoutReferenceSpaceContext } from '~/types/layoutPlanning'
 import type { ZoneObject } from '~/types/office'
 import { canvasDrawingRect, canvasZoneBounds } from '~/utils/officeCanvasView'
 
@@ -65,7 +65,9 @@ export interface LayoutReferenceCropGeometry {
   crop: LayoutReference['crop']
 }
 
-/** 纯计算：空间外扩 120 mm，裁切到原图边界，输出最长边不超过 1600 px。 */
+export const LAYOUT_REFERENCE_MAX_EDGE_PX = 1280
+
+/** 纯计算：空间外扩 120 mm，裁切到原图边界，输出最长边不超过 1280 px。 */
 export function layoutReferenceCropGeometry(plan: FloorPlanAnalysisResponse, zone: ZoneObject, imageWidth: number, imageHeight: number): LayoutReferenceCropGeometry {
   const bounds = plan.previewBounds || plan.drawingBounds
   const scale = zone.mmPerSourceUnit
@@ -82,7 +84,7 @@ export function layoutReferenceCropGeometry(plan: FloorPlanAnalysisResponse, zon
   const y2 = Math.min(imageHeight, Math.ceil((zoneBounds.maxY + margin - top) / worldH * imageHeight))
   if (x2 <= x1 || y2 <= y1) throw new Error('当前空间不在底图范围内')
   const sourceWidth = x2 - x1, sourceHeight = y2 - y1
-  const resize = Math.min(1, 1600 / Math.max(sourceWidth, sourceHeight))
+  const resize = Math.min(1, LAYOUT_REFERENCE_MAX_EDGE_PX / Math.max(sourceWidth, sourceHeight))
   return {
     sourceX: x1,
     sourceY: y1,
@@ -113,8 +115,61 @@ export async function createLayoutReferenceCrop(plan: FloorPlanAnalysisResponse,
   if (!context) throw new Error('无法创建裁图画布')
   context.fillStyle = '#fff'
   context.fillRect(0, 0, canvas.width, canvas.height)
-  context.drawImage(image, geometry.sourceX, geometry.sourceY, geometry.sourceWidth, geometry.sourceHeight, 0, 0, canvas.width, canvas.height)
-  const upload = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/png'))
+  const polygon = zone.polygon
+  if (polygon && polygon.length >= 3) {
+    context.save()
+    context.beginPath()
+    polygon.forEach(([wx, wy], index) => {
+      const px = (wx - geometry.crop.x) / geometry.crop.w * geometry.outputWidth
+      const py = (wy - geometry.crop.y) / geometry.crop.h * geometry.outputHeight
+      if (index === 0) context.moveTo(px, py)
+      else context.lineTo(px, py)
+    })
+    context.closePath()
+    context.clip()
+    context.drawImage(image, geometry.sourceX, geometry.sourceY, geometry.sourceWidth, geometry.sourceHeight, 0, 0, canvas.width, canvas.height)
+    context.restore()
+  } else {
+    context.drawImage(image, geometry.sourceX, geometry.sourceY, geometry.sourceWidth, geometry.sourceHeight, 0, 0, canvas.width, canvas.height)
+  }
+  let upload = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.88))
+  if (!upload) upload = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/png'))
   if (!upload) throw new Error('无法生成裁图')
   return { upload, crop: geometry.crop }
+}
+
+/** 点到线段距离（用于房间多边形边界容差判断）。 */
+function pointToSegmentDistance(px: number, py: number, ax: number, ay: number, bx: number, by: number): number {
+  const dx = bx - ax, dy = by - ay
+  const lenSq = dx * dx + dy * dy
+  if (lenSq <= 1e-9) return Math.hypot(px - ax, py - ay)
+  const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq))
+  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy))
+}
+
+/** 射线法判断点是否在多边形内部或边界容差范围内（mm）。 */
+export function pointInsideLayoutPolygon(px: number, py: number, polygon: Array<[number, number]>, toleranceMm = 20): boolean {
+  if (polygon.length < 3) return true
+  let inside = false
+  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+    const [xi, yi] = polygon[i]!
+    const [xj, yj] = polygon[j]!
+    if (pointToSegmentDistance(px, py, xi, yi, xj, yj) <= toleranceMm) return true
+    const intersects = ((yi > py) !== (yj > py)) && (px < (xj - xi) * (py - yi) / (yj - yi) + xi)
+    if (intersects) inside = !inside
+  }
+  return inside
+}
+
+/** 过滤中心点落在当前房间多边形外的识别标记（防止 L 形外接矩形带入隔壁房间家具）。 */
+export function isLayoutReferenceMarkInsideZone(
+  mark: LayoutReferenceMark,
+  crop: LayoutReference['crop'],
+  zone: Pick<ZoneObject, 'polygon'>,
+): boolean {
+  const polygon = zone.polygon
+  if (!polygon || polygon.length < 3) return true
+  const cx = crop.x + (mark.x + mark.width / 2) * crop.w
+  const cy = crop.y + (mark.y + mark.depth / 2) * crop.h
+  return Number.isFinite(cx) && Number.isFinite(cy) && pointInsideLayoutPolygon(cx, cy, polygon, 20)
 }

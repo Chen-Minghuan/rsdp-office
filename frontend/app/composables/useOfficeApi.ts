@@ -18,6 +18,7 @@ import type {
 } from '~/types/local-products'
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8082'
+const layoutReferenceSourceCache = new Map<string, Blob>()
 
 interface ApiResponse<T> {
   code: number
@@ -222,13 +223,23 @@ export function useOfficeApi() {
     return store.workspaceId === floorId ? store.schemeToken : null
   }
 
-  async function recognizeLayoutReference(image: Blob, analysisId: string, revision: number, hints: LayoutReferenceLegendHint[] = [], spaceContext?: LayoutReferenceSpaceContext) {
+  async function listLayoutReferenceModels() {
+    const response = await $fetch<ApiResponse<{ defaultModel: string; models: string[]; source: string }>>(
+      apiUrl(`/api/v1/office/floors/${requireProjectId()}/layout-reference/models`),
+      { credentials: 'include' },
+    )
+    if (response.code !== 200) throw new Error(response.message || '获取参考图识别模型列表失败')
+    return response.data
+  }
+
+  async function recognizeLayoutReference(image: Blob, analysisId: string, revision: number, hints: LayoutReferenceLegendHint[] = [], spaceContext?: LayoutReferenceSpaceContext, model?: string) {
     const form = new FormData()
-    form.set('image', image, 'room.png')
+    form.set('image', image, image.type === 'image/jpeg' ? 'room.jpg' : 'room.png')
     form.set('analysisId', analysisId)
     form.set('revision', String(revision))
     if (hints.length) form.set('hints', JSON.stringify(hints))
     if (spaceContext) form.set('spaceContext', JSON.stringify(spaceContext))
+    if (model) form.set('model', model)
     const response = await $fetch<ApiResponse<LayoutReferenceMark[]>>(apiUrl(`/api/v1/office/floors/${requireProjectId()}/layout-reference/recognize`), {
       method: 'POST', body: form, credentials: 'include',
     })
@@ -236,10 +247,19 @@ export function useOfficeApi() {
     return response.data
   }
 
-  function layoutReferenceSource(analysisId: string, revision: number) {
-    return $fetch<Blob>(apiUrl(`/api/v1/office/floors/${requireProjectId()}/layout-reference/source`), {
+  async function layoutReferenceSource(analysisId: string, revision: number) {
+    const cacheKey = `${requireProjectId()}:${analysisId}:${revision}`
+    const cached = layoutReferenceSourceCache.get(cacheKey)
+    if (cached) return cached
+    const blob = await $fetch<Blob>(apiUrl(`/api/v1/office/floors/${requireProjectId()}/layout-reference/source`), {
       query: { analysisId, revision }, credentials: 'include', responseType: 'blob',
     })
+    if (layoutReferenceSourceCache.size >= 4) {
+      const oldestKey = layoutReferenceSourceCache.keys().next().value
+      if (oldestKey !== undefined) layoutReferenceSourceCache.delete(oldestKey)
+    }
+    layoutReferenceSourceCache.set(cacheKey, blob)
+    return blob
   }
 
   async function loadCanvas(floorId = requireProjectId()) {
@@ -864,6 +884,7 @@ export function useOfficeApi() {
   }
 
   return {
+    listLayoutReferenceModels,
     recognizeLayoutReference,
     layoutReferenceSource,
     get projectId() { return selectedProjectId() },

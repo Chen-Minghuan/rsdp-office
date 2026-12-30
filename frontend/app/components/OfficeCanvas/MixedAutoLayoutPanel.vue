@@ -3,9 +3,10 @@ import type { LayoutPreview, LayoutProposal, LayoutReference, LayoutReferenceEdi
 import type { ZoneObject } from '~/types/office'
 import { OFFICE_LAYOUT_SPACING } from '~/utils/officeAutoLayout'
 import { confirmedLayoutProblem, defaultLayoutPreferences } from '~/utils/layoutPlanning'
-import { mixedPlacementProblem, planMixedLayout, referenceLayoutSnapshot, referenceLegendHints, rotateReferenceSelection, deleteReferenceSelection, REFERENCE_TEMPLATES, MIXED_LAYOUT_CATEGORIES, MIXED_CATEGORY_IDS } from '~/utils/mixedLayout'
+import { mixedPlacementProblem, planMixedLayout, referenceLayoutSnapshot, referenceLegendHints, rotateReferenceSelection, mirrorReferenceSelection, deleteReferenceSelection, REFERENCE_TEMPLATES, MIXED_LAYOUT_CATEGORIES, MIXED_CATEGORY_IDS } from '~/utils/mixedLayout'
 import { AREA_PER_SEAT_HINT_M2, zoneNetAreaMm2 } from '~/utils/layoutWarnings'
-import { createLayoutReferenceCrop, cloneReferenceEditing, furnitureLayoutSignature, layoutReferenceSourceSignature, referenceSpaceContext } from '~/utils/layoutReference'
+import { createLayoutReferenceCrop, cloneReferenceEditing, furnitureLayoutSignature, isLayoutReferenceMarkInsideZone, layoutReferenceSourceSignature, referenceSpaceContext } from '~/utils/layoutReference'
+import { resolveReferenceMarkOverlaps } from '~/utils/layoutReferencePostProcess'
 import { furnitureById } from '~/utils/manualFurniture'
 import { zoneMeasurements } from '~/utils/spatial/review'
 import type { LayoutReferenceTask } from '~/stores/layoutReference'
@@ -35,7 +36,74 @@ const referenceStatus = ref('')
 const referenceProblem = ref('')
 const referenceClearOffered = ref(false)
 const clearConfirmation = shallowRef<ReferenceRunContext | null>(null)
+const liveTimerOrigin = ref<number | null>(null)
+const liveElapsedMs = ref(0)
+let liveTimerId: ReturnType<typeof setInterval> | null = null
+const liveElapsedText = computed(() => `${(liveElapsedMs.value / 1000).toFixed(1)} 秒`)
+
+function startLiveTimer(origin = Date.now()) {
+  if (liveTimerId !== null) clearInterval(liveTimerId)
+  liveTimerOrigin.value = origin
+  liveElapsedMs.value = Math.max(0, Date.now() - origin)
+  liveTimerId = setInterval(() => {
+    if (liveTimerOrigin.value == null) return
+    liveElapsedMs.value = Math.max(0, Date.now() - liveTimerOrigin.value)
+  }, 100)
+}
+
+function stopLiveTimer() {
+  if (liveTimerId !== null) {
+    clearInterval(liveTimerId)
+    liveTimerId = null
+  }
+  liveTimerOrigin.value = null
+}
+const REFERENCE_MODEL_STORAGE_KEY = 'rsdp-office-layout-reference-model'
+const referenceModels = ref<string[]>([])
+const referenceModelsSource = ref('')
+const selectedReferenceModel = ref('')
+const referenceModelsLoading = ref(false)
+const referenceModelsError = ref('')
 let disposed = false
+
+function readSavedReferenceModel() {
+  if (typeof localStorage === 'undefined') return ''
+  try { return localStorage.getItem(REFERENCE_MODEL_STORAGE_KEY) || '' } catch { return '' }
+}
+
+watch(selectedReferenceModel, (value) => {
+  if (typeof localStorage === 'undefined' || !value) return
+  try { localStorage.setItem(REFERENCE_MODEL_STORAGE_KEY, value) } catch { /* ignore storage errors */ }
+})
+
+async function loadReferenceModels() {
+  if (referenceModelsLoading.value || !store.workspaceId || isReadOnly.value) return
+  referenceModelsLoading.value = true
+  referenceModelsError.value = ''
+  try {
+    const res = await api.listLayoutReferenceModels()
+    if (disposed) return
+    referenceModels.value = res.models || []
+    referenceModelsSource.value = res.source || ''
+    const saved = selectedReferenceModel.value || readSavedReferenceModel()
+    if (saved && referenceModels.value.includes(saved)) {
+      selectedReferenceModel.value = saved
+    } else if (res.defaultModel && referenceModels.value.includes(res.defaultModel)) {
+      selectedReferenceModel.value = res.defaultModel
+    } else {
+      selectedReferenceModel.value = referenceModels.value[0] || res.defaultModel || ''
+    }
+  } catch (error) {
+    if (!disposed) {
+      referenceModelsError.value = error instanceof Error ? error.message : '加载模型列表失败'
+    }
+  } finally {
+    if (!disposed) referenceModelsLoading.value = false
+  }
+}
+
+onMounted(() => { void loadReferenceModels() })
+watch(() => store.workspaceId, () => { void loadReferenceModels() })
 const referenceTaskKey = computed(() => zone.value && plan.value
   ? referenceTasks.keyFor(zone.value.id, plan.value.analysisId, plan.value.analysisRevision || 1)
   : '')
@@ -51,6 +119,15 @@ const pendingReferenceCount = computed(() => referenceEditing.value?.marks.filte
 const referenceLabel = (id: string) => furnitureById.get(id)?.name || id
 const referenceRunning = computed(() => referenceTask.value?.status === 'running' && !referenceTask.value.dismissed)
 const referenceBusy = computed(() => referencePreparing.value || referenceRunning.value)
+watch([referenceBusy, () => referenceTask.value?.startedAt], ([busy, startedAt]) => {
+  if (busy) {
+    if (liveTimerOrigin.value == null || (startedAt != null && !referencePreparing.value)) {
+      startLiveTimer(startedAt ?? liveTimerOrigin.value ?? Date.now())
+    }
+  } else {
+    stopLiveTimer()
+  }
+}, { immediate: true })
 const referenceEntryProblem = computed(() => {
   const room = zone.value, currentPlan = plan.value
   if (!room || store.canvasMode !== 'design') return '请先进入要摆位的房间'
@@ -129,8 +206,38 @@ watch([() => referenceTask.value?.updatedAt, referenceTaskKey, () => referenceTa
   if (referenceEditing.value && activeReferenceTaskKey.value === referenceTaskKey.value) return
   openReferenceTask(record, referenceTaskKey.value)
 }, { immediate: true })
+let cachedReferenceCrop: { sourceSignature: string; upload: Blob; crop: LayoutReference['crop'] } | null = null
+let prefetchTimerId: ReturnType<typeof setTimeout> | null = null
+let prefetchIdleId: number | null = null
+function cancelSourcePrefetch() {
+  if (prefetchTimerId !== null) {
+    clearTimeout(prefetchTimerId)
+    prefetchTimerId = null
+  }
+  if (prefetchIdleId !== null && typeof cancelIdleCallback === 'function') {
+    cancelIdleCallback(prefetchIdleId)
+    prefetchIdleId = null
+  }
+}
+watch([() => zone.value?.id, () => plan.value?.analysisId, () => plan.value?.analysisRevision, isReadOnly, referenceEntryProblem], () => {
+  cancelSourcePrefetch()
+  const currentPlan = plan.value
+  if (disposed || isReadOnly.value || referenceEntryProblem.value || !currentPlan?.analysisId) return
+  const analysisId = currentPlan.analysisId
+  const revision = currentPlan.analysisRevision || 1
+  const run = () => {
+    prefetchTimerId = null
+    prefetchIdleId = null
+    if (disposed) return
+    void api.layoutReferenceSource(analysisId, revision).catch(() => {})
+  }
+  if (typeof requestIdleCallback === 'function') prefetchIdleId = requestIdleCallback(run, { timeout: 1500 })
+  else prefetchTimerId = setTimeout(run, 300)
+}, { immediate: true })
 onUnmounted(() => {
   disposed = true
+  cancelSourcePrefetch()
+  stopLiveTimer()
   notifications.dismissScope(notificationScope)
   syncReferenceDraft()
   referenceEditing.value = null
@@ -208,21 +315,40 @@ async function prepareReferenceRecognition(confirmedClear?: ReferenceRunContext)
     referenceProblem.value = '当前画布排版已变化，请重新确认后识别'
     return
   }
+  const clickStartedAt = Date.now()
+  startLiveTimer(clickStartedAt)
   referencePreparation.value = context
   referenceClearOffered.value = false
   referenceStatus.value = '正在读取当前空间底图…'
   referenceProblem.value = ''
   try {
-    const original = await api.layoutReferenceSource(context.analysisId, context.revision)
-    if (referencePreparation.value !== context || !referenceContextCurrent(context)) return
-    const { upload, crop } = await createLayoutReferenceCrop(currentPlan, room, original)
+    let upload: Blob
+    let crop: LayoutReference['crop']
+    if (cachedReferenceCrop && cachedReferenceCrop.sourceSignature === context.sourceSignature) {
+      upload = cachedReferenceCrop.upload
+      crop = cachedReferenceCrop.crop
+      console.info('[layout-reference] 复用已裁切底图缓存')
+    } else {
+      const fetchStartedAt = Date.now()
+      const original = await api.layoutReferenceSource(context.analysisId, context.revision)
+      const fetchMs = Math.max(0, Date.now() - fetchStartedAt)
+      if (referencePreparation.value !== context || !referenceContextCurrent(context)) return
+      referenceStatus.value = '正在裁切当前空间轮廓…'
+      const cropStartedAt = Date.now()
+      const cropped = await createLayoutReferenceCrop(currentPlan, room, original)
+      const cropMs = Math.max(0, Date.now() - cropStartedAt)
+      upload = cropped.upload
+      crop = cropped.crop
+      cachedReferenceCrop = { sourceSignature: context.sourceSignature, upload, crop }
+      console.info('[layout-reference] 准备阶段耗时', { fetchMs, cropMs, bytes: upload.size, mime: upload.type })
+    }
     if (referencePreparation.value !== context || !referenceContextCurrent(context)) return
     if (!referenceLayoutCurrent(context, !!confirmedClear)) {
       referenceProblem.value = '准备期间画布排版已变化，请重新确认后识别'
       referenceClearOffered.value = store.furnitureForZone(context.zoneId).length > 0
       return
     }
-    const hints = referenceLegendHints()
+    const hints = referenceLegendHints(props.categoryIds)
     const spaceContext = referenceSpaceContext(crop, zoneMeasurements(room)) ?? undefined
     if (confirmedClear && context.layoutSignature) store.clearFurniture(context.zoneId)
     const layoutSignature = furnitureLayoutSignature(store.furnitureForZone(context.zoneId))
@@ -235,9 +361,14 @@ async function prepareReferenceRecognition(confirmedClear?: ReferenceRunContext)
       editing: { zoneId: context.zoneId, crop, marks: [], selected: null, placement: null },
       sourceSignature: context.sourceSignature,
       layoutSignature,
-      isValid: mark => !!REFERENCE_TEMPLATES[mark.categoryId]?.includes(mark.templateId) && furnitureById.has(mark.templateId),
+      isValid: mark => !!REFERENCE_TEMPLATES[mark.categoryId]?.includes(mark.templateId)
+        && furnitureById.has(mark.templateId)
+        && isLayoutReferenceMarkInsideZone(mark, crop, room),
+      postProcess: marks => resolveReferenceMarkOverlaps(marks, crop, room),
       hints,
       spaceContext,
+      model: selectedReferenceModel.value || undefined,
+      startedAt: clickStartedAt,
     })
     referenceStatus.value = '正在识别裁图中的家具…'
     referencePreparation.value = null
@@ -323,9 +454,27 @@ function confirmReferenceSelection() {
   referenceProblem.value = ''
 }
 
-function rotateSelectedReference() {
+function confirmAllPendingReference() {
+  if (!referenceEditing.value) return
+  let changed = false
+  for (const mark of referenceEditing.value.marks) {
+    if (mark.confidence === 'low') {
+      mark.confidence = 'manual'
+      changed = true
+    }
+  }
+  if (changed) referenceProblem.value = ''
+}
+
+function rotateSelectedReference(angleDeg = 90) {
   if (!referenceEditing.value || !selectedReferenceMark.value) return
-  rotateReferenceSelection(referenceEditing.value)
+  rotateReferenceSelection(referenceEditing.value, angleDeg)
+  referenceProblem.value = ''
+}
+
+function mirrorSelectedReference() {
+  if (!referenceEditing.value || !selectedReferenceMark.value) return
+  mirrorReferenceSelection(referenceEditing.value)
   referenceProblem.value = ''
 }
 
@@ -449,10 +598,27 @@ async function apply() {
           <p v-else-if="preferences.objective === 'max-capacity'" class="text-[10px] leading-relaxed text-muted">探索当前硬约束下可容纳的工位上限（估计值，非核准容量）。</p>
         </div>
         <div v-if="!isReadOnly" class="border-t border-line pt-2">
-          <button type="button" data-testid="mixed-layout-reference" class="w-full border border-accent bg-accent px-2 py-1.5 text-[11px] font-semibold text-white hover:bg-accent-ink disabled:opacity-50" :disabled="!!referenceEntryProblem || referenceBusy || !!referenceEditing" @click="requestReference">{{ referenceEditing ? '参考草稿待应用' : referencePreparing ? '正在准备底图…' : referenceRunning ? '正在识别…' : '参考原图摆位' }}</button>
+          <div class="mb-2 space-y-1">
+            <div class="flex items-center justify-between gap-2 text-[10px] text-muted">
+              <label for="layout-reference-model-select">识别模型<span v-if="referenceModels.length" class="ml-1">({{ referenceModels.length }})</span></label>
+              <button type="button" class="underline decoration-dotted hover:text-accent-ink disabled:opacity-50" :disabled="referenceModelsLoading || referenceBusy" @click="loadReferenceModels">{{ referenceModelsLoading ? '检测中…' : '刷新' }}</button>
+            </div>
+            <select
+              id="layout-reference-model-select"
+              v-model="selectedReferenceModel"
+              data-testid="reference-model-select"
+              class="w-full rounded-none border border-line bg-white px-2 py-1 text-[11px] text-[#403a33] disabled:opacity-50"
+              :disabled="referenceBusy || referenceModelsLoading || !referenceModels.length"
+            >
+              <option v-if="!referenceModels.length" value="">{{ referenceModelsLoading ? '正在检测可用模型…' : '默认模型' }}</option>
+              <option v-for="modelId in referenceModels" :key="modelId" :value="modelId">{{ modelId }}</option>
+            </select>
+            <p v-if="referenceModelsError" class="text-[10px] text-[#a65e4c]">{{ referenceModelsError }}</p>
+          </div>
+          <button type="button" data-testid="mixed-layout-reference" class="w-full border border-accent bg-accent px-2 py-1.5 text-[11px] font-semibold text-white hover:bg-accent-ink disabled:opacity-50" :disabled="!!referenceEntryProblem || referenceBusy || !!referenceEditing" @click="requestReference">{{ referenceEditing ? '参考草稿待应用' : referencePreparing ? `正在准备底图… (${liveElapsedText})` : referenceRunning ? `正在识别… (${liveElapsedText})` : '参考原图摆位' }}</button>
           <button v-if="referenceBusy" type="button" data-testid="reference-cancel-recognize" class="mt-1 w-full border border-accent px-2 py-1 text-[11px] text-accent-ink hover:bg-accent-tint" @click="cancelRecognition">取消识别</button>
           <p v-if="referenceEntryProblem" class="mt-1 text-[10px] text-muted" role="status">{{ referenceEntryProblem }}</p>
-          <p v-if="referenceStatus" class="mt-1 text-[10px] text-muted" role="status" data-testid="reference-recognition-status">{{ referenceStatus }}</p>
+          <p v-if="referenceStatus" class="mt-1 text-[10px] text-muted" role="status" data-testid="reference-recognition-status">{{ referenceStatus }}<span v-if="referenceBusy" class="ml-1 tabular-nums" data-testid="reference-live-timer">已用时 {{ liveElapsedText }}</span></p>
           <p v-if="referenceProblem" class="mt-1 text-[10px] text-[#a65e4c]" role="status" data-testid="reference-recognition-problem">{{ referenceProblem }}</p>
           <div v-if="referenceClearOffered" class="mt-1">
             <button v-if="!clearConfirmation" type="button" data-testid="reference-clear-and-recognize" class="w-full border border-accent bg-accent-tint px-2 py-1.5 text-[11px] font-medium text-accent-ink disabled:opacity-50" :disabled="referenceBusy" @click="beginClearConfirmation">清空画布家具并继续识别</button>
@@ -468,17 +634,29 @@ async function apply() {
         </div>
         <div v-if="referenceEditing" class="space-y-2 border border-accent bg-accent-tint/40 p-2" data-testid="reference-draft-panel">
           <div>
-            <p class="font-semibold text-accent-ink">参考草稿 · 未应用</p>
+            <div class="flex items-center justify-between gap-2">
+              <p class="font-semibold text-accent-ink">参考草稿 · 未应用</p>
+              <button
+                v-if="pendingReferenceCount > 0"
+                type="button"
+                data-testid="reference-confirm-all"
+                class="shrink-0 border border-accent bg-white px-1.5 py-0.5 text-[10px] font-medium text-accent-ink hover:bg-accent-tint"
+                @click="confirmAllPendingReference"
+              >一键确认全部 ({{ pendingReferenceCount }})</button>
+            </div>
             <p class="mt-0.5 text-[10px] text-muted">共 {{ referenceEditing.marks.length }} 件 · <span data-testid="reference-pending-count">{{ pendingReferenceCount }}</span> 件待确认</p>
             <p class="mt-1 text-[10px] leading-relaxed text-muted">在画布上拖动家具调整位置；低可信项需逐项确认或删除，确认无冲突后再应用。</p>
           </div>
           <div v-for="(mark, index) in referenceEditing.marks" :key="index" class="border-t border-line pt-1.5">
             <button type="button" data-testid="reference-draft-mark" class="w-full px-1 py-1 text-left text-[11px] font-medium" :class="referenceEditing.selected === index ? 'bg-white text-accent-ink' : 'text-muted'" :aria-pressed="referenceEditing.selected === index" @click="referenceEditing.selected = index; referenceEditing.placement = null">
-              {{ referenceLabel(mark.templateId) }} · {{ mark.confidence === 'manual' ? '人工确认' : mark.confidence === 'low' ? '低可信，待确认' : '识别估计' }}
+              {{ referenceLabel(mark.templateId) }} · {{ mark.confidence === 'manual' ? '人工确认' : mark.confidence === 'low' ? '低可信，待确认' : '识别估计' }} · {{ Math.round(mark.rotation) }}°
             </button>
-            <div v-if="referenceEditing.selected === index" class="mt-1 flex gap-1 text-[10px]">
+            <div v-if="referenceEditing.selected === index" class="mt-1 flex flex-wrap gap-1 text-[10px]">
               <button v-if="mark.confidence === 'low'" type="button" data-testid="reference-confirm-selection" class="flex-1 border border-accent bg-white px-1.5 py-1 text-accent-ink" @click="confirmReferenceSelection">确认</button>
-              <button type="button" data-testid="reference-rotate-selection" class="flex-1 border border-line bg-white px-1.5 py-1" @click="rotateSelectedReference">旋转 90°</button>
+              <button type="button" data-testid="reference-rotate-minus-15" class="border border-line bg-white px-1.5 py-1" @click="rotateSelectedReference(-15)">-15°</button>
+              <button type="button" data-testid="reference-rotate-plus-15" class="border border-line bg-white px-1.5 py-1" @click="rotateSelectedReference(15)">+15°</button>
+              <button type="button" data-testid="reference-mirror-selection" class="border border-line bg-white px-1.5 py-1" @click="mirrorSelectedReference">镜像</button>
+              <button type="button" data-testid="reference-rotate-selection" class="flex-1 border border-line bg-white px-1.5 py-1" @click="rotateSelectedReference(90)">旋转 90°</button>
               <button type="button" data-testid="reference-delete-selection" class="flex-1 border border-line bg-white px-1.5 py-1 text-[#a65e4c]" @click="deleteSelectedReference">删除</button>
             </div>
           </div>

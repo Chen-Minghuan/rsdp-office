@@ -440,25 +440,60 @@ export function planMixedLayout(zone: ZoneObject, existing: FurnitureObject[], c
 
 
 export const REFERENCE_TEMPLATES: Record<string, string[]> = {
-  workstation: ['desk-straight', 'desk-l', 'desk-manager', 'desk-manager-l', 'desk-executive', 'desk-executive-l', 'chair-office', 'chair-executive'],
-  entry: ['cabinet-entry', 'cabinet-low', 'cabinet-high', 'cabinet-short'],
-  sofa: ['sofa-double', 'coffee-round', 'coffee-rect', 'chair-lounge'],
-  lounge: ['sofa-triple', 'chair-lounge', 'coffee-round', 'coffee-rect'],
-  meeting: ['table-conference-rect', 'chair-meeting', 'chair-meeting-mid-back'],
-  tea: ['table-tea-rect', 'chair-visitor'],
-  dining: ['table-dining-rect', 'chair-visitor'],
-  bar: ['counter-bar', 'chair-bar'],
-  leisure: ['table-game', 'chair-lounge', 'plant'],
+  workstation: [
+    'desk-straight', 'desk-pair', 'desk-four-hidden', 'desk-l', 'desk-l-pair', 'desk-y',
+    'desk-manager', 'desk-manager-double', 'desk-manager-l', 'desk-manager-side',
+    'desk-executive', 'desk-executive-l', 'chair-office', 'chair-executive',
+  ],
+  entry: ['cabinet-entry', 'cabinet-low', 'cabinet-high', 'cabinet-short', 'cabinet-mobile', 'cabinet-side', 'counter-straight', 'counter-l'],
+  sofa: ['sofa-meeting-single', 'sofa-double', 'sofa-triple', 'coffee-round', 'coffee-rect', 'coffee-meeting-side', 'chair-lounge'],
+  lounge: ['sofa-meeting-single', 'sofa-double', 'sofa-triple', 'chair-lounge', 'coffee-round', 'coffee-rect', 'coffee-meeting-side'],
+  meeting: [
+    'table-meeting-square', 'table-meeting-round-two', 'table-meeting-round',
+    'table-conference-four', 'table-conference-rect', 'table-conference-long',
+    'table-conference-round', 'table-conference-ring', 'table-conference-racetrack',
+    'table-meeting-boat-small', 'table-meeting-boat', 'table-meeting-video-pair',
+    'table-meeting-video-arc', 'table-meeting-video-v',
+    'table-meeting-training', 'table-meeting-training-single', 'table-meeting-training-trapezoid',
+    'podium-teacher', 'whiteboard', 'chair-meeting', 'chair-meeting-mid-back', 'chair-meeting-booth',
+  ],
+  tea: ['table-tea-rect', 'table-meeting-square', 'chair-visitor'],
+  dining: ['table-dining-rect', 'table-dining-round', 'table-meeting-square', 'chair-visitor'],
+  bar: ['counter-bar', 'counter-l', 'table-meeting-bar-high', 'table-meeting-wall-high', 'chair-bar'],
+  leisure: ['table-game', 'table-meeting-square', 'chair-lounge', 'plant'],
 }
 
-/** 识别提示词的图例描述：名称与参考尺寸作为语义锚点，与 REFERENCE_TEMPLATES 的可识别范围一致。 */
-export function referenceLegendHints(): LayoutReferenceLegendHint[] {
+/** 识别提示词的图例描述：名称与参考尺寸作为语义锚点，支持按空间分类裁剪以减少输入 token。 */
+export function referenceLegendHints(categoryIds?: string[]): LayoutReferenceLegendHint[] {
   const hints: LayoutReferenceLegendHint[] = []
+  const seen = new Set<string>()
+  const pushHint = (templateId: string, categoryId: string, name: string, widthMm: number, depthMm: number) => {
+    const key = `${categoryId}:${templateId}:${widthMm}x${depthMm}`
+    if (seen.has(key)) return
+    seen.add(key)
+    hints.push({ templateId, categoryId, name, widthMm, depthMm })
+  }
+  const matched = categoryIds?.length ? categoryIds.filter(id => id in REFERENCE_TEMPLATES) : []
+  const allowed = matched.length ? new Set(matched) : null
+  if (allowed) {
+    allowed.add('entry')
+    if (allowed.has('workstation')) allowed.add('sofa')
+  }
   for (const [categoryId, templateIds] of Object.entries(REFERENCE_TEMPLATES)) {
+    if (allowed && !allowed.has(categoryId)) continue
     for (const templateId of templateIds) {
       const item = furnitureById.get(templateId)
-      if (item) hints.push({ templateId, categoryId, name: item.name, widthMm: item.widthMm, depthMm: item.depthMm })
+      if (!item) continue
+      pushHint(templateId, categoryId, item.name, item.widthMm, item.depthMm)
+      if (templateId === 'desk-straight') {
+        pushHint(templateId, categoryId, item.name, 1400, 700)
+        pushHint(templateId, categoryId, item.name, 1600, 700)
+      }
     }
+  }
+  if (allowed && !allowed.has('leisure')) {
+    const plant = furnitureById.get('plant')
+    if (plant) pushHint('plant', 'leisure', plant.name, plant.widthMm, plant.depthMm)
   }
   return hints
 }
@@ -570,9 +605,12 @@ export function referenceFurniture(mark: LayoutReferenceMark, crop: LayoutRefere
   const footprintW = mark.width * crop.w, footprintH = mark.depth * crop.h
   if (!template || footprintW < 10 || footprintH < 10) return null
   const cx = crop.x + (mark.x + mark.width / 2) * crop.w, cy = crop.y + (mark.y + mark.depth / 2) * crop.h
+  const oblique = Math.abs(mark.rotation - Math.round(mark.rotation / 90) * 90) > 1e-6
   const [orthogonalW, orthogonalH] = mark.rotation % 180 === 0 ? [footprintW, footprintH] : [footprintH, footprintW]
-  const w = mark.localWidthMm && Number.isFinite(mark.localWidthMm) && mark.localWidthMm >= 10 ? mark.localWidthMm : orthogonalW
-  const h = mark.localDepthMm && Number.isFinite(mark.localDepthMm) && mark.localDepthMm >= 10 ? mark.localDepthMm : orthogonalH
+  const w = mark.localWidthMm && Number.isFinite(mark.localWidthMm) && mark.localWidthMm >= 10
+    ? mark.localWidthMm : (oblique ? template.widthMm : orthogonalW)
+  const h = mark.localDepthMm && Number.isFinite(mark.localDepthMm) && mark.localDepthMm >= 10
+    ? mark.localDepthMm : (oblique ? template.depthMm : orthogonalH)
   return {
     id, kind: 'furniture', x: cx - w / 2, y: cy - h / 2, w, h, rotation: mark.rotation, mirrorX: mark.mirrorX, zoneId,
     productId: '', furnitureTemplateId: template.id, label: template.name, heightMm: template.heightMm,
