@@ -28,6 +28,7 @@ public class FloorPlanJobService {
     private final FloorPlanAnalysisMapper analyses;
     private final VisionImagePreparer images;
     private final QwenVisionClient qwen;
+    private final FloorPlanDimensionService dimensions;
     private final VisionTaskExecutors executors;
     private final ObjectMapper json;
 
@@ -45,6 +46,8 @@ public class FloorPlanJobService {
     }
 
     private void run(FloorPlanService.AnalysisWork work, String baseUrl, int page, RecognitionProgress progress) {
+        java.util.concurrent.CompletableFuture<com.fasterxml.jackson.databind.JsonNode> dimensionTask = null;
+        long dimensionStarted = 0;
         try {
             progress.stage("PREPARING");
             long started = System.nanoTime();
@@ -58,7 +61,13 @@ public class FloorPlanJobService {
             raw.set("processing", progress.snapshot());
             plans.publishPreview(work.analysisId(), raw, baseUrl);
             progress.completed("prepare", started);
-            // The preview is durable and pollable before either model request finishes.
+
+            dimensionStarted = System.nanoTime();
+            try {
+                dimensionTask = executors.model(() -> qwen.recognizeDimensions(image));
+            } catch (RuntimeException submissionFailure) {
+                log.warn("尺寸任务提交失败 analysisId={} type={}", work.analysisId(), submissionFailure.getClass().getSimpleName());
+            }
             ObjectNode result = (ObjectNode) qwen.recognizePrepared(image, progress);
             progress.stage("SAVING");
             started = System.nanoTime();
@@ -66,8 +75,18 @@ public class FloorPlanJobService {
             plans.completeBackground(work.analysisId(), result, baseUrl);
             progress.completed("save", started);
             progress.stage("DONE");
-            log.info("图纸识别完成 analysisId={} processing={}", work.analysisId(), progress.snapshot());
+            log.info("空间草稿识别完成 analysisId={} processing={}", work.analysisId(), progress.snapshot());
+            try {
+                if (dimensionTask == null) throw new BusinessException("尺寸任务未能提交");
+                var dimensionResult = dimensionTask.join();
+                dimensions.completeBackground(work.analysisId(), 1, dimensionResult);
+                progress.supplement("dimensions", "READY", dimensionStarted);
+            } catch (Exception dimensionFailure) {
+                progress.supplement("dimensions", "FAILED", dimensionStarted);
+                log.warn("尺寸补充未完成 analysisId={} type={}", work.analysisId(), dimensionFailure.getClass().getSimpleName());
+            }
         } catch (Exception failure) {
+            if (dimensionTask != null) dimensionTask.cancel(true);
             progress.stage("FAILED");
             String message = failure instanceof BusinessException ? failure.getMessage() : "后台识别未完成，请重试";
             plans.failBackground(work.analysisId(), message, progress.snapshot());

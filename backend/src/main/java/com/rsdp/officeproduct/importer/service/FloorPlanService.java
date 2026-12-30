@@ -438,6 +438,7 @@ public class FloorPlanService {
 
     private void applyFunctionalZones(JsonNode rawResult) {
         if (!(rawResult instanceof ObjectNode root)) return;
+        long functionalZoneStarted = System.nanoTime();
         ArrayNode rooms = root.path("rooms").isArray() ? (ArrayNode) root.path("rooms") : null;
         if (rooms != null && !rooms.isEmpty()) {
             List<SpaceFunctionalZoneClassifier.RoomBrief> briefs = new ArrayList<>();
@@ -469,6 +470,8 @@ public class FloorPlanService {
                 }
             }
         }
+        root.put("functionalZoneTimingMs", (System.nanoTime() - functionalZoneStarted) / 1_000_000);
+        root.put("functionalZonePromptVersion", SpaceFunctionalZoneClassifier.promptVersion());
     }
 
     private FloorPlanAnalysis requireAccessibleAnalysis(String analysisId) {

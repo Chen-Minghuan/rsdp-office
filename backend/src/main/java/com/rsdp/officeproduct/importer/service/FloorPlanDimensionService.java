@@ -50,6 +50,43 @@ public class FloorPlanDimensionService {
         return report;
     }
 
+    public void completeBackground(String analysisId, int revision, JsonNode result) {
+        FloorPlanAnalysis analysis = analysisMapper.selectById(analysisId);
+        if (analysis == null) throw new BusinessException("分析批次不存在");
+        int active = analysis.getWorkingAnalysisRevision() != null ? analysis.getWorkingAnalysisRevision()
+            : analysis.getActiveAnalysisRevision() != null ? analysis.getActiveAnalysisRevision()
+            : analysis.getLatestAnalysisRevision() != null ? analysis.getLatestAnalysisRevision() : 1;
+        if (revision != active || FloorPlanAnalysis.STATUS_ANALYZING.equals(analysis.getStatus())) {
+            throw new BusinessException("识别版本已变化，尺寸补充结果已丢弃");
+        }
+        FloorPlanSceneRevision scene = revisionMapper.selectByRevision(analysisId, revision);
+        if (scene == null || !FloorPlanSceneRevision.STATUS_READY.equals(scene.getRevisionStatus())) {
+            throw new BusinessException("空间草稿已变化，尺寸补充结果已丢弃");
+        }
+        ObjectNode raw = raw(scene);
+        requirePixelSource(raw);
+        if (result == null || !result.isObject() || !result.path("dimensionCalibration").isObject()) {
+            throw new BusinessException("尺寸补充结果无效");
+        }
+        String evidenceHash = result.path("dimensionEvidenceImageSha256").asText(
+            result.path("dimensionCalibration").path("imageSha256").asText(null));
+        if (!Objects.equals(raw.path("imageSha256").asText(null), evidenceHash)) {
+            throw new BusinessException("尺寸证据与当前底图不一致，补充结果已丢弃");
+        }
+        raw.set("dimensionModelOutput", result.path("dimensionModelOutput"));
+        raw.set("dimensionOriginalModelOutput", result.path("dimensionOriginalModelOutput"));
+        raw.set("dimensionCalibration", result.path("dimensionCalibration"));
+        raw.put("dimensionProviderRequestId", result.path("providerRequestId").asText(null));
+        raw.put("dimensionEvidenceImageSha256", evidenceHash);
+        raw.put("dimensionModel", result.path("model").asText(null));
+        raw.put("dimensionSupplementStatus", "READY");
+        ObjectNode versions = raw.path("promptVersions").isObject()
+            ? (ObjectNode) raw.path("promptVersions") : raw.putObject("promptVersions");
+        versions.set("dimension", result.path("promptVersions").path("dimension"));
+        raw.remove("dimensionCalibrationConfirmation");
+        persist(scene, raw);
+    }
+
     public DimensionCalibrationReport get(String analysisId, int revision, String assumedUnit) {
         return report(raw(current(analysisId, revision, false)), analysisId, revision, assumedUnit);
     }

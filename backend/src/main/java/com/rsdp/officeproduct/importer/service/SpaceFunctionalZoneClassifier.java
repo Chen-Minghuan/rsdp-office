@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.rsdp.officeproduct.importer.config.VisionProperties;
 import com.rsdp.officeproduct.importer.service.spatial.SpaceFunctionalZones;
+import com.rsdp.officeproduct.importer.service.prompt.PromptResources;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.http.HttpEntity;
@@ -27,13 +28,12 @@ import java.util.Map;
 public class SpaceFunctionalZoneClassifier {
     public record RoomBrief(String label, String roomType) {}
 
-    private static final String PROMPT = """
-        你是办公空间功能分区分类器。根据每个空间的房间名称和标准用途，为每个空间从且仅从下面五个功能分区中选择一个：
-        办公区、会议区、接待区、后勤区、其他区。
-        判断原则：按该空间在办公场景中主要承担的功能归类；空间名称和用途不充分、互相冲突或无法确定时一律选「其他区」。
-        不允许输出五个名称以外的值，不要解释原因。
-        只输出 JSON：{"zones":[{"index":0,"functionalZone":"办公区"}]}，index 必须与输入空间序号一一对应；不得遗漏或重复。
-        """;
+    private static final PromptResources.VersionedPrompt PROMPT =
+        PromptResources.loadVersioned("prompts/vision/functional-zone-classification.md");
+
+    public static String promptVersion() {
+        return PROMPT.version();
+    }
 
     private final RestTemplate restTemplate;
     private final VisionProperties properties;
@@ -58,12 +58,14 @@ public class SpaceFunctionalZoneClassifier {
             ObjectNode payload = objectMapper.createObjectNode();
             payload.put("model", properties.getModel().trim())
                 .put("stream", false)
-                .put("enable_thinking", false)
                 .put("temperature", 0)
                 .put("max_tokens", Math.min(8192, Math.max(1024, rooms.size() * 40)));
+            if (properties.getModel().trim().toLowerCase(java.util.Locale.ROOT).startsWith("qwen")) {
+                payload.put("enable_thinking", false);
+            }
             payload.putObject("response_format").put("type", "json_object");
             ArrayNode messages = payload.putArray("messages");
-            messages.addObject().put("role", "system").put("content", PROMPT);
+            messages.addObject().put("role", "system").put("content", PROMPT.body());
             messages.addObject().put("role", "user").put("content", buildInput(rooms));
             HttpHeaders headers = new HttpHeaders();
             headers.setContentType(MediaType.APPLICATION_JSON);

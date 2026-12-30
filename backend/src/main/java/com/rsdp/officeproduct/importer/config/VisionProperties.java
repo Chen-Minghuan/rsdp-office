@@ -24,4 +24,6 @@ public class VisionProperties {
     private int pdfDpi = 144;
     /** Independently locate labels, then ground closed wall regions; independent from dimension calibration. */
     private boolean refineRoomContours = true;
+    /** Maximum extra wait for independent room-label grounding after the primary space response. */
+    private long labelGroundingGraceMs = 15_000;
 }

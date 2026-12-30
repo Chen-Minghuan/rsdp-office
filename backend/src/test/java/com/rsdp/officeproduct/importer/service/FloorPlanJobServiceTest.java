@@ -28,6 +28,7 @@ class FloorPlanJobServiceTest {
     private final FloorPlanService plans = mock(FloorPlanService.class);
     private final FloorPlanAnalysisMapper analyses = mock(FloorPlanAnalysisMapper.class);
     private final QwenVisionClient qwen = mock(QwenVisionClient.class);
+    private final FloorPlanDimensionService dimensions = mock(FloorPlanDimensionService.class);
 
     private MockMultipartFile source() throws Exception {
         var bytes = new ByteArrayOutputStream();
@@ -36,6 +37,7 @@ class FloorPlanJobServiceTest {
         Files.write(path, bytes.toByteArray());
         when(plans.beginBackground(any(), anyString(), anyString(), anyString(), anyInt()))
             .thenReturn(new FloorPlanService.AnalysisWork("A", path, "source.png", "image/png"));
+        when(qwen.recognizeDimensions(any())).thenReturn(json.createObjectNode());
         return new MockMultipartFile("image", "source.png", "image/png", bytes.toByteArray());
     }
 
@@ -59,7 +61,7 @@ class FloorPlanJobServiceTest {
         }).when(plans).updateProgress(eq("A"), any());
         var executors = new VisionTaskExecutors();
         try {
-            var service = new FloorPlanJobService(plans, analyses, new VisionImagePreparer(new VisionProperties()), qwen, executors, json);
+            var service = new FloorPlanJobService(plans, analyses, new VisionImagePreparer(new VisionProperties()), qwen, dimensions, executors, json);
             assertEquals("A", service.start(file, "P", "source", "http://test", 1).get("analysisId"));
             assertTrue(entered.await(5, TimeUnit.SECONDS));
             verify(plans, never()).completeBackground(anyString(), any(), anyString());
@@ -79,7 +81,7 @@ class FloorPlanJobServiceTest {
         var executors = mock(VisionTaskExecutors.class);
         doAnswer(call -> { ((Runnable) call.getArgument(0)).run(); return null; }).when(executors).executeJob(any());
         when(qwen.recognizePrepared(any(), any())).thenThrow(new BusinessException("模型超时"));
-        var service = new FloorPlanJobService(plans, analyses, new VisionImagePreparer(new VisionProperties()), qwen, executors, json);
+        var service = new FloorPlanJobService(plans, analyses, new VisionImagePreparer(new VisionProperties()), qwen, dimensions, executors, json);
         service.start(file, "P", "source", "http://test", 1);
         var order = inOrder(plans);
         order.verify(plans).publishPreview(eq("A"), any(), anyString());
@@ -88,11 +90,65 @@ class FloorPlanJobServiceTest {
     }
 
     @Test
+    void dimensionSupplementDoesNotBlockTheCompletedSpaceDraft() throws Exception {
+        var file = source();
+        var dimensionEntered = new CountDownLatch(1);
+        var releaseDimension = new CountDownLatch(1);
+        var mainDone = new CountDownLatch(1);
+        var supplemented = new CountDownLatch(1);
+        when(qwen.recognizePrepared(any(), any())).thenReturn(json.createObjectNode());
+        when(qwen.recognizeDimensions(any())).thenAnswer(call -> {
+            dimensionEntered.countDown();
+            assertTrue(releaseDimension.await(5, TimeUnit.SECONDS));
+            return json.createObjectNode().put("status", "READY");
+        });
+        doAnswer(call -> {
+            ObjectNode progress = call.getArgument(1);
+            if ("DONE".equals(progress.path("stage").asText()) && !progress.path("supplement").has("dimensions")) mainDone.countDown();
+            if ("READY".equals(progress.path("supplement").path("dimensions").path("status").asText())) supplemented.countDown();
+            return null;
+        }).when(plans).updateProgress(eq("A"), any());
+        var executors = new VisionTaskExecutors();
+        try {
+            var service = new FloorPlanJobService(plans, analyses, new VisionImagePreparer(new VisionProperties()), qwen, dimensions, executors, json);
+            service.start(file, "P", "source", "http://test", 1);
+            assertTrue(dimensionEntered.await(5, TimeUnit.SECONDS));
+            assertTrue(mainDone.await(5, TimeUnit.SECONDS));
+            verify(plans).completeBackground(eq("A"), any(), anyString());
+            verify(dimensions, never()).completeBackground(anyString(), anyInt(), any());
+            releaseDimension.countDown();
+            assertTrue(supplemented.await(5, TimeUnit.SECONDS));
+            verify(dimensions).completeBackground(eq("A"), eq(1), any());
+        } finally {
+            releaseDimension.countDown();
+            executors.destroy();
+        }
+    }
+
+    @Test
+    void dimensionSubmissionFailureStillCompletesTheSpaceDraft() throws Exception {
+        var file = source();
+        when(qwen.recognizePrepared(any(), any())).thenReturn(json.createObjectNode());
+        var executors = mock(VisionTaskExecutors.class);
+        doAnswer(call -> { ((Runnable) call.getArgument(0)).run(); return null; }).when(executors).executeJob(any());
+        when(executors.model(any())).thenThrow(new java.util.concurrent.RejectedExecutionException("模型队列满"));
+        var service = new FloorPlanJobService(plans, analyses, new VisionImagePreparer(new VisionProperties()), qwen, dimensions, executors, json);
+
+        service.start(file, "P", "source", "http://test", 1);
+
+        verify(plans).completeBackground(eq("A"), any(), anyString());
+        verify(plans, never()).failBackground(anyString(), anyString(), any());
+        verify(plans).updateProgress(eq("A"), argThat(progress ->
+            "DONE".equals(progress.path("stage").asText())
+                && "FAILED".equals(progress.path("supplement").path("dimensions").path("status").asText())));
+    }
+
+    @Test
     void rejectedQueueAndRestartedJobsHaveExplicitFailures() throws Exception {
         var file = source();
         var executors = mock(VisionTaskExecutors.class);
         doThrow(new java.util.concurrent.RejectedExecutionException()).when(executors).executeJob(any());
-        var service = new FloorPlanJobService(plans, analyses, new VisionImagePreparer(new VisionProperties()), qwen, executors, json);
+        var service = new FloorPlanJobService(plans, analyses, new VisionImagePreparer(new VisionProperties()), qwen, dimensions, executors, json);
         service.start(file, "P", "source", "http://test", 1);
         verify(plans).failBackground(eq("A"), contains("繁忙"), any());
         var interrupted = new FloorPlanAnalysis();
