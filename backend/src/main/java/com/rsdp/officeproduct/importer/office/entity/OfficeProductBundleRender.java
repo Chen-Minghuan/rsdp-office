@@ -25,6 +25,9 @@ public class OfficeProductBundleRender {
     private String providerTaskId;
     private String providerRequestId;
     private String imageUrl;
+    private String providerImageUrl;
+    private LocalDateTime nextDownloadAt;
+    private long stateVersion;
     private String manifestJson;
     private String errorMessage;
     private LocalDateTime createdAt;

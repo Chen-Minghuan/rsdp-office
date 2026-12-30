@@ -5,6 +5,8 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.rsdp.officeproduct.importer.common.BusinessException;
 import org.junit.jupiter.api.Test;
+
+import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 class OfficeLayoutValidationPolicyTest {
@@ -50,6 +52,21 @@ class OfficeLayoutValidationPolicyTest {
         neighbor.put("x", 2000 - overlappingOffset).put("y", 2000 + overlappingOffset);
         assertTrue(assertThrows(BusinessException.class, () -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects))
             .getMessage().contains("占地重叠"));
+    }
+
+    @Test void roundFurnitureAllowsSharedBoundsAtEmptyCorners() throws Exception {
+        for (String template : List.of("table-conference-round", "table-dining-round", "coffee-round")) {
+            ArrayNode objects = scene();
+            ObjectNode table = (ObjectNode) objects.get(1);
+            table.put("furnitureTemplateId", template).put("x", 2000).put("y", 2000).put("w", 1000).put("h", 1000);
+            ObjectNode chair = table.deepCopy().put("id", "N").put("furnitureTemplateId", "chair-office")
+                .put("x", 2900).put("y", 2900).put("w", 200).put("h", 200);
+            objects.add(chair);
+            assertDoesNotThrow(() -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects), template);
+            chair.put("x", 2675).put("y", 2675);
+            assertTrue(assertThrows(BusinessException.class, () -> OfficeLayoutValidationPolicy.requireConfirmedValid(objects))
+                .getMessage().contains("占地重叠"), template);
+        }
     }
 
     @Test void obliqueFurnitureChecksActualRoomBoundaryAndExclusion() throws Exception {

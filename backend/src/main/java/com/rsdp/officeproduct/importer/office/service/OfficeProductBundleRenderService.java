@@ -1,5 +1,6 @@
 package com.rsdp.officeproduct.importer.office.service;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -11,6 +12,7 @@ import com.rsdp.officeproduct.importer.office.dto.OfficeProductBundleDtos.SavedI
 import com.rsdp.officeproduct.importer.office.entity.OfficeProductBundleRender;
 import com.rsdp.officeproduct.importer.office.mapper.OfficeProductBundleMapper;
 import com.rsdp.officeproduct.importer.service.RenderPreviewFiles;
+import com.rsdp.officeproduct.importer.service.RenderPreviewFiles.DownloadFailure;
 import com.rsdp.officeproduct.importer.service.VisionImagePreparer;
 import com.rsdp.officeproduct.importer.service.render.RenderImageModel;
 import com.rsdp.officeproduct.importer.service.render.RenderImageModel.ExecutionMode;
@@ -37,7 +39,11 @@ import java.util.concurrent.TimeUnit;
 @RequiredArgsConstructor
 @Slf4j
 public class OfficeProductBundleRenderService {
-    private static final Set<String> ACTIVE = Set.of("PREPARING", "SUBMITTING", "PENDING", "RUNNING", "POLLING");
+    private static final String DOWNLOAD_PENDING = "DOWNLOAD_PENDING";
+    private static final String DOWNLOADING = "DOWNLOADING";
+    private static final Set<String> ACTIVE = Set.of("PREPARING", "SUBMITTING", "PENDING", "RUNNING", "POLLING", DOWNLOAD_PENDING, DOWNLOADING);
+    private static final String DOWNLOAD_WAIT = "效果图已生成，图片暂未下载成功，将重试下载";
+
     private static final Map<String, String> STYLES = Map.of("modern", "现代简约", "natural", "自然原木", "premium", "现代轻奢");
     private static final Map<String, String> ANGLES = Map.of("perspective", "人眼平视透视", "wide", "广角整体视角", "detail", "近景产品视角");
     private static final Map<String, String> LIGHTING = Map.of("daylight", "柔和自然日光", "warm", "温暖室内灯光", "soft", "均匀柔光");
@@ -60,18 +66,22 @@ public class OfficeProductBundleRenderService {
         String userId = bundles.currentUserId();
         OfficeProductBundleRender row = mapper.findRender(bundleId, userId);
         if (row == null) return empty(bundle);
-        if (ACTIVE.contains(row.getStatus()) && row.getCreatedAt() != null
+        String status = row.getStatus();
+        if (ACTIVE.contains(status) && row.getCreatedAt() != null
             && row.getCreatedAt().isBefore(LocalDateTime.now().minusHours(23))) {
-            fail(row, "任务已超过可查询时限，请核对平台记录后重试");
-        } else if (List.of("PREPARING", "SUBMITTING").contains(row.getStatus())) {
+            row = failed(row, status, "任务已超过可查询时限，请核对平台记录后重试");
+        } else if (List.of("PREPARING", "SUBMITTING").contains(status)) {
             long leaseMinutes = Math.max(1, models.leaseMinutes(row.getModel()));
             if (row.getUpdatedAt() != null && row.getUpdatedAt().isBefore(LocalDateTime.now().minusMinutes(leaseMinutes))) {
-                fail(row, "提交结果未知，请核对生图平台记录后重试，避免重复计费");
+                row = failed(row, status, "PREPARING".equals(status) ? "生图任务等待超时，尚未提交，请重新生成"
+                    : "提交结果未知，请核对生图平台记录后重试，避免重复计费");
             }
-        } else if (List.of("PENDING", "RUNNING", "POLLING").contains(row.getStatus())) {
-            poll(row);
+        } else if (List.of("PENDING", "RUNNING", "POLLING").contains(status)) {
+            row = poll(row);
+        } else if (DOWNLOAD_PENDING.equals(status) || DOWNLOADING.equals(status)) {
+            row = resumeDownload(row, null);
         }
-        return state(row, itemsHash(bundle));
+        return stateOrEmpty(row, bundle);
     }
 
     public RenderState create(String bundleId, RenderSave request) {
@@ -109,6 +119,7 @@ public class OfficeProductBundleRenderService {
         row.setLighting(lighting);
         row.setModel(model);
         row.setProviderBaseUrl(client.settings().connection().baseUrl());
+        row.setStatus("PREPARING");
         if (mapper.reserveRender(row) != 1) {
             // 与相同幂等键的请求同时到达时，reserve 的冲突方回读并恢复原任务，
             // 不把正常的并发重试当成新任务，更不会再次调用收费接口。
@@ -145,19 +156,14 @@ public class OfficeProductBundleRenderService {
                 .put("format", client.option().format())
                 .put("modelName", client.settings().modelName());
             row.setManifestJson(json.writeValueAsString(manifest));
-            row.setStatus("SUBMITTING");
-            // 准备阶段可能超过租约，或已被新任务替换。只有数据库中的同一 PREPARING
-            // 记录能进入收费提交，更新失败时绝不继续调用 provider。
-            if (mapper.markSubmitting(row) != 1) throw new BusinessException("生成任务已变化，请刷新后重试");
             if (client.option().executionMode() == ExecutionMode.LOCAL_SYNC) return startLocal(row, client, input);
+            if (!claimSubmission(row)) return stateOrEmpty(failed(row, "PREPARING", "组合商品或生成任务已变化，请重新生成"), bundle);
             return submitRemote(row, client, input, bundle);
         } catch (BusinessException error) {
-            fail(row, error.getMessage());
-            return state(row, itemsHash(bundle));
+            return stateOrEmpty(failed(row, row.getStatus(), error.getMessage()), bundle);
         } catch (Exception error) {
             log.warn("Could not prepare bundle render {} ({})", row.getRenderId(), error.getClass().getSimpleName());
-            fail(row, "组合效果图准备失败，请稍后重试");
-            return state(row, itemsHash(bundle));
+            return stateOrEmpty(failed(row, row.getStatus(), "组合效果图准备失败，请稍后重试"), bundle);
         }
     }
 
@@ -168,7 +174,7 @@ public class OfficeProductBundleRenderService {
         if (row == null) return empty(bundle);
         if (ACTIVE.contains(row.getStatus())) throw new BusinessException("生成中的效果图不能清除");
         mapper.clearRender(bundleId, userId);
-        return state(mapper.findRender(bundleId, userId), itemsHash(bundle));
+        return stateOrEmpty(mapper.findRender(bundleId, userId), bundle);
     }
 
     public byte[] image(String bundleId) {
@@ -189,55 +195,105 @@ public class OfficeProductBundleRenderService {
         } catch (Exception submissionError) {
             throw new BusinessException("提交结果未知，请核对生图平台记录后再决定是否重试，避免重复计费", submissionError);
         }
-        applyResult(row, client, result);
-        update(row);
-        return state(row, itemsHash(bundle));
+        return stateOrEmpty(saveProviderResult(row, "SUBMITTING", client, result), bundle);
+    }
+
+    private boolean claimSubmission(OfficeProductBundleRender row) {
+        if (mapper.markSubmitting(row) != 1) return false;
+        row.setStatus("SUBMITTING");
+        advanced(row);
+        return true;
     }
 
     private RenderState startLocal(OfficeProductBundleRender row, RenderImageModel client, RenderImageModel.Request input) {
         RenderState reserved = state(row, row.getItemsHash());
         long deadline = System.currentTimeMillis() + TimeUnit.MINUTES.toMillis(client.leaseMinutes());
-        scheduler.schedule(row.getModel(), row.getRenderId(), deadline, () -> executeLocal(row, client, input), reason -> {
+        boolean queued = scheduler.schedule(row.getModel(), row.getRenderId(), deadline, () -> executeLocal(row, client, input), reason -> {
             String message = switch (reason) {
                 case FULL -> "生图任务较多，请稍后重新生成";
                 case TIMEOUT -> "生图任务等待超时，尚未提交，请重新生成";
-                case STOPPED -> "生图服务正在停止，请稍后核对任务状态";
+                case STOPPED -> "生图服务正在停止，请稍后重试";
             };
-            fail(row, message);
+            failed(row, "PREPARING", message);
         });
-        return reserved;
+        return queued ? reserved : state(row, row.getItemsHash());
     }
 
     private void executeLocal(OfficeProductBundleRender row, RenderImageModel client, RenderImageModel.Request input) {
+        if (!claimSubmission(row)) {
+            failed(row, "PREPARING", "组合商品或生成任务已变化，请重新生成");
+            return;
+        }
         try {
             var result = client.submit(input);
             if (result == null || result.status() == null) throw new BusinessException("生图服务没有返回有效任务状态");
             if (!Set.of(Status.SUCCEEDED, Status.FAILED, Status.CANCELED).contains(result.status())) {
                 throw new BusinessException("生图结果未知，请核对平台记录后再决定是否重试，避免重复计费");
             }
-            applyResult(row, client, result);
+            saveProviderResult(row, "SUBMITTING", client, result);
         } catch (BusinessException error) {
-            row.setStatus("FAILED");
-            row.setErrorMessage(error.getMessage());
+            failed(row, "SUBMITTING", error.getMessage());
         } catch (RuntimeException error) {
             log.warn("Local bundle render {} failed ({})", row.getRenderId(), error.getClass().getSimpleName());
-            row.setStatus("FAILED");
-            row.setErrorMessage("效果图处理失败，请核对平台记录后重试");
+            failed(row, "SUBMITTING", "效果图处理失败，请核对平台记录后重试");
         }
-        update(row);
     }
 
-    private void poll(OfficeProductBundleRender row) {
+    private OfficeProductBundleRender poll(OfficeProductBundleRender row) {
+        String expected = row.getStatus();
         try {
-            var manifest = row.getManifestJson() == null ? json.createObjectNode() : json.readTree(row.getManifestJson());
-            RenderImageModel client = models.polling(row.getModel(), row.getProviderBaseUrl(), manifest.path("modelRoute"));
-            applyResult(row, client, client.poll(row.getProviderTaskId()));
-            update(row);
+            var client = models.polling(row.getModel(), row.getProviderBaseUrl(), modelRoute(row));
+            return saveProviderResult(row, expected, client, client.poll(row.getProviderTaskId()));
         } catch (BusinessException error) {
             throw error;
         } catch (Exception error) {
             throw new BusinessException("暂时无法读取组合生图任务，请稍后查询，无需重新生成", error);
         }
+    }
+
+    private JsonNode modelRoute(OfficeProductBundleRender row) throws java.io.IOException {
+        return row.getManifestJson() == null ? json.createObjectNode() : json.readTree(row.getManifestJson()).path("modelRoute");
+    }
+
+    private OfficeProductBundleRender saveProviderResult(OfficeProductBundleRender row, String expected, RenderImageModel client,
+                                                         RenderImageModel.Result result) {
+        applyResult(row, client, result);
+        if (!update(row, expected)) return mapper.findRender(row.getBundleId(), row.getUserId());
+        return DOWNLOAD_PENDING.equals(row.getStatus()) ? resumeDownload(row, client) : row;
+    }
+
+    private OfficeProductBundleRender resumeDownload(OfficeProductBundleRender row, RenderImageModel submittedClient) {
+        String expected = row.getStatus();
+        LocalDateTime now = LocalDateTime.now();
+        if (row.getNextDownloadAt() != null && now.isBefore(row.getNextDownloadAt())
+            || DOWNLOADING.equals(expected) && row.getUpdatedAt() != null && now.isBefore(row.getUpdatedAt().plusMinutes(2))) return row;
+        row.setStatus(DOWNLOADING);
+        row.setNextDownloadAt(null);
+        if (!update(row, expected)) return mapper.findRender(row.getBundleId(), row.getUserId());
+        String attemptId = row.getRenderId() + "-d" + row.getStateVersion();
+        try {
+            RenderImageModel client = submittedClient;
+            if (client == null) {
+                var route = modelRoute(row);
+                client = row.getProviderTaskId() == null
+                    ? models.download(row.getModel(), row.getProviderBaseUrl(), route)
+                    : models.polling(row.getModel(), row.getProviderBaseUrl(), route);
+            }
+            row.setImageUrl(client.download(files, attemptId, row.getProviderImageUrl()));
+            row.setStatus("SUCCEEDED");
+            row.setErrorMessage(null);
+            if (update(row, DOWNLOADING)) return row;
+            files.discardDownload(attemptId);
+            return mapper.findRender(row.getBundleId(), row.getUserId());
+        } catch (DownloadFailure failure) {
+            if (!failure.retryable()) return failed(row, DOWNLOADING, failure.getMessage());
+        } catch (Exception failure) {
+            log.warn("Bundle image download {} unavailable ({})", row.getRenderId(), failure.getClass().getSimpleName());
+        }
+        row.setStatus(DOWNLOAD_PENDING);
+        row.setNextDownloadAt(LocalDateTime.now().plusSeconds(3));
+        row.setErrorMessage(DOWNLOAD_WAIT);
+        return update(row, DOWNLOADING) ? row : mapper.findRender(row.getBundleId(), row.getUserId());
     }
 
     private void applyResult(OfficeProductBundleRender row, RenderImageModel client, RenderImageModel.Result result) {
@@ -250,11 +306,13 @@ public class OfficeProductBundleRenderService {
                 row.setErrorMessage(null);
             }
             case SUCCEEDED -> {
-                if (result.png() != null) row.setImageUrl(files.savePngResult(row.getRenderId(), result.png()));
-                else if (result.imageUrl() != null && !result.imageUrl().isBlank()) {
-                    row.setImageUrl(client.download(files, row.getRenderId(), result.imageUrl()));
+                if (result.png() != null) {
+                    row.setImageUrl(files.savePngResult(row.getRenderId(), result.png()));
+                    row.setStatus("SUCCEEDED");
+                } else if (result.imageUrl() != null && !result.imageUrl().isBlank()) {
+                    row.setProviderImageUrl(result.imageUrl());
+                    row.setStatus(DOWNLOAD_PENDING);
                 } else throw new BusinessException("生图服务未返回图片，请稍后再次查询，无需重新生成");
-                row.setStatus("SUCCEEDED");
                 row.setErrorMessage(null);
             }
             case FAILED, CANCELED -> {
@@ -351,13 +409,24 @@ public class OfficeProductBundleRenderService {
             !java.util.Objects.equals(row.getItemsHash(), currentItemsHash), row.getUpdatedAt());
     }
 
-    private void fail(OfficeProductBundleRender row, String message) {
-        row.setStatus("FAILED");
-        row.setErrorMessage(message);
-        update(row);
+    private RenderState stateOrEmpty(OfficeProductBundleRender row, Bundle bundle) {
+        return row == null ? empty(bundle) : state(row, itemsHash(bundle));
     }
 
-    private void update(OfficeProductBundleRender row) {
-        mapper.updateRender(row);
+    private OfficeProductBundleRender failed(OfficeProductBundleRender row, String expected, String message) {
+        row.setStatus("FAILED");
+        row.setErrorMessage(message);
+        return update(row, expected) ? row : mapper.findRender(row.getBundleId(), row.getUserId());
+    }
+
+    private boolean update(OfficeProductBundleRender row, String expectedStatus) {
+        if (mapper.updateRender(row, expectedStatus) != 1) return false;
+        advanced(row);
+        return true;
+    }
+
+    private static void advanced(OfficeProductBundleRender row) {
+        row.setStateVersion(row.getStateVersion() + 1);
+        row.setUpdatedAt(LocalDateTime.now());
     }
 }

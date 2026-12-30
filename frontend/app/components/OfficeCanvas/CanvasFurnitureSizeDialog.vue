@@ -190,14 +190,14 @@ function mirrorCurrent(axis: 'x' | 'y' = 'x') {
   reportOperation(result, message)
 }
 
-function duplicateCurrent() {
+async function duplicateCurrent() {
   const item = currentItem()
   if (!item) return
   error.value = ''
   const target = referenceTarget.value
   const result = target
     ? duplicateReferenceSelection(target.state, target.index)
-    : store.duplicateFurniture(item.id)
+    : await store.duplicateFurniture(item.id)
   reportOperation(result, isReference.value ? '已复制草稿家具' : '已复制当前模块', '已复制')
 }
 

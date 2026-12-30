@@ -140,7 +140,7 @@ export interface ProductBundleFavoriteState {
   selected: boolean
 }
 
-export type ProductBundleRenderStatus = 'EMPTY' | 'PREPARING' | 'SUBMITTING' | 'PENDING' | 'RUNNING' | 'POLLING' | 'SUCCEEDED' | 'FAILED'
+export type ProductBundleRenderStatus = 'EMPTY' | 'PREPARING' | 'SUBMITTING' | 'PENDING' | 'RUNNING' | 'POLLING' | 'DOWNLOAD_PENDING' | 'DOWNLOADING' | 'SUCCEEDED' | 'FAILED'
 
 export interface ProductBundleRender {
   renderId: string

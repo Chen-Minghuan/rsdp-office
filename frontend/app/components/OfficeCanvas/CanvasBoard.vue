@@ -1738,10 +1738,13 @@ function selectCopiedFurniture(before: Set<string>) {
   selectedId.value = ids.length === 1 ? ids[0]! : null
 }
 
-function duplicateSelection() {
+async function duplicateSelection() {
   if (props.readOnly || mode.value !== 'design' || !store.designZoneId || !selectedFurnitureIds.value.length) return
   const before = new Set(store.objects.map(item => item.id))
-  const result = store.duplicateFurnitureGroup(selectedFurnitureIds.value, store.designZoneId)
+  const zoneId = store.designZoneId, floorId = store.workspaceId
+  const account = useAuth().storageScope.value
+  const result = await store.duplicateFurnitureGroup(selectedFurnitureIds.value, zoneId)
+  if (store.workspaceId !== floorId || store.designZoneId !== zoneId || useAuth().storageScope.value !== account) return
   report(result, result?.startsWith('已复制') ? 'warning' : 'error')
   if (!result || result.startsWith('已复制')) selectCopiedFurniture(before)
 }
@@ -1834,7 +1837,9 @@ async function pasteSelection() {
   if (!canvasWindow.value || !canPasteFurniture() || recognitionGuard.contextKey.value !== context
     || store.furnitureClipboard !== clipboard) return
   const before = new Set(store.objects.map(item => item.id))
-  const result = store.pasteFurnitureClipboard(zoneId)
+  const floorId = store.workspaceId, account = useAuth().storageScope.value
+  const result = await store.pasteFurnitureClipboard(zoneId)
+  if (store.workspaceId !== floorId || store.designZoneId !== zoneId || useAuth().storageScope.value !== account) return
   report(result, result?.startsWith('已粘贴') ? 'warning' : 'error')
   if (!result || result.startsWith('已粘贴')) selectCopiedFurniture(before)
 }

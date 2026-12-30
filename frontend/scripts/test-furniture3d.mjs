@@ -20,6 +20,10 @@ const procedural = await import(await moduleUrl('../app/utils/furniture3d/proced
   'three/addons/geometries/RoundedBoxGeometry.js': roundedBoxUrl, three: threeUrl,
   '../yDeskGeometry': await moduleUrl('../app/utils/yDeskGeometry.ts'),
   '../lPairDeskGeometry': await moduleUrl('../app/utils/lPairDeskGeometry.ts'),
+  '../manualFurniture': await moduleUrl('../app/utils/manualFurniture.ts', {
+    '~/utils/manualLayoutGeometry': await moduleUrl('../app/utils/manualLayoutGeometry.ts'),
+    './meetingFurnitureCatalog': await moduleUrl('../app/utils/meetingFurnitureCatalog.ts'),
+  }),
 }))
 const THREE = await import(threeUrl)
 const { visibleInstanceBoxes } = await import(await moduleUrl('../app/utils/furniture3d/captureInstanceProjection.ts', { three: threeUrl }))
@@ -137,6 +141,9 @@ const verticalChairFootprint = footprintOf(verticalChair)
 assert.ok(verticalChairFootprint.w <= 650.01 && verticalChairFootprint.d <= 650.01 && verticalChairFootprint.minY >= -0.01, '垂直镜像不改变椅子占地或落地高度')
 assert.ok(verticalChairFootprint.box3.max.z > 650 / 2 - 130, '垂直镜像后靠背应翻到 +z 侧，而不是只移动椅位')
 
+const meetingVisitor = footprintOf(buildProceduralFurniture({ kind: 'chair', templateId: 'chair-meeting-visitor', w: 510, d: 540, heightMm: 850 }))
+assert.ok(meetingVisitor.box3.max.z > 540 / 2 - 80, 'S01 参考椅背须与线稿同向')
+assert.ok(meetingVisitor.box3.min.z > -540 / 2 + 60, 'S01 不保留通用椅背方向')
 const midBackChair = buildProceduralFurniture({ kind: 'chair', templateId: 'chair-meeting-mid-back', w: 620, d: 620, heightMm: 850 })
 const midBackFootprint = footprintOf(midBackChair)
 assert.ok(midBackFootprint.box3.max.z > 620 / 2 - 80, 'S04 靠背在 +z 侧，对应 2D 线稿上方')

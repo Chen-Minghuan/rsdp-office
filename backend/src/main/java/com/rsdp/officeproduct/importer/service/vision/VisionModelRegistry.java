@@ -3,15 +3,18 @@ package com.rsdp.officeproduct.importer.service.vision;
 import com.rsdp.officeproduct.importer.config.VisionProperties;
 import org.springframework.stereotype.Component;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 @Component
 public final class VisionModelRegistry {
     private final Map<String, VisionModel.Factory> factories = new HashMap<>();
     private final Map<String, VisionModel> models = new LinkedHashMap<>();
+    private final Set<String> layoutReferenceIds = new HashSet<>();
 
     public VisionModelRegistry(VisionProperties properties, List<VisionModel.Factory> adapters) {
         for (var adapter : adapters) {
@@ -26,6 +29,7 @@ public final class VisionModelRegistry {
                     factory.protocol(), definition.getBaseUrl(), definition.getApiKey(), definition.isEnabled());
                 if (models.containsKey(settings.id())) throw new IllegalArgumentException("识图模型 ID 重复：" + settings.id());
                 models.put(settings.id(), factory.create(settings));
+                if (definition.isLayoutReference()) layoutReferenceIds.add(settings.id());
             }
         });
     }
@@ -42,7 +46,7 @@ public final class VisionModelRegistry {
 
     VisionModel find(String id) { return models.get(id); }
 
-    List<VisionModel> listAvailable() {
-        return models.values().stream().filter(model -> model.settings().available()).toList();
+    List<VisionModel> layoutReferenceModels() {
+        return models.values().stream().filter(model -> layoutReferenceIds.contains(model.id()) && model.settings().available()).toList();
     }
 }

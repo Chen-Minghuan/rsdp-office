@@ -21,6 +21,7 @@ export interface LayoutReferenceTask {
   sourceSignature: string
   /** 识别启动时区域内已排版家具的签名；结果到达时比对，防止旧结果覆盖飞行期间的新排版。 */
   layoutSignature: string
+  replaceExisting?: boolean
   /** running 期间用户显式放弃：不恢复草稿，settle 时丢弃结果。 */
   dismissed: boolean
   /** done 结果已进入参考草稿；后续跨页面只恢复编辑快照，不重复消费原始识别项。 */
@@ -133,6 +134,7 @@ export const useLayoutReferenceStore = defineStore('layoutReference', {
       editing: LayoutReferenceEditing
       sourceSignature: string
       layoutSignature: string
+      replaceExisting?: boolean
       isValid: (mark: LayoutReferenceMark) => boolean
       postProcess?: (marks: LayoutReferenceMark[]) => LayoutReferenceMark[]
       hints?: LayoutReferenceLegendHint[]
@@ -158,6 +160,7 @@ export const useLayoutReferenceStore = defineStore('layoutReference', {
         editing: cloneReferenceEditing(params.editing),
         sourceSignature: params.sourceSignature,
         layoutSignature: params.layoutSignature,
+        replaceExisting: params.replaceExisting,
         dismissed: false,
         consumed: false,
         startedAt: clickStartedAt,

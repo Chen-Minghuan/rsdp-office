@@ -217,7 +217,7 @@ create table if not exists office_product_bundle_render (
     content_hash varchar(64) not null,
     items_hash varchar(64) not null,
     bundle_revision integer not null,
-    status varchar(16) not null check (status in ('EMPTY','PREPARING','SUBMITTING','PENDING','RUNNING','POLLING','SUCCEEDED','FAILED')),
+    status varchar(16) not null check (status in ('EMPTY','PREPARING','SUBMITTING','PENDING','RUNNING','POLLING','DOWNLOAD_PENDING','DOWNLOADING','SUCCEEDED','FAILED')),
     prompt text,
     instructions varchar(500),
     style varchar(32) not null,
@@ -234,6 +234,12 @@ create table if not exists office_product_bundle_render (
     updated_at timestamp not null default now(),
     primary key (bundle_id, user_id)
 );
+alter table office_product_bundle_render add column if not exists state_version bigint not null default 0;
+alter table office_product_bundle_render add column if not exists provider_image_url text;
+alter table office_product_bundle_render add column if not exists next_download_at timestamp;
+alter table office_product_bundle_render drop constraint if exists office_product_bundle_render_status_check;
+alter table office_product_bundle_render add constraint office_product_bundle_render_status_check
+    check (status in ('EMPTY','PREPARING','SUBMITTING','PENDING','RUNNING','POLLING','DOWNLOAD_PENDING','DOWNLOADING','SUCCEEDED','FAILED'));
 create index if not exists idx_office_bundle_render_user on office_product_bundle_render(user_id, updated_at desc);
 
 -- ==================== 户型图 / 无限画布场景（从 RSDP 抽取并简化） ====================

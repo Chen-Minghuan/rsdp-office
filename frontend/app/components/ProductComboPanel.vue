@@ -119,11 +119,12 @@ function renderFor(bundleId: string) {
 }
 
 function renderActive(render?: ProductBundleRender) {
-  return !!render && ['PREPARING', 'SUBMITTING', 'PENDING', 'RUNNING', 'POLLING'].includes(render.status)
+  return !!render && ['PREPARING', 'SUBMITTING', 'PENDING', 'RUNNING', 'POLLING', 'DOWNLOAD_PENDING', 'DOWNLOADING'].includes(render.status)
 }
 
 function renderStatus(render?: ProductBundleRender) {
   if (!render || render.status === 'EMPTY') return 'AI 效果图'
+  if (render.status === 'DOWNLOAD_PENDING' || render.status === 'DOWNLOADING') return '正在保存图片'
   if (renderActive(render)) return '生成中'
   if (render.status === 'FAILED') return '生成失败'
   if (render.stale) return '待更新'

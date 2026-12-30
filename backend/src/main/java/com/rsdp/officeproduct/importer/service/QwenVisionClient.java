@@ -191,10 +191,11 @@ public class QwenVisionClient {
     }
 
     public record FurnitureMark(String templateId, String categoryId, String group, double x, double y,
-                                double width, double depth, int rotation, String confidence, Boolean mirrorX) {
+                                double width, double depth, int rotation, String confidence, Boolean mirrorX,
+                                Integer localWidthMm, Integer localDepthMm) {
         public FurnitureMark(String templateId, String categoryId, String group, double x, double y,
                              double width, double depth, int rotation, String confidence) {
-            this(templateId, categoryId, group, x, y, width, depth, rotation, confidence, null);
+            this(templateId, categoryId, group, x, y, width, depth, rotation, confidence, null, null, null);
         }
     }
 
@@ -272,21 +273,27 @@ public class QwenVisionClient {
         new LegendHint("table-game", "leisure", "休闲娱乐桌", 1400, 700),
         new LegendHint("chair-lounge", "leisure", "休闲单椅", 850, 850));
 
-    private String furnitureUserPrompt(List<LegendHint> hints, SpatialScale scale) {
-        var legends = hints == null || hints.isEmpty() ? DEFAULT_LEGENDS : hints;
+    private String furnitureUserPrompt(List<LegendHint> legends, SpatialScale scale) {
         var grouped = new LinkedHashMap<String, List<String>>();
-        for (var legend : legends) {
-            if (!StringUtils.hasText(legend.name())) continue;
+        for (int index = 0; index < legends.size(); index++) {
+            var legend = legends.get(index);
             grouped.computeIfAbsent(legend.categoryId(), key -> new ArrayList<>())
-                .add(legend.templateId() + " " + legend.name() + " " + legend.widthMm() + "×" + legend.depthMm() + "mm");
+                .add("[" + index + "] " + legend.templateId() + " " + legend.name() + " " + legend.widthMm() + "×" + legend.depthMm() + "mm");
         }
-        if (grouped.isEmpty()) return furnitureUserPrompt(null, scale);
         var lines = new ArrayList<String>();
         for (var entry : grouped.entrySet()) lines.add("- " + entry.getKey() + ": " + String.join("；", entry.getValue()));
-        return "可用图例清单（templateId 名称 宽×深mm）：\n"
-            + String.join("\n", lines)
-            + "\n\n"
-            + spatialContextBlock(scale);
+        return "可用图例清单（[legendIndex] templateId 名称 宽×深mm）：\n"
+            + String.join("\n", lines) + "\n\n" + spatialContextBlock(scale);
+    }
+
+    private static LegendHint selectedLegend(JsonNode index, List<LegendHint> legends, String template, String category, boolean oblique) {
+        if (index.isMissingNode() && oblique) {
+            var matches = legends.stream().filter(legend -> legend.templateId().equals(template) && legend.categoryId().equals(category)).toList();
+            return matches.size() == 1 ? matches.getFirst() : null;
+        }
+        if (!index.isIntegralNumber() || !index.canConvertToInt() || index.intValue() < 0 || index.intValue() >= legends.size()) return null;
+        var legend = legends.get(index.intValue());
+        return legend.templateId().equals(template) && legend.categoryId().equals(category) ? legend : null;
     }
 
     /** 提示词只接收校验后的有限数值，不拼接客户端原始文本。 */
@@ -306,7 +313,7 @@ public class QwenVisionClient {
                 .append(" mm，净面积约 ").append(number(scale.roomAreaM2(), 1)).append(" m²；异形空间或扣除障碍时仅作量级参考。\n");
         }
         text.append("估算方法：家具可见占地宽 ≈ 可见 bbox 宽/1000 × 图像宽 × 横向 mm/px，可见占地深同理。先按可见图形判断 featureDirection 和 longAxis，再从清单选定形状与规格最接近的一条图例记录；同一 templateId 的多条规格只能选用一条，不得混用。\n")
-            .append("固定尺寸计算：featureDirection 为 DOWN/UP 时旋转后占地为所选记录的 widthMm×depthMm，为 LEFT/RIGHT 时为 depthMm×widthMm；featureDirection 为 NONE/UNKNOWN 时按 longAxis=HORIZONTAL/VERTICAL 分别采用前两种关系，其余情况按未旋转宽深。bbox 宽度=(右-左)=旋转后占地宽/裁图实际宽×1000，bbox 高度=(下-上)=旋转后占地深/裁图实际深×1000；保持可见占地中心，由中心和固定宽深计算左上、右下，禁止继续使用观测 bbox 的宽深或为贴合外框而缩放家具。\n")
+            .append("固定尺寸计算：有 directionAngleDeg 时先按该角计算轴对齐外框；其余情况下 featureDirection 为 DOWN/UP 时旋转后占地为所选记录的 widthMm×depthMm，为 LEFT/RIGHT 时为 depthMm×widthMm；featureDirection 为 NONE/UNKNOWN 时按 longAxis=HORIZONTAL/VERTICAL 分别采用前两种关系，其余情况按未旋转宽深。bbox 宽度=(右-左)=旋转后占地宽/裁图实际宽×1000，bbox 高度=(下-上)=旋转后占地深/裁图实际深×1000；保持可见占地中心，由中心和固定宽深计算左上、右下，禁止继续使用观测 bbox 的宽深或为贴合外框而缩放家具。\n")
             .append("只输出方向证据，不输出 rotation 或毫米字段；实际尺度不能作为猜测正反面或 L 型突出部分的依据。bbox 仍是唯一输出几何依据，但必须满足上述固定图例尺寸，无法可靠生成时 confidence=low，不得改变宽深。\n");
         return text.toString();
     }
@@ -386,42 +393,37 @@ public class QwenVisionClient {
 
     /** 查询统一视觉模型注册中心中已启用的参考图布局模型（无注册模型时回退兼容百炼配置）。 */
     public LayoutReferenceModelsResult listLayoutReferenceModels() {
-        List<VisionModel> registered = visionModels.listAvailable();
+        List<VisionModel> registered = visionModels.layoutReferenceModels();
         if (!registered.isEmpty()) {
             List<String> ids = registered.stream().map(VisionModel::id).toList();
             return new LayoutReferenceModelsResult(ids.getFirst(), ids, "registry");
         }
         String fallbackModel = properties.getModel() == null ? "" : properties.getModel().trim();
         if (StringUtils.hasText(properties.getApiKey()) && StringUtils.hasText(properties.getBaseUrl())
-            && StringUtils.hasText(fallbackModel)) {
+            && supportedDashScopeLayoutModel(fallbackModel)) {
             return new LayoutReferenceModelsResult(fallbackModel, List.of(fallbackModel), "dashscope");
         }
         return new LayoutReferenceModelsResult("", List.of(), "registry");
     }
 
+    private static boolean supportedDashScopeLayoutModel(String model) {
+        return model.equals("qwen4-max") || model.startsWith("qwen3-vl-") || model.startsWith("qwen-vl-");
+    }
+
     private VisionModel resolveLayoutReferenceModel(String requestedModel) {
-        String trimmed = StringUtils.hasText(requestedModel) ? requestedModel.trim() : null;
-        if (trimmed != null && !trimmed.matches("[A-Za-z0-9._:/-]{1,120}")) {
-            throw new BusinessException("模型名称格式无效");
+        String selected = StringUtils.hasText(requestedModel) ? requestedModel.strip() : null;
+        List<VisionModel> registered = visionModels.layoutReferenceModels();
+        if (!registered.isEmpty()) {
+            if (selected == null) return registered.getFirst();
+            return registered.stream().filter(model -> model.id().equals(selected)).findFirst()
+                .orElseThrow(() -> new BusinessException("所选模型未启用参考图识别，请刷新模型列表"));
         }
-        List<VisionModel> registered = visionModels.listAvailable();
-        if (trimmed != null) {
-            var matched = visionModels.findAvailable(trimmed);
-            if (matched.isPresent()) return matched.get();
-            if (!registered.isEmpty()) {
-                throw new BusinessException("模型「" + trimmed + "」未注册或未启用，请切换其他模型");
-            }
-        } else if (!registered.isEmpty()) {
-            return registered.getFirst();
+        var fallback = listLayoutReferenceModels();
+        if (fallback.models().isEmpty()) throw new BusinessException("尚未配置参考图布局识别模型，请检查视觉模型配置");
+        if (selected != null && !selected.equals(fallback.defaultModel())) {
+            throw new BusinessException("所选模型未启用参考图识别，请刷新模型列表");
         }
-        if (!StringUtils.hasText(properties.getApiKey()) || !StringUtils.hasText(properties.getBaseUrl())) {
-            throw new BusinessException("尚未配置参考图布局识别模型，请检查 rsdp.vision.models 或百炼配置后重启后端");
-        }
-        String modelName = trimmed != null ? trimmed : (properties.getModel() == null ? "" : properties.getModel().trim());
-        if (!StringUtils.hasText(modelName)) {
-            throw new BusinessException("尚未配置参考图布局识别模型");
-        }
-        return visionModels.resolve(new VisionModel.Settings("layout-reference-legacy", modelName, null, "openAI",
+        return visionModels.resolve(new VisionModel.Settings("layout-reference-legacy", fallback.defaultModel(), null, "openAI",
             properties.getBaseUrl(), properties.getApiKey(), true));
     }
 
@@ -450,7 +452,9 @@ public class QwenVisionClient {
             || lowerModel.startsWith("o3") || lowerModel.startsWith("o4") || lowerModel.startsWith("gpt-5");
         String reasoningEffort = lowReasoning ? "low" : "off";
         int maxTokens = lowReasoning ? 32768 : 6000;
-        var visionRequest = new VisionRequest(FURNITURE_PROMPT_TEMPLATE, furnitureUserPrompt(hints, scale),
+        var legends = hints == null ? List.<LegendHint>of() : hints.stream().filter(hint -> StringUtils.hasText(hint.name())).toList();
+        if (legends.isEmpty()) legends = DEFAULT_LEGENDS;
+        var visionRequest = new VisionRequest(FURNITURE_PROMPT_TEMPLATE, furnitureUserPrompt(legends, scale),
             List.of(image.bytes()), List.of(image.mimeType()), maxTokens, 0.0, reasoningEffort);
         long startedAt = System.nanoTime();
         log.info("参考图布局调用识别模型: modelId={}, model={}, image={}x{}, mime={}, imageBytes={}, hints={}",
@@ -489,8 +493,10 @@ public class QwenVisionClient {
             }
             groupIds.add(group);
             OrientationEvidence orientation = orientationEvidence(mark, template);
+            var legend = selectedLegend(mark.path("legendIndex"), legends, template, category, orientation.rotation() % 90 != 0);
             String confidence = mark.path("confidence").asText();
-            String normalizedConfidence = scale != null && orientation.reliable() && Set.of("high", "mid").contains(confidence)
+            boolean validSpecification = legend != null || !mark.has("legendIndex") && orientation.rotation() % 90 == 0;
+            String normalizedConfidence = scale != null && orientation.reliable() && validSpecification && Set.of("high", "mid").contains(confidence)
                 ? confidence : "low";
             boolean rawMirrorX = mark.path("mirrorX").isBoolean() && mark.path("mirrorX").asBoolean();
             // 2D SVG 中 counter-l 的 0° 默认是上横+左竖（┌），与 desk-l 的 ┐ 左右相反，统一翻转一次基准。
@@ -498,7 +504,8 @@ public class QwenVisionClient {
             Boolean mirrorX = effectiveMirrorX ? Boolean.TRUE : null;
             marks.add(new FurnitureMark(template, category, group,
                 x / 1000, y / 1000, (right - x) / 1000, (bottom - y) / 1000,
-                orientation.rotation(), normalizedConfidence, mirrorX));
+                orientation.rotation(), normalizedConfidence, mirrorX,
+                legend == null ? null : legend.widthMm(), legend == null ? null : legend.depthMm()));
         }
         log.info("参考图布局识别完成: modelId={}, marks={}, elapsedMs={}, diagnostics={}",
             visionModel.id(), marks.size(), (System.nanoTime() - startedAt) / 1_000_000L, visionResult.diagnostics());

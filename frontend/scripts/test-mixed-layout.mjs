@@ -44,6 +44,7 @@ const helpersUrl = await moduleUrl('../app/utils/helpers.ts')
 const collisionUrl = await moduleUrl('../app/utils/meetingFurnitureCollision.ts', {
   './layoutConstraints': constraintsUrl, './meetingRingTable': ringUrl, './furnitureFootprint': footprintUrl,
 })
+const { furnitureIntersects } = await import(collisionUrl)
 const manualPlacementUrl = await moduleUrl('../app/utils/officeManualPlacement.ts', {
   '~/utils/officeAutoLayout': autoUrl, '~/utils/manualFurniture': manualUrl, '~/utils/helpers': helpersUrl,
   './spatial/obstacles': obstaclesUrl, './spatial/layoutRegions': regionsUrl, './layoutConstraints': constraintsUrl,
@@ -78,6 +79,17 @@ assert.equal(mixedOfficeUnits([mixedY, yDesk]), 1, '固定套数只计组合内�
 const withRetainedY = planMixedLayout(zone, [yDesk], ['workstation', 'sofa'], spacing, 3)
 assert.equal(withRetainedY.shortfall, 0)
 assert.ok(withRetainedY.furniture.every(item => item.furnitureTemplateId !== 'desk-straight'), '保留的三人位 Y 桌已满足目标，无需再补桌')
+for (const template of ['table-conference-round', 'table-dining-round', 'coffee-round']) {
+  const table = { furnitureTemplateId: template, x: 2000, y: 2000, w: 1000, h: 1000, rotation: 0 }
+  const chair = { furnitureTemplateId: 'chair-office', x: 2900, y: 2900, w: 200, h: 200, rotation: 0 }
+  assert.equal(furnitureIntersects(table, chair), false, template + ' 外接框空角')
+  assert.equal(furnitureIntersects(table, { ...chair, x: 2675, y: 2675 }), true, template + ' 实际占地重叠')
+}
+const obliqueStock = referenceFurniture({
+  templateId: 'desk-straight', categoryId: 'workstation', group: '1', x: 0.3, y: 0.2, width: 0.2, depth: 0.3,
+  rotation: 30, confidence: 'high', localWidthMm: 1600, localDepthMm: 700,
+}, { x: 0, y: 0, w: 6000, h: 4000 }, 'Z-STOCK', 'F-STOCK')
+assert.deepEqual([obliqueStock.w, obliqueStock.h, obliqueStock.rotation], [1600, 700, 30])
 const combined = planMixedLayout(zone, [], ['workstation', 'sofa'], spacing)
 assert.equal(combined.furniture.length, 4, '办公桌椅与沙发茶几只生成各自一套，不追求排满')
 assert.deepEqual(combined.furniture.map(item => item.furnitureTemplateId).sort(), ['chair-office', 'coffee-round', 'desk-straight', 'sofa-double'].sort())

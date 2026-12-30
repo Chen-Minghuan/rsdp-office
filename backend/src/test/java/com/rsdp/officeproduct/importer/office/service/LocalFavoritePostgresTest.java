@@ -104,12 +104,50 @@ class LocalFavoritePostgresTest {
                 assertTrue(tagService.list().isEmpty());
                 assertTrue(project.listProjectFavoriteProductIds("PROJECT").isEmpty());
                 verifyWorkspaceCollections(scoped, session, users.selectById("LOCAL-DEV"));
+                verifyRenderClaimAndStateVersion(session.getMapper(OfficeProductBundleMapper.class));
             }
         } finally {
             try (var connection = database.getConnection(); var statement = connection.createStatement()) {
                 statement.execute("drop schema " + schema + " cascade");
             }
         }
+    }
+
+    private void verifyRenderClaimAndStateVersion(OfficeProductBundleMapper mapper) {
+        var bundle = new OfficeProductBundleMapper.Row("RENDER-CHECK", "LOCAL-DEV", "测试组合", 1, "[]");
+        assertEquals(1, mapper.create(bundle));
+        var row = new com.rsdp.officeproduct.importer.office.entity.OfficeProductBundleRender();
+        row.setRenderId("RENDER-1");
+        row.setBundleId(bundle.bundleId());
+        row.setUserId(bundle.userId());
+        row.setBundleRevision(1);
+        row.setClientChangeId("CHANGE-1");
+        row.setContentHash("content");
+        row.setItemsHash("items");
+        row.setStyle("modern");
+        row.setAngle("perspective");
+        row.setLighting("daylight");
+        row.setModel("openai");
+        assertEquals(1, mapper.reserveRender(row));
+        assertEquals(1, mapper.update(bundle));
+        assertEquals(0, mapper.markSubmitting(row));
+        assertEquals("PREPARING", mapper.findRender(bundle.bundleId(), bundle.userId()).getStatus());
+
+        row.setStatus("FAILED");
+        assertEquals(1, mapper.updateRender(row, "PREPARING"));
+        row.setBundleRevision(2);
+        assertEquals(1, mapper.reserveRender(row));
+        assertEquals(1, mapper.markSubmitting(row));
+        var first = mapper.findRender(bundle.bundleId(), bundle.userId());
+        var late = mapper.findRender(bundle.bundleId(), bundle.userId());
+        first.setStatus("DOWNLOAD_PENDING");
+        first.setProviderImageUrl("https://example.test/result.png");
+        assertEquals(1, mapper.updateRender(first, "SUBMITTING"));
+        late.setStatus("RUNNING");
+        assertEquals(0, mapper.updateRender(late, "SUBMITTING"));
+        var saved = mapper.findRender(bundle.bundleId(), bundle.userId());
+        assertEquals("DOWNLOAD_PENDING", saved.getStatus());
+        assertEquals(first.getProviderImageUrl(), saved.getProviderImageUrl());
     }
 
     private void verifyWorkspaceCollections(DriverManagerDataSource database, SqlSession session, OfficeUser member) throws Exception {

@@ -362,13 +362,18 @@ class QwenVisionClientTest {
         gpt.setBaseUrl("https://relay.example.com");
         gpt.setApiKey("relay-key");
         gpt.setEnabled(true);
+        gpt.setLayoutReference(true);
         var disabled = new VisionProperties.ModelConfig();
         disabled.setModelId("disabled-id");
         disabled.setModelName("qwen3-vl-max");
         disabled.setBaseUrl("https://relay.example.com");
         disabled.setApiKey("relay-key");
         disabled.setEnabled(false);
-        properties.getModels().put("open-ai", List.of(gpt, disabled));
+        var embedding = new VisionProperties.ModelConfig();
+        embedding.setModelName("text-embedding-v4");
+        embedding.setBaseUrl("https://relay.example.com");
+        embedding.setApiKey("relay-key");
+        properties.getModels().put("open-ai", List.of(gpt, disabled, embedding));
         var registryClient = new QwenVisionClient(restTemplate, properties, mapper,
             new VisionImagePreparer(properties), new SpatialGeometryService(), executors,
             new FloorPlanVisionClient(restTemplate, properties, mapper));
@@ -376,6 +381,7 @@ class QwenVisionClientTest {
         assertEquals("registry", result.source());
         assertEquals("gpt-5-id", result.defaultModel());
         assertEquals(List.of("gpt-5-id"), result.models());
+        assertThrows(BusinessException.class, () -> registryClient.recognizeFurniture(image(), List.of(), null, "text-embedding-v4"));
     }
 
     @Test
@@ -386,12 +392,14 @@ class QwenVisionClientTest {
         gpt.setBaseUrl("https://relay.example.com");
         gpt.setApiKey("relay-key");
         gpt.setEnabled(true);
+        gpt.setLayoutReference(true);
         var o3 = new VisionProperties.ModelConfig();
         o3.setModelId("o3-id");
         o3.setModelName("o3-mini");
         o3.setBaseUrl("https://relay.example.com");
         o3.setApiKey("relay-key");
         o3.setEnabled(true);
+        o3.setLayoutReference(true);
         properties.getModels().put("open-ai", List.of(gpt, o3));
         var registryClient = new QwenVisionClient(restTemplate, properties, mapper,
             new VisionImagePreparer(properties), new SpatialGeometryService(), executors,
@@ -406,6 +414,27 @@ class QwenVisionClientTest {
             .andRespond(withSuccess(completion("{\"furniture\":[]}"), MediaType.APPLICATION_JSON));
         assertEquals(0, registryClient.recognizeFurniture(image()).size());
         assertEquals(0, registryClient.recognizeFurniture(image(), List.of(), null, "o3-id").size());
+        server.verify();
+    }
+
+    @Test
+    void obliqueMarkRetainsOnlyVerifiedLegendDimensions() throws Exception {
+        var hints = List.of(new QwenVisionClient.LegendHint("desk-straight", "workstation", "职员桌", 1600, 700));
+        server.expect(requestTo(properties.getBaseUrl() + "/chat/completions"))
+            .andRespond(withSuccess(completion("""
+                {"furniture":[
+                  {"templateId":"desk-straight","categoryId":"workstation","legendIndex":0,
+                   "bbox":[100,100,300,300],"featureDirection":"DOWN","directionAngleDeg":30,"confidence":"high"},
+                  {"templateId":"desk-straight","categoryId":"workstation","legendIndex":12,
+                   "bbox":[350,100,550,300],"featureDirection":"DOWN","directionAngleDeg":30,"confidence":"high"}
+                ]}
+                """), MediaType.APPLICATION_JSON));
+        var result = client.recognizeFurniture(image(), hints, null);
+        assertEquals(30, result.getFirst().rotation());
+        assertEquals(1600, result.getFirst().localWidthMm());
+        assertEquals(700, result.getFirst().localDepthMm());
+        assertNull(result.get(1).localWidthMm());
+        assertEquals("low", result.get(1).confidence());
         server.verify();
     }
 

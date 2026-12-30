@@ -168,7 +168,6 @@ watch([() => referenceTask.value?.updatedAt, referenceTaskKey, () => referenceTa
   if (referenceEditing.value && activeReferenceTaskKey.value === referenceTaskKey.value) return
   openReferenceTask(record, referenceTaskKey.value)
 }, { immediate: true })
-let cachedReferenceCrop: { sourceSignature: string; upload: Blob; crop: LayoutReference['crop'] } | null = null
 let prefetchTimerId: ReturnType<typeof setTimeout> | null = null
 let prefetchIdleId: number | null = null
 function cancelSourcePrefetch() {
@@ -263,7 +262,7 @@ function referenceLayoutCurrent(context: ReferenceRunContext, clearFurniture: bo
     && furnitureLayoutSignature(store.furnitureForZone(context.zoneId)) === context.layoutSignature
 }
 
-/** 裁图完成后再执行已经确认的清空，识别结果仍只进入参考草稿。 */
+/** 识别成功后才执行已确认的清空，识别结果仍只进入参考草稿。 */
 async function prepareReferenceRecognition(confirmedClear?: ReferenceRunContext) {
   const room = zone.value, currentPlan = plan.value
   const context = confirmedClear || captureReferenceContext()
@@ -283,26 +282,15 @@ async function prepareReferenceRecognition(confirmedClear?: ReferenceRunContext)
   referenceStatus.value = '正在读取当前空间底图…'
   referenceProblem.value = ''
   try {
-    let upload: Blob
-    let crop: LayoutReference['crop']
-    if (cachedReferenceCrop && cachedReferenceCrop.sourceSignature === context.sourceSignature) {
-      upload = cachedReferenceCrop.upload
-      crop = cachedReferenceCrop.crop
-      console.info('[layout-reference] 复用已裁切底图缓存')
-    } else {
-      const fetchStartedAt = Date.now()
-      const original = await api.layoutReferenceSource(context.analysisId, context.revision)
-      const fetchMs = Math.max(0, Date.now() - fetchStartedAt)
-      if (referencePreparation.value !== context || !referenceContextCurrent(context)) return
-      referenceStatus.value = '正在裁切当前空间轮廓…'
-      const cropStartedAt = Date.now()
-      const cropped = await createLayoutReferenceCrop(currentPlan, room, original)
-      const cropMs = Math.max(0, Date.now() - cropStartedAt)
-      upload = cropped.upload
-      crop = cropped.crop
-      cachedReferenceCrop = { sourceSignature: context.sourceSignature, upload, crop }
-      console.info('[layout-reference] 准备阶段耗时', { fetchMs, cropMs, bytes: upload.size, mime: upload.type })
-    }
+    const fetchStartedAt = Date.now()
+    const original = await api.layoutReferenceSource(context.analysisId, context.revision)
+    const fetchMs = Math.max(0, Date.now() - fetchStartedAt)
+    if (referencePreparation.value !== context || !referenceContextCurrent(context)) return
+    referenceStatus.value = '正在裁切当前空间轮廓…'
+    const cropStartedAt = Date.now()
+    const { upload, crop } = await createLayoutReferenceCrop(currentPlan, room, original)
+    const cropMs = Math.max(0, Date.now() - cropStartedAt)
+    console.info('[layout-reference] 准备阶段耗时', { fetchMs, cropMs, bytes: upload.size, mime: upload.type })
     if (referencePreparation.value !== context || !referenceContextCurrent(context)) return
     if (!referenceLayoutCurrent(context, !!confirmedClear)) {
       referenceProblem.value = '准备期间画布排版已变化，请重新确认后识别'
@@ -311,7 +299,6 @@ async function prepareReferenceRecognition(confirmedClear?: ReferenceRunContext)
     }
     const hints = referenceLegendHints()
     const spaceContext = referenceSpaceContext(crop, zoneMeasurements(room)) ?? undefined
-    if (confirmedClear && context.layoutSignature) store.clearFurniture(context.zoneId)
     const layoutSignature = furnitureLayoutSignature(store.furnitureForZone(context.zoneId))
     const recognition = referenceTasks.runRecognition({
       zoneId: context.zoneId,
@@ -321,6 +308,7 @@ async function prepareReferenceRecognition(confirmedClear?: ReferenceRunContext)
       editing: { zoneId: context.zoneId, crop, marks: [], selected: null, placement: null },
       sourceSignature: context.sourceSignature,
       layoutSignature,
+      replaceExisting: !!confirmedClear,
       isValid: mark => !!REFERENCE_TEMPLATES[mark.categoryId]?.includes(mark.templateId)
         && furnitureById.has(mark.templateId)
         && isLayoutReferenceMarkInsideZone(mark, crop, room),
@@ -394,6 +382,12 @@ function openReferenceTask(record: LayoutReferenceTask, key: string) {
   }
   if (!record.editing.crop) return failReferenceTask(key, '识别结果缺少底图范围，请重新识别')
   if (!record.consumed && !record.marks.length) return failReferenceTask(key, '裁图中未识别到可靠家具')
+  if (!record.consumed && record.replaceExisting && items.length) {
+    store.clearFurniture(room.id)
+    const remaining = store.furnitureForZone(room.id)
+    if (remaining.length) return failReferenceTask(key, '原有家具无法清空，请核对空间和家具的锁定状态后重新识别')
+    record.layoutSignature = furnitureLayoutSignature(remaining)
+  }
   const draft = cloneReferenceEditing(record.editing)
   if (!record.consumed) draft.marks = record.marks.map(mark => ({ ...mark }))
   activeReferenceTaskKey.value = key
@@ -541,7 +535,7 @@ function applicationPreferences(room: ZoneObject, appliedSpacing: OfficeLayoutSp
             <button v-if="!clearConfirmation" type="button" data-testid="reference-clear-and-recognize" class="w-full border border-accent bg-accent-tint px-2 py-1.5 text-[11px] font-medium text-accent-ink disabled:opacity-50" :disabled="referenceBusy" @click="beginClearConfirmation">清空画布家具并继续识别</button>
             <div v-else role="alertdialog" aria-label="确认清空画布家具" data-testid="reference-clear-confirm" class="border border-accent bg-white p-2 text-[11px]">
               <p class="font-semibold text-[#403a33]">确认清空「{{ zone?.name }}」画布上的全部家具？</p>
-              <p class="mt-0.5 text-[10px] text-muted">底图准备完成后清空并继续识别，可通过工具栏撤销清空。</p>
+              <p class="mt-0.5 text-[10px] text-muted">成功识别到家具后才清空原布局，可通过工具栏撤销清空。</p>
               <div class="mt-2 flex gap-2">
                 <button type="button" data-testid="reference-clear-confirm-ok" class="flex-1 bg-accent px-2 py-1.5 font-semibold text-white disabled:opacity-50" :disabled="referenceBusy" @click="confirmClearAndRecognize">确认清空并继续</button>
                 <button type="button" class="flex-1 border border-line px-2 py-1.5 text-muted" @click="clearConfirmation = null">取消</button>

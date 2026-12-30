@@ -71,7 +71,7 @@ class OfficeProductBundleRenderServiceTest {
         useRemoteModel();
         when(mapper.reserveRender(any())).thenReturn(1);
         when(mapper.markSubmitting(any())).thenReturn(1);
-        when(mapper.updateRender(any())).thenReturn(1);
+        when(mapper.updateRender(any(), anyString())).thenReturn(1);
         when(references.prepareStandalone(any())).thenReturn(prepared());
         when(client.submit(any())).thenReturn(RenderImageModel.Result.accepted("TASK-1", "REQ-1"));
         RenderSave request = request(5);
@@ -81,7 +81,7 @@ class OfficeProductBundleRenderServiceTest {
         assertEquals("PENDING", result.status());
         assertEquals("自然光洽谈区", result.prompt(), "接口返回用户提示词而非完整供应商提示词");
         ArgumentCaptor<OfficeProductBundleRender> saved = ArgumentCaptor.forClass(OfficeProductBundleRender.class);
-        verify(mapper, atLeastOnce()).updateRender(saved.capture());
+        verify(mapper, atLeastOnce()).updateRender(saved.capture(), anyString());
         OfficeProductBundleRender row = saved.getValue();
         assertEquals("TASK-1", row.getProviderTaskId());
         assertTrue(row.getPrompt().contains("自然光洽谈区"));
@@ -211,7 +211,7 @@ class OfficeProductBundleRenderServiceTest {
         when(bundles.currentUserId()).thenReturn("U1");
         useRemoteModel();
         when(mapper.reserveRender(any())).thenReturn(1);
-        when(mapper.updateRender(any())).thenReturn(0);
+        when(mapper.updateRender(any(), eq("PREPARING"))).thenReturn(1);
         when(references.prepareStandalone(any())).thenReturn(prepared());
 
         var result = service.create("B1", request(5));
@@ -230,7 +230,7 @@ class OfficeProductBundleRenderServiceTest {
         useRemoteModel();
         when(mapper.reserveRender(any())).thenReturn(1);
         when(mapper.markSubmitting(any())).thenReturn(1);
-        when(mapper.updateRender(any())).thenReturn(1);
+        when(mapper.updateRender(any(), anyString())).thenReturn(1);
         when(references.prepareStandalone(any())).thenReturn(prepared());
         when(client.submit(any())).thenThrow(new BusinessException("timeout"));
 
@@ -249,7 +249,7 @@ class OfficeProductBundleRenderServiceTest {
         useLocalModel();
         when(mapper.reserveRender(any())).thenReturn(1);
         when(mapper.markSubmitting(any())).thenReturn(1);
-        when(mapper.updateRender(any())).thenReturn(1);
+        when(mapper.updateRender(any(), anyString())).thenReturn(1);
         when(references.prepareStandalone(any())).thenReturn(prepared());
         Runnable[] task = new Runnable[1];
         when(scheduler.schedule(anyString(), anyString(), anyLong(), any(), any())).thenAnswer(invocation -> {
@@ -259,7 +259,7 @@ class OfficeProductBundleRenderServiceTest {
 
         var reserved = service.create("B1", request(MINIMAX, 5));
 
-        assertEquals("SUBMITTING", reserved.status());
+        assertEquals("PREPARING", reserved.status());
         assertNotNull(task[0]);
         verify(client, never()).submit(any());
         when(client.submit(any())).thenReturn(RenderImageModel.Result.generated("REQ-LOCAL", new byte[]{3, 4}, null));
@@ -267,7 +267,7 @@ class OfficeProductBundleRenderServiceTest {
         task[0].run();
 
         ArgumentCaptor<OfficeProductBundleRender> saved = ArgumentCaptor.forClass(OfficeProductBundleRender.class);
-        verify(mapper, atLeastOnce()).updateRender(saved.capture());
+        verify(mapper, atLeastOnce()).updateRender(saved.capture(), anyString());
         assertEquals("SUCCEEDED", saved.getValue().getStatus());
         assertEquals("REQ-LOCAL", saved.getValue().getProviderRequestId());
         assertEquals("/uploads/render-previews/BPRE-local.png", saved.getValue().getImageUrl());
@@ -288,7 +288,8 @@ class OfficeProductBundleRenderServiceTest {
         when(models.polling(eq(QWEN), eq(REMOTE_SETTINGS.connection().baseUrl()), any())).thenReturn(client);
         when(client.poll("TASK-1")).thenReturn(RenderImageModel.Result.polled(
             "SUCCEEDED", "REQ-2", "https://cdn.example.com/result.png"));
-        when(client.download(files, row.getRenderId(), "https://cdn.example.com/result.png"))
+        when(mapper.updateRender(any(), anyString())).thenReturn(1);
+        when(client.download(eq(files), anyString(), eq("https://cdn.example.com/result.png")))
             .thenReturn("/uploads/render-previews/BPRE-1.png");
 
         var result = service.get("B1");
@@ -299,6 +300,70 @@ class OfficeProductBundleRenderServiceTest {
         ArgumentCaptor<JsonNode> route = ArgumentCaptor.forClass(JsonNode.class);
         verify(models).polling(eq(QWEN), eq(REMOTE_SETTINGS.connection().baseUrl()), route.capture());
         assertEquals("dashscope", route.getValue().path("format").asText());
+        verify(client, never()).submit(any());
+    }
+
+    @Test
+    void queuedRenderCannotSubmitAfterBundleWasDeletedOrEdited() {
+        when(bundles.requireOwned("B1")).thenReturn(bundle(5));
+        when(bundles.currentUserId()).thenReturn("U1");
+        useLocalModel();
+        when(mapper.reserveRender(any())).thenReturn(1);
+        when(mapper.markSubmitting(any())).thenReturn(0);
+        when(references.prepareStandalone(any())).thenReturn(prepared());
+        when(scheduler.schedule(anyString(), anyString(), anyLong(), any(), any())).thenReturn(true);
+
+        assertEquals("PREPARING", service.create("B1", request(MINIMAX, 5)).status());
+        verify(mapper, never()).markSubmitting(any());
+        var task = ArgumentCaptor.forClass(Runnable.class);
+        verify(scheduler).schedule(eq(MINIMAX), anyString(), anyLong(), task.capture(), any());
+        task.getValue().run();
+
+        verify(mapper).markSubmitting(any());
+        verify(client, never()).submit(any());
+    }
+
+    @Test
+    void lateRunningResponseKeepsSuccessfulImage() {
+        when(bundles.requireOwned("B1")).thenReturn(bundle(5));
+        when(bundles.currentUserId()).thenReturn("U1");
+        var pending = row("PENDING", 5);
+        pending.setProviderTaskId("TASK");
+        var complete = row("SUCCEEDED", 5);
+        complete.setImageUrl("/uploads/render-previews/BPRE-1.png");
+        when(mapper.findRender("B1", "U1")).thenReturn(pending, complete);
+        when(models.polling(eq(pending.getModel()), eq(pending.getProviderBaseUrl()), any())).thenReturn(client);
+        when(client.option()).thenReturn(REMOTE_OPTION);
+        when(client.poll("TASK")).thenReturn(RenderImageModel.Result.polled("RUNNING", null, null));
+        when(mapper.updateRender(same(pending), eq("PENDING"))).thenReturn(0);
+
+        var visible = service.get("B1");
+
+        assertEquals("SUCCEEDED", visible.status());
+        assertNotNull(visible.imageUrl());
+        assertEquals("/uploads/render-previews/BPRE-1.png", complete.getImageUrl());
+    }
+
+    @Test
+    void lostDownloadResumesFromSavedOpenAiUrlWithoutBilledResubmission() {
+        when(bundles.requireOwned("B1")).thenReturn(bundle(5));
+        when(bundles.currentUserId()).thenReturn("U1");
+        var pending = row("DOWNLOAD_PENDING", 5);
+        pending.setProviderImageUrl("https://relay.example.com/image.png");
+        when(mapper.findRender("B1", "U1")).thenReturn(pending);
+        when(mapper.updateRender(any(), anyString())).thenReturn(1);
+        when(models.download(eq(pending.getModel()), eq(pending.getProviderBaseUrl()), any())).thenReturn(client);
+        when(client.download(eq(files), anyString(), eq(pending.getProviderImageUrl())))
+            .thenThrow(new RenderPreviewFiles.DownloadFailure(true, "下载暂时失败"))
+            .thenReturn("/uploads/render-previews/BPRE-1-d3.png");
+
+        assertEquals("DOWNLOAD_PENDING", service.get("B1").status());
+        assertNotNull(pending.getProviderImageUrl());
+        assertNotNull(pending.getNextDownloadAt());
+        pending.setNextDownloadAt(LocalDateTime.now().minusSeconds(1));
+
+        assertEquals("SUCCEEDED", service.get("B1").status());
+        verify(client, never()).poll(anyString());
         verify(client, never()).submit(any());
     }
 

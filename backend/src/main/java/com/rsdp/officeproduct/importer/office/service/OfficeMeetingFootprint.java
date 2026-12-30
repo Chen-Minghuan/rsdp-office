@@ -3,20 +3,25 @@ package com.rsdp.officeproduct.importer.office.service;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 
 /** The same plan-view contours and 0.001 mm contact tolerance as meetingFurnitureCollision.ts. */
 final class OfficeMeetingFootprint {
+    private static final Set<String> ROUND_TABLES = Set.of("table-conference-ring", "table-meeting-round",
+        "table-meeting-round-two", "table-conference-round", "table-dining-round", "coffee-round");
+
     private OfficeMeetingFootprint() {}
 
     record Point(double x, double y) {}
 
     static boolean usesMeetingGeometry(JsonNode item) {
         String id = glyphId(item);
-        return id.startsWith("chair-meeting-") || id.startsWith("table-meeting-") || id.startsWith("table-conference-");
+        return id.startsWith("chair-meeting-") || id.startsWith("table-meeting-") || id.startsWith("table-conference-") || ROUND_TABLES.contains(id);
     }
 
     static String glyphId(JsonNode item) {
-        return item.path("moduleSnapshot").path("glyphTemplateId").asText(item.path("furnitureTemplateId").asText());
+        String glyph = item.path("moduleSnapshot").path("glyphTemplateId").asText();
+        return glyph.isEmpty() ? item.path("furnitureTemplateId").asText() : glyph;
     }
 
     static List<List<Point>> parts(JsonNode item, List<List<Point>> blocks) {
@@ -33,7 +38,7 @@ final class OfficeMeetingFootprint {
                 List.of(new Point(w / 2, h), new Point(w / 2, h * 0.677), new Point(w * 0.907, 0), new Point(w, h * 0.162)));
         } else if ("table-conference-racetrack".equals(id) && w > h) {
             local = List.of(curvedOutline(h / 2, h / 2, w - h));
-        } else if ("table-conference-ring".equals(id) || "table-meeting-round".equals(id) || "table-meeting-round-two".equals(id)) {
+        } else if (ROUND_TABLES.contains(id)) {
             local = List.of(curvedOutline(w / 2, h / 2, 0));
         } else {
             return blocks;

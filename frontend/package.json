@@ -66,6 +66,7 @@
     "e2e:recognition-paste": "node scripts/e2e-recognition-paste.mjs",
     "e2e:delete-modules": "node scripts/e2e-delete-modules.mjs",
     "e2e:multi-furniture": "node scripts/e2e-multi-furniture.mjs",
+    "e2e:furniture-copy-transaction": "node scripts/e2e-furniture-copy-transaction.mjs",
     "e2e:manual-desk-groups": "node scripts/e2e-manual-desk-groups.mjs",
     "e2e:custom-modules": "node scripts/e2e-custom-modules.mjs",
     "e2e:furniture-modules": "node scripts/e2e-furniture-modules.mjs",

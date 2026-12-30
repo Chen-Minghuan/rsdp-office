@@ -163,7 +163,7 @@ function bundleEntry(bundle: ProductBundle, folderIds: string[]): FavoriteEntry 
   }
 }
 
-async function load() {
+async function load(removedKeys?: ReadonlySet<string>) {
   const request = ++loadRequest
   const scope = scopeKey.value
   const generation = sessionGeneration.value
@@ -181,7 +181,7 @@ async function load() {
     if (personal.value) {
       const [folderRows, tagRows] = await Promise.all([api.loadFavoriteFolders(), api.loadFavoriteTags()])
       const productRows = await Promise.all(folderRows.map(folder => api.loadFavoriteItems(folder.folderId)))
-      const favoriteBundles = props.bundles.filter(bundle => bundle.personalFavorite)
+      const favoriteBundles = props.bundles.filter(bundle => bundle.personalFavorite && !removedKeys?.has(bundleEntry(bundle, []).key))
       const bundleFolderRows = await Promise.all(favoriteBundles.map(bundle => api.loadProductBundleFavoriteFolders(bundle.bundleId)))
       if (!current()) return
       folders.value = folderRows
@@ -215,7 +215,7 @@ async function load() {
       const products = await api.loadProjectFavoriteItems(props.projectId)
       if (!current()) return
       const entries = products.map(product => productEntry(product))
-      for (const bundle of props.bundles.filter(item => item.projectFavoriteIds?.includes(props.projectId))) {
+      for (const bundle of props.bundles.filter(item => item.projectFavoriteIds?.includes(props.projectId) && !removedKeys?.has(bundleEntry(item, []).key))) {
         entries.push(bundleEntry(bundle, []))
       }
       groups.value = [{ id: `project:${props.projectId}`, name: props.projectName || '当前项目', defaultFolder: false, items: entries }]
@@ -293,7 +293,7 @@ function favoriteTagKey(itemType: FavoriteTagItemType, itemId: string) {
 function openEntryTags(entry: FavoriteEntry) {
   if (!personal.value) return
   tagEntry.value = entry
-  tagText.value = entryTags(entry).join('、')
+  tagText.value = entry.tags.join('、')
   tagError.value = ''
   tagDialog.value?.showModal()
 }
@@ -396,6 +396,7 @@ async function confirmRemove() {
   const scope = scopeKey.value
   busy.value = true
   actionError.value = ''
+  const completed = new Set<string>()
   try {
     for (const entry of entries) {
       if (generation !== sessionGeneration.value || scope !== scopeKey.value) return
@@ -407,17 +408,22 @@ async function confirmRemove() {
           scope: wasPersonal ? 'PERSONAL' : 'PROJECT', projectId: wasPersonal ? undefined : projectId, selected: false,
         })
       }
+      completed.add(entry.key)
     }
     if (generation !== sessionGeneration.value || scope !== scopeKey.value) return
     removeDialog.value?.close()
     selectedKeys.value = new Set()
-    await load()
+    await load(completed)
     if (generation !== sessionGeneration.value || scope !== scopeKey.value) return
     emit('changed')
   } catch (cause) {
     if (generation !== sessionGeneration.value || scope !== scopeKey.value) return
     actionError.value = `${cause instanceof Error ? cause.message : '取消收藏失败'}；已完成的操作会保留，列表已刷新`
-    await load()
+    groups.value = groups.value.map(group => ({ ...group, items: group.items.filter(item => !completed.has(item.key)) }))
+    selectedKeys.value = new Set([...selectedKeys.value].filter(key => !completed.has(key)))
+    removeKeys.value = removeKeys.value.filter(key => !completed.has(key))
+    await load(completed)
+    if (generation === sessionGeneration.value && scope === scopeKey.value && completed.size) emit('changed')
   } finally {
     if (generation === sessionGeneration.value && scope === scopeKey.value) busy.value = false
   }

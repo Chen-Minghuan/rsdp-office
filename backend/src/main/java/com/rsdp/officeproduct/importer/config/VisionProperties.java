@@ -24,6 +24,7 @@ public class VisionProperties {
         @ToString.Exclude
         private String apiKey;
         private boolean enabled = true;
+        private boolean layoutReference;
     }
 
     /**

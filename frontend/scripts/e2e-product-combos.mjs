@@ -126,6 +126,7 @@ async function openPage(initialCombos = []) {
       const combo = state.combos.find(item => item.bundleId === favoriteMatch[1])
       if (!combo) return reject('组合不存在')
       const body = request.postDataJSON()
+      if (!body.selected && combo.bundleId === state.rejectUnfavorite) return reject('模拟取消收藏失败')
       if (body.scope === 'PERSONAL') {
         combo.personalFavorite = body.selected
         if (!body.selected) state.bundleFolders[combo.bundleId] = []
@@ -395,6 +396,7 @@ try {
   await favoritesRail.getByTestId('favorite-entry-add-tag').click()
   const itemTagDialog = page.getByRole('dialog', { name: '编辑收藏标签' })
   await assertDialogCentered(itemTagDialog, '编辑收藏标签')
+  assert.equal(await itemTagDialog.getByTestId('favorite-tag-name').inputValue(), '', '分组名不应自动成为独立标签')
   await itemTagDialog.getByTestId('favorite-tag-name').fill('洽谈区、木质，洽谈区')
   await itemTagDialog.getByTestId('favorite-tag-save').click()
   await itemTagDialog.waitFor({ state: 'hidden' })
@@ -751,6 +753,27 @@ try {
   assert.equal(await favoriteSession.page.getByTestId('favorite-bundle').count(), 0, '换号后不得保留 A 的收藏条目')
   assert.deepEqual(favoriteSession.errors, [])
   await favoriteSession.context.close()
+
+  const partial = await openPage([
+    { bundleId: 'CB-REMOVED', name: '可取消组合', revision: 1, personalFavorite: true, items: [] },
+    { bundleId: 'CB-UNCHANGED', name: '保留收藏组合', revision: 1, personalFavorite: true, items: [] },
+  ])
+  partial.state.rejectUnfavorite = 'CB-UNCHANGED'
+  const entries = partial.page.getByTestId('favorite-bundle')
+  await entries.filter({ hasText: '可取消组合' }).waitFor()
+  await partial.page.getByTestId('favorite-batch-toggle').click()
+  await partial.page.getByRole('button', { name: '选择可取消组合', exact: true }).click()
+  await partial.page.getByRole('button', { name: '选择保留收藏组合', exact: true }).click()
+  await partial.page.getByTestId('favorite-batch-remove').click()
+  const partialDialog = partial.page.getByRole('dialog', { name: '批量取消收藏' })
+  await partialDialog.getByTestId('favorite-remove-confirm').click()
+  await partialDialog.getByText(/模拟取消收藏失败/).waitFor()
+  await entries.filter({ hasText: '可取消组合' }).waitFor({ state: 'detached' })
+  await partialDialog.getByRole('button', { name: '取消', exact: true }).click()
+  await entries.filter({ hasText: '保留收藏组合' }).waitFor({ state: 'visible' })
+  await partial.page.locator('[data-bundle-id="CB-REMOVED"]').getByRole('button', { name: '加入个人收藏', exact: true }).waitFor()
+  assert.deepEqual(partial.errors, [])
+  await partial.context.close()
 
   // 每账号最多 10 个组合：达到上限后创建入口禁用
   const full = await openPage(Array.from({ length: 10 }, (_, index) => ({

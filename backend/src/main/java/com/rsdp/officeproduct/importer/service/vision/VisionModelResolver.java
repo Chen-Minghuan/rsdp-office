@@ -5,7 +5,6 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
-import java.util.Optional;
 
 @Component
 @RequiredArgsConstructor
@@ -25,18 +24,8 @@ public final class VisionModelResolver {
         return registry.factory(settings.protocol()).create(settings);
     }
 
-    public List<VisionModel> listAvailable() {
-        return registry.listAvailable();
-    }
-
-    public Optional<VisionModel> findAvailable(String idOrModelName) {
-        if (idOrModelName == null || idOrModelName.isBlank()) return Optional.empty();
-        String trimmed = idOrModelName.strip();
-        var direct = registry.find(trimmed);
-        if (direct != null && direct.settings().available()) return Optional.of(direct);
-        return registry.listAvailable().stream()
-            .filter(model -> trimmed.equals(model.settings().modelName()))
-            .findFirst();
+    public List<VisionModel> layoutReferenceModels() {
+        return registry.layoutReferenceModels();
     }
 
     private static void requireAvailable(VisionModel.Settings settings) {

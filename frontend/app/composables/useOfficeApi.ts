@@ -19,7 +19,6 @@ import type {
 } from '~/types/local-products'
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8082'
-const layoutReferenceSourceCache = new Map<string, Blob>()
 
 interface ApiResponse<T> {
   code: number
@@ -249,18 +248,10 @@ export function useOfficeApi() {
   }
 
   async function layoutReferenceSource(analysisId: string, revision: number) {
-    const cacheKey = `${requireProjectId()}:${analysisId}:${revision}`
-    const cached = layoutReferenceSourceCache.get(cacheKey)
-    if (cached) return cached
-    const blob = await $fetch<Blob>(apiUrl(`/api/v1/office/floors/${requireProjectId()}/layout-reference/source`), {
-      query: { analysisId, revision }, credentials: 'include', responseType: 'blob',
+    const projectId = requireProjectId()
+    return $fetch<Blob>(apiUrl(`/api/v1/office/floors/${projectId}/layout-reference/source`), {
+      query: { analysisId, revision }, credentials: 'include', responseType: 'blob', cache: 'no-store',
     })
-    if (layoutReferenceSourceCache.size >= 4) {
-      const oldestKey = layoutReferenceSourceCache.keys().next().value
-      if (oldestKey !== undefined) layoutReferenceSourceCache.delete(oldestKey)
-    }
-    layoutReferenceSourceCache.set(cacheKey, blob)
-    return blob
   }
 
   async function loadCanvas(floorId = requireProjectId()) {

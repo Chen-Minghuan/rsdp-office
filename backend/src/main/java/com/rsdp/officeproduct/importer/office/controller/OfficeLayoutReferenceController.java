@@ -137,7 +137,7 @@ public class OfficeLayoutReferenceController {
             };
             return ResponseEntity.ok()
                 .contentType(MediaType.parseMediaType(mime))
-                .cacheControl(CacheControl.maxAge(1, java.util.concurrent.TimeUnit.HOURS).cachePrivate().immutable())
+                .cacheControl(CacheControl.noStore())
                 .body(new FileSystemResource(image));
         } catch (IOException | IllegalArgumentException failure) {
             throw new BusinessException("当前图纸底图不可用");
