@@ -270,8 +270,7 @@ public class QwenVisionClient {
         new LegendHint("counter-l", "bar", "L 形前台", 2200, 1500),
         new LegendHint("chair-bar", "bar", "吧椅", 500, 500),
         new LegendHint("table-game", "leisure", "休闲娱乐桌", 1400, 700),
-        new LegendHint("chair-lounge", "leisure", "休闲单椅", 850, 850),
-        new LegendHint("plant", "leisure", "绿植", 500, 500));
+        new LegendHint("chair-lounge", "leisure", "休闲单椅", 850, 850));
 
     private String furnitureUserPrompt(List<LegendHint> hints, SpatialScale scale) {
         var legends = hints == null || hints.isEmpty() ? DEFAULT_LEGENDS : hints;
@@ -482,7 +481,7 @@ public class QwenVisionClient {
             double x = box.get(0).asDouble(), y = box.get(1).asDouble(), right = box.get(2).asDouble(), bottom = box.get(3).asDouble();
             if (!(x >= 0 && y >= 0 && right <= 1000 && bottom <= 1000 && right > x && bottom > y)) continue;
             String template = mark.path("templateId").asText(), category = mark.path("categoryId").asText();
-            if (!template.matches("[a-z0-9-]{1,45}") || !category.matches("[a-z]{1,20}")) continue;
+            if (!template.matches("[a-z0-9-]{1,45}") || !category.matches("[a-z]{1,20}") || "plant".equals(template)) continue;
             String group = mark.path("group").asText();
             if (!group.matches("[a-zA-Z0-9_-]{1,24}")) {
                 int suffix = marks.size();

@@ -460,7 +460,7 @@ export const REFERENCE_TEMPLATES: Record<string, string[]> = {
   tea: ['table-tea-rect', 'table-meeting-square', 'chair-visitor'],
   dining: ['table-dining-rect', 'table-dining-round', 'table-meeting-square', 'chair-visitor'],
   bar: ['counter-bar', 'counter-l', 'table-meeting-bar-high', 'table-meeting-wall-high', 'chair-bar'],
-  leisure: ['table-game', 'table-meeting-square', 'chair-lounge', 'plant'],
+  leisure: ['table-game', 'table-meeting-square', 'chair-lounge'],
 }
 
 /** 识别提示词的图例描述：名称与参考尺寸作为语义锚点，支持按空间分类裁剪以减少输入 token。 */
@@ -490,10 +490,6 @@ export function referenceLegendHints(categoryIds?: string[]): LayoutReferenceLeg
         pushHint(templateId, categoryId, item.name, 1600, 700)
       }
     }
-  }
-  if (allowed && !allowed.has('leisure')) {
-    const plant = furnitureById.get('plant')
-    if (plant) pushHint('plant', 'leisure', plant.name, plant.widthMm, plant.depthMm)
   }
   return hints
 }
