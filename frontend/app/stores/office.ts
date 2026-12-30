@@ -81,6 +81,7 @@ import { rekeyAppliedProposalFurniture } from '~/utils/autoLayoutDeskGroups'
 import { hasSelectedProduct } from '~/utils/catalogSelection'
 import { isRenderPage } from '~/utils/projectBenchRoutes'
 import { createRoomLayoutClipboard, createRoomLayoutPreview, planRoomLayoutPaste, type RoomLayoutClipboard } from '~/utils/roomLayoutPaste'
+import { planFurnitureCopySelection } from '~/utils/furnitureCopySelection'
 import { applyFurnitureStyle, captureFurnitureStyle, furnitureStyleFootprintChanged, sameFurnitureStyle, type FurnitureStyleSnapshot } from '~/utils/furnitureStyle'
 import { furnitureLockedProblem } from '~/utils/furnitureLock'
 
@@ -305,8 +306,8 @@ interface OfficeState {
   spaceTemplateDirty: boolean
   customModules: CustomOfficeModule[]
   furniturePlacement: OfficeFurniturePlacement | null
-  /** Session-only 家具复制快照；粘贴时生成新 ID，不保留商品选品。 */
-  furnitureClipboard: { zoneId: string; items: FurnitureObject[] } | null
+  /** Session-only 家具复制快照；粘贴时生成新 ID，保留有效商品选品并同步清单。 */
+  furnitureClipboard: { zoneId: string; items: FurnitureObject[]; cart?: CartItem[] } | null
   /** Session-only 单件家具样式快照；只包含约定样式字段，按楼层隔离，不随刷新保存。 */
   furnitureStyleClipboard: { floorId: string; sourceId: string; style: FurnitureStyleSnapshot } | null
   /** Session-only 房间家具方案：保留有效选品快照，跨房间粘贴由用户确认位置。 */
@@ -566,7 +567,8 @@ function planFurnitureCopies(zone: ZoneObject, items: FurnitureObject[], existin
         ...item, x: item.x + dx, y: item.y + dy,
         layoutGroupId: undefined, layoutClusterId: undefined,
         mixedBundleId: undefined, layoutReference: undefined,
-        productId: '', productSelection: undefined, layoutConfirmed: false,
+        productSelection: item.productSelection ? JSON.parse(JSON.stringify(item.productSelection)) : undefined,
+        layoutConfirmed: false,
         locked: undefined,
       }
       if (furnitureChannelProblem(candidate, channelBlockers)
@@ -2410,6 +2412,7 @@ export const useOfficeStore = defineStore('office', {
 
     duplicateFurnitureGroup(ids: string[], zoneId: string): string | null {
       if (!canEditFloor(this.workspaceId)) return '当前为只读查看模式'
+      if (this.canvasCartBusy) return '画布正在保存，请稍后重试'
       const zone = this.zones.find(zone => zone.id === zoneId)
       if (!zone) return '家具所属空间无效'
       const selected = new Set(ids)
@@ -2424,13 +2427,32 @@ export const useOfficeStore = defineStore('office', {
         return id
       }
       const rekeyed = rekeyManualFurnitureCopies(prepareManualFurnitureCopies(copies, current), idFactory)
+      const selectionPlan = planFurnitureCopySelection({
+        copies: rekeyed,
+        zone,
+        cart: this.cart,
+        sourceCart: this.cart,
+        canvasRevision: this.canvasRevision + 1,
+        idFactory: uid,
+      })
+      const workspaceId = this.workspaceId
+      const schemeToken = this.schemeToken
       this.lastManualFurnitureEdit = { zoneId, at: Date.now() }
       this.objectUpdate(() => {
-        this.objects.push(...rekeyed)
+        this.objects.push(...selectionPlan.copies)
+        this.cart = selectionPlan.nextCart
         current.forEach(entry => { entry.layoutConfirmed = false })
       })
-      const warning = officeFurnitureMoveWarning(zone, rekeyed)
-      return warning ? `已复制；提示：${warning}，请现场复核` : null
+      if (this.apiReady && (selectionPlan.toUpdate.length || selectionPlan.toAdd.length)) {
+        this.syncCartLineAdditions(selectionPlan.toUpdate, selectionPlan.toAdd, workspaceId, schemeToken)
+      }
+      const warning = officeFurnitureMoveWarning(zone, selectionPlan.copies)
+      const parts: string[] = []
+      if (selectionPlan.skippedSelectionCount) {
+        parts.push(`${selectionPlan.skippedSelectionCount} 件原选品已失效或无法沿用，请重新选品`)
+      }
+      if (warning) parts.push(`提示：${warning}，请现场复核`)
+      return parts.length ? `已复制；${parts.join('；')}` : null
     },
 
     zoneLockedProblem(zoneId: string, action = '修改'): string | null {
@@ -2615,7 +2637,11 @@ export const useOfficeStore = defineStore('office', {
       const items = current.filter(item => selected.has(item.id))
       if (!items.length || items.length !== selected.size) return false
       const copies = prepareManualFurnitureCopies(items, current)
-      this.furnitureClipboard = { zoneId, items: JSON.parse(JSON.stringify(copies)) as FurnitureObject[] }
+      this.furnitureClipboard = {
+        zoneId,
+        items: JSON.parse(JSON.stringify(copies)) as FurnitureObject[],
+        cart: JSON.parse(JSON.stringify(this.cart)) as CartItem[],
+      }
       this.channelClipboard = null
       this.channelPlacement = null
       return true
@@ -2631,6 +2657,7 @@ export const useOfficeStore = defineStore('office', {
 
     pasteFurnitureClipboard(zoneId: string): string | null {
       if (!canEditFloor(this.workspaceId)) return '当前为只读查看模式'
+      if (this.canvasCartBusy) return '画布正在保存，请稍后重试'
       if (this.zoneLockedProblem(zoneId, '粘贴家具')) return '已锁定，请先解锁后再粘贴家具'
       const zone = this.zones.find(zone => zone.id === zoneId)
       const current = this.furnitureForZone(zoneId)
@@ -2642,13 +2669,32 @@ export const useOfficeStore = defineStore('office', {
         return id
       }
       const copies = rekeyManualFurnitureCopies(plan.copies, idFactory)
+      const selectionPlan = planFurnitureCopySelection({
+        copies,
+        zone: plan.zone,
+        cart: this.cart,
+        sourceCart: this.furnitureClipboard?.cart ?? this.cart,
+        canvasRevision: this.canvasRevision + 1,
+        idFactory: uid,
+      })
+      const workspaceId = this.workspaceId
+      const schemeToken = this.schemeToken
       this.lastManualFurnitureEdit = { zoneId, at: Date.now() }
       this.objectUpdate(() => {
-        this.objects.push(...copies)
+        this.objects.push(...selectionPlan.copies)
+        this.cart = selectionPlan.nextCart
         current.forEach(entry => { entry.layoutConfirmed = false })
       })
-      const warning = officeFurnitureMoveWarning(plan.zone, copies)
-      return warning ? `已粘贴；提示：${warning}，请现场复核` : null
+      if (this.apiReady && (selectionPlan.toUpdate.length || selectionPlan.toAdd.length)) {
+        this.syncCartLineAdditions(selectionPlan.toUpdate, selectionPlan.toAdd, workspaceId, schemeToken)
+      }
+      const warning = officeFurnitureMoveWarning(plan.zone, selectionPlan.copies)
+      const parts: string[] = []
+      if (selectionPlan.skippedSelectionCount) {
+        parts.push(`${selectionPlan.skippedSelectionCount} 件原选品已失效或无法沿用，请重新选品`)
+      }
+      if (warning) parts.push(`提示：${warning}，请现场复核`)
+      return parts.length ? `已粘贴；${parts.join('；')}` : null
     },
 
     mirrorFurnitureGroup(ids: string[], zoneId: string, axis: 'x' | 'y' = 'x'): string | null {
@@ -2810,6 +2856,43 @@ export const useOfficeStore = defineStore('office', {
         this.canvasMode = 'overview'
         this.designZoneId = null
       }
+    },
+
+    syncCartLineAdditions(toUpdate: Array<{ line: CartItem; qty: number }>, toAdd: CartItem[], workspaceId: string, schemeToken: string | null) {
+      if ((!toUpdate.length && !toAdd.length) || !canEditFloor(workspaceId)) return
+      const storageScope = useAuth().storageScope.value
+      void enqueueCartMutation(async () => {
+        const api = useOfficeApi()
+        for (const entry of toUpdate) {
+          try {
+            await api.updateCartItemQty(currentCartLineId(entry.line.id), entry.qty, workspaceId, schemeToken)
+          } catch (error) {
+            console.warn('增加购物车商品数量失败', error)
+          }
+        }
+        for (const line of toAdd) {
+          try {
+            const requestedId = currentCartLineId(line.id)
+            const saved = await api.addCartItem({ ...line, id: requestedId }, workspaceId, schemeToken)
+            if (!saved.id) {
+              console.warn('新增购物车商品响应缺少有效行 ID', requestedId)
+              continue
+            }
+            if (saved.id === requestedId) continue
+            cartLineIdAliases.set(requestedId, saved.id)
+            if (this.workspaceId !== workspaceId || useAuth().storageScope.value !== storageScope) continue
+            this.cart = this.cart.map(item => currentCartLineId(item.id) === saved.id ? { ...item, id: saved.id } : item)
+            this.objects.forEach(object => {
+              if (object.kind !== 'furniture' || !object.productSelection?.cartLineId
+                || currentCartLineId(object.productSelection.cartLineId) !== saved.id) return
+              object.productSelection = { ...object.productSelection, cartLineId: saved.id }
+            })
+            this.schedulePersist()
+          } catch (error) {
+            console.warn('新增购物车商品失败', error)
+          }
+        }
+      })
     },
 
     async syncCartHistoryOnServer(previousCart: CartItem[]) {
