@@ -355,21 +355,47 @@ class QwenVisionClientTest {
     }
 
     @Test
-    void listLayoutReferenceModelsCachesSuccessfulUpstreamResponse() {
-        server.expect(requestTo(properties.getBaseUrl() + "/models"))
-            .andRespond(withSuccess("{\"data\":[{\"id\":\"gemini-2.5-flash\"},{\"id\":\"qwen3-vl-max\"}]}", MediaType.APPLICATION_JSON));
-        var first = client.listLayoutReferenceModels();
-        var second = client.listLayoutReferenceModels();
-        assertEquals(first.models(), second.models());
-        assertEquals(List.of("gemini-2.5-flash", "qwen3-vl-max"), first.models());
-        server.verify();
+    void listLayoutReferenceModelsUsesUnifiedRegistry() {
+        var gpt = new VisionProperties.ModelConfig();
+        gpt.setModelId("gpt-5-id");
+        gpt.setModelName("gpt-5-mini");
+        gpt.setBaseUrl("https://relay.example.com");
+        gpt.setApiKey("relay-key");
+        gpt.setEnabled(true);
+        var disabled = new VisionProperties.ModelConfig();
+        disabled.setModelId("disabled-id");
+        disabled.setModelName("qwen3-vl-max");
+        disabled.setBaseUrl("https://relay.example.com");
+        disabled.setApiKey("relay-key");
+        disabled.setEnabled(false);
+        properties.getModels().put("open-ai", List.of(gpt, disabled));
+        var registryClient = new QwenVisionClient(restTemplate, properties, mapper,
+            new VisionImagePreparer(properties), new SpatialGeometryService(), executors,
+            new FloorPlanVisionClient(restTemplate, properties, mapper));
+        var result = registryClient.listLayoutReferenceModels();
+        assertEquals("registry", result.source());
+        assertEquals("gpt-5-id", result.defaultModel());
+        assertEquals(List.of("gpt-5-id"), result.models());
     }
 
     @Test
     void relayReasoningModelsReceiveLowReasoningEffort() throws Exception {
-        properties.setLayoutReferenceApiKey("relay-key");
-        properties.setLayoutReferenceBaseUrl("https://relay.example.com");
-        properties.setLayoutReferenceModel("gpt-5-mini");
+        var gpt = new VisionProperties.ModelConfig();
+        gpt.setModelId("gpt-5-id");
+        gpt.setModelName("gpt-5-mini");
+        gpt.setBaseUrl("https://relay.example.com");
+        gpt.setApiKey("relay-key");
+        gpt.setEnabled(true);
+        var o3 = new VisionProperties.ModelConfig();
+        o3.setModelId("o3-id");
+        o3.setModelName("o3-mini");
+        o3.setBaseUrl("https://relay.example.com");
+        o3.setApiKey("relay-key");
+        o3.setEnabled(true);
+        properties.getModels().put("open-ai", List.of(gpt, o3));
+        var registryClient = new QwenVisionClient(restTemplate, properties, mapper,
+            new VisionImagePreparer(properties), new SpatialGeometryService(), executors,
+            new FloorPlanVisionClient(restTemplate, properties, mapper));
         server.expect(requestTo("https://relay.example.com/v1/chat/completions"))
             .andExpect(jsonPath("$.model").value("gpt-5-mini"))
             .andExpect(jsonPath("$.reasoning_effort").value("low"))
@@ -378,8 +404,8 @@ class QwenVisionClientTest {
             .andExpect(jsonPath("$.model").value("o3-mini"))
             .andExpect(jsonPath("$.reasoning_effort").value("low"))
             .andRespond(withSuccess(completion("{\"furniture\":[]}"), MediaType.APPLICATION_JSON));
-        assertEquals(0, client.recognizeFurniture(image()).size());
-        assertEquals(0, client.recognizeFurniture(image(), List.of(), null, "o3-mini").size());
+        assertEquals(0, registryClient.recognizeFurniture(image()).size());
+        assertEquals(0, registryClient.recognizeFurniture(image(), List.of(), null, "o3-id").size());
         server.verify();
     }
 
