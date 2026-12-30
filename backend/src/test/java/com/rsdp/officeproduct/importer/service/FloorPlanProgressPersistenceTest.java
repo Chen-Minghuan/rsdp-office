@@ -90,6 +90,8 @@ class FloorPlanProgressPersistenceTest {
         assertEquals("awaiting_confirm", analysis.getStatus());
         assertEquals("READY", revision.getRevisionStatus());
         assertEquals("PREVIEW", revision.getPreviewImageId());
+        assertTrue(result.path("functionalZoneTimingMs").isNumber());
+        assertEquals("1.0.0", result.path("functionalZonePromptVersion").asText());
         verifyNoInteractions(assets);
         verify(rooms, never()).insert(any(FloorPlanRoom.class));
         assertThrows(BusinessException.class, () -> service.completeBackground("A", result, "http://test"));

@@ -23,6 +23,7 @@ const modelLabels: Record<string, string> = {
   'qwen4-max': 'Qwen4-Max',
   'gemini-4-neon': 'Gemini 4 Neon',
   'gpt-6.2-sol': 'GPT-6.2 Sol',
+  'gpt-6.2-astra': 'GPT-6.2 Astra',
 }
 
 async function loadModels() {

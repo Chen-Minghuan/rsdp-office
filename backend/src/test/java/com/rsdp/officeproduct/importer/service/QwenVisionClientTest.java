@@ -61,7 +61,7 @@ class QwenVisionClientTest {
         assertTrue(vision.modelOptions().models().isEmpty());
         assertThrows(BusinessException.class, () -> vision.select("gpt-6.2-sol"));
         properties.setOpenAiApiKey("gateway-test-key");
-        assertEquals(java.util.List.of("qwen4-max", "gemini-4-neon", "gpt-6.2-sol"), vision.modelOptions().models());
+        assertEquals(java.util.List.of("qwen4-max", "gemini-4-neon", "gpt-6.2-sol", "gpt-6.2-astra"), vision.modelOptions().models());
         assertEquals("qwen4-max", vision.modelOptions().defaultModel());
         assertThrows(BusinessException.class, () -> vision.select("qwen3-vl-plus"));
         properties.setOpenAiBaseUrl("https://drawing-gateway.example.test?key=untrusted");
@@ -609,15 +609,12 @@ class QwenVisionClientTest {
     }
 
     @Test
-    void defaultWallGroundingLocatesLabelsIndependentlyAndPreservesInitialDimensions() throws Exception {
+    void defaultWallGroundingLocatesLabelsIndependentlyWithoutInlineDimensions() throws Exception {
         assertTrue(new VisionProperties().isRefineRoomContours());
         properties.setRefineRoomContours(true);
         server.expect(jsonPath("$.max_tokens").value(12288)).andRespond(withSuccess(completion("""
             {"rooms":[{"label":"办公室","roomType":"EXECUTIVE_OFFICE",
-              "polygon":[[105,131],[430,131],[430,350],[105,350]]}],
-             "dimensionReferences":[
-              {"text":"10000mm","confidence":"high","start":[0,0],"end":[1000,0]},
-              {"text":"8000mm","confidence":"high","start":[0,0],"end":[0,1000]}]}
+              "polygon":[[105,131],[430,131],[430,350],[105,350]]}]}
             """), MediaType.APPLICATION_JSON));
         server.expect(jsonPath("$.max_tokens").value(4096))
             .andExpect(jsonPath("$.messages[0].content.length()").value(2))
@@ -634,9 +631,7 @@ class QwenVisionClientTest {
         assertEquals(240, result.path("rooms").get(0).path("labelPoint").path("x").asDouble());
         assertEquals(4, result.path("initialModelOutput").path("rooms").get(0).path("polygon").size());
         assertEquals(6, result.path("rooms").get(0).path("polygon").size());
-        assertEquals(result.path("initialModelOutput").path("dimensionReferences"), result.path("modelOutput").path("dimensionReferences"));
-        assertEquals("READY", result.path("dimensionCalibration").path("status").asText());
-        assertEquals(10, result.path("dimensionCalibration").path("mmPerPixel").asDouble());
+        assertFalse(result.has("dimensionCalibration"));
         assertFalse(result.path("unitResolution").path("confirmed").asBoolean());
         assertEquals("px", result.path("units").asText());
         assertEquals(result.path("drawingBounds"), result.path("preview").path("bounds"));
@@ -888,17 +883,18 @@ class QwenVisionClientTest {
     }
 
     @Test
-    void readsDimensionsAlongsideRoomsButDoesNotAutoConfirmOrTrustModelScale() throws Exception {
+    void independentDimensionsComputeScaleWithoutRoomsOrAutoConfirmation() throws Exception {
+        var prepared = new VisionImagePreparer(properties).prepare(image(), 1);
         server.expect(anything()).andExpect(content().string(org.hamcrest.Matchers.containsString("dimensionReferences")))
             .andRespond(withSuccess(completion("""
-                {"rooms":[],"mmPerPixel":999,"dimensionReferences":[
+                {"dimensionReferences":[
                   {"text":"2000mm","confidence":"high","start":[0,0],"end":[1000,0]},
                   {"text":"1000mm","confidence":"high","start":[0,0],"end":[0,1000]}]}
                 """), MediaType.APPLICATION_JSON));
-        JsonNode result = client.recognize(image(), 1);
+        JsonNode result = client.recognizeDimensions(prepared);
         assertEquals("READY", result.path("dimensionCalibration").path("status").asText());
         assertEquals(10, result.path("dimensionCalibration").path("mmPerPixel").asDouble());
-        assertFalse(result.path("unitResolution").path("confirmed").asBoolean());
+        assertFalse(result.has("rooms"));
         assertTrue(result.path("dimensionCalibration").path("confirmationId").isNull());
         server.verify();
     }
@@ -994,6 +990,133 @@ class QwenVisionClientTest {
     void nullModelOutputFailsAsBusinessError() throws Exception {
         server.expect(jsonPath("$.max_tokens").value(12288)).andRespond(withSuccess(completion("null"), MediaType.APPLICATION_JSON));
         assertThrows(BusinessException.class, () -> client.recognize(image(), 1));
+        server.verify();
+    }
+
+    @Test
+    void passageLabelsAreExcludedWithoutRemovingLobbiesOrFunctionalRooms() throws Exception {
+        properties.setRefineRoomContours(true);
+        server.expect(jsonPath("$.max_tokens").value(12288)).andRespond(withSuccess(completion("""
+            {"rooms":[
+              {"label":"过道","polygon":[[0,0],[100,0],[100,100],[0,100]]},
+              {"label":"干区过道","polygon":[[100,0],[200,0],[200,100],[100,100]]},
+              {"label":"走廊","polygon":[[200,0],[300,0],[300,100],[200,100]]},
+              {"label":"门厅","polygon":[[300,0],[400,0],[400,100],[300,100]]},
+              {"label":"办公室","roomType":"OPEN_OFFICE","polygon":[[400,0],[500,0],[500,100],[400,500]]}
+            ]}
+            """), MediaType.APPLICATION_JSON));
+        server.expect(jsonPath("$.max_tokens").value(4096)).andRespond(withSuccess(completion("""
+            {"labels":[
+              {"text":"过道","bbox":[10,10,50,20]},
+              {"text":"干区过道","bbox":[110,10,150,20]},
+              {"text":"走廊","bbox":[210,10,250,20]},
+              {"text":"门厅","bbox":[310,10,350,20]},
+              {"text":"办公室","bbox":[410,10,450,20]}
+            ]}
+            """), MediaType.APPLICATION_JSON));
+
+        JsonNode result = client.recognize(image(), 1);
+
+        assertEquals(List.of("门厅", "办公室"), result.path("rooms").findValuesAsText("label"));
+        assertEquals(List.of("门厅", "办公室"), result.path("independentLabelLocalization").path("labels").findValuesAsText("text"));
+        server.verify();
+    }
+
+    @Test
+    void stairsAndElevatorsAreExcludedFromPrimaryAndIndependentResults() throws Exception {
+        properties.setRefineRoomContours(true);
+        server.expect(jsonPath("$.max_tokens").value(12288)).andRespond(withSuccess(completion("""
+            {"rooms":[
+              {"label":"楼梯间","polygon":[[0,0],[100,0],[100,100],[0,100]]},
+              {"label":"1电梯","polygon":[[100,0],[200,0],[200,100],[100,100]]},
+              {"label":"电梯厅","polygon":[[200,0],[300,0],[300,100],[200,100]]},
+              {"label":"强电","polygon":[[300,0],[400,0],[400,100],[300,100]]},
+              {"label":"断风井","polygon":[[400,0],[500,0],[500,100],[400,100]]},
+              {"label":"办公室","roomType":"OPEN_OFFICE","polygon":[[500,0],[600,0],[600,100],[500,100]]}
+            ]}
+            """), MediaType.APPLICATION_JSON));
+        server.expect(jsonPath("$.max_tokens").value(4096)).andRespond(withSuccess(completion("""
+            {"labels":[
+              {"text":"楼梯间","bbox":[10,10,50,20]},
+              {"text":"1电梯","bbox":[110,10,150,20]},
+              {"text":"电梯厅","bbox":[210,10,250,20]},
+              {"text":"强电","bbox":[260,10,300,20]},
+              {"text":"断风井","bbox":[310,10,350,20]},
+              {"text":"办公室","bbox":[510,10,550,20]}
+            ]}
+            """), MediaType.APPLICATION_JSON));
+
+        JsonNode result = client.recognize(image(), 1);
+
+        assertEquals(List.of("办公室"), result.path("rooms").findValuesAsText("label"));
+        assertEquals(List.of("办公室"), result.path("independentLabelLocalization").path("labels").findValuesAsText("text"));
+        assertEquals(0, result.path("unresolvedSpaces").size());
+        server.verify();
+    }
+
+    @Test
+    void gptUsesStandardTokenBudgetWithoutQwenThinkingParameter() throws Exception {
+        properties.setModel("gpt-6.2-astra");
+        server.expect(requestTo(GATEWAY_BASE + "/v1/chat/completions"))
+            .andExpect(jsonPath("$.model").value("gpt-6.2-astra"))
+            .andExpect(jsonPath("$.max_tokens").value(12288))
+            .andExpect(jsonPath("$.enable_thinking").doesNotExist())
+            .andRespond(withSuccess(completion("{\"rooms\":[],\"warnings\":[]}"), MediaType.APPLICATION_JSON));
+
+        JsonNode result = client.recognize(image(), 1);
+
+        assertTrue(result.path("rooms").isArray());
+        server.verify();
+    }
+
+    @Test
+    void labelsOnlyResponsesAlsoExcludeCompanyBackdropText() throws Exception {
+        server.expect(jsonPath("$.max_tokens").value(12288)).andRespond(withSuccess(completion("""
+            {"labels":[
+              {"text":"公司背景墙","bbox":[0,0,100,20]},
+              {"text":"接待区","bbox":[200,200,300,230]}
+            ]}
+            """), MediaType.APPLICATION_JSON));
+
+        JsonNode result = client.recognize(image(), 1);
+
+        assertEquals(List.of("接待区"), result.path("semanticModelOutput").path("rooms").findValuesAsText("label"));
+        assertEquals(1, result.path("semanticModelOutput").path("excludedNonSpatialLabels").size());
+        server.verify();
+    }
+
+    @Test
+    void companyBackdropAndDisplayObjectsAreExcludedWithoutRemovingRealSpaces() throws Exception {
+        server.expect(jsonPath("$.max_tokens").value(12288)).andRespond(withSuccess(completion("""
+            {"rooms":[
+              {"label":"公司背景墙","polygon":[[0,0],[100,0],[100,100],[0,100]]},
+              {"label":"企业文化墙","polygon":[[100,0],[200,0],[200,100],[100,100]]},
+              {"label":"产品展示柜","polygon":[[200,0],[300,0],[300,100],[200,100]]},
+              {"label":"接待区","polygon":[[300,0],[400,0],[400,100],[300,100]]},
+              {"label":"展厅","polygon":[[400,0],[500,0],[500,100],[400,100]]}
+            ]}
+            """), MediaType.APPLICATION_JSON));
+
+        JsonNode result = client.recognize(image(), 1);
+
+        assertEquals(List.of("接待区", "展厅"), result.path("rooms").findValuesAsText("label"));
+        assertEquals(3, result.path("semanticModelOutput").path("excludedNonSpatialLabels").size());
+        server.verify();
+    }
+
+    @Test
+    void spaceRequestOmitsDimensionPromptAndAllDimensionImages() throws Exception {
+        server.expect(requestTo(GATEWAY_BASE + "/v1/chat/completions"))
+            .andExpect(jsonPath("$.messages[0].content.length()").value(2))
+            .andExpect(jsonPath("$.messages[0].content[0].text").value(not(containsString("dimensionReferences"))))
+            .andExpect(jsonPath("$.messages[0].content[0].text").value(not(containsString("dimensionText"))))
+            .andExpect(jsonPath("$.messages[0].content[0].text").value(not(containsString("尺寸证据读取器"))))
+            .andRespond(withSuccess(completion("{\"rooms\":[],\"warnings\":[]}"), MediaType.APPLICATION_JSON));
+
+        JsonNode result = client.recognize(image(), 1);
+
+        assertTrue(result.path("rooms").isArray());
+        assertFalse(result.has("dimensionCalibration"), "空间主请求不再内联生成尺寸报告");
         server.verify();
     }
 

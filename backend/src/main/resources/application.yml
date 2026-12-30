@@ -156,12 +156,13 @@ rsdp:
           api-key: ${DASHSCOPE_API_KEY:}
           enabled: false
     refine-room-contours: ${RSDP_VISION_REFINE_ROOM_CONTOURS:true}
+    label-grounding-grace-ms: ${RSDP_VISION_LABEL_GROUNDING_GRACE_MS:15000}
     url: ${RSDP_VISION_URL:} # 可选：已有识别接口；配置后优先使用
     api-key: ${DASHSCOPE_API_KEY:}
     base-url: ${DASHSCOPE_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode/v1}
-    model: ${RSDP_VISION_MODEL:qwen3-vl-max}
-    open-ai-api-key: ${RSDP_RENDER_OPENAI_API_KEY:}
-    open-ai-base-url: ${RSDP_RENDER_OPENAI_BASE_URL:}
+    model: ${RSDP_VISION_MODEL:gpt-6.2-astra}
+    open-ai-api-key: ${RSDP_VISION_API_KEY:${RSDP_RENDER_OPENAI_API_KEY:}}
+    open-ai-base-url: ${RSDP_VISION_BASE_URL:${RSDP_RENDER_OPENAI_BASE_URL:}}
     max-image-edge: 3072
     pdf-dpi: 144
 logging:

@@ -28,6 +28,7 @@ public class FloorPlanVisionClient {
     public static final String QWEN_MAX = "qwen4-max";
     public static final String GEMINI_NEON = "gemini-4-neon";
     public static final String GPT_SOL = "gpt-6.2-sol";
+    public static final String GPT_ASTRA = "gpt-6.2-astra";
     static final String GATEWAY = "openai-compatible";
     private static final String DEFAULT_BASE = "https://ai2.tokenspace.net.cn";
     private static final int NEON_IMAGE_REASONING_TOKENS = 16_384;
@@ -35,7 +36,8 @@ public class FloorPlanVisionClient {
     private static final List<Model> MODELS = List.of(
         new Model(QWEN_MAX, "qwen"),
         new Model(GEMINI_NEON, "gemini"),
-        new Model(GPT_SOL, "openai")
+        new Model(GPT_SOL, "openai"),
+        new Model(GPT_ASTRA, "openai")
     );
 
     private final RestTemplate restTemplate;
@@ -52,6 +54,11 @@ public class FloorPlanVisionClient {
     }
 
     public Model defaultModel() {
+        String configured = properties.getModel();
+        if (StringUtils.hasText(configured)) {
+            var match = MODELS.stream().filter(option -> option.id().equals(configured.trim())).findFirst();
+            if (match.isPresent()) return match.get();
+        }
         return MODELS.getFirst();
     }
 

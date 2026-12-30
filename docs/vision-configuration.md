@@ -1,6 +1,6 @@
 # 图片与 PDF 识别模型配置
 
-更新日期：2026-12-29。项目总览在识别 CAD 截图、PNG/JPG 或 PDF 前可选择 Qwen4-Max、Gemini 4 Neon 或 GPT-6.2 Sol。三种模型使用 [PR #145 的 OpenAI 兼容网关](https://github.com/Chen-Minghuan/rsdp-office/pull/145)，同一识别任务固定模型。默认使用 Qwen4-Max。真实识别准确率仍需按 [样本规则](spatial/recognition-validation.md) 验证。
+更新日期：2026-12-29。项目总览在识别 CAD 截图、PNG/JPG 或 PDF 前可选择 Qwen4-Max、Gemini 4 Neon、GPT-6.2 Sol 或 GPT-6.2 Astra。模型使用 [PR #145 的 OpenAI 兼容网关](https://github.com/Chen-Minghuan/rsdp-office/pull/145)，同一识别任务的空间、独立房名定位、尺寸证据及功能分区固定使用本次选定模型。默认模型由 `RSDP_VISION_MODEL` 指定，当前默认 `gpt-6.2-astra`（若不在支持列表中则回退 `qwen4-max`）。真实识别准确率仍需按 [样本规则](spatial/recognition-validation.md) 验证。
 
 ## 1. 网关配置
 
@@ -16,9 +16,12 @@ RSDP_RENDER_OPENAI_API_KEY=你的OpenAI兼容网关密钥
 | `RSDP_RENDER_OPENAI_API_KEY` | 三个图纸模型共用的网关密钥。使用网关自身签发的密钥 |
 | `RSDP_RENDER_OPENAI_BASE_URL` | 与 PR #145 共用的 HTTPS 网关地址，默认 `https://ai2.tokenspace.net.cn`，可包含末尾 `/v1` |
 | `RSDP_VISION_REFINE_ROOM_CONTOURS` | 默认 `true`。并行独立房名定位及保守墙线核查。设为 `false` 时保留主请求初始轮廓，labels-only 仍尝试墙网补救 |
+| `RSDP_VISION_API_KEY` / `RSDP_VISION_BASE_URL` | 可选的图纸识别专用网关密钥/地址；留空时分别回退到 `RSDP_RENDER_OPENAI_API_KEY` / `RSDP_RENDER_OPENAI_BASE_URL` |
+| `RSDP_VISION_MODEL` | 图纸默认识别模型，默认 `gpt-6.2-astra`；百炼兼容任务另按需使用该值 |
+| `RSDP_VISION_LABEL_GROUNDING_GRACE_MS` | 主请求完成后等待独立房名定位结果的最大宽限毫秒数，默认 `15000`；超时取消定位并使用主请求文字定位并写入警告 |
 | `RSDP_VISION_URL` | 兼容已有独立 multipart 识别服务。非空时用该服务，图纸选择列表为空 |
 
-标准图纸路线调用网关的 `POST /v1/chat/completions`，使用 Bearer 鉴权。百炼 `DASHSCOPE_API_KEY`、`RSDP_VISION_MODEL` 继续供项目其他百炼功能使用。图纸的旧 TTAPI 密钥配置已移除。
+标准图纸路线调用网关的 `POST /v1/chat/completions`，使用 Bearer 鉴权。百炼 `DASHSCOPE_API_KEY` 继续供其他百炼功能使用；`RSDP_VISION_MODEL` 现在同时决定图纸默认模型（仅限上述四个模型 ID）。图纸的旧 TTAPI 密钥配置已移除。
 
 墙线核查直接使用 Java 栅格结构线规则。
 
@@ -109,3 +112,10 @@ RECOG-003 已实测已有 `1.png`：标准图 2094 × 1269，22575 与 11470 两
 参考：[Qwen3-VL 能力](https://help.aliyun.com/zh/model-studio/qwen-vl-compatible-with-openai)、
 [百炼 PDF 支持列表](https://help.aliyun.com/zh/model-studio/pdf-understanding)、
 [PDFBox](https://pdfbox.apache.org/download)。
+
+## 7. RECOG-004 合并后的识别补充规则
+
+- 空间提示词、独立房名定位、尺寸证据、功能分区与家具识别提示词统一放入 `backend/src/main/resources/prompts/vision/` 并以首行 `<!-- prompt-version: x.y.z -->` 管理版本；识别结果通过 `promptVersions` 记录空间与房名定位提示词版本。
+- 后台图片/PDF 任务的空间主请求与尺寸请求并行提交：空间草稿先保存并进入 `DONE`（带 `supplement.dimensions` 状态），尺寸完成后异步调用 `FloorPlanDimensionService.completeBackground` 更新为 `READY`，尺寸失败仅标记 `FAILED` 不推翻已完成的空间草稿。
+- 非空间对象（通道/走道、电梯、公司背景墙、企业文化墙、产品展示柜等）在轮廓精修后再从最终 `rooms`、`unresolvedSpaces` 和对外 `independentLabelLocalization` 中剔除；轮廓精修与标签合并仍使用未提前删减的几何输入，避免破坏办公区开间拓扑。
+- 功能分区分类请求只在模型名以 `qwen` 开头时附带 `enable_thinking=false`。

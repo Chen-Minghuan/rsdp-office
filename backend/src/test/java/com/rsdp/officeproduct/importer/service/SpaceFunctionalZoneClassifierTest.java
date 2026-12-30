@@ -48,6 +48,11 @@ class SpaceFunctionalZoneClassifierTest {
             .andExpect(jsonPath("$.model").value("qwen3-vl-max"))
             .andExpect(jsonPath("$.temperature").value(0))
             .andExpect(jsonPath("$.response_format.type").value("json_object"))
+            .andExpect(jsonPath("$.messages[0].content").value(org.hamcrest.Matchers.containsString("## role")))
+            .andExpect(jsonPath("$.messages[0].content").value(org.hamcrest.Matchers.containsString("## task")))
+            .andExpect(jsonPath("$.messages[0].content").value(org.hamcrest.Matchers.containsString("## context")))
+            .andExpect(jsonPath("$.messages[0].content").value(org.hamcrest.Matchers.containsString("## output")))
+            .andExpect(jsonPath("$.messages[0].content").value(org.hamcrest.Matchers.containsString("## constraints")))
             .andExpect(jsonPath("$.messages[1].content").value(org.hamcrest.Matchers.containsString("茶水间")))
             .andExpect(jsonPath("$.messages[1].content").value(org.hamcrest.Matchers.containsString("PANTRY")))
             .andRespond(withSuccess(json.writeValueAsString(Map.of("choices", List.of(Map.of(
@@ -61,6 +66,22 @@ class SpaceFunctionalZoneClassifierTest {
 
         assertEquals(List.of(SpaceFunctionalZones.OFFICE, SpaceFunctionalZones.RECEPTION,
             SpaceFunctionalZones.OTHER, SpaceFunctionalZones.OTHER), result);
+        assertEquals("1.0.0", SpaceFunctionalZoneClassifier.promptVersion());
+        server.verify();
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"gemini-4-hydrogen", "gpt-6.2-astra"})
+    void nonQwenRequestsOmitQwenThinkingParameter(String model) throws Exception {
+        properties.setModel(model);
+        String content = json.writeValueAsString(Map.of("zones", List.of(Map.of("index", 0, "functionalZone", "会议区"))));
+        server.expect(requestTo("https://ai.example.test/v1/chat/completions"))
+            .andExpect(jsonPath("$.enable_thinking").doesNotExist())
+            .andRespond(withSuccess(json.writeValueAsString(Map.of("choices", List.of(Map.of(
+                "finish_reason", "stop", "message", Map.of("content", content))))), MediaType.APPLICATION_JSON));
+
+        assertEquals(List.of(SpaceFunctionalZones.MEETING), classifier.classify(List.of(
+            new SpaceFunctionalZoneClassifier.RoomBrief("会议室", "MEETING_ROOM"))));
         server.verify();
     }
 
