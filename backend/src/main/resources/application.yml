@@ -160,6 +160,9 @@ rsdp:
     model: ${RSDP_VISION_MODEL:qwen3-vl-max}
     open-ai-api-key: ${RSDP_RENDER_OPENAI_API_KEY:}
     open-ai-base-url: ${RSDP_RENDER_OPENAI_BASE_URL:}
+    layout-reference-api-key: ${RSDP_LAYOUT_REFERENCE_API_KEY:}
+    layout-reference-base-url: ${RSDP_LAYOUT_REFERENCE_BASE_URL:}
+    layout-reference-model: ${RSDP_LAYOUT_REFERENCE_MODEL:}
     max-image-edge: 3072
     pdf-dpi: 144
 logging:

@@ -39,6 +39,11 @@ public class VisionProperties {
     private String openAiBaseUrl;
     private String baseUrl = "https://dashscope.aliyuncs.com/compatible-mode/v1";
     private String model = "qwen3-vl-max";
+    /** 方案二（根据参考图布局）专用中转站配置；为空时自动回退上方百炼配置。 */
+    @ToString.Exclude
+    private String layoutReferenceApiKey;
+    private String layoutReferenceBaseUrl;
+    private String layoutReferenceModel;
     private int maxImageEdge = 3072;
     private int pdfDpi = 144;
     /** Independently locate labels, then ground closed wall regions; independent from dimension calibration. */
