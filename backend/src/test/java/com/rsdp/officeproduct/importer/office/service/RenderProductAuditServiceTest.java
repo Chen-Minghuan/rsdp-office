@@ -83,6 +83,7 @@ class RenderProductAuditServiceTest {
         var observation = (ObjectNode) raw.at("/items/0");
         observation.put("identityStatus", "CONFIRMED").put("visibility", "VISIBLE").set("resultBbox1000", json.readTree("[51,110,248,501]"));
         var model = mock(VisionModel.class);
+        when(model.settings()).thenReturn(new VisionModel.Settings("studio", "custom", null, "openAI", "https://relay.test", "key", true));
         var models = mock(RenderLocationModelResolver.class);
         when(models.resolve(eq("studio"), any())).thenReturn(model);
         when(model.recognize(any())).thenReturn(new VisionResult(raw, "custom", "req", json.createObjectNode()));

@@ -1,6 +1,6 @@
 # 单空间 AI 效果图
 
-更新日期：2026-12-29。空间效果图可选 `gemini-nano-banana-3`（默认走 OpenAI 兼容中转，可另配 TTAPI 专用协议）、MiniMax H3 和 Qwen Image。各模型使用当前空间和家具参考图，结果由后端保存为 PNG。
+更新日期：2026-12-30。空间效果图可选 `gemini-nano-banana-3`（默认走 OpenAI 兼容中转，可另配 TTAPI 专用协议）、MiniMax H3 和 Qwen Image。各模型使用当前空间和家具参考图，结果由后端保存为 PNG。
 
 ## 使用方式
 
@@ -36,7 +36,7 @@ RSDP_VISION_OPENAI_API_KEY=your-api-key
 
 `model-name` 是上游请求名，`model-id` 是 Vision 内唯一的实例 ID，`model-label` 为可选名称；后二者省略时取请求名。同名模型可用不同 ID 绑定不同连接。默认 `qwen-vision` 示例已停用，使用前需启用并核实 DashScope 网关兼容性。覆盖 Spring 列表时需提供完整列表。重复 ID、空请求名和未注册协议阻止启动。选中实例缺失、停用、缺密钥或地址无效时定位不可用，不借用生图凭据、不改用其他实例。
 
-当前适配 OpenAI 兼容 `POST /v1/chat/completions`，基地址须为 HTTPS，已有 `/v1` 时不重复追加。模型需支持 Bearer 鉴权、多图、`json_object` 输出和下述预算。提示词后依次发送成图和 F 编号图。快照 `requests` 的 `modelId` 为使用的实例 ID（兼容模式为原网关 ID），`protocol` 为 `openAI`，`requestedModel` 与 `model` 分别记录请求名和返回模型（未返回时用请求名）。
+当前适配 OpenAI 兼容 `POST /v1/chat/completions`，基地址须为 HTTPS，已有 `/v1` 时不重复追加。模型需支持 Bearer 鉴权、多图、`json_object` 输出和下述预算。提示词后依次发送成图和 F 编号图。快照 `requests` 的 `modelId` 为使用的实例 ID（兼容模式为原网关 ID，实例未注册时也为所请求的实例 ID），`protocol` 为 `openAI`，`requestedModel` 与 `model` 分别记录请求名和返回模型（未返回时用请求名）；配置解析或图片预检失败等未发出 HTTP 的诊断同样补齐上述已知字段及 `reasoningEffort`、`elapsedMs`。
 
 `RSDP_RENDER_LOCATION_REASONING_EFFORT` 仅控制商品定位，默认 `medium`，可设 `low`、`medium`、`high` 或 `off`。`off` 代表不发送 `reasoning_effort`，并不保证关闭上游模型推理。如果网关拒绝此参数，设置 `off` 并重启后端后可手动重定位，不自动重发。是否支持及实际推理强度以网关为准。
 

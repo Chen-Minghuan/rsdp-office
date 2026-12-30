@@ -26,10 +26,10 @@ final class RenderLocationModelResolver {
         String gatewayId = "ttapi".equalsIgnoreCase(format) || "gemini".equalsIgnoreCase(format)
             ? route.path("modelName").asText() : renderId;
         var gateway = properties.getOpenAi().stream()
-            .filter(config -> LEGACY_GATEWAY.equals(config.getModelName().strip()))
+            .filter(config -> config.getModelName() != null && LEGACY_GATEWAY.equals(config.getModelName().strip()))
             .filter(config -> Objects.requireNonNullElse(config.getModelId(), LEGACY_GATEWAY).strip().equals(gatewayId))
             .findFirst().orElseThrow(() -> new VisionFailure("UNAVAILABLE", JsonNodeFactory.instance.objectNode()
-                .put("requestedModel", LEGACY_MODEL).put("protocol", "openAI")));
+                .put("modelId", gatewayId).put("requestedModel", LEGACY_MODEL).put("protocol", "openAI")));
         var connection = gateway.connection();
         return models.resolve(new VisionModel.Settings(gatewayId, LEGACY_MODEL, null, "openAI",
             connection.baseUrl(), connection.apiKey(), gateway.isEnabled()));

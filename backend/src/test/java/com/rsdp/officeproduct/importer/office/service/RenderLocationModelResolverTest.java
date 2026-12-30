@@ -23,6 +23,7 @@ import static org.springframework.test.web.client.response.MockRestResponseCreat
 
 class RenderLocationModelResolverTest {
     private static final String BANANA = "gemini-nano-banana-3";
+    private static final String LEGACY_MODEL_NAME = "gemini-4-hydrogen";
     private final RenderProperties render = new RenderProperties();
     private final VisionProperties vision = new VisionProperties();
     private final ObjectMapper json = new ObjectMapper();
@@ -56,7 +57,8 @@ class RenderLocationModelResolverTest {
 
     private void expect(String url, String key, String name) {
         server.expect(requestTo(url + "/v1/chat/completions"))
-            .andExpect(header("Authorization", "Bearer " + key)).andExpect(jsonPath("$.model").value(name))
+            .andExpect(header("Authorization", "Bearer " + key)).andExpect(headerDoesNotExist("TT-API-KEY"))
+            .andExpect(jsonPath("$.model").value(name))
             .andRespond(withSuccess("""
                 {"choices":[{"finish_reason":"stop","message":{"content":"{}"}}]}
                 """, MediaType.APPLICATION_JSON));
@@ -111,6 +113,7 @@ class RenderLocationModelResolverTest {
             render.getProductHotspots().setModelId(id);
             var failure = assertThrows(VisionFailure.class, () -> resolver.resolve(BANANA, route));
             assertEquals("UNAVAILABLE", failure.getMessage());
+            assertEquals(id, failure.report().path("modelId").asText());
             assertFalse(failure.report().toString().contains("secret"));
         }
         server.verify();
@@ -150,5 +153,21 @@ class RenderLocationModelResolverTest {
         assertEquals(BANANA, resolver.resolve("direct", route.put("protocol", "gemini")).id());
         resolver.resolve("direct", route.put("format", "ttapi")).recognize(request);
         server.verify();
+    }
+
+    @Test void missingLegacyGatewayReportsGatewayIdAndSkipsNullModelName() {
+        render.getOpenAi().add(new RenderProperties.ModelConfig());
+        render.getOpenAi().add(new RenderProperties.ModelConfig());
+        var resolver = resolver();
+        for (var r : List.of(route.deepCopy().put("format", "ttapi"), route.deepCopy().put("format", "gemini"))) {
+            var failure = assertThrows(VisionFailure.class, () -> resolver.resolve("missing-render", r));
+            assertEquals("UNAVAILABLE", failure.getMessage());
+            assertEquals(BANANA, failure.report().path("modelId").asText());
+            assertEquals(LEGACY_MODEL_NAME, failure.report().path("requestedModel").asText());
+            assertEquals("openAI", failure.report().path("protocol").asText());
+        }
+        var openAiMissing = assertThrows(VisionFailure.class, () -> resolver.resolve("missing-render", route));
+        assertEquals("missing-render", openAiMissing.report().path("modelId").asText());
+        assertEquals(LEGACY_MODEL_NAME, openAiMissing.report().path("requestedModel").asText());
     }
 }

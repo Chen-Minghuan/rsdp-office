@@ -16,6 +16,7 @@ import javax.imageio.ImageIO;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.util.*;
+import java.util.concurrent.TimeUnit;
 
 @Service
 @Slf4j
@@ -40,15 +41,16 @@ final class RenderProductLocationService {
     }
 
     ObjectNode locate(ObjectNode pending, byte[] image, byte[] guide, long deadline, String renderId, JsonNode route) {
+        long started = System.nanoTime();
         var targets = pending.path("items");
         ObjectNode result;
-        VisionModel model;
+        VisionModel model = null;
         try {
             model = models.resolve(renderId, route);
             result = hotspots.resolve(pending, request(model, targets, image, guide, Scope.VISION_FULL));
         } catch (VisionFailure failure) {
             result = RenderProductHotspotService.unavailable(pending, failure.report().path("reason").asText());
-            result.putArray("requests").add(report(failure.report(), Scope.VISION_FULL, targets.size()));
+            result.putArray("requests").add(report(failure.report(), Scope.VISION_FULL, targets.size(), started, model));
             return result;
         }
         if (targets.size() >= limits.getDenseThreshold() && limits.getMaxRegionRequests() > 0) {
@@ -60,23 +62,40 @@ final class RenderProductLocationService {
         return result;
     }
 
-    private static ObjectNode report(ObjectNode diagnostics, Scope scope, int count) {
-        return diagnostics.deepCopy().put("source", scope.name()).put("targetCount", count).put("maxTokens", scope.maxTokens(count));
+    private ObjectNode report(ObjectNode diagnostics, Scope scope, int count, long started, VisionModel model) {
+        var node = diagnostics.deepCopy().put("source", scope.name()).put("targetCount", count).put("maxTokens", scope.maxTokens(count));
+        if (model != null) {
+            var settings = model.settings();
+            if (!node.hasNonNull("modelId")) node.put("modelId", settings.id());
+            if (!node.hasNonNull("protocol")) node.put("protocol", settings.protocol());
+            if (!node.hasNonNull("requestedModel")) node.put("requestedModel", settings.modelName());
+        }
+        if (!node.hasNonNull("reasoningEffort")) {
+            String effort = limits.getReasoningEffort();
+            node.put("reasoningEffort", effort == null || effort.isBlank() ? "off" : effort.strip().toLowerCase(Locale.ROOT));
+        }
+        if (!node.has("elapsedMs")) node.put("elapsedMs", TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
+        if (!node.hasNonNull("model")) node.put("model", node.path("requestedModel").asText(""));
+        return node;
     }
 
     private JsonNode request(VisionModel model, JsonNode targets, byte[] image, byte[] guide, Scope scope) {
-        if (image == null || guide == null || image.length == 0 || guide.length == 0)
-            throw new VisionFailure("REQUEST_REJECTED", JsonNodeFactory.instance.objectNode());
+        long started = System.nanoTime();
+        if (image == null || guide == null || image.length == 0 || guide.length == 0) {
+            var settings = model.settings();
+            throw new VisionFailure("REQUEST_REJECTED", JsonNodeFactory.instance.objectNode()
+                .put("modelId", settings.id()).put("protocol", settings.protocol()).put("requestedModel", settings.modelName()));
+        }
         var manifest = JsonNodeFactory.instance.arrayNode();
         for (var item : targets) manifest.addObject().put("furnitureReferenceId", item.path("furnitureReferenceId").asText())
             .put("type", item.path("type").asText());
         var prompt = PromptResources.load("prompts/render/product-hotspots.md") + "\n本次目标清单：" + manifest;
         var response = model.recognize(new VisionRequest(prompt, List.of(image, guide), scope.maxTokens(targets.size()), 0, limits.getReasoningEffort()));
         var items = response.content().path("items");
-        if (!items.isArray()) throw new VisionFailure("INVALID_RESPONSE", response.diagnostics().deepCopy());
+        if (!items.isArray()) throw new VisionFailure("INVALID_RESPONSE", report(response.diagnostics(), scope, targets.size(), started, model));
         var raw = JsonNodeFactory.instance.objectNode().put("model", response.model()).put("providerRequestId", response.providerRequestId());
         raw.set("items", items);
-        return raw.set("diagnostics", report(response.diagnostics(), scope, targets.size()));
+        return raw.set("diagnostics", report(response.diagnostics(), scope, targets.size(), started, model));
     }
 
     private List<Map.Entry<Integer,ArrayNode>> regions(JsonNode targets, JsonNode items) {
@@ -121,13 +140,15 @@ final class RenderProductLocationService {
                 report.putArray("imageSize").add(crop.width()).add(crop.height());
                 var ids = report.putArray("targets");
                 targets.forEach(item -> ids.add(item.path("furnitureReferenceId")));
+                long regionStarted = System.nanoTime();
                 try {
                     var raw = request(model, targets, crop.png(full), RenderLocationCrop.of(labels, region).png(labels), Scope.VISION_REGION);
                     hotspots.supplement(result, targets, raw, report, crop);
                 } catch (VisionFailure failure) {
-                    report.setAll(report(failure.report(), Scope.VISION_REGION, targets.size()));
+                    report.setAll(report(failure.report(), Scope.VISION_REGION, targets.size(), regionStarted, model));
                 } catch (IOException | RuntimeException failure) {
                     report.put("reason", "UNAVAILABLE");
+                    report.setAll(report(report, Scope.VISION_REGION, targets.size(), regionStarted, model));
                 }
             }
         } catch (IOException | RuntimeException failure) {

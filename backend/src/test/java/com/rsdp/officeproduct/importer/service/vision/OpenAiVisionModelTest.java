@@ -157,4 +157,65 @@ class OpenAiVisionModelTest {
         assertEquals("TIMEOUT", failure().getMessage());
         server.verify();
     }
+
+    @Test void unavailableSettingsFailWithoutSendingHttp() {
+        var settingsList = List.of(
+            new VisionModel.Settings("s", "custom-vl", null, "openAI", "https://relay.test", "key", false),
+            new VisionModel.Settings("s", "custom-vl", null, "openAI", "https://relay.test", "  ", true),
+            new VisionModel.Settings("s", "custom-vl", null, "openAI", "http://relay.test", "key", true),
+            new VisionModel.Settings("s", "custom-vl", null, "openAI", "", "key", true));
+        for (var settings : settingsList) {
+            var model = new OpenAiVisionModel.Factory(http, json).create(settings);
+            var report = assertThrows(VisionFailure.class,
+                () -> model.recognize(new VisionRequest("p", images, 100, 0, "medium"))).report();
+            assertEquals("UNAVAILABLE", report.path("reason").asText());
+            assertEquals("s", report.path("modelId").asText());
+            assertEquals("openAI", report.path("protocol").asText());
+            assertEquals("custom-vl", report.path("requestedModel").asText());
+            assertEquals("medium", report.path("reasoningEffort").asText());
+            assertTrue(report.has("elapsedMs"));
+            assertFalse(report.toString().contains("relay.test"));
+        }
+        server.verify();
+    }
+
+    @Test void normalizesReasoningEffortAndSettingsDefaults() {
+        assertEquals("off", new VisionRequest("p", images, 100, 0, null).reasoningEffort());
+        assertEquals("off", new VisionRequest("p", images, 100, 0, "   ").reasoningEffort());
+        assertEquals("high", new VisionRequest("p", images, 100, 0, " High ").reasoningEffort());
+        var defaults = new VisionModel.Settings(null, " custom-vl ", null, "openAI", "https://relay.test/", "k", true);
+        assertEquals("custom-vl", defaults.id());
+        assertEquals("custom-vl", defaults.label());
+        server.expect(requestTo(URL))
+            .andExpect(jsonPath("$.reasoning_effort").value("high"))
+            .andRespond(withSuccess(completion("{\"ok\":true}"), MediaType.APPLICATION_JSON));
+        var result = vision.recognize(new VisionRequest("p", images, 1024, 0, " HIGH "));
+        assertEquals("high", result.diagnostics().path("reasoningEffort").asText());
+        server.verify();
+    }
+
+    @Test void rejectsUnsupportedFinishReasonsNonTextContentAndOversizedImages() {
+        var bodies = List.of(
+            "{\"choices\":[{\"finish_reason\":\"content_filter\",\"message\":{\"content\":\"{\\\"items\\\":[]}\"}}]}",
+            "{\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"content\":42}}]}",
+            "{\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":123}]}}]}",
+            "[]");
+        for (String body : bodies) {
+            server.expect(requestTo(URL)).andRespond(withSuccess(body, MediaType.APPLICATION_JSON));
+        }
+        server.expect(requestTo(URL)).andRespond(withSuccess("null", MediaType.APPLICATION_JSON));
+        for (int i = 0; i < bodies.size(); i++) {
+            var report = failure().report();
+            assertEquals("INVALID_RESPONSE", report.path("reason").asText());
+            assertTrue(report.has("reasoningEffort"));
+        }
+        assertEquals("EMPTY_RESPONSE", failure().getMessage());
+        server.verify();
+
+        assertEquals("REQUEST_REJECTED", assertThrows(VisionFailure.class, () ->
+            vision.recognize(new VisionRequest("p", List.of(new byte[99]), 100, 0, "low"))).getMessage());
+        assertEquals("REQUEST_REJECTED", assertThrows(VisionFailure.class, () ->
+            vision.recognize(new VisionRequest("p", List.of(new byte[20_000_001]), 100, 0, "low"))).getMessage());
+        server.verify();
+    }
 }

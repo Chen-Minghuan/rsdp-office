@@ -23,6 +23,8 @@ import java.util.concurrent.TimeUnit;
 
 @Slf4j
 public record OpenAiVisionModel(VisionModel.Settings settings, RestTemplate http, ObjectMapper json) implements VisionModel {
+    private static final int MAX_IMAGE_BYTES = 20_000_000;
+
     @Component public record Factory(RestTemplate http, ObjectMapper json) implements VisionModel.Factory {
         public String protocol() { return "openAI"; }
         public VisionModel create(Settings settings) {
@@ -33,13 +35,13 @@ public record OpenAiVisionModel(VisionModel.Settings settings, RestTemplate http
     @Override public VisionResult recognize(VisionRequest request) {
         long started = System.nanoTime();
         var report = json.createObjectNode().put("modelId", id()).put("protocol", settings.protocol())
-            .put("requestedModel", settings.modelName()).put("maxTokens", request.maxTokens());
+            .put("requestedModel", settings.modelName()).put("maxTokens", request.maxTokens())
+            .put("reasoningEffort", request.reasoningEffort());
         try {
             if (!settings.available()) throw new VisionFailure("UNAVAILABLE", report);
             if (!List.of("low", "medium", "high", "off").contains(request.reasoningEffort()) || request.maxTokens() <= 0
-                || request.pngImages().isEmpty() || request.pngImages().stream().anyMatch(image -> image.length < 100 || image.length > 20_000_000))
+                || request.pngImages().isEmpty() || request.pngImages().stream().anyMatch(image -> image.length < 100 || image.length > MAX_IMAGE_BYTES))
                 throw new VisionFailure("REQUEST_REJECTED", report);
-            report.put("reasoningEffort", request.reasoningEffort());
             var headers = new HttpHeaders();
             headers.setContentType(MediaType.APPLICATION_JSON);
             headers.setBearerAuth(settings.apiKey());

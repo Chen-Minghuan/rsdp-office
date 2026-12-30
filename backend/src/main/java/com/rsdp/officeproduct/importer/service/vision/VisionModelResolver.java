@@ -10,8 +10,9 @@ public final class VisionModelResolver {
     private final VisionModelRegistry registry;
 
     public VisionModel resolve(String id) {
-        var model = registry.find(id);
-        if (model == null) throw new VisionFailure("UNAVAILABLE", JsonNodeFactory.instance.objectNode());
+        var model = id == null ? null : registry.find(id);
+        if (model == null) throw new VisionFailure("UNAVAILABLE", JsonNodeFactory.instance.objectNode()
+            .put("modelId", id == null ? "" : id));
         requireAvailable(model.settings());
         return model;
     }
