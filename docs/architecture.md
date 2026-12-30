@@ -530,9 +530,9 @@ v9 曾将带F的图1/图2送入生图；真实样本出现编号和椅子复制�
 
 ## Gemini 装修选品商品框（RENDER-035 / RENDER-036）
 
-自 [RENDER-037](tasks/RENDER-037-gemini-product-location.md) 起，整图、区域补查与手动重定位由独立的 `GeminiVisionClient` 调用 `gemini-4-hydrogen`。客户端仅读取 [OpenAI 连接配置](render-configuration.md)，不调用生图客户端或注册生图选项。质量审核仍由 Qwen 执行。
+自 [RENDER-040](tasks/RENDER-040-vision-models.md) 起，`VisionModelRegistry` 按协议工厂和独立实例配置注册识图模型。`VisionModelResolver` 按 ID 校验可用性。`OpenAiVisionModel` 接受提示词、有序 PNG、温度、输出预算和推理参数，只解析正常结束的 JSON 对象，返回 `VisionResult` 或脱敏的 `VisionFailure`。新协议实现 `VisionModel.Factory` 和 `VisionModel`，无需改定位逻辑。该目录与生图和图纸识别相互独立，质量审核仍由 Qwen 执行。
 
-定位客户端对整图、局部分别设输出预算，仅接收正常结束且正文可解析为带 `items` 数组的 JSON 对象。每次调用在 `requests` 保存来源、目标数、预算、请求推理强度、耗时和可用的模型、请求 ID、HTTP 状态、结束原因与 Token 统计，失败附 `reason`。整图失败经 `locationError` 返回，已有有效框时诊断写入 `failedLocation`；补查失败只在对应补查记录报告。诊断不保存请求正文、原始响应或推理文本，不增加数据库列。
+`RenderProductLocationService` 每批次通过 `RenderLocationModelResolver` 解析一次[定位实例](render-configuration.md#家具定位-vision-模型)，仅未指定 ID 时沿用 [RENDER-037](tasks/RENDER-037-gemini-product-location.md) 的生图网关匹配。定位业务负责双图顺序、整图与局部预算、提示词和 `items` 数组校验。每次调用在 `requests` 保存来源、目标数、预算、请求推理强度、耗时、实例 ID、协议和可用的模型、请求 ID、HTTP 状态、结束原因与 Token 统计，失败附 `reason`；`model` 未从上游返回时回退为请求名，配置解析或图片预检失败也记录已知的实例 ID 等基础字段。整图失败经 `locationError` 返回，已有有效框时诊断写入 `failedLocation`；补查失败只在对应补查记录报告。诊断不保存请求正文、原始响应或推理文本，不增加数据库列。
 
 仅 Gemini nano-banana-3 的 `DECOR_PRODUCTS` 新任务在现有装修底图 Three.js 导出中，采用与生图一致的透视相机额外离屏绘制家具 instance ID mask，输出完整家具清单的 `VISIBLE / NOT_VISIBLE` 及 0～1000 归一化预估矩形。家具实例 ID 由权威已保存场景验证，框不作为设计几何或商品绑定事实。后台快照在 `productHotspots` 保存商品绑定和预计矩形。
 

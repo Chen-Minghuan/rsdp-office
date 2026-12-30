@@ -156,7 +156,7 @@ AI 弹层支持显式生图模型选择（打开时保持未选择，不自动�
 | 2026-12-30 | Chromium 模拟 API，真实 Nuxt `updateSession` 换号 | `pnpm e2e:product-combos` | 先复现 B 组合不加载、旧收藏弹窗不关闭，修复后完整脚本通过；A 的慢保存不写回 B，旧收藏条目和弹窗清理，其余组合/标签/项目/响应式断言同时通过 |
 | 2026-12-30 | 自查修复后的工作区 | `pnpm build`、`git diff --check` | 均通过；构建仅既有 Node 版本、重复自动导入、大分块及 sourcemap 警告 |
 | 2026-12-30 | 合并主干并接入显式选模后的最终前端源码 | `pnpm build`；`test:catalog-page-size`、`test:product-image-preview`、`e2e:product-combos`、`e2e:workflows`、`e2e:product-filters`、`e2e:favorites-page`、`e2e:topbar-nav`、`e2e:auth-session`、最新 `.output` 的 `e2e:catalog-selection` | 全部通过。组合 render 默认未选模型时禁止提交，显式选择 MiniMax 后请求体带对应 ID；换号、标签折叠、收藏分组和主流程断言同时通过。首次批量运行有两个脚本在系统内存耗尽期间超时，随后分别单跑均通过，不计为稳定业务回归 |
-| 2026-12-30 | `upstream/main@66674aa9` 合并后的最终 Java 全量 | `mvn test`（每个测试类独立 JVM，单 fork `Xmx1024m`，避免本机累积 native OOM） | **1357 项，0 失败、0 错误，149 项环境门控跳过**；空模型用例先红后绿，统一模型提交、共享调度、历史路由轮询、收费租约和幂等均通过。PostgreSQL 门控跳过不计真实数据库验收 |
+| 2026-12-30 | `upstream/main@bc35fa08` 合并后的最终 Java 全量 | `mvn test`（每个测试类独立 JVM，单 fork `Xmx1024m`，避免本机累积 native OOM） | **1367 项，0 失败、0 错误，149 项环境门控跳过**；空模型用例先红后绿，统一模型提交、共享调度、历史路由轮询、收费租约和幂等均通过。PostgreSQL 门控跳过不计真实数据库验收 |
 
 ### 测试适配记录
 
@@ -174,4 +174,4 @@ AI 弹层支持显式生图模型选择（打开时保持未选择，不自动�
 - 未配置/调用真实生图 provider，未验证真实密钥、计费、任务恢复和正式图片效果。
 - 案例/空间收藏仍为真实空态，等待对应数据源和契约。
 - Obsidian MCP 当前连接失败，未写入 DevLogs。
-- 功能代码和文档已提交为 `0f4bd521`，合并基线为 `upstream/main@66674aa9`；最终合并验证通过，交付分支与 PR 链接见 `docs/status.md`。`QwenImageClient.java` 的既有空行改动不属于本任务，继续保留为未跟踪文件且不得混入提交；仓库外另有完整备份。
+- 功能代码和文档已提交为 `0f4bd521`，合并基线为 `upstream/main@bc35fa08`；最终合并验证通过，交付分支为 `hxy/product-catalog-ui`，[PR #149](https://github.com/Chen-Minghuan/rsdp-office/pull/149)。`QwenImageClient.java` 的既有空行改动不属于本任务，继续保留为未跟踪文件且不得混入提交；仓库外另有完整备份。

@@ -1,6 +1,6 @@
 # 单空间 AI 效果图
 
-更新日期：2026-12-29。空间效果图可选 `gemini-nano-banana-3`（默认走 OpenAI 兼容中转，可另配 TTAPI 专用协议）、MiniMax H3 和 Qwen Image。各模型使用当前空间和家具参考图，结果由后端保存为 PNG。
+更新日期：2026-12-30。空间效果图可选 `gemini-nano-banana-3`（默认走 OpenAI 兼容中转，可另配 TTAPI 专用协议）、MiniMax H3 和 Qwen Image。各模型使用当前空间和家具参考图，结果由后端保存为 PNG。
 
 ## 使用方式
 
@@ -17,9 +17,26 @@
 
 实际模型名为 `gemini-nano-banana-3`、选择「装修底图＋已选商品」且上传实例投影的任务，在结果区支持平移、缩放，分别开关已定位与待核对圆点（橙色外环）。名称和单价默认随圆点显示，工具栏「不显示家具信息」只隐藏名称和单价，可再次点击恢复。悬停圆点或卡片预览紫色虚线定位框，左键锁定，点击另一件切换，点击商品画布外解除。右键查看商品快照详情，点击画布内空白只收起详情。名称来自当时快照，单价为当前楼层目录中该规格的可见价格，缺价显示「待报价」。商品清单也可查看详情，无可用框和最终冲突只进清单。下载仍为无标记 PNG。见 [RENDER-038](tasks/RENDER-038-product-markers.md)。
 
-新任务分别发起一次 Qwen 质量审核、一次 Gemini 4 Hydrogen 整图定位；密集场景最多追加两次局部定位，可能增加视觉调用费用。`auditPending` 和 `locationPending` 独立轮询，截止时间为入队起 11 分钟，超时后不自动重试。队列满或识别不可用仍保留图片。历史任务不自动补算；在保有原始素材与绑定的任务上，由有编辑权限的用户点击工具栏「重新定位」（无商品画布时为图下「重新定位商品」）确认后，只触发定位调用，不生图、不审核。旧图缺投影时仅展示候选。成功可切换本次/上次结果，失败或无框保留已有有效结果。
+新任务分别发起一次 Qwen 质量审核、一次 Vision 整图定位；密集场景最多追加两次局部定位，可能增加视觉调用费用。`auditPending` 和 `locationPending` 独立轮询，截止时间为入队起 11 分钟，超时后不自动重试。队列满或识别不可用仍保留图片。历史任务不自动补算；在保有原始素材与绑定的任务上，由有编辑权限的用户点击工具栏「重新定位」（无商品画布时为图下「重新定位商品」）确认后，只触发定位调用，不生图、不审核。旧图缺投影时仅展示候选。成功可切换本次/上次结果，失败或无框保留已有有效结果。
 
-整图、局部和历史重定位均使用 `gemini-4-hydrogen`，仅作为图片识别模型，不加入生图列表。`GeminiVisionClient` 通过 OpenAI `POST /v1/chat/completions` 发送定位提示词、成图和 F 编号图；基地址已有 `/v1` 时不重复追加。按生图任务的实例 ID 复用 `open-ai` 下 `gemini-nano-banana-3` 的有效地址及 Bearer 密钥，沿用下文的旧变量兼容规则，无需另配密钥。TTAPI 专用协议任务使用 ID 为 `gemini-nano-banana-3` 的 OpenAI 实例，不使用 TTAPI 直连密钥。对应实例缺失、停用、配置无效或不支持 Hydrogen 时，定位不可用，不改用其他实例或 Qwen。见 [RENDER-037](tasks/RENDER-037-gemini-product-location.md)。
+#### 家具定位 Vision 模型
+
+在 [application.yml](../backend/src/main/resources/application.yml) 的 `rsdp.vision.models.open-ai` 注册实例，`rsdp.render.product-hotspots.model-id` 选择实例。每个批次的整图与局部共用一个实例；历史重新定位按当前配置选择。Vision 实例不进入生图列表，也不更改图纸识别和 Qwen 审核。见 [RENDER-040](tasks/RENDER-040-vision-models.md)。
+
+**保持旧部署**：`RSDP_RENDER_LOCATION_MODEL_ID` 留空时，仍用 `gemini-4-hydrogen`，不读取独立 Vision 实例。按生图任务的实例 ID 复用 `rsdp.render.open-ai` 下 `gemini-nano-banana-3` 的整组连接，沿用下文的旧变量兼容规则。TTAPI 专用协议及旧 `gemini` 路由使用 ID 为 `gemini-nano-banana-3` 的 OpenAI 实例，不使用 TTAPI 直连密钥。
+
+**切换到独立实例**：在后端环境中设置以下变量，密钥由部署环境注入。重启 Java 后端；Compose 环境变更需重建后端容器。只有显式选择该实例时才会使用下列地址、密钥和模型名。
+
+```dotenv
+RSDP_RENDER_LOCATION_MODEL_ID=gemini-hydrogen
+RSDP_VISION_OPENAI_MODEL=gemini-4-hydrogen
+RSDP_VISION_OPENAI_BASE_URL=https://your-gateway.example.com
+RSDP_VISION_OPENAI_API_KEY=your-api-key
+```
+
+`model-name` 是上游请求名，`model-id` 是 Vision 内唯一的实例 ID，`model-label` 为可选名称；后二者省略时取请求名。同名模型可用不同 ID 绑定不同连接。默认 `qwen-vision` 示例已停用，使用前需启用并核实 DashScope 网关兼容性。覆盖 Spring 列表时需提供完整列表。重复 ID、空请求名和未注册协议阻止启动。选中实例缺失、停用、缺密钥或地址无效时定位不可用，不借用生图凭据、不改用其他实例。
+
+当前适配 OpenAI 兼容 `POST /v1/chat/completions`，基地址须为 HTTPS，已有 `/v1` 时不重复追加。模型需支持 Bearer 鉴权、多图、`json_object` 输出和下述预算。提示词后依次发送成图和 F 编号图。快照 `requests` 的 `modelId` 为使用的实例 ID（兼容模式为原网关 ID，实例未注册时也为所请求的实例 ID），`protocol` 为 `openAI`，`requestedModel` 与 `model` 分别记录请求名和返回模型（未返回时用请求名）；配置解析或图片预检失败等未发出 HTTP 的诊断同样补齐上述已知字段及 `reasoningEffort`、`elapsedMs`。
 
 `RSDP_RENDER_LOCATION_REASONING_EFFORT` 仅控制商品定位，默认 `medium`，可设 `low`、`medium`、`high` 或 `off`。`off` 代表不发送 `reasoning_effort`，并不保证关闭上游模型推理。如果网关拒绝此参数，设置 `off` 并重启后端后可手动重定位，不自动重发。是否支持及实际推理强度以网关为准。
 
