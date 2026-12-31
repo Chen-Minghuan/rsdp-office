@@ -16,7 +16,7 @@ class OpenAiImageModelTest {
         String base = "https://relay.test";
         String url = base + "/image.png";
         byte[] png = {1, 2, 3};
-        when(http.generate("chat", input.references(), input.prompt())).thenReturn(
+        when(http.generate("chat", input.references(), input.prompt(), RenderImageModel.Purpose.SPACE)).thenReturn(
             new OpenAiImageClient.Image("inline", png, null), new OpenAiImageClient.Image("remote", null, url));
         when(files.download(eq("preview"), eq(url), argThat(policy -> policy.test("relay.test")
             && policy.test("cdn.example.test") && !policy.test("sub.cdn.example.test")))).thenReturn("saved.png");
@@ -37,6 +37,10 @@ class OpenAiImageModelTest {
             assertNull(remote.png());
             assertEquals(RenderImageModel.DeliveryType.REMOTE_URL, remote.deliveryType());
             assertEquals("saved.png", client.download(files, "preview", remote.imageUrl()));
+            var bundle = new RenderImageModel.Request(input.references(), input.prompt(), null, input.options(), RenderImageModel.Purpose.BUNDLE);
+            when(http.generate("chat", bundle.references(), bundle.prompt(), RenderImageModel.Purpose.BUNDLE)).thenReturn(
+                new OpenAiImageClient.Image("bundle", png, null));
+            assertEquals("bundle", client.submit(bundle).requestId());
         }
         verify(http).close();
     }

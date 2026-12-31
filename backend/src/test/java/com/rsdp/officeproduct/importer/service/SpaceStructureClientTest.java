@@ -35,6 +35,25 @@ class SpaceStructureClientTest {
     }
 
     @Test
+    void routesScannedPageAndSubsequentStructureExtractionToDifferentGroups() throws Exception {
+        properties.setBaseUrl("https://magpie-office.internal:8443/v1");
+        String endpoint = properties.getBaseUrl() + "/chat/completions";
+        server.expect(requestTo(endpoint)).andExpect(jsonPath("$.model").value("group/office-ocr"))
+            .andExpect(jsonPath("$.messages[1].content[1].type").value("image_url"))
+            .andRespond(withSuccess(completion(Map.of("text", "1F 会议室")), MediaType.APPLICATION_JSON));
+        server.expect(requestTo(endpoint)).andExpect(jsonPath("$.model").value("group/office-space"))
+            .andExpect(jsonPath("$.messages[1].content").value("1F 会议室"))
+            .andRespond(withSuccess(completion(Map.of("floors", List.of(
+                Map.of("floorName", "1F", "zones", List.of(), "ungroupedSpaces", List.of("会议室"))))),
+                MediaType.APPLICATION_JSON));
+
+        var draft = client.parseStructure(client.transcribePage(new byte[256]));
+        assertEquals("1F", draft.floors().getFirst().floorName());
+        assertEquals("qwen3-vl-plus", properties.getModel());
+        server.verify();
+    }
+
+    @Test
     void parsesFloorsZonesAndUngroupedSpacesFromDocumentText() throws Exception {
         server.expect(requestTo("https://ai.example.test/v1/chat/completions"))
             .andExpect(header(HttpHeaders.AUTHORIZATION, "Bearer test-key"))

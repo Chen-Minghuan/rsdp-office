@@ -2,6 +2,7 @@ package com.rsdp.officeproduct.importer.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.rsdp.officeproduct.importer.common.BusinessException;
+import com.rsdp.officeproduct.importer.config.OfficeMagpie;
 import com.rsdp.officeproduct.importer.service.render.RenderImageModel;
 import org.springframework.stereotype.Component;
 import org.springframework.http.*;
@@ -13,6 +14,7 @@ import java.util.Base64;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
 
 public record DashScopeImageModel(RestTemplate http, RenderImageModel.Settings settings) implements RenderImageModel {
     @Component
@@ -31,7 +33,10 @@ public record DashScopeImageModel(RestTemplate http, RenderImageModel.Settings s
         return Result.accepted(response.path("output").path("task_id").asText(), response.path("request_id").asText(null));
     }
     public Result poll(String taskId) {
-        JsonNode response = pollResponse(taskId);
+        return poll(taskId, Purpose.SPACE);
+    }
+    @Override public Result poll(String taskId, Purpose purpose) {
+        JsonNode response = pollResponse(taskId, purpose);
         JsonNode output = response.path("output");
         String status = output.path("task_status").asText();
         String requestId = response.path("request_id").asText(null);
@@ -45,10 +50,12 @@ public record DashScopeImageModel(RestTemplate http, RenderImageModel.Settings s
 
     public void requireConfigured() {
         if (settings.connection().apiKey().isBlank()) throw new BusinessException("尚未配置百炼生图密钥，请检查生图服务配置");
-        if (!validBaseUrl()) throw new BusinessException("生图地址须为百炼原生接口，末尾到 /api/v1");
+        if (!validBaseUrl()) throw new BusinessException(OfficeMagpie.enabled(base())
+            ? "未配置该模型的 Office 生图路由组" : "生图地址须为百炼原生接口，末尾到 /api/v1");
     }
 
     private boolean validBaseUrl() {
+        if (OfficeMagpie.enabled(base())) return OfficeDashScopeTransport.imageVariant(settings.modelName()) != null;
         return settings.connection().validHttps() && base().endsWith("/api/v1");
     }
 
@@ -63,14 +70,24 @@ public record DashScopeImageModel(RestTemplate http, RenderImageModel.Settings s
         if (request.negativePrompt() != null) parameters.put("negative_prompt", request.negativePrompt());
         var body = Map.of("model", settings.modelName(), "input", Map.of("messages", List.of(Map.of("role", "user", "content", content))),"parameters",parameters);
         HttpHeaders headers = headers();
+        if (OfficeMagpie.enabled(base())) {
+            var adapter = new OfficeDashScopeTransport(http, base(), headers);
+            return exchange(() -> adapter.generate(settings.modelName(), request.purpose(), body));
+        }
         headers.set("X-DashScope-Async", "enable");
-        return exchange(base() + "/services/aigc/image-generation/generation", HttpMethod.POST, new HttpEntity<>(body, headers));
+        return exchange(() -> http.exchange(base() + "/services/aigc/image-generation/generation", HttpMethod.POST,
+            new HttpEntity<>(body, headers), JsonNode.class).getBody());
     }
 
-    private JsonNode pollResponse(String taskId) {
+    private JsonNode pollResponse(String taskId, Purpose purpose) {
         requireConfigured();
         if (taskId == null || !taskId.matches("[A-Za-z0-9_-]{1,128}")) throw new BusinessException("生图服务返回的任务 ID 无效");
-        return exchange(base() + "/tasks/" + taskId, HttpMethod.GET, new HttpEntity<>(headers()));
+        if (OfficeMagpie.enabled(base())) {
+            var adapter = new OfficeDashScopeTransport(http, base(), headers());
+            return exchange(() -> adapter.poll(settings.modelName(), purpose, taskId));
+        }
+        return exchange(() -> http.exchange(base() + "/tasks/" + taskId, HttpMethod.GET,
+            new HttpEntity<>(headers()), JsonNode.class).getBody());
     }
 
     public String base() { return settings.connection().baseUrl(); }
@@ -82,9 +99,12 @@ public record DashScopeImageModel(RestTemplate http, RenderImageModel.Settings s
         return headers;
     }
 
-    private JsonNode exchange(String url, HttpMethod method, HttpEntity<?> entity) {
+    private JsonNode exchange(Supplier<JsonNode> call) {
         try {
-            JsonNode result = http.exchange(url, method, entity, JsonNode.class).getBody();
+            JsonNode result = call.get();
+            if (OfficeMagpie.enabled(base()) && result != null && "DashScopeResponseUnknown".equals(result.path("code").asText())) {
+                throw new BusinessException("百炼生图响应异常，结果可能未知，请先核对平台记录以免重复计费");
+            }
             if (result == null || result.hasNonNull("code")) throw new BusinessException("生图服务未受理请求，请核对模型权限、余额及输入内容");
             return result;
         } catch (HttpStatusCodeException e) {

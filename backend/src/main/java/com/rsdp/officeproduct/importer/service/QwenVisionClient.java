@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.rsdp.officeproduct.importer.common.BusinessException;
+import com.rsdp.officeproduct.importer.config.OfficeMagpie;
 import com.rsdp.officeproduct.importer.config.OpenAiGatewayProperties;
 import com.rsdp.officeproduct.importer.config.VisionProperties;
 import com.rsdp.officeproduct.importer.config.RenderProperties.Connection;
@@ -109,8 +110,12 @@ public class QwenVisionClient {
         return auditRender(prompt, pngImages, 4096);
     }
 
+    private String requestModel(String group) {
+        return OfficeMagpie.model(properties.getBaseUrl(), properties.getModel(), group);
+    }
+
     public ObjectNode renderAuditRoute() {
-        var route = objectMapper.createObjectNode().put("protocol", "openAI").put("requestedModel", properties.getModel());
+        var route = objectMapper.createObjectNode().put("protocol", "openAI").put("requestedModel", requestModel("office-audit"));
         String gateway = new Connection(properties.getBaseUrl(), null).gatewayHost();
         if (gateway != null) route.put("gatewayHost", gateway);
         return route;
@@ -119,7 +124,7 @@ public class QwenVisionClient {
     public JsonNode auditRender(String prompt,List<byte[]> pngImages, int maxTokens) {
         validateConfiguration();
         if(pngImages==null || pngImages.isEmpty() || pngImages.size()>4) throw new BusinessException("效果图检查需要 1 至 4 张图片");
-        ObjectNode payload=objectMapper.createObjectNode();payload.put("model",properties.getModel());payload.put("stream",false);
+        ObjectNode payload = objectMapper.createObjectNode().put("model", requestModel("office-audit")).put("stream", false);
         payload.put("enable_thinking",false);payload.put("temperature",0);payload.put("max_tokens",4096);
         payload.putObject("response_format").put("type","json_object");
         ArrayNode content=payload.putArray("messages").addObject().put("role","user").putArray("content");
@@ -151,7 +156,7 @@ public class QwenVisionClient {
     public JsonNode understandProduct(String systemPrompt,String prompt,List<byte[]> pngImages) {
         validateConfiguration();
         if(pngImages==null || pngImages.isEmpty() || pngImages.size()>4) throw new BusinessException("商品理解需要1至4张PNG参考图");
-        ObjectNode payload=objectMapper.createObjectNode();payload.put("model",properties.getModel());payload.put("stream",false);
+        ObjectNode payload = objectMapper.createObjectNode().put("model", requestModel("office-product-understanding")).put("stream", false);
         payload.put("enable_thinking",false);payload.put("temperature",0);payload.put("max_tokens",6000);
         payload.putObject("response_format").put("type","json_object");
         ArrayNode messages=payload.putArray("messages");
@@ -171,7 +176,7 @@ public class QwenVisionClient {
             throw new BusinessException("Excel 智能识别未配置，可手工核对");
         }
         var payload = objectMapper.createObjectNode();
-        payload.put("model", properties.getModel()).put("stream", false).put("enable_thinking", false)
+        payload.put("model", requestModel("office-product-import")).put("stream", false).put("enable_thinking", false)
             .put("temperature", 0).put("max_tokens", 2400);
         payload.putObject("response_format").put("type", "json_object");
         var messages = payload.putArray("messages");
@@ -440,7 +445,8 @@ public class QwenVisionClient {
         if (selected != null && !selected.equals(fallback.defaultModel())) {
             throw new BusinessException("所选模型未启用参考图识别，请刷新模型列表");
         }
-        return visionModels.resolve(new VisionModel.Settings("layout-reference-legacy", fallback.defaultModel(), null, "openAI",
+        String model = OfficeMagpie.model(properties.getBaseUrl(), fallback.defaultModel(), "office-layout");
+        return visionModels.resolve(new VisionModel.Settings("layout-reference-legacy", model, null, "openAI",
             properties.getBaseUrl(), properties.getApiKey(), true));
     }
 

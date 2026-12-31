@@ -18,6 +18,7 @@ import com.rsdp.officeproduct.importer.service.render.RenderImageModel;
 import com.rsdp.officeproduct.importer.service.render.RenderImageModel.ExecutionMode;
 import com.rsdp.officeproduct.importer.service.render.RenderImageModel.Extension;
 import com.rsdp.officeproduct.importer.service.render.RenderImageModel.GenerationParameters;
+import com.rsdp.officeproduct.importer.service.render.RenderImageModel.Purpose;
 import com.rsdp.officeproduct.importer.service.render.RenderImageModel.Status;
 import com.rsdp.officeproduct.importer.service.render.RenderImageModelResolver;
 import com.rsdp.officeproduct.importer.service.render.RenderTaskScheduler;
@@ -146,7 +147,7 @@ public class OfficeProductBundleRenderService {
             }
             var parameters = new GenerationParameters(client.capabilities().promptExtend() != Extension.NONE, null);
             String negativePrompt = protocol.negativePrompt() ? RenderPromptCompiler.resource("negative") : null;
-            var input = new RenderImageModel.Request(prepared.images(), prompt, negativePrompt, parameters);
+            var input = new RenderImageModel.Request(prepared.images(), prompt, negativePrompt, parameters, Purpose.BUNDLE);
             client.validate(input);
             row.setPrompt(prompt);
             ObjectNode manifest = json.createObjectNode();
@@ -247,7 +248,7 @@ public class OfficeProductBundleRenderService {
                 return failed(row, expected, "原生图协议已停用，请选择当前可用模型重新生成");
             }
             var client = models.polling(row.getModel(), row.getProviderBaseUrl(), route);
-            return saveProviderResult(row, expected, client, client.poll(row.getProviderTaskId()));
+            return saveProviderResult(row, expected, client, client.poll(row.getProviderTaskId(), Purpose.BUNDLE));
         } catch (BusinessException error) {
             throw error;
         } catch (Exception error) {

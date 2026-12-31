@@ -11,7 +11,7 @@ export RSDP_COMPOSE_PROJECT=${RSDP_COMPOSE_PROJECT:-rsdp-office}
 magpie=${RSDP_TEST_MAGPIE:-0}
 if [[ "$magpie" == 1 ]]; then
     if [[ "$RSDP_COMPOSE_PROJECT" != rsdp-office-test || "$DEPLOY_ROOT" != /opt/rsdp-office-test || "$ENV_FILE" != "$DEPLOY_ROOT/.env" ]]; then
-        echo "Magpie 定位仅允许在 Office 测试环境启用。" >&2
+        echo "Magpie 仅允许在 Office 测试环境启用。" >&2
         exit 1
     fi
 elif [[ "$magpie" != 0 ]]; then
@@ -78,6 +78,7 @@ print('服务器 .env 必填项及权限检查通过（不输出配置值）。'
 PY
     compose "$repo_root/compose.deploy.yaml" config --quiet
     if [[ "$magpie" == 1 ]]; then
+        docker network inspect magpie-office_gateway >/dev/null
         test "$(docker network inspect magpie-office_clients --format '{{.Internal}}')" = true || {
             echo 'Magpie 客户端内网不可用。' >&2
             exit 1
@@ -109,17 +110,36 @@ case "${1:-check}" in
         # Store only non-secret deployment files, outside Jenkins' workspace.
         cp "$repo_root/compose.deploy.yaml" "$release/compose.deploy.yaml"
         if [[ "$magpie" == 1 ]]; then
-            mkdir -p "$release/deploy"
+            docker image inspect "rsdp-office-test-dashscope:$IMAGE_TAG" >/dev/null
+            mkdir -p "$release/deploy/magpie-dashscope"
             cp "$repo_root/deploy/compose.magpie.test.yaml" "$release/deploy/"
+            cp "$repo_root/deploy/magpie-dashscope/"{Dockerfile,server.mjs,server.test.mjs} "$release/deploy/magpie-dashscope/"
             # Verify the exact release image, TLS and restricted key before stopping any service.
             compose "$release/compose.deploy.yaml" run --no-deps --rm -T --pull never --entrypoint java office-backend \
                 -Dloader.main=com.rsdp.officeproduct.importer.office.service.LocationGatewayCheck \
                 -cp app.jar org.springframework.boot.loader.PropertiesLauncher
         fi
+        running=$(compose "$release/compose.deploy.yaml" ps --status running --services)
+        if [[ "$magpie" == 1 && "$running" == *office-backend* && "$running" == *postgres* ]]; then
+            # Never replace the gateway address while a submitted image still needs polling.
+            compose "$release/compose.deploy.yaml" exec -T postgres sh -ec '
+                test "$POSTGRES_DB" = office_test
+                exec psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d office_test
+            ' <<'SQL'
+DO $$
+BEGIN
+    IF EXISTS (SELECT FROM office_render_preview WHERE status IN ('SUBMITTING','PENDING','POLLING','RUNNING','DOWNLOAD_PENDING','DOWNLOADING')
+        OR (snapshot_json->'renderProductReferences' ?| array['qualityRun','locationRun']
+            AND updated_at > (now() AT TIME ZONE 'UTC') - interval '11 minutes'))
+        OR EXISTS (SELECT FROM office_product_bundle_render WHERE status IN ('SUBMITTING','PENDING','POLLING','RUNNING','DOWNLOAD_PENDING','DOWNLOADING')) THEN
+        RAISE EXCEPTION '测试站仍有进行中的生图或审核任务，保留原服务';
+    END IF;
+END $$;
+SQL
+        fi
         cp "$repo_root/backend/src/main/resources/db/schema.sql" "$release/db/schema.sql"
         cp "$repo_root/backend/src/main/resources/db/migrations/"V*.sql "$release/db/migrations/"
         stamp=$(date -u +%Y%m%dT%H%M%SZ)
-        running=$(compose "$release/compose.deploy.yaml" ps --status running --services)
         if [[ "$running" == *office-backend* ]]; then
             compose "$release/compose.deploy.yaml" stop frontend office-backend
         fi

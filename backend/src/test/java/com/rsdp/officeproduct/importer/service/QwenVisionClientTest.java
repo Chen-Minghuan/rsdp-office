@@ -59,6 +59,55 @@ class QwenVisionClientTest {
     }
 
     @Test
+    void magpieKeepsDrawingAndLayoutOptionsStableWhileRoutingEachRequest() throws Exception {
+        properties.setBaseUrl("https://magpie-office.internal:8443/v1");
+        properties.setModel("qwen3-vl-plus");
+        sharedGateway.setApiKey("");
+        var drawing = new FloorPlanVisionClient(restTemplate, properties, mapper, sharedGateway);
+        assertEquals(List.of("qwen4-max"), drawing.modelOptions().models());
+        assertEquals(List.of("qwen3-vl-plus"), client.listLayoutReferenceModels().models());
+        var endpoint = properties.getBaseUrl() + "/chat/completions";
+        server.expect(requestTo(endpoint))
+            .andExpect(jsonPath("$.model").value("group/office-drawing"))
+            .andExpect(jsonPath("$.enable_thinking").value(false))
+            .andExpect(jsonPath("$.max_tokens").value(8192))
+            .andRespond(withSuccess(completion("{}"), MediaType.APPLICATION_JSON));
+        server.expect(requestTo(endpoint))
+            .andExpect(jsonPath("$.model").value("group/office-layout"))
+            .andExpect(jsonPath("$.max_tokens").value(6000))
+            .andExpect(jsonPath("$.enable_thinking").value(false))
+            .andExpect(jsonPath("$.reasoning_effort").doesNotExist())
+            .andRespond(withSuccess(completion("{\"furniture\":[]}"), MediaType.APPLICATION_JSON));
+
+        var content = mapper.createArrayNode();
+        content.addObject().put("type", "text").put("text", "读取尺寸");
+        assertEquals("{}", drawing.complete(drawing.select("qwen4-max"), content, 8192).content());
+        assertTrue(client.recognizeFurniture(image(), List.of(), null, "qwen3-vl-plus").isEmpty());
+        server.verify();
+    }
+
+    @Test
+    void magpieRoutesAuditUnderstandingAndImportIndependently() throws Exception {
+        properties.setBaseUrl("https://magpie-office.internal:8443/v1");
+        properties.setModel("qwen3-vl-plus");
+        for (var group : List.of("office-audit", "office-product-understanding", "office-product-import")) {
+            server.expect(requestTo(properties.getBaseUrl() + "/chat/completions"))
+                .andExpect(header(HttpHeaders.AUTHORIZATION, "Bearer test-key"))
+                .andExpect(jsonPath("$.model").value("group/" + group))
+                .andExpect(jsonPath("$.enable_thinking").value(false))
+                .andRespond(withSuccess(completion("{\"status\":\"PASS\"}"), MediaType.APPLICATION_JSON));
+        }
+        var pictures = List.of(image().getBytes());
+        var audit = client.auditRender("审核效果图", pictures);
+        assertEquals("magpie-office.internal", audit.at("/route/gatewayHost").asText());
+        assertEquals("group/office-audit", audit.at("/route/requestedModel").asText());
+        assertEquals("PASS", client.understandProduct("商品理解", pictures).path("status").asText());
+        assertEquals("PASS", client.suggestProductImport("导入", mapper.createObjectNode()).path("status").asText());
+        assertEquals("qwen3-vl-plus", properties.getModel());
+        server.verify();
+    }
+
+    @Test
     void selectsOnlyConfiguredDrawingModels() {
         var vision = new FloorPlanVisionClient(restTemplate, properties, mapper, sharedGateway);
         sharedGateway.setApiKey("");

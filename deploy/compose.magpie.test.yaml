@@ -1,21 +1,47 @@
-# Loaded only by Jenkinsfile.test. Both keys stay outside the workspace and image.
+# Loaded only by Jenkinsfile.test. No provider secrets are passed to either service.
+x-office-gateway: &gateway https://magpie-office.internal:8443/v1
 services:
+  office-dashscope-bridge:
+    image: rsdp-office-test-dashscope:${IMAGE_TAG:-local}
+    build:
+      context: ./deploy/magpie-dashscope
+    networks: [magpie-upstream]
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 768m
+    pids_limit: 80
+    stop_grace_period: 100s
   office-backend:
+    depends_on:
+      office-dashscope-bridge:
+        condition: service_healthy
     networks:
       default: {}
       magpie-clients:
         gw_priority: -1
     environment:
-      # The old container names shadow rsdp.vision.api-key/base-url, even when empty.
-      # Keep the .env names but bind drawing overrides to the separate OpenAI fields.
+      # Remove direct credentials and unrelated opt-in routes from the base compose.
+      DASHSCOPE_API_KEY: !reset null
+      DASHSCOPE_BASE_URL: *gateway
+      RSDP_OFFICE_LOCAL_PRODUCT_EMBEDDING_KEY: !reset null
+      RSDP_OFFICE_LOCAL_PRODUCT_EMBEDDING_URL: *gateway
+      RSDP_RENDER_API_KEY: !reset null
+      RSDP_RENDER_BASE_URL: *gateway
+      RSDP_RENDER_OPENAI_API_KEY: !reset null
+      RSDP_RENDER_OPENAI_BASE_URL: !reset null
+      RSDP_RENDER_MINIMAX_API_KEY: !reset null
+      RSDP_VISION_OPENAI_API_KEY: !reset null
+      RSDP_VISION_OPENAI_BASE_URL: !reset null
+      RSDP_VISION_URL: !reset null
+      # Blank legacy variables shadow rsdp.vision.api-key/base-url in Spring.
       RSDP_VISION_API_KEY: !reset null
       RSDP_VISION_BASE_URL: !reset null
-      RSDP_VISION_OPEN_AI_API_KEY: ${RSDP_VISION_API_KEY:-}
-      RSDP_VISION_OPEN_AI_BASE_URL: ${RSDP_VISION_BASE_URL:-}
       RSDP_RENDER_LOCATION_MODEL_ID: magpie-location
       RSDP_MAGPIE_LOCATION_ENABLED: 'true'
-      RSDP_MAGPIE_LOCATION_BASE_URL: https://magpie-office.internal:8443/v1
-      RSDP_NANO_BANANA_BASE_URL: https://ai2.tokenspace.net.cn/v1
+      RSDP_MAGPIE_LOCATION_BASE_URL: *gateway
+      RSDP_NANO_BANANA_BASE_URL: *gateway
       JAVA_TOOL_OPTIONS: -Djavax.net.ssl.trustStore=/run/magpie-cacerts
       SPRING_CONFIG_ADDITIONAL_LOCATION: configtree:/run/office-keys/
     volumes:
@@ -32,12 +58,21 @@ services:
         bind:
           create_host_path: false
       - type: bind
-        source: /opt/rsdp-office-test/credentials/nano-banana.key
+        source: /opt/magpie/secrets/office-test-business.key
+        target: /run/office-keys/DASHSCOPE_API_KEY
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /opt/magpie/secrets/office-test-business.key
         target: /run/office-keys/RSDP_NANO_BANANA_API_KEY
         read_only: true
         bind:
           create_host_path: false
 networks:
+  magpie-upstream:
+    external: true
+    name: magpie-office_gateway
   magpie-clients:
     external: true
     name: magpie-office_clients

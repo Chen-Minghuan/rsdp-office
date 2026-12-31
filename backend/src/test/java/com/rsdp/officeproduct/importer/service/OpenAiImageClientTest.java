@@ -2,7 +2,9 @@ package com.rsdp.officeproduct.importer.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.rsdp.officeproduct.importer.common.BusinessException;
+import com.rsdp.officeproduct.importer.config.OfficeMagpie;
 import com.rsdp.officeproduct.importer.config.RenderProperties.Connection;
+import com.rsdp.officeproduct.importer.service.render.RenderImageModel.Purpose;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
@@ -23,6 +25,29 @@ class OpenAiImageClientTest {
         List.of("ai2.tokenspace.net.cn", "cdn.example.test", "relay.test")::contains);
 
     @AfterEach void close() { client.close(); }
+
+    @Test void magpieRewritesOnlyNanoBananaWireModelAndKeepsImageUrlValidation() throws Exception {
+        try (var routed = new OpenAiImageClient(new Connection(OfficeMagpie.BASE, "office-key"), new ObjectMapper(),
+                "ai2.tokenspace.net.cn"::equals)) {
+            var request = routed.openAiRequest(MODEL, List.of(new byte[]{1}), "前厅");
+            assertEquals(OfficeMagpie.BASE + "/chat/completions", request.uri().toString());
+            var body = RenderImageHttpClientTest.body(request);
+            assertEquals("group/office-render-nb3", body.get("model").asText());
+            var bundle = routed.openAiRequest(MODEL, List.of(new byte[]{1}), "前厅", Purpose.BUNDLE);
+            assertEquals("group/office-bundle-nb3", RenderImageHttpClientTest.body(bundle).get("model").asText());
+            var direct = client.openAiRequest(MODEL, List.of(new byte[]{1}), "前厅", Purpose.BUNDLE);
+            assertEquals(MODEL, RenderImageHttpClientTest.body(direct).get("model").asText());
+            assertFalse(body.get("stream").booleanValue());
+            assertEquals("data:image/png;base64,AQ==", body.at("/messages/0/content/1/image_url/url").asText());
+            var other = routed.openAiRequest("unrelated-model", List.of(new byte[]{1}), "前厅");
+            assertEquals("unrelated-model", RenderImageHttpClientTest.body(other).get("model").asText());
+            String url = "https://ai2.tokenspace.net.cn/result.png";
+            String response = "{\"data\":[{\"url\":\"" + url + "\"}]}";
+            assertEquals(url, routed.decodeOpenAi(200, response.getBytes(StandardCharsets.UTF_8), null).imageUrl());
+            assertThrows(BusinessException.class, () -> routed.decodeOpenAi(200,
+                response.replace("ai2.tokenspace.net.cn", "unrelated.test").getBytes(StandardCharsets.UTF_8), null));
+        }
+    }
 
     @Test void requiresAKeyAndValidHttpsBaseUrl() {
         for (var connection : List.of(new Connection("https://relay.test", ""), new Connection("http://relay.example.test", "test"),

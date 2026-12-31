@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.rsdp.officeproduct.importer.config.OfficeMagpie;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
@@ -82,7 +83,8 @@ public record OpenAiVisionModel(VisionModel.Settings settings, RestTemplate http
         var payload = json.createObjectNode().put("model", settings.modelName()).put("stream", false)
             .put("temperature", request.temperature()).put("max_tokens", request.maxTokens());
         if (!"off".equals(request.reasoningEffort())) payload.put("reasoning_effort", request.reasoningEffort());
-        if (settings.baseUrl().contains("dashscope.aliyuncs.com") && "off".equals(request.reasoningEffort())) {
+        boolean qwenLayout = OfficeMagpie.enabled(settings.baseUrl()) && "group/office-layout".equals(settings.modelName());
+        if ((settings.baseUrl().contains("dashscope.aliyuncs.com") || qwenLayout) && "off".equals(request.reasoningEffort())) {
             payload.put("enable_thinking", false);
         }
         if (!lowerModel.startsWith("claude")) {

@@ -36,7 +36,7 @@ public final class OpenAiImageModel implements RenderImageModel {
     public void close() { client.close(); }
     public Result submit(Request request) {
         validate(request);
-        var result = client.generate(settings.modelName(), request.references(), request.prompt());
+        var result = client.generate(settings.modelName(), request.references(), request.prompt(), request.purpose());
         return Result.generated(result.requestId(), result.png(), result.imageUrl());
     }
 }

@@ -2,6 +2,8 @@ package com.rsdp.officeproduct.importer.office.product;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.rsdp.officeproduct.importer.common.BusinessException;
+import com.rsdp.officeproduct.importer.config.OfficeMagpie;
+import com.rsdp.officeproduct.importer.service.OfficeDashScopeTransport;
 import com.rsdp.officeproduct.importer.service.VisionImagePreparer;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpEntity;
@@ -73,8 +75,10 @@ class LocalProductEmbeddingClient {
         if (client == null) throw new BusinessException("本地商品向量模型未配置");
         JsonNode result;
         try {
-            var request = new HttpEntity<>(Map.of("model", MODEL, "input", Map.of("contents", List.of(content))), headers);
-            result = client.postForObject(url, request, JsonNode.class);
+            var body = Map.of("model", MODEL, "input", Map.of("contents", List.of(content)));
+            result = OfficeMagpie.enabled(url)
+                ? new OfficeDashScopeTransport(client, url, headers).embed(body)
+                : client.postForObject(url, new HttpEntity<>(body, headers), JsonNode.class);
         } catch (RestClientException error) {
             throw new BusinessException("本地商品向量模型暂不可用");
         }

@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.rsdp.officeproduct.importer.common.BusinessException;
+import com.rsdp.officeproduct.importer.config.OfficeMagpie;
 import com.rsdp.officeproduct.importer.config.OpenAiGatewayProperties;
 import com.rsdp.officeproduct.importer.config.RenderProperties.Connection;
 import com.rsdp.officeproduct.importer.config.VisionProperties;
@@ -118,14 +119,15 @@ public class FloorPlanVisionClient {
         messages.addObject().put("role", "user").set("content", content);
         // The gateway counts Neon image reasoning against the response limit.
         int tokenLimit = GEMINI_NEON.equals(model.id()) ? maxTokens + NEON_IMAGE_REASONING_TOKENS : maxTokens;
-        return completeMessages(restTemplate, model, messages, tokenLimit);
+        return completeMessages(restTemplate, model, messages, tokenLimit, "office-drawing");
     }
 
-    Completion completeMessages(RestTemplate transport, Model model, ArrayNode messages, int maxTokens) throws IOException {
+    Completion completeMessages(RestTemplate transport, Model model, ArrayNode messages, int maxTokens, String group) throws IOException {
         var connection = requireConfigured(model);
         String base = connection.baseUrl();
         String endpoint = base + (base.endsWith("/v1") ? "" : "/v1") + "/chat/completions";
-        var payload = json.createObjectNode().put("model", model.id()).put("stream", false);
+        String requested = model.gateway() == Gateway.DASHSCOPE ? OfficeMagpie.model(base, model.id(), group) : model.id();
+        var payload = json.createObjectNode().put("model", requested).put("stream", false);
         payload.putObject("response_format").put("type", "json_object");
         payload.set("messages", messages);
         if (GPT_SOL.equals(model.id())) {

@@ -10,6 +10,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.test.web.client.ExpectedCount;
 import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.web.client.RestTemplate;
 
@@ -37,6 +38,25 @@ class SpaceFunctionalZoneClassifierTest {
         restTemplate = new RestTemplate();
         server = MockRestServiceServer.bindTo(restTemplate).build();
         classifier = new SpaceFunctionalZoneClassifier(restTemplate, properties, json, new FloorPlanVisionClient(restTemplate, properties, json, new OpenAiGatewayProperties()));
+    }
+
+    @Test
+    void usesZoneGroupForBothDefaultAndDrawingBasedClassification() throws Exception {
+        properties.setBaseUrl("https://magpie-office.internal:8443/v1");
+        properties.setModel("qwen3-vl-plus");
+        String content = json.writeValueAsString(Map.of("zones", List.of(Map.of("index", 0, "functionalZone", "会议区"))));
+        String response = json.writeValueAsString(Map.of("choices", List.of(Map.of(
+            "finish_reason", "stop", "message", Map.of("content", content)))));
+        server.expect(ExpectedCount.twice(), requestTo(properties.getBaseUrl() + "/chat/completions"))
+            .andExpect(header(HttpHeaders.AUTHORIZATION, "Bearer test-key"))
+            .andExpect(jsonPath("$.model").value("group/office-zone"))
+            .andExpect(jsonPath("$.enable_thinking").value(false))
+            .andRespond(withSuccess(response, MediaType.APPLICATION_JSON));
+
+        var rooms = List.of(new SpaceFunctionalZoneClassifier.RoomBrief("会议室", "MEETING_ROOM"));
+        assertEquals(List.of(SpaceFunctionalZones.MEETING), classifier.classify(rooms));
+        assertEquals(List.of(SpaceFunctionalZones.MEETING), classifier.classify(rooms, "qwen4-max"));
+        server.verify();
     }
 
     @Test

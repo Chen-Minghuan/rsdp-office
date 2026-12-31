@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.rsdp.officeproduct.importer.common.BusinessException;
+import com.rsdp.officeproduct.importer.config.OfficeMagpie;
 import com.rsdp.officeproduct.importer.config.RequirementsSummaryProperties;
 import com.rsdp.officeproduct.importer.service.prompt.PromptResources;
 import lombok.extern.slf4j.Slf4j;
@@ -72,7 +73,7 @@ public class RequirementsSummaryClient {
     private List<String> requestSummary(String sourceText, long startedAt) {
         requireTimeRemaining(startedAt);
         ObjectNode payload = objectMapper.createObjectNode();
-        payload.put("model", properties.getModel().trim())
+        payload.put("model", OfficeMagpie.model(properties.getBaseUrl(), properties.getModel().trim(), "office-requirements"))
             .put("stream", false)
             .put("enable_thinking", false)
             .put("temperature", 0)

@@ -6,7 +6,7 @@
 
 2026-12-01 本机 3001 仅同步测试站工作区的 Office 商品、规格、图片和参考价，项目与画布继续使用本机数据。现已改为 Java 后端内置服务，通过已有鉴权商品接口定期拉取，无需发布源服务器应用或改换本机整体数据源。此前 Python 工具和 LaunchAgent 已移除。配置、冲突保护、持久化重试和真实接口验证见 [DEV-001](tasks/DEV-001-test-product-sync.md)。
 
-测试站的商品定位由 [Magpie 测试部署](tasks/DEPLOY-009-magpie-test.md) 单独管理。测试流水线检查定位和生图隔离、内网 HTTPS 与专用密钥权限。正式站不加载测试覆盖文件。
+测试站已启用的模型按[业务路由组](tasks/DEPLOY-010-magpie-business.md)接入 Magpie，沿用[定位专用密钥](tasks/DEPLOY-009-magpie-test.md)。测试流水线检查 TLS、两份密钥的授权范围、业务连接和未完成生图。正式站不加载测试覆盖文件。
 
 ## 静态前端商品管理站地址
 

@@ -89,6 +89,7 @@ class OfficeProductBundleRenderServiceTest {
         assertEquals("dashscope", json.readTree(row.getManifestJson()).at("/modelRoute/format").asText());
         ArgumentCaptor<RenderImageModel.Request> submitted = ArgumentCaptor.forClass(RenderImageModel.Request.class);
         verify(client, times(1)).submit(submitted.capture());
+        assertEquals(RenderImageModel.Purpose.BUNDLE, submitted.getValue().purpose());
         assertArrayEquals(new byte[]{1, 2}, submitted.getValue().references().get(0));
         assertTrue(submitted.getValue().options().promptExtend());
 
@@ -286,7 +287,7 @@ class OfficeProductBundleRenderServiceTest {
         row.setManifestJson("{\"modelRoute\":{\"format\":\"dashscope\",\"modelName\":\"qwen-image-3.0\"}}");
         when(mapper.findRender("B1", "U1")).thenReturn(row);
         when(models.polling(eq(QWEN), eq(REMOTE_SETTINGS.connection().baseUrl()), any())).thenReturn(client);
-        when(client.poll("TASK-1")).thenReturn(RenderImageModel.Result.polled(
+        when(client.poll("TASK-1", RenderImageModel.Purpose.BUNDLE)).thenReturn(RenderImageModel.Result.polled(
             "SUCCEEDED", "REQ-2", "https://cdn.example.com/result.png"));
         when(mapper.updateRender(any(), anyString())).thenReturn(1);
         when(client.download(eq(files), anyString(), eq("https://cdn.example.com/result.png")))
@@ -334,7 +335,7 @@ class OfficeProductBundleRenderServiceTest {
         when(mapper.findRender("B1", "U1")).thenReturn(pending, complete);
         when(models.polling(eq(pending.getModel()), eq(pending.getProviderBaseUrl()), any())).thenReturn(client);
         when(client.option()).thenReturn(REMOTE_OPTION);
-        when(client.poll("TASK")).thenReturn(RenderImageModel.Result.polled("RUNNING", null, null));
+        when(client.poll("TASK", RenderImageModel.Purpose.BUNDLE)).thenReturn(RenderImageModel.Result.polled("RUNNING", null, null));
         when(mapper.updateRender(same(pending), eq("PENDING"))).thenReturn(0);
 
         var visible = service.get("B1");
@@ -384,6 +385,7 @@ class OfficeProductBundleRenderServiceTest {
 
         assertEquals("SUCCEEDED", service.get("B1").status());
         verify(client, never()).poll(anyString());
+        verify(client, never()).poll(anyString(), any());
         verify(client, never()).submit(any());
     }
 

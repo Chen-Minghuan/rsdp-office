@@ -3,8 +3,10 @@ package com.rsdp.officeproduct.importer.service;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.rsdp.officeproduct.importer.common.BusinessException;
+import com.rsdp.officeproduct.importer.config.OfficeMagpie;
 import com.rsdp.officeproduct.importer.config.RenderProperties.Connection;
 import com.rsdp.officeproduct.importer.service.render.RenderImageModel.GatewayFailure;
+import com.rsdp.officeproduct.importer.service.render.RenderImageModel.Purpose;
 import java.io.IOException;
 import java.net.http.HttpRequest;
 import java.time.Duration;
@@ -36,13 +38,21 @@ public final class OpenAiImageClient extends RenderImageHttpClient {
     public record Image(String requestId, byte[] png, String imageUrl) {}
 
     public Image generate(String model, List<byte[]> references, String prompt) {
-        var result = send(openAiRequest(model, references, prompt));
+        return generate(model, references, prompt, Purpose.SPACE);
+    }
+
+    public Image generate(String model, List<byte[]> references, String prompt, Purpose purpose) {
+        var result = send(openAiRequest(model, references, prompt, purpose));
         String requestId = result.headers().firstValue("x-oneapi-request-id").map(value -> safeRequestId(value))
             .or(() -> result.headers().firstValue("request-id")).orElse(null);
         return decodeOpenAi(result.statusCode(), result.body(), requestId);
     }
 
     HttpRequest openAiRequest(String model, List<byte[]> references, String prompt) {
+        return openAiRequest(model, references, prompt, Purpose.SPACE);
+    }
+
+    HttpRequest openAiRequest(String model, List<byte[]> references, String prompt, Purpose purpose) {
         String path = connection.baseUrl().endsWith("/v1") ? "/chat/completions" : "/v1/chat/completions";
         var builder = request(path, TIMEOUT).header("Authorization", "Bearer " + connection.apiKey());
         if (references == null || references.isEmpty() || references.size() > 16) {
@@ -56,7 +66,9 @@ public final class OpenAiImageClient extends RenderImageHttpClient {
         for (byte[] image : references) {
             content.add(Map.of("type", "image_url", "image_url", Map.of("url", RenderImageCodec.pngDataUri(image))));
         }
-        return postJson(builder, Map.of("model", model, "stream", false,
+        String outbound = "gemini-nano-banana-3".equals(model)
+            ? OfficeMagpie.model(connection.baseUrl(), model, purpose.magpieGroup("nb3")) : model;
+        return postJson(builder, Map.of("model", outbound, "stream", false,
             "messages", List.of(Map.of("role", "user", "content", content))));
     }
 

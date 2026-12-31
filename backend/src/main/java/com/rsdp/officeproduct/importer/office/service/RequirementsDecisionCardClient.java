@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.rsdp.officeproduct.importer.common.BusinessException;
+import com.rsdp.officeproduct.importer.config.OfficeMagpie;
 import com.rsdp.officeproduct.importer.config.RequirementsSummaryProperties;
 import com.rsdp.officeproduct.importer.office.dto.OfficeDecisionAnswerDto;
 import com.rsdp.officeproduct.importer.service.prompt.PromptResources;
@@ -48,7 +49,7 @@ public class RequirementsDecisionCardClient {
         if (!StringUtils.hasText(sourceText)) return Map.of();
         long startedAt = System.nanoTime();
         ObjectNode payload = objectMapper.createObjectNode();
-        payload.put("model", properties.getModel().trim())
+        payload.put("model", OfficeMagpie.model(properties.getBaseUrl(), properties.getModel().trim(), "office-decisions"))
             .put("stream", false)
             .put("enable_thinking", false)
             .put("temperature", 0)

@@ -3,6 +3,7 @@ package com.rsdp.officeproduct.importer.service.render;
 import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.service.RenderPreviewFiles;
 import com.rsdp.officeproduct.importer.config.RenderProperties.Connection;
+import com.rsdp.officeproduct.importer.config.OfficeMagpie;
 import java.util.List;
 import java.util.Set;
 
@@ -16,6 +17,12 @@ public interface RenderImageModel extends AutoCloseable {
         RenderImageModel create(Settings settings);
     }
     enum ExecutionMode { LOCAL_SYNC, REMOTE_ASYNC }
+    enum Purpose {
+        SPACE, BUNDLE;
+        public String magpieGroup(String variant) {
+            return (this == BUNDLE ? "office-bundle-" : "office-render-") + variant;
+        }
+    }
     record PromptProtocol(boolean textAspect, boolean negativePrompt, int maxCodePoints) {
         public static final PromptProtocol NATIVE = new PromptProtocol(false, false, Integer.MAX_VALUE);
     }
@@ -29,6 +36,9 @@ public interface RenderImageModel extends AutoCloseable {
     record Settings(Option option, String modelName, Connection connection, boolean enabled, String sampleGroup,
                     Set<String> allowedImageHosts, PromptProtocol promptProtocol) {
         public boolean allowsGatewayImage(String host) {
+            if (OfficeMagpie.enabled(connection.baseUrl())) {
+                return "gemini-nano-banana-3".equals(modelName) && "ai2.tokenspace.net.cn".equalsIgnoreCase(host);
+            }
             return allowedImageHosts.contains(host) || connection.validHttps()
                 && java.net.URI.create(connection.baseUrl()).getHost().equalsIgnoreCase(host);
         }
@@ -50,6 +60,7 @@ public interface RenderImageModel extends AutoCloseable {
     Result submit(Request request);
     default int leaseMinutes() { return 10; }
     default Result poll(String taskId) { throw new BusinessException("此协议不支持远程任务查询"); }
+    default Result poll(String taskId, Purpose purpose) { return poll(taskId); }
     default String download(RenderPreviewFiles files, String id, String url) {
         throw new BusinessException("此协议不支持远程图片下载");
     }
@@ -78,8 +89,14 @@ public interface RenderImageModel extends AutoCloseable {
         }
     }
     record GenerationParameters(boolean promptExtend, Long seed) {}
-    record Request(List<byte[]> references, String prompt, String negativePrompt, GenerationParameters options) {
-        public Request { references = List.copyOf(references); }
+    record Request(List<byte[]> references, String prompt, String negativePrompt, GenerationParameters options, Purpose purpose) {
+        public Request {
+            references = List.copyOf(references);
+            java.util.Objects.requireNonNull(purpose);
+        }
+        public Request(List<byte[]> references, String prompt, String negativePrompt, GenerationParameters options) {
+            this(references, prompt, negativePrompt, options, Purpose.SPACE);
+        }
         public Request(List<byte[]> references, String prompt, GenerationParameters options) {
             this(references, prompt, null, options);
         }

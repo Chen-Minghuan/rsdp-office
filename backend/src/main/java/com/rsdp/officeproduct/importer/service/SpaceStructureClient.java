@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.rsdp.officeproduct.importer.common.BusinessException;
+import com.rsdp.officeproduct.importer.config.OfficeMagpie;
 import com.rsdp.officeproduct.importer.config.SpaceStructureProperties;
 import com.rsdp.officeproduct.importer.office.dto.SpaceStructureDraftDto;
 import com.rsdp.officeproduct.importer.service.prompt.PromptResources;
@@ -115,7 +116,7 @@ public class SpaceStructureClient {
             throw new BusinessException("扫描页图片无效，无法识别");
         }
         ObjectNode payload = objectMapper.createObjectNode();
-        payload.put("model", properties.getModel().trim())
+        payload.put("model", OfficeMagpie.model(properties.getBaseUrl(), properties.getModel().trim(), "office-ocr"))
             .put("stream", false)
             .put("enable_thinking", false)
             .put("temperature", 0)
@@ -137,7 +138,7 @@ public class SpaceStructureClient {
 
     private ObjectNode textPayload(String systemPrompt) {
         ObjectNode payload = objectMapper.createObjectNode();
-        payload.put("model", properties.getModel().trim())
+        payload.put("model", OfficeMagpie.model(properties.getBaseUrl(), properties.getModel().trim(), "office-space"))
             .put("stream", false)
             .put("enable_thinking", false)
             .put("temperature", 0)

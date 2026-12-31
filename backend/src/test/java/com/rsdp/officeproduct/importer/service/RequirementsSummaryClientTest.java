@@ -3,6 +3,7 @@ package com.rsdp.officeproduct.importer.service;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.config.RequirementsSummaryProperties;
+import com.rsdp.officeproduct.importer.office.service.RequirementsDecisionCardClient;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpHeaders;
@@ -19,19 +20,35 @@ import static org.springframework.test.web.client.response.MockRestResponseCreat
 
 class RequirementsSummaryClientTest {
     private final ObjectMapper mapper = new ObjectMapper();
+    private final RestTemplate restTemplate = new RestTemplate();
     private RequirementsSummaryProperties properties;
     private MockRestServiceServer server;
     private RequirementsSummaryClient client;
 
     @BeforeEach
     void setup() {
-        RestTemplate restTemplate = new RestTemplate();
         properties = new RequirementsSummaryProperties();
         properties.setApiKey("test-key");
         properties.setBaseUrl("https://ai.example.test/v1");
         properties.setModel("qwen-turbo");
         server = MockRestServiceServer.bindTo(restTemplate).build();
         client = new RequirementsSummaryClient(restTemplate, properties, mapper);
+    }
+
+    @Test
+    void routesSummariesAndDecisionCardsSeparatelyWithSharedSettings() throws Exception {
+        properties.setBaseUrl("https://magpie-office.internal:8443/v1");
+        var decisions = new RequirementsDecisionCardClient(restTemplate, properties, mapper);
+        String endpoint = properties.getBaseUrl() + "/chat/completions";
+        server.expect(requestTo(endpoint)).andExpect(jsonPath("$.model").value("group/office-requirements"))
+            .andRespond(withSuccess(completion(Map.of("keyPoints", List.of("需要会议室。"))), MediaType.APPLICATION_JSON));
+        server.expect(requestTo(endpoint)).andExpect(jsonPath("$.model").value("group/office-decisions"))
+            .andRespond(withSuccess(completion(Map.of()), MediaType.APPLICATION_JSON));
+
+        assertEquals(List.of("需要会议室。"), client.summarize("需要会议室。"));
+        assertTrue(decisions.extract("需要会议室。").isEmpty());
+        assertEquals("qwen-turbo", properties.getModel());
+        server.verify();
     }
 
     @Test
