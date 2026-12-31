@@ -76,6 +76,8 @@ rsdp:
         max-references: 3
     open-ai:
       - model-name: gemini-nano-banana-3
+        base-url: ${RSDP_NANO_BANANA_BASE_URL:}
+        api-key: ${RSDP_NANO_BANANA_API_KEY:}
         use-shared-open-ai-gateway: true
         alternate-format: minimax
         sample-group: NB3
@@ -154,6 +156,12 @@ rsdp:
           base-url: ${DASHSCOPE_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode/v1}
           api-key: ${DASHSCOPE_API_KEY:}
           enabled: false
+        - model-id: magpie-location
+          model-name: group/office-location
+          layout-reference: false
+          base-url: ${RSDP_MAGPIE_LOCATION_BASE_URL:}
+          api-key: ${RSDP_MAGPIE_LOCATION_KEY:}
+          enabled: ${RSDP_MAGPIE_LOCATION_ENABLED:false}
     refine-room-contours: ${RSDP_VISION_REFINE_ROOM_CONTOURS:true}
     label-grounding-grace-ms: ${RSDP_VISION_LABEL_GROUNDING_GRACE_MS:15000}
     url: ${RSDP_VISION_URL:} # 可选：已有识别接口；配置后优先使用

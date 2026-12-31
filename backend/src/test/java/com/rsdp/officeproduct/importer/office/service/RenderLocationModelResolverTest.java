@@ -74,6 +74,34 @@ class RenderLocationModelResolverTest {
         return environment;
     }
 
+    @Test void magpieRoutesLocationOnlyAndUsesItsOwnKey() throws Exception {
+        var environment = applicationEnvironment()
+            .withProperty("RSDP_RENDER_LOCATION_MODEL_ID", "magpie-location")
+            .withProperty("RSDP_MAGPIE_LOCATION_ENABLED", "true")
+            .withProperty("RSDP_MAGPIE_LOCATION_BASE_URL", "https://magpie.test:8443/v1")
+            .withProperty("RSDP_MAGPIE_LOCATION_KEY", "pilot-key")
+            .withProperty("RSDP_NANO_BANANA_BASE_URL", "https://render.test/v1")
+            .withProperty("RSDP_NANO_BANANA_API_KEY", "render-key")
+            .withProperty("RSDP_RENDER_OPENAI_API_KEY", "shared-key");
+        var binder = Binder.get(environment);
+        var rendering = binder.bind("rsdp.render", RenderProperties.class).get();
+        var gateway = binder.bind("rsdp.open-ai-gateway", OpenAiGatewayProperties.class).get();
+        var properties = binder.bind("rsdp.vision", VisionProperties.class).get();
+        var models = new VisionModelResolver(new VisionModelRegistry(properties, gateway, factories));
+        var resolver = new RenderLocationModelResolver(rendering, models, gateway);
+        assertEquals(List.of("gemini-hydrogen"), models.layoutReferenceModels().stream().map(VisionModel::id).toList());
+        assertEquals("shared-key", models.resolve("gemini-hydrogen").settings().apiKey());
+        assertEquals("render-key", rendering.getOpenAi().getFirst().connection(gateway).apiKey());
+        assertEquals("magpie-location", resolver.resolve(BANANA).id());
+        expect("https://magpie.test:8443", "pilot-key", "group/office-location");
+        resolver.resolve(BANANA).recognize(new VisionRequest("test", List.of(new byte[120]), 512, 0, "medium"));
+        server.verify();
+        environment.setProperty("RSDP_MAGPIE_LOCATION_KEY", "");
+        var missing = binder.bind("rsdp.vision", VisionProperties.class).get();
+        var unavailable = new VisionModelResolver(new VisionModelRegistry(missing, gateway, factories));
+        assertThrows(VisionFailure.class, () -> unavailable.resolve("magpie-location"));
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"", "https://shared.test/v1"})
     void defaultHydrogenSharesRenderAndDrawingGateway(String configuredAddress) throws Exception {

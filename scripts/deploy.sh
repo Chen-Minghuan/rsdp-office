@@ -8,8 +8,23 @@ export ENV_FILE=${ENV_FILE:-$DEPLOY_ROOT/.env}
 export IMAGE_TAG=${IMAGE_TAG:-$(git -C "$repo_root" rev-parse --short=12 HEAD)}
 export RSDP_COMPOSE_PROJECT=${RSDP_COMPOSE_PROJECT:-rsdp-office}
 
+magpie=${RSDP_TEST_MAGPIE:-0}
+if [[ "$magpie" == 1 ]]; then
+    if [[ "$RSDP_COMPOSE_PROJECT" != rsdp-office-test || "$DEPLOY_ROOT" != /opt/rsdp-office-test || "$ENV_FILE" != "$DEPLOY_ROOT/.env" ]]; then
+        echo "Magpie 定位仅允许在 Office 测试环境启用。" >&2
+        exit 1
+    fi
+elif [[ "$magpie" != 0 ]]; then
+    echo "RSDP_TEST_MAGPIE 必须为 0 或 1。" >&2
+    exit 1
+fi
+
 compose() {
-    docker compose --project-name "$RSDP_COMPOSE_PROJECT" --env-file "$ENV_FILE" -f "$1" "${@:2}"
+    local files=(-f "$1")
+    if [[ "$magpie" == 1 ]]; then
+        files+=(-f "$(dirname "$1")/deploy/compose.magpie.test.yaml")
+    fi
+    docker compose --project-name "$RSDP_COMPOSE_PROJECT" --env-file "$ENV_FILE" "${files[@]}" "${@:2}"
 }
 
 check() {
@@ -62,6 +77,12 @@ if not values.get('RSDP_BOOTSTRAP_PASSWORD'):
 print('服务器 .env 必填项及权限检查通过（不输出配置值）。')
 PY
     compose "$repo_root/compose.deploy.yaml" config --quiet
+    if [[ "$magpie" == 1 ]]; then
+        test "$(docker network inspect magpie-office_clients --format '{{.Internal}}')" = true || {
+            echo 'Magpie 客户端内网不可用。' >&2
+            exit 1
+        }
+    fi
     for dir in release backups; do
         test -w "$DEPLOY_ROOT/$dir" || { echo "无写入权限：$DEPLOY_ROOT/$dir" >&2; exit 1; }
     done
@@ -87,6 +108,14 @@ case "${1:-check}" in
         mkdir -p "$release/backend/cad-parser" "$release/frontend" "$release/db/migrations"
         # Store only non-secret deployment files, outside Jenkins' workspace.
         cp "$repo_root/compose.deploy.yaml" "$release/compose.deploy.yaml"
+        if [[ "$magpie" == 1 ]]; then
+            mkdir -p "$release/deploy"
+            cp "$repo_root/deploy/compose.magpie.test.yaml" "$release/deploy/"
+            # Verify the exact release image, TLS and restricted key before stopping any service.
+            compose "$release/compose.deploy.yaml" run --no-deps --rm -T --pull never --entrypoint java office-backend \
+                -Dloader.main=com.rsdp.officeproduct.importer.office.service.LocationGatewayCheck \
+                -cp app.jar org.springframework.boot.loader.PropertiesLauncher
+        fi
         cp "$repo_root/backend/src/main/resources/db/schema.sql" "$release/db/schema.sql"
         cp "$repo_root/backend/src/main/resources/db/migrations/"V*.sql "$release/db/migrations/"
         stamp=$(date -u +%Y%m%dT%H%M%SZ)

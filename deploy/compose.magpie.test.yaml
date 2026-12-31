@@ -1,0 +1,37 @@
+# Loaded only by Jenkinsfile.test. Both keys stay outside the workspace and image.
+services:
+  office-backend:
+    networks:
+      default: {}
+      magpie-clients:
+        gw_priority: -1
+    environment:
+      RSDP_RENDER_LOCATION_MODEL_ID: magpie-location
+      RSDP_MAGPIE_LOCATION_ENABLED: 'true'
+      RSDP_MAGPIE_LOCATION_BASE_URL: https://magpie-office.internal:8443/v1
+      RSDP_NANO_BANANA_BASE_URL: https://ai2.tokenspace.net.cn/v1
+      JAVA_TOOL_OPTIONS: -Djavax.net.ssl.trustStore=/run/magpie-cacerts
+      SPRING_CONFIG_ADDITIONAL_LOCATION: configtree:/run/office-keys/
+    volumes:
+      - type: bind
+        source: /opt/magpie/office-test/cacerts
+        target: /run/magpie-cacerts
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /opt/magpie/secrets/office-test-location.key
+        target: /run/office-keys/RSDP_MAGPIE_LOCATION_KEY
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /opt/rsdp-office-test/credentials/nano-banana.key
+        target: /run/office-keys/RSDP_NANO_BANANA_API_KEY
+        read_only: true
+        bind:
+          create_host_path: false
+networks:
+  magpie-clients:
+    external: true
+    name: magpie-office_clients

@@ -6,6 +6,8 @@
 
 2026-12-01 本机 3001 仅同步测试站工作区的 Office 商品、规格、图片和参考价，项目与画布继续使用本机数据。现已改为 Java 后端内置服务，通过已有鉴权商品接口定期拉取，无需发布源服务器应用或改换本机整体数据源。此前 Python 工具和 LaunchAgent 已移除。配置、冲突保护、持久化重试和真实接口验证见 [DEV-001](tasks/DEV-001-test-product-sync.md)。
 
+测试站的商品定位由 [Magpie 测试部署](tasks/DEPLOY-009-magpie-test.md) 单独管理。测试流水线检查定位和生图隔离、内网 HTTPS 与专用密钥权限。正式站不加载测试覆盖文件。
+
 ## 静态前端商品管理站地址
 
 [Compose](../compose.deploy.yaml) 的两个前端镜像构建均可传入 `NUXT_PUBLIC_RSDP_WEB_URL`，由 [Dockerfile](../frontend/Dockerfile) 在 `pnpm generate` 前注入，缺省为空。静态产物需要重新构建才能更改该值。`Jenkinsfile.test` 单独设置测试域名，正式流水线不继承该域名。
