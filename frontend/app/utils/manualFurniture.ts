@@ -61,7 +61,7 @@ const builtInFurniture: FurnitureTemplate[] = [
     heightMm: 1800, heightMinMm: 1500, heightMaxMm: 3000 },
   { id: 'cabinet-mobile', name: '活动柜', category: '收纳', kind: 'cabinet', widthMm: 420, depthMm: 500 },
   { id: 'cabinet-side', name: '边柜', category: '收纳', kind: 'cabinet', widthMm: 800, depthMm: 400, heightMm: 800 },
-  { id: 'sofa-double', name: '双人沙发', category: '接待休闲', kind: 'sofa', widthMm: 1600, depthMm: 850 },
+  { id: 'sofa-double', name: '双人沙发', category: '接待休闲', kind: 'sofa', widthMm: 1600, depthMm: 850, catalogHidden: true },
   { id: 'sofa-triple', name: '三人沙发', category: '接待休闲', kind: 'sofa', widthMm: 2100, depthMm: 850 },
   { id: 'coffee-rect', name: '长方形茶几', category: '接待休闲', kind: 'table', widthMm: 1100, depthMm: 550 },
   { id: 'coffee-round', name: '圆形茶几', category: '接待休闲', kind: 'round-table', widthMm: 700, depthMm: 700 },

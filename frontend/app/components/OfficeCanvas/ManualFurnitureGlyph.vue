@@ -15,7 +15,7 @@ const deskTemplateId = computed(() => template.value?.seatlessOf || props.item.t
 const w = computed(() => props.item.widthMm)
 const d = computed(() => props.item.depthMm)
 const referenceCode = computed(() => template.value?.reference?.code || '')
-const referencePaths = computed(() => meetingFurnitureLinework[referenceCode.value])
+const referencePaths = computed(() => meetingFurnitureLinework[referenceCode.value || props.item.templateId])
 // 开放线若填充会被 SVG 自动闭合，只有闭合主体路径复制到底层填色。
 const referenceFillPaths = computed(() => referencePaths.value?.filter(path => /z/i.test(path)) || [])
 const tableLinework = computed(() => tableFurnitureLinework[referenceCode.value || props.item.templateId])
@@ -130,7 +130,7 @@ const ySeats = computed(() => {
       <path v-if="tableLinework.support" class="table-support" :d="tableLinework.support" />
       <path class="table-feature" :d="tableLinework.feature" />
     </g>
-    <g v-else-if="referencePaths" :data-reference-furniture="referenceCode" :transform="`scale(${w / 100} ${d / 100})`">
+    <g v-else-if="referencePaths" :data-reference-furniture="referenceCode || item.templateId" :transform="`scale(${w / 100} ${d / 100})`">
       <g v-if="referenceFillPaths.length" stroke="none" pointer-events="none">
         <path v-for="(path, index) in referenceFillPaths" :key="'fill-' + index" :d="path" />
       </g>
