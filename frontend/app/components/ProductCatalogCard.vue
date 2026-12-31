@@ -3,6 +3,7 @@ import type { RouteLocationRaw } from 'vue-router'
 import type { ImportedProduct } from '~/types/imported-products'
 import { catalogProductPath, localProductId } from '~/utils/catalogProductReference'
 import { localReferencePrice } from '~/utils/localReferencePrice'
+import { formatProductLevels } from '~/utils/productLevels'
 
 const { isDataEntry } = useAuth()
 const props = defineProps<{
@@ -25,6 +26,7 @@ const to = computed<RouteLocationRaw>(() => {
 })
 const isLocal = computed(() => !!localProductId(props.product.rspuId))
 const name = computed(() => props.product.productName || '未命名商品')
+const levelText = computed(() => formatProductLevels(props.product.productLevel))
 const price = computed(() => {
   const amount = props.product.retailPrice
   return amount == null ? '价格待定' : `¥ ${amount.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
@@ -46,6 +48,7 @@ function dragProduct(event: DragEvent) {
     :data-testid="`product-card-${product.rspuId}`"
     :draggable="bundleAvailable && product.status === 'active'" @dragstart="dragProduct">
     <template #metadata>
+      <p v-if="levelText" class="text-xs tracking-wide text-muted" data-testid="product-card-levels">{{ levelText }}</p>
       <slot name="details" />
       <div v-if="isLocal" class="mt-auto pt-1">
         <span class="wrap-break-word text-sm font-semibold text-accent-ink tabular-nums">{{ localReferencePrice(product.minReferencePrice) }}</span>

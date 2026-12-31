@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { ProductDetail } from '~/types/imported-products'
+import { parseProductLevels } from '~/utils/productLevels'
 
 const route = useRoute()
 const backTo = computed(() => route.query.selectFor === '1' ? { path: '/products', query: route.query } : '/products')
@@ -29,11 +30,14 @@ const matchedCandidates = computed(() => {
       && activeVariantIds.value.has(candidate.product.variantId))
 })
 const matchedVariantIds = computed(() => new Set(matchedCandidates.value.map(candidate => candidate.product.variantId).filter((id): id is string => !!id)))
-const variantMatchMap = computed(() => new Map(matchedCandidates.value.map(candidate => [candidate.product.variantId!, candidate])))
 const firstMatchedVariantId = computed(() => matchedCandidates.value[0]?.product.variantId || '')
 
 const selecting = ref(false)
 const selectedVariant = computed(() => product.value?.variants.find(variant => variant.variantId === selectedVariantId.value))
+const availableLevels = computed(() => parseProductLevels(
+  product.value?.productLevel,
+  ...(product.value?.variants ?? []).map(variant => variant.productLevel),
+))
 const selectableVariant = computed(() => {
   return product.value?.status === 'active' && selectedVariant.value?.status === 'active'
 })
@@ -110,15 +114,6 @@ const displayPrice = computed(() => {
   return specification ? specification.referencePrice : product.value?.retailPrice
 })
 
-/** 选品模式下的适配提示，用于规格面板下方的辅助说明。 */
-const selectionHint = computed(() => {
-  if (!selectionActive.value) return ''
-  if (selection.loading.value) return '正在读取框式推荐，匹配当前家具的适配规格…'
-  if (selection.error.value) return selection.error.value
-  if (!matchedCandidates.value.length) return '框式推荐未匹配到本商品规格，仍可在上方选择在售规格提交系统核验。'
-  return ''
-})
-
 async function loadProduct() {
   isLoading.value = true
   error.value = null
@@ -168,19 +163,8 @@ function onSelectVariant(variantId: string) {
   selectedVariantId.value = variantId
 }
 
-/** 点选"适配规格"徽标时切到该规格。 */
-function onSelectMatchedVariant(variantId: string) {
-  if (selecting.value) return
-  onSelectVariant(variantId)
-}
-
 function formatPrice(price: number | null) {
   return price == null ? '—' : `¥ ${price.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-}
-
-function formatDate(date: string) {
-  const ts = new Date(date)
-  return Number.isNaN(ts.getTime()) ? '—' : ts.toLocaleDateString('zh-CN')
 }
 
 onMounted(loadProduct)
@@ -188,80 +172,38 @@ onMounted(loadProduct)
 
 <template>
   <div class="min-h-full">
-  <ProductsCatalogProductDetails :name="product ? product.productName || '未命名商品' : undefined" :back-to="backTo"
-    :images="galleryImages" :loading="isLoading" :error="error" @retry="loadProduct">
+  <ProductsCatalogProductDetails :name="product ? product.productName || '未命名商品' : undefined"
+    :subtitle="product ? `型号：${product.rspuCode || product.rspuId}` : undefined"
+    :product-level="selectedVariant?.productLevel || product?.productLevel"
+    :available-levels="availableLevels"
+    :product-ref="product ? { rspuId: product.rspuId, variantId: selectedVariantId, productName: product.productName || '未命名商品', primaryImageUrl: galleryImages[0]?.url || null } : null"
+    :back-to="backTo" :images="galleryImages" :loading="isLoading" :error="error" @retry="loadProduct">
+    <template #default="{ selectedGrade }">
+      <ProductsCatalogProductSpecifications :selected-id="selectedVariantId" :variants="specifications"
+        editorial :selected-grade="selectedGrade"
+        :selection-disabled="selecting" :product-material="productMaterial"
+        :always-show-select="selectionActive" @update:selected-id="onSelectVariant" />
+    </template>
     <template v-if="product" #badges>
-      <span class="border border-accent-line bg-accent-tint px-2 py-1 text-xs font-semibold text-accent-ink">RSDP 商品</span>
-      <span v-if="product.status === 'active'" class="bg-green/10 px-2 py-1 text-xs font-semibold text-green">在售</span>
-      <span v-if="selectionActive && matchedCandidates.length" class="border border-bronze bg-bronze/10 px-2 py-1 text-xs font-semibold text-bronze" data-testid="catalog-selection-badge">
+      <span class="border border-accent-line bg-accent-tint px-2 py-0.5 text-xs font-semibold text-accent-ink">RSDP 商品</span>
+      <span v-if="product.status === 'active'" class="bg-green/10 px-2 py-0.5 text-xs font-semibold text-green">在售</span>
+      <span v-if="selectionActive && matchedCandidates.length" class="border border-bronze bg-bronze/10 px-2 py-0.5 text-xs font-semibold text-bronze" data-testid="catalog-selection-badge">
         已适配 {{ matchedCandidates.length }} 个规格
       </span>
     </template>
     <template v-if="displayPrice != null" #price>
-      <span class="text-lg font-bold text-accent-ink tabular-nums sm:text-xl" aria-live="polite">{{ formatPrice(displayPrice) }}</span>
+      <span class="text-base font-bold text-accent-ink tabular-nums sm:text-lg" aria-live="polite">{{ formatPrice(displayPrice) }}</span>
     </template>
     <template v-if="product" #facts>
-      <div class="min-w-0">
-        <dt class="text-xs text-muted">商品编码</dt>
-        <dd class="mt-1 break-words text-sm font-semibold tabular-nums">{{ product.rspuCode || product.rspuId }}</dd>
+      <div class="grid grid-cols-2 gap-x-6">
+        <div>商品编码：<span class="text-ink tabular-nums">{{ product.rspuCode || product.rspuId || '待核' }}</span></div>
+        <div>外部编码：<span class="text-ink tabular-nums">{{ product.externalCode || '—' }}</span></div>
       </div>
-      <div class="min-w-0">
-        <dt class="text-xs text-muted">外部编码</dt>
-        <dd class="mt-1 break-words text-sm font-semibold tabular-nums">{{ product.externalCode || '—' }}</dd>
-      </div>
-      <div class="min-w-0">
-        <dt class="text-xs text-muted">主色</dt>
-        <dd class="mt-1 break-words text-sm font-medium">{{ product.colorPrimaryName || '—' }}</dd>
-      </div>
-      <div v-if="productMaterial" class="col-span-2 min-w-0">
-        <dt class="text-xs text-muted">材质</dt>
-        <dd class="mt-1 break-words text-sm font-medium">{{ productMaterial }}</dd>
-      </div>
-      <div v-if="product.description?.trim()" class="col-span-2 min-w-0">
-        <dt class="text-xs text-muted">商品描述</dt>
-        <dd class="mt-1 whitespace-pre-wrap break-words text-sm leading-6">{{ product.description }}</dd>
-      </div>
-    </template>
-    <ProductsCatalogProductSpecifications :selected-id="selectedVariantId" :variants="specifications"
-      :selection-disabled="selecting" :product-material="productMaterial"
-      :always-show-select="selectionActive" @update:selected-id="onSelectVariant" />
-    <section v-if="selectionActive" class="border border-line bg-white p-4 sm:p-5" aria-labelledby="catalog-selection-matches">
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <h2 id="catalog-selection-matches" class="text-base font-semibold">适配当前家具的规格</h2>
-        <span v-if="matchedCandidates.length" class="text-xs text-muted">共 {{ matchedCandidates.length }} 条</span>
-      </div>
-      <p v-if="selectionHint" class="mt-3 text-xs" :class="selection.error.value ? 'text-red-700' : 'text-muted'">{{ selectionHint }}</p>
-      <ul v-else class="mt-3 space-y-2" data-testid="catalog-matched-variants">
-        <li v-for="candidate in matchedCandidates" :key="candidate.product.id">
-          <button type="button"
-            class="flex w-full items-center justify-between gap-3 border px-3 py-2 text-left text-xs transition"
-            :class="candidate.product.variantId === selectedVariantId ? 'border-bronze bg-bronze/5' : 'border-line bg-white hover:bg-bg'"
-            :disabled="selecting"
-            :data-testid="`catalog-matched-variant-${candidate.product.variantId}`"
-            @click="onSelectMatchedVariant(candidate.product.variantId || '')">
-            <span class="min-w-0">
-              <span class="block truncate text-sm font-semibold text-ink">{{ candidate.product.variant || candidate.product.variantId }}</span>
-              <span class="mt-0.5 block text-muted">{{ candidate.product.widthMm }}×{{ candidate.product.depthMm }}mm<span v-if="candidate.rotationDeg"> · 需旋转 90°</span></span>
-              <span class="mt-0.5 block text-muted">{{ candidate.matchReason || '同品类' }}</span>
-            </span>
-            <span class="flex-none text-right">
-              <span class="block text-sm font-bold text-bronze">适配度 {{ candidate.relevanceScore == null ? '—' : Number(candidate.relevanceScore.toFixed(2)) }}</span>
-              <span class="block text-muted">{{ Math.floor(candidate.fitRatio * 100) }}% 贴合</span>
-            </span>
-          </button>
-        </li>
-      </ul>
-    </section>
-    <template v-if="product?.createdAt || product?.updatedAt" #more>
-      <details class="border border-line bg-white">
-        <summary class="cursor-pointer px-4 py-3 text-sm font-semibold sm:px-5">商品记录</summary>
-        <div class="border-t border-line p-4 sm:p-5">
-          <dl class="grid grid-cols-2 gap-4">
-            <div v-if="product.createdAt"><dt class="text-xs text-muted">创建时间</dt><dd class="mt-1 text-sm tabular-nums">{{ formatDate(product.createdAt) }}</dd></div>
-            <div v-if="product.updatedAt"><dt class="text-xs text-muted">更新时间</dt><dd class="mt-1 text-sm tabular-nums">{{ formatDate(product.updatedAt) }}</dd></div>
-          </dl>
-        </div>
-      </details>
+      <div>主色：<span class="text-ink">{{ product.colorPrimaryName || '—' }}</span></div>
+      <div>材质：<span class="text-ink">{{ productMaterial || selectedVariant?.materialText || '待核' }}</span></div>
+      <div v-if="product.description?.trim()" class="whitespace-pre-wrap break-words">商品描述：<span class="text-ink">{{ product.description }}</span></div>
+      <div>定制尺寸：<span class="text-ink">待核</span></div>
+      <div>定制材料/面料：<span class="text-ink">待核（视厂家或款式是否支持来料加工）</span></div>
     </template>
   </ProductsCatalogProductDetails>
   <ProductsCatalogProductSelection v-model:busy="selecting" :rspu-id="rspuId" :variant-id="selectedVariantId"

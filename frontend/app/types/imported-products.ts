@@ -107,6 +107,7 @@ export interface ProductDetail {
   rspuCode: string | null
   externalCode: string | null
   productName: string | null
+  productLevel?: string | null
   colorPrimaryName: string | null
   materialTags?: string[]
   description: string | null
