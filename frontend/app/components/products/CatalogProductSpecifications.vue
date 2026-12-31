@@ -13,6 +13,7 @@ const props = withDefaults(defineProps<{
     packageVolumeCbm?: number | null
     grossWeight?: number | null
     status?: string
+    grades?: string[]
   }[]
   productMaterial?: string | null
   selectionDisabled?: boolean
@@ -23,6 +24,7 @@ const props = withDefaults(defineProps<{
 }>(), { alwaysShowSelect: false, editorial: false, selectedGrade: '' })
 
 const selectedId = defineModel<string>('selectedId', { default: '' })
+const radioGroup = useId()
 const checkedIds = ref<string[]>([])
 const actionTip = ref('')
 const selected = computed(() => props.variants.find(variant => variant.id === selectedId.value) ?? props.variants[0])
@@ -49,8 +51,8 @@ const visibleEditorialVariants = computed(() => {
   return top
 })
 const subtotalText = computed(() => {
-  const picked = props.variants.filter(variant => checkedIds.value.includes(variant.id) && variant.referencePrice != null)
-  if (!picked.length) return '待核'
+  const picked = props.variants.filter(variant => checkedIds.value.includes(variant.id))
+  if (!picked.length || picked.some(variant => variant.referencePrice == null)) return '待核'
   const total = picked.reduce((sum, variant) => sum + Number(variant.referencePrice || 0), 0)
   return `¥ ${total.toLocaleString('zh-CN', { minimumFractionDigits: total % 1 === 0 ? 0 : 2, maximumFractionDigits: 2 })}`
 })
@@ -79,7 +81,7 @@ function selectRow(id: string) {
         <span class="h-4 w-1 shrink-0 bg-accent" aria-hidden="true" />
         <h2 id="catalog-product-specifications" class="text-sm font-bold text-ink">规格与报价</h2>
       </div>
-      <span v-if="selectedGrade" class="text-xs font-medium text-accent-ink">所选系列：{{ selectedGrade }}级布</span>
+      <span v-if="selectedGrade" class="text-xs font-medium text-accent-ink">所选规格等级：{{ selectedGrade }}级</span>
     </div>
 
     <div v-if="selected" class="mt-2.5 space-y-2.5">
@@ -117,7 +119,7 @@ function selectRow(id: string) {
           <table class="w-full border-collapse text-left text-xs">
             <thead>
               <tr class="border-b border-line text-[11px] font-medium text-muted">
-                <th class="w-8 py-1.5 pr-2 font-medium" aria-label="选择" />
+                <th class="w-8 py-1.5 pr-2 font-medium" aria-label="勾选报价" />
                 <th class="py-1.5 pr-3 font-medium">规格 / 模块</th>
                 <th class="py-1.5 pr-3 font-medium">尺寸 (mm)</th>
                 <th class="py-1.5 text-right font-medium">含税单价</th>
@@ -142,7 +144,12 @@ function selectRow(id: string) {
                   >
                 </td>
                 <td class="py-2 pr-3 font-medium text-ink">
-                  {{ variant.name || `规格 ${index + 1}` }}
+                  <label class="inline-flex cursor-pointer items-center gap-1.5" @click.stop>
+                    <input type="radio" :name="radioGroup" :checked="variant.id === selected.id" :disabled="selectionDisabled"
+                      :aria-label="`选用 ${variant.name || `规格 ${index + 1}`}`" class="size-3.5 accent-accent"
+                      @change="selectRow(variant.id)">
+                    <span>{{ variant.name || `规格 ${index + 1}` }}<small v-if="variant.grades?.length" class="ml-1.5 text-muted">{{ variant.grades.join('/') }}级</small></span>
+                  </label>
                 </td>
                 <td class="py-2 pr-3 text-muted tabular-nums">
                   <span :data-testid="variant.id === selected.id ? 'catalog-product-dimensions' : undefined">{{ variant.dimensions || '—' }}</span>
@@ -173,7 +180,7 @@ function selectRow(id: string) {
         <p v-if="actionTip" role="status" class="text-[11px] text-muted">{{ actionTip }}</p>
       </template>
 
-      <label v-if="variants.length > 4" class="flex items-center gap-2 pt-0.5 text-[11px] text-muted">
+      <label v-if="variants.length > 4 || alwaysShowSelect" class="flex items-center gap-2 pt-0.5 text-[11px] text-muted">
         <span class="shrink-0">选择规格</span>
         <select :value="selected.id" :disabled="selectionDisabled" aria-label="选择规格"
           class="min-w-0 flex-1 border border-line bg-white px-2 py-1 text-xs text-ink"

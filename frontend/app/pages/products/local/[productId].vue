@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import type { LocalProductDetail } from '~/types/local-products'
 import { localProductReference } from '~/utils/catalogProductReference'
-import { parseProductLevels } from '~/utils/productLevels'
 
 definePageMeta({ alias: '/products/admin/:productId' })
 
@@ -58,7 +57,6 @@ const firstMatchedVariantLocalId = computed(() => {
   return id.startsWith(prefix) ? id.slice(prefix.length) : id
 })
 const selectedVariant = computed(() => detail.value?.variants.find(variant => variant.id === selectedVariantId.value))
-const availableLevels = computed(() => parseProductLevels(detail.value?.product.productLevel))
 const variantReference = computed(() => selectedVariant.value?.id ? localProductReference(selectedVariant.value.id) : '')
 const selectableVariant = computed(() => {
   return !!variantReference.value
@@ -201,13 +199,12 @@ onBeforeUnmount(() => { productRequest++ })
       :category-label="categoryName || detail?.product.categoryCode || null"
       :factory-label="detail?.product.factoryCode?.trim() || null"
       :product-level="detail?.product.productLevel"
-      :available-levels="availableLevels"
-      :product-ref="!adminView && detail ? { rspuId: localRspuReference, variantId: variantReference, productName: detail.product.name, primaryImageUrl: images[0]?.url || null } : null"
+      :product-ref="!adminView && detail ? { rspuId: localRspuReference, variantId: selectedVariantId, productName: detail.product.name, primaryImageUrl: images[0]?.url || null } : null"
       :back-to="backTo" :images="images" :back-label="adminView ? '返回商品管理' : undefined"
       :loading="isLoading" :error="error" @retry="loadProduct">
-      <template #default="{ selectedGrade }">
+      <template #default>
         <ProductsCatalogProductSpecifications :selected-id="selectedVariantId" :variants="specifications"
-          editorial :selected-grade="selectedGrade"
+          editorial
           :selection-disabled="selecting" :always-show-select="selectionActive" @update:selected-id="onSelectVariant" />
       </template>
       <template #badges>

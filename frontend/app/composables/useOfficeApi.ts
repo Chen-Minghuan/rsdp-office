@@ -700,6 +700,12 @@ export function useOfficeApi() {
     await request<void>('PUT', `/api/v1/office/favorites/products/${encodeURIComponent(rspuId)}`, { folderIds })
   }
 
+  async function appendProductFavoriteFolder(rspuId: string, folderId: string): Promise<void> {
+    await request<void>('PUT', `/api/v1/office/favorites/products/${encodeURIComponent(rspuId)}`, {
+      folderIds: [folderId], append: true,
+    })
+  }
+
   async function renameFavoriteFolder(folderId: string, name: string): Promise<void> {
     await request<void>('PUT', `/api/v1/office/favorites/folders/${encodeURIComponent(folderId)}`, { name })
   }
@@ -1002,6 +1008,7 @@ export function useOfficeApi() {
     loadFavoriteFolders,
     createFavoriteFolder,
     saveProductFavoriteFolders,
+    appendProductFavoriteFolder,
     renameFavoriteFolder,
     reorderFavoriteFolders,
     deleteFavoriteFolder,

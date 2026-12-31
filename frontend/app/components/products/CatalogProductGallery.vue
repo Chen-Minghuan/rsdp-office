@@ -27,7 +27,7 @@ function showActionHint() {
       </div>
     </div>
 
-    <ProductsCatalogProductActionBar v-if="showQuickActions && productRef" :product-ref="productRef" />
+    <ProductsCatalogProductActionBar v-if="showQuickActions && productRef" :key="productRef.rspuId" :product-ref="productRef" />
     <div v-else-if="showQuickActions" class="mt-4">
       <div class="flex flex-wrap items-center gap-2">
         <button type="button" class="inline-flex min-h-8 items-center gap-1.5 border border-accent-line bg-white px-3 py-1 text-xs font-medium text-accent-ink transition hover:bg-accent-tint" @click="showActionHint">

@@ -1240,7 +1240,7 @@ async function saveProductToPersonalGroup(folderId: string) {
   personalPickerSaving.value = true
   actionError.value = null
   try {
-    await api.saveProductFavoriteFolders(product.rspuId, [folderId])
+    await api.appendProductFavoriteFolder(product.rspuId, folderId)
     if (generation !== sessionGeneration.value) return
     favoriteSaved({ rspuId: product.rspuId, folderIds: [folderId] })
     personalGroupPicker.value?.close()

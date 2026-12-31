@@ -14,7 +14,9 @@ const props = withDefaults(defineProps<{
   leadTimeLabel?: string | null
   warrantyLabel?: string | null
   productLevel?: string | null
-  availableLevels?: ProductGrade[]
+  variantGrades?: ProductGrade[]
+  selectedGrade?: ProductGrade
+  gradeSelectionDisabled?: boolean
   backTo: RouteLocationRaw
   backLabel?: string
   images: { id: string, url: string, primary: boolean }[]
@@ -22,24 +24,11 @@ const props = withDefaults(defineProps<{
   error?: string | null
   showMaterialsPlaceholder?: boolean
   productRef?: ProductActionRef | null
-}>(), { showMaterialsPlaceholder: true, productRef: null, productLevel: null, availableLevels: undefined })
+}>(), { showMaterialsPlaceholder: true, productRef: null, productLevel: null })
 
-defineEmits<{ retry: [] }>()
+defineEmits<{ retry: [], selectGrade: [grade: ProductGrade] }>()
 
-const grades = computed<ProductGrade[]>(() => props.availableLevels ?? parseProductLevels(props.productLevel))
-const selectedGrade = ref<ProductGrade | ''>('')
-watch([grades, () => props.productLevel], ([list, level]) => {
-  if (!list.length) {
-    selectedGrade.value = ''
-    return
-  }
-  const preferred = parseProductLevels(level)[0]
-  if (preferred && list.includes(preferred)) {
-    selectedGrade.value = preferred
-  } else if (!selectedGrade.value || !list.includes(selectedGrade.value)) {
-    selectedGrade.value = list[0]!
-  }
-}, { immediate: true })
+const productGrades = computed(() => parseProductLevels(props.productLevel))
 const extraRenders = ref<RenderGalleryPreviewItem[]>([])
 
 function summaryText(value: string | null | undefined) {
@@ -70,30 +59,27 @@ function onRenderSwatch(payload: { swatchName: string, swatchColor: string }) {
           <span v-if="subtitle" class="text-xs text-muted tabular-nums">{{ subtitle }}</span>
           <span v-if="subtitle && categoryLabel" class="text-xs text-line" aria-hidden="true">·</span>
           <span v-if="categoryLabel" class="text-xs text-muted">{{ categoryLabel }}</span>
-          <span class="inline-flex items-center gap-0.5 text-[11px] leading-none" aria-label="评分 4.5 星">
-            <span v-for="n in 4" :key="`h-star-${n}`" class="text-amber-500">★</span>
-            <span class="text-amber-500/40">★</span>
-          </span>
-          <span class="inline-flex items-center gap-1 text-xs text-muted tabular-nums">
-            <AppIcon name="heart" size="3.5" aria-hidden="true" />56
-          </span>
           <slot name="badges" />
         </div>
 
         <div class="flex flex-wrap items-center gap-2.5">
-          <div v-if="grades.length" class="inline-flex border border-line" role="group" aria-label="面料等级" data-testid="product-grade-switcher">
+          <div v-if="variantGrades?.length" class="inline-flex border border-line" role="group" aria-label="规格等级" data-testid="product-grade-switcher">
             <button
-              v-for="grade in grades"
+              v-for="grade in variantGrades"
               :key="grade"
               type="button"
               class="min-w-12 px-3 py-1.5 text-xs font-semibold transition"
               :class="selectedGrade === grade ? 'bg-accent text-white' : 'bg-white text-ink hover:bg-bg'"
               :aria-pressed="selectedGrade === grade"
-              @click="selectedGrade = grade"
+              :disabled="gradeSelectionDisabled"
+              @click="$emit('selectGrade', grade)"
             >
               {{ grade }}级
             </button>
           </div>
+          <span v-else-if="productGrades.length" class="border border-line px-3 py-1.5 text-xs text-muted">
+            商品等级：{{ productGrades.map(grade => `${grade}级`).join(' / ') }}
+          </span>
           <slot name="actions" />
         </div>
       </header>
@@ -108,9 +94,9 @@ function onRenderSwatch(payload: { swatchName: string, swatchColor: string }) {
           <ProductsCatalogProductGallery :name="name || '商品'" :images="images" show-quick-actions :product-ref="productRef" />
 
           <div class="min-w-0 space-y-6">
-            <slot :selected-grade="selectedGrade" />
+            <slot />
 
-            <ProductsCatalogProductMaterialsPlaceholder v-if="showMaterialsPlaceholder" :selected-grade="selectedGrade || undefined" @render-swatch="onRenderSwatch" />
+            <ProductsCatalogProductMaterialsPlaceholder v-if="showMaterialsPlaceholder" @render-swatch="onRenderSwatch" />
 
             <div class="grid grid-cols-2 gap-x-6 gap-y-1 border-t border-line pt-4 text-xs leading-5 text-muted">
               <div>品类：<span class="text-ink">{{ summaryText(categoryLabel) }}</span></div>

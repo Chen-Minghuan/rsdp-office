@@ -13,6 +13,8 @@ import com.rsdp.officeproduct.importer.office.product.LocalProductModels.Detail;
 import com.rsdp.officeproduct.importer.office.dto.OfficeProductDto;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.HashSet;
 import java.util.List;
@@ -21,6 +23,7 @@ import java.util.stream.Collectors;
 @Service
 @RequiredArgsConstructor
 public class OfficeProductBundleService {
+    private static final int BUNDLE_LIMIT = 10;
     private final OfficeProductBundleMapper bundles;
     private final CurrentUserService users;
     private final OfficeProjectAccessService projectAccess;
@@ -134,6 +137,7 @@ public class OfficeProductBundleService {
         return userId();
     }
 
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public Bundle save(String bundleId, Save request) {
         validId(bundleId);
         if (request == null || request.name() == null || request.name().strip().isEmpty()
@@ -141,7 +145,8 @@ public class OfficeProductBundleService {
         String userId = userId();
         String name = request.name().strip();
         validateItems(request.items(), true);
-        var previousRow = request.revision() == 0 ? null : bundles.findById(bundleId, userId);
+        boolean creating = request.revision() == 0;
+        var previousRow = creating ? null : bundles.findById(bundleId, userId);
         if (request.revision() > 0 && (previousRow == null || previousRow.revision() != request.revision())) {
             throw new BusinessException("商品组合已变化，请重新读取后编辑");
         }
@@ -150,9 +155,17 @@ public class OfficeProductBundleService {
         var catalog = new CatalogLookup();
         List<SavedItem> items = request.items().stream().map(item -> resolveItem(item, previousItems.get(itemKey(item)), catalog)).toList();
         var row = new OfficeProductBundleMapper.Row(bundleId, userId, name, request.revision(), encode(items));
-        int writes = request.revision() == 0 ? bundles.create(row) : bundles.update(row);
+        if (creating) {
+            bundles.lockCreation(userId);
+            if (bundles.countForUser(userId) >= BUNDLE_LIMIT) throw bundleLimit();
+        }
+        int writes = creating ? bundles.create(row) : bundles.update(row);
         if (writes != 1) throw new BusinessException("商品组合已变化，请重新读取后编辑");
         return withFavorites(new Bundle(bundleId, name, request.revision() + 1, items, false, List.of()), favorites(userId));
+    }
+
+    private static BusinessException bundleLimit() {
+        return new BusinessException(409, "最多创建" + BUNDLE_LIMIT + "个组合");
     }
 
     @org.springframework.transaction.annotation.Transactional

@@ -1,5 +1,6 @@
 package com.rsdp.officeproduct.importer.office.product;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -33,6 +34,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 import static com.rsdp.officeproduct.importer.office.product.LocalProductModels.*;
@@ -347,7 +349,8 @@ public class LocalProductService {
         boolean hashRequest = usesPreview || request.skipExisting();
         String requestHash = hashRequest ? hash(writeJson(request)) : null;
         if (hashRequest) {
-            List<Saved> previous = previousSave(user, request.batchId(), requestHash);
+            List<Saved> previous = previousSave(user, request.batchId(), requestHash,
+                () -> legacySaveHash(request, request.products()));
             if (previous != null) return previous;
         }
         var materialized = usesPreview ? previewCache.materialize(request, user) : null;
@@ -374,7 +377,8 @@ public class LocalProductService {
         if (newImageBytes > MAX_BATCH_IMAGE_BYTES) throw new BusinessException("每批商品图片合计不可超过 12 MB");
         if (!hashRequest) {
             requestHash = hash(writeJson(inputs));
-            List<Saved> previous = previousSave(user, request.batchId(), requestHash);
+            List<Saved> previous = previousSave(user, request.batchId(), requestHash,
+                () -> legacySaveHash(inputs, inputs));
             if (previous != null) return previous;
         }
 
@@ -430,15 +434,32 @@ public class LocalProductService {
         return result;
     }
 
-    private List<Saved> previousSave(OfficeUser user, UUID batchId, String hash) {
+    private List<Saved> previousSave(OfficeUser user, UUID batchId, String hash, Supplier<String> legacyHash) {
         return jdbc.query("""
             select actor_id, request_hash, result::text from office_product_outbox where workspace_id = ? and batch_id = ?
             """, (r, i) -> {
-                if (!user.getUserId().equals(r.getString(1)) || !hash.equals(r.getString(2))) {
+                String savedHash = r.getString(2);
+                if (!user.getUserId().equals(r.getString(1))
+                    || (!hash.equals(savedHash) && (savedHash == null || !savedHash.equals(legacyHash.get())))) {
                     throw new BusinessException(409, "此批次编号已用于另一项保存");
                 }
                 return savedResult(r.getString(3));
             }, user.getWorkspaceId(), batchId).stream().findFirst().orElse(null);
+    }
+
+    private String legacySaveHash(Object request, List<Input> inputs) {
+        // 升级前的回执没有等级字段，只有无等级的请求可以复用这些回执。
+        if (inputs.stream().anyMatch(input -> input != null && input.productLevel() != null
+            && !input.productLevel().isBlank())) return null;
+        try {
+            return hash(json.copy().addMixIn(Input.class, LevelLessInput.class).writeValueAsString(request));
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("本地商品序列化失败", e);
+        }
+    }
+
+    private interface LevelLessInput {
+        @JsonIgnore String productLevel();
     }
 
     private ProductSnapshot saveProduct(String workspace, String actor, Input input, boolean ownFactory, boolean canPrice) {

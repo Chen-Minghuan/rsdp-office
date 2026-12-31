@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { ProductDetail } from '~/types/imported-products'
-import { parseProductLevels } from '~/utils/productLevels'
+import { parseProductLevels, type ProductGrade } from '~/utils/productLevels'
 
 const route = useRoute()
 const backTo = computed(() => route.query.selectFor === '1' ? { path: '/products', query: route.query } : '/products')
@@ -14,6 +14,7 @@ const isLoading = ref(true)
 const error = ref<string | null>(null)
 const product = ref<ProductDetail | null>(null)
 const selectedVariantId = ref('')
+const selectedGrade = ref<ProductGrade>()
 const userSelectedVariant = ref(false)
 const materialNames = ref(new Map<string, string>())
 const sceneNames = ref(new Map<string, string>())
@@ -43,10 +44,9 @@ const firstMatchedVariantId = computed(() => matchedCandidates.value[0]?.product
 
 const selecting = ref(false)
 const selectedVariant = computed(() => product.value?.variants.find(variant => variant.variantId === selectedVariantId.value))
-const availableLevels = computed(() => parseProductLevels(
-  product.value?.productLevel,
-  ...(product.value?.variants ?? []).map(variant => variant.productLevel),
-))
+const variantLevels = computed(() => new Map((product.value?.variants ?? [])
+  .map(variant => [variant.variantId, parseProductLevels(variant.productLevel)])))
+const variantGrades = computed(() => parseProductLevels(...Array.from(variantLevels.value.values(), values => values.join(' '))))
 const selectableVariant = computed(() => {
   return product.value?.status === 'active' && selectedVariant.value?.status === 'active'
 })
@@ -113,7 +113,10 @@ function toSpecification(variant: ProductDetail['variants'][number] | undefined,
     packageCount: variant.packageCount,
     packageVolumeCbm: variant.packageVolumeCbm,
     grossWeight: variant.grossWeight,
-    referencePrice: variant.status === 'active' ? variant.retailPrice ?? product.value?.retailPrice ?? null : null,
+    referencePrice: variant.status === 'active'
+      ? variant.retailPrice ?? (variantGrades.value.length ? null : product.value?.retailPrice ?? null)
+      : null,
+    grades: variantLevels.value.get(variant.variantId),
     status: variant.status,
   }
 }
@@ -149,9 +152,9 @@ async function loadProduct() {
     }
     const initial = product.value?.variants.find(variant => variant.status === 'active')?.variantId
       || product.value?.variants[0]?.variantId || ''
-    selectedVariantId.value = selectionActive.value
+    selectVariant(selectionActive.value
       ? firstMatchedVariantId.value || initial
-      : initial
+      : initial)
   } catch (e) {
     error.value = e instanceof Error ? e.message : '加载商品失败'
     try {
@@ -175,13 +178,30 @@ watch([selectionActive, firstMatchedVariantId, () => product.value], () => {
   if (!selectionActive.value || !product.value || userSelectedVariant.value || selecting.value) return
   if (matchedVariantIds.value.has(selectedVariantId.value)) return
   if (firstMatchedVariantId.value) {
-    selectedVariantId.value = firstMatchedVariantId.value
+    selectVariant(firstMatchedVariantId.value)
   }
 })
 
 function onSelectVariant(variantId: string) {
   userSelectedVariant.value = true
+  selectVariant(variantId)
+}
+
+function selectVariant(variantId: string, grade = selectedGrade.value) {
+  const levels = variantLevels.value.get(variantId)
   selectedVariantId.value = variantId
+  selectedGrade.value = grade && levels?.includes(grade) ? grade : levels?.[0]
+}
+
+function onSelectGrade(grade: ProductGrade) {
+  if (selecting.value) return
+  const matching = (product.value?.variants ?? []).filter(variant => variantLevels.value.get(variant.variantId)?.includes(grade))
+  const next = matching.find(variant => variant.variantId === selectedVariantId.value && variant.status === 'active')
+    ?? matching.find(variant => matchedVariantIds.value.has(variant.variantId))
+    ?? matching.find(variant => variant.status === 'active') ?? matching[0]
+  if (!next) return
+  userSelectedVariant.value = true
+  selectVariant(next.variantId, grade)
 }
 
 function formatPrice(price: number | null) {
@@ -200,11 +220,11 @@ onMounted(loadProduct)
     :style-label="styleLabel"
     :factory-label="factoryLabel"
     :warranty-label="warrantyLabel"
-    :product-level="selectedVariant?.productLevel || product?.productLevel"
-    :available-levels="availableLevels"
+    :product-level="product?.productLevel"
+    :variant-grades="variantGrades" :selected-grade="selectedGrade" :grade-selection-disabled="selecting"
     :product-ref="product ? { rspuId: product.rspuId, variantId: selectedVariantId, productName: product.productName || '未命名商品', primaryImageUrl: galleryImages[0]?.url || null } : null"
-    :back-to="backTo" :images="galleryImages" :loading="isLoading" :error="error" @retry="loadProduct">
-    <template #default="{ selectedGrade }">
+    :back-to="backTo" :images="galleryImages" :loading="isLoading" :error="error" @retry="loadProduct" @select-grade="onSelectGrade">
+    <template #default>
       <ProductsCatalogProductSpecifications :selected-id="selectedVariantId" :variants="specifications"
         editorial :selected-grade="selectedGrade"
         :selection-disabled="selecting" :product-material="productMaterial"
