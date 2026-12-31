@@ -172,6 +172,40 @@ for (const [kind, w, d, h] of [['table', 2800, 1200, 750], ['oval-table', 2800, 
   assert.ok(f.minY >= -0.01, `${kind} 底面落地`)
 }
 
+// 新增 5 款家具 3D 白模：弧形/环形沙发、双人/单人休息床、异形岛式水吧台
+const topHitHeight = (model, x, z) => {
+  model.updateMatrixWorld(true)
+  const hits = new THREE.Raycaster(new THREE.Vector3(x, 2000, z), new THREE.Vector3(0, -1, 0)).intersectObject(model, true)
+  return hits.length ? hits[0].point.y : 0
+}
+for (const [kind, templateId, w, d, h] of [
+  ['sofa', 'sofa-curved', 2400, 1000, 720],
+  ['sofa', 'sofa-ring', 2600, 2600, 720],
+  ['bed', 'bed-double', 1800, 2000, 950],
+  ['bed', 'bed-single', 1200, 2000, 900],
+  ['counter', 'counter-island-bar', 3200, 1000, 1050],
+]) {
+  const model = buildProceduralFurniture({ kind, templateId, w, d, heightMm: h })
+  assert.ok(model, `${templateId} 应有 3D 白模`)
+  const f = footprintOf(model)
+  assert.ok(f.w <= w + 0.01 && f.d <= d + 0.01, `${templateId} 占地不得超出业务尺寸：${f.w.toFixed(1)}×${f.d.toFixed(1)} 超 ${w}×${d}`)
+  assert.ok(f.minY >= -0.01, `${templateId} 底面落地`)
+}
+const curvedSofa = buildProceduralFurniture({ kind: 'sofa', templateId: 'sofa-curved', w: 2400, d: 1000, heightMm: 720 })
+assert.ok(topHitHeight(curvedSofa, 0, 380) > topHitHeight(curvedSofa, 0, 0), '弧形沙发靠背位于 +z 侧且高于坐垫')
+const ringSofa = buildProceduralFurniture({ kind: 'sofa', templateId: 'sofa-ring', w: 2600, d: 2600, heightMm: 720 })
+assert.equal(topHitHeight(ringSofa, 2600 * 0.4, 0), 0, '环形卡座右侧通道应留空')
+assert.equal(topHitHeight(ringSofa, -2600 * 0.4, 0), 0, '环形卡座左侧通道应留空')
+assert.ok(topHitHeight(ringSofa, 0, 0) > 600, '环形卡座中心应有圆桌')
+const doubleBed = buildProceduralFurniture({ kind: 'bed', templateId: 'bed-double', w: 1800, d: 2000, heightMm: 950 })
+const singleBed = buildProceduralFurniture({ kind: 'bed', templateId: 'bed-single', w: 1200, d: 2000, heightMm: 900 })
+assert.ok(topHitHeight(doubleBed, 0, 950) > topHitHeight(doubleBed, 0, -900), '双人床床头位于 +z 侧')
+assert.ok(topHitHeight(singleBed, 0, 950) > topHitHeight(singleBed, 0, -900), '单人床床头位于 +z 侧')
+assert.ok(doubleBed.children.length > singleBed.children.length, '双人床应比单人床多一个枕头')
+const islandBar = buildProceduralFurniture({ kind: 'counter', templateId: 'counter-island-bar', w: 3200, d: 1000, heightMm: 1050 })
+assert.equal(topHitHeight(islandBar, 3200 / 2 - 15, 1000 / 2 - 15), 0, '岛式水吧台两端为圆弧而非直角')
+assert.ok(topHitHeight(islandBar, 0, 0) >= 1000, '岛式水吧台主体高度正确')
+
 const lPairModel = buildProceduralFurniture({ kind: 'pair-desk', templateId: 'desk-l-pair', w: 1400, d: 2800, heightMm: 750 })
 assert.ok(lPairModel, '职员L型对桌应有示意模型')
 const lpf = footprintOf(lPairModel)

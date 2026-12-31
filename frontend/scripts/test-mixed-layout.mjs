@@ -335,4 +335,14 @@ assert.ok(meetingHints.some(hint => hint.categoryId === 'entry'))
 assert.equal(fullHints.some(hint => hint.templateId === 'plant'), false, '参考原图摆位图例不包含绿植')
 assert.equal(meetingHints.some(hint => hint.templateId === 'plant'), false)
 assert.equal(meetingHints.some(hint => hint.categoryId === 'bar' || hint.categoryId === 'dining' || hint.categoryId === 'workstation'), false)
+const newLegendIds = ['sofa-curved', 'sofa-ring', 'bed-double', 'bed-single', 'counter-island-bar']
+for (const id of newLegendIds) {
+  assert.ok(fullHints.some(hint => hint.templateId === id), `全量参考图图例应包含 ${id}`)
+}
+const barHints = referenceLegendHints(['bar'])
+assert.ok(barHints.some(hint => hint.templateId === 'counter-island-bar'), 'bar 分类应包含异形岛式水吧台')
+const loungeHints = referenceLegendHints(['lounge'])
+for (const id of ['sofa-curved', 'sofa-ring', 'bed-double', 'bed-single']) {
+  assert.ok(loungeHints.some(hint => hint.templateId === id), `lounge 分类应包含 ${id}`)
+}
 console.log('混合布局算法通过：组合搜索、房型模板、座位口径、对称净距、建筑约束及原图参考。')
