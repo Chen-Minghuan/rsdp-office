@@ -12,7 +12,7 @@ services:
     security_opt: [no-new-privileges:true]
     mem_limit: 768m
     pids_limit: 80
-    stop_grace_period: 100s
+    stop_grace_period: 620s
   office-backend:
     depends_on:
       office-dashscope-bridge:
@@ -30,8 +30,9 @@ services:
       RSDP_RENDER_API_KEY: !reset null
       RSDP_RENDER_BASE_URL: *gateway
       RSDP_RENDER_OPENAI_API_KEY: !reset null
-      RSDP_RENDER_OPENAI_BASE_URL: !reset null
+      RSDP_RENDER_OPENAI_BASE_URL: *gateway
       RSDP_RENDER_MINIMAX_API_KEY: !reset null
+      RSDP_RENDER_MINIMAX_BASE_URL: *gateway
       RSDP_VISION_OPENAI_API_KEY: !reset null
       RSDP_VISION_OPENAI_BASE_URL: !reset null
       RSDP_VISION_URL: !reset null
@@ -41,7 +42,7 @@ services:
       RSDP_RENDER_LOCATION_MODEL_ID: magpie-location
       RSDP_MAGPIE_LOCATION_ENABLED: 'true'
       RSDP_MAGPIE_LOCATION_BASE_URL: *gateway
-      RSDP_NANO_BANANA_BASE_URL: *gateway
+      RSDP_MAGPIE_LAYOUT_QWEN_ENABLED: 'true'
       JAVA_TOOL_OPTIONS: -Djavax.net.ssl.trustStore=/run/magpie-cacerts
       SPRING_CONFIG_ADDITIONAL_LOCATION: configtree:/run/office-keys/
     volumes:
@@ -65,7 +66,13 @@ services:
           create_host_path: false
       - type: bind
         source: /opt/magpie/secrets/office-test-business.key
-        target: /run/office-keys/RSDP_NANO_BANANA_API_KEY
+        target: /run/office-keys/RSDP_RENDER_OPENAI_API_KEY
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /opt/magpie/secrets/office-test-business.key
+        target: /run/office-keys/RSDP_RENDER_MINIMAX_API_KEY
         read_only: true
         bind:
           create_host_path: false

@@ -3,11 +3,14 @@ package com.rsdp.officeproduct.importer.service;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.rsdp.officeproduct.importer.common.BusinessException;
+import com.rsdp.officeproduct.importer.config.OfficeMagpie;
 import com.rsdp.officeproduct.importer.config.OpenAiGatewayProperties;
 import com.rsdp.officeproduct.importer.config.VisionProperties;
 import com.rsdp.officeproduct.importer.service.spatial.SpatialGeometryService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
@@ -83,6 +86,51 @@ class QwenVisionClientTest {
         content.addObject().put("type", "text").put("text", "读取尺寸");
         assertEquals("{}", drawing.complete(drawing.select("qwen4-max"), content, 8192).content());
         assertTrue(client.recognizeFurniture(image(), List.of(), null, "qwen3-vl-plus").isEmpty());
+        server.verify();
+    }
+
+    @Test
+    void magpiePreservesDrawingOptionsAndDefaultPrecedence() {
+        properties.setBaseUrl(OfficeMagpie.BASE);
+        sharedGateway.setBaseUrl(OfficeMagpie.BASE);
+        properties.setDrawingModel("");
+        properties.setModel("qwen3-vl-plus");
+        var vision = new FloorPlanVisionClient(restTemplate, properties, mapper, sharedGateway);
+        assertEquals(List.of("qwen4-max", "gemini-4-neon", "gpt-6.2-sol", "gpt-6.2-astra"), vision.modelOptions().models());
+        assertEquals("gpt-6.2-astra", vision.modelOptions().defaultModel());
+        assertEquals("gpt-6.2-astra", vision.defaultModel().id());
+        properties.setModel("gemini-4-neon");
+        assertEquals("gemini-4-neon", vision.defaultModel().id());
+        properties.setDrawingModel("gpt-6.2-sol");
+        assertEquals("gpt-6.2-sol", vision.defaultModel().id());
+        assertThrows(BusinessException.class, () -> vision.select("group/office-drawing-sol"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "qwen4-max,     office-drawing,       12288",
+        "gemini-4-neon, office-drawing-neon,  28672",
+        "gpt-6.2-sol,   office-drawing-sol,   12288",
+        "gpt-6.2-astra, office-drawing-astra, 12288"
+    })
+    void magpieDrawingsKeepTheSelectedModelAndItsProtocol(String modelId, String group, int tokens) throws Exception {
+        properties.setBaseUrl(OfficeMagpie.BASE);
+        sharedGateway.setBaseUrl(OfficeMagpie.BASE);
+        sharedGateway.setApiKey("test-key");
+        boolean sol = "gpt-6.2-sol".equals(modelId);
+        boolean lowReasoning = sol || "gemini-4-neon".equals(modelId);
+        server.expect(requestTo(OfficeMagpie.BASE + "/chat/completions"))
+            .andExpect(header(HttpHeaders.AUTHORIZATION, "Bearer test-key"))
+            .andExpect(jsonPath("$.model").value("group/" + group))
+            .andExpect(jsonPath("$.response_format.type").value("json_object"))
+            .andExpect(jsonPath(sol ? "$.max_completion_tokens" : "$.max_tokens").value(tokens))
+            .andExpect(sol ? jsonPath("$.temperature").doesNotExist() : jsonPath("$.temperature").value(0))
+            .andExpect(lowReasoning ? jsonPath("$.reasoning_effort").value("low") : jsonPath("$.reasoning_effort").doesNotExist())
+            .andExpect("qwen4-max".equals(modelId) ? jsonPath("$.enable_thinking").value(false) : jsonPath("$.enable_thinking").doesNotExist())
+            .andRespond(withSuccess(completion("{\"rooms\":[]}"), MediaType.APPLICATION_JSON));
+        var vision = new FloorPlanVisionClient(restTemplate, properties, mapper, sharedGateway);
+        var result = client.recognize(image(), 1, vision.select(modelId));
+        assertEquals(modelId, result.path("model").asText());
         server.verify();
     }
 

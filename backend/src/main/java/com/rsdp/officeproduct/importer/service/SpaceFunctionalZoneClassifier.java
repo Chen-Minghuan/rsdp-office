@@ -28,8 +28,6 @@ import java.util.Map;
 @Slf4j
 @Service
 public class SpaceFunctionalZoneClassifier {
-    private static final String ZONE_GROUP = "office-zone";
-
     public record RoomBrief(String label, String roomType) {}
 
     private static final PromptResources.VersionedPrompt PROMPT =
@@ -65,7 +63,7 @@ public class SpaceFunctionalZoneClassifier {
             int maxTokens = Math.min(8192, Math.max(1024, rooms.size() * 40));
             String content = recognitionModel == null
                 ? classifyWithDashScope(messages, maxTokens)
-                : vision.completeMessages(restTemplate, vision.select(recognitionModel), messages, maxTokens, ZONE_GROUP).content();
+                : vision.completeMessages(restTemplate, vision.select(recognitionModel), messages, maxTokens, "office-zone").content();
             JsonNode parsed = objectMapper.readTree(stripFence(content));
             if (parsed == null) throw new IllegalArgumentException("模型结果格式无效");
             JsonNode zones = parsed.isArray() ? parsed : parsed.path("zones");
@@ -93,7 +91,7 @@ public class SpaceFunctionalZoneClassifier {
             || !StringUtils.hasText(properties.getModel())) {
             throw new BusinessException("百炼功能分区配置为空");
         }
-        String model = OfficeMagpie.model(properties.getBaseUrl(), properties.getModel().trim(), ZONE_GROUP);
+        String model = OfficeMagpie.model(properties.getBaseUrl(), properties.getModel().trim(), "office-zone-vision");
         ObjectNode payload = objectMapper.createObjectNode().put("model", model)
             .put("stream", false).put("temperature", 0).put("max_tokens", maxTokens);
         if (properties.getModel().trim().toLowerCase(java.util.Locale.ROOT).startsWith("qwen")) payload.put("enable_thinking", false);

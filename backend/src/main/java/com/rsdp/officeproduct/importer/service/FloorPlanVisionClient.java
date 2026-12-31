@@ -63,6 +63,16 @@ public class FloorPlanVisionClient {
 
     public record Model(String id, String source, Gateway gateway) {
         String gatewayId() { return gateway.id; }
+
+        String magpieGroup(String business) {
+            return switch (id) {
+                case QWEN_MAX -> business;
+                case GEMINI_NEON -> business + "-neon";
+                case GPT_SOL -> business + "-sol";
+                case GPT_ASTRA -> business + "-astra";
+                default -> throw new IllegalArgumentException("未配置该图纸模型的路由组");
+            };
+        }
     }
     public record ModelOptions(String defaultModel, List<String> models) {}
     record Completion(String content, String requestId, String responseModel) {}
@@ -126,7 +136,7 @@ public class FloorPlanVisionClient {
         var connection = requireConfigured(model);
         String base = connection.baseUrl();
         String endpoint = base + (base.endsWith("/v1") ? "" : "/v1") + "/chat/completions";
-        String requested = model.gateway() == Gateway.DASHSCOPE ? OfficeMagpie.model(base, model.id(), group) : model.id();
+        String requested = OfficeMagpie.model(base, model.id(), model.magpieGroup(group));
         var payload = json.createObjectNode().put("model", requested).put("stream", false);
         payload.putObject("response_format").put("type", "json_object");
         payload.set("messages", messages);

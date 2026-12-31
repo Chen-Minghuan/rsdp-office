@@ -107,3 +107,67 @@ test('native errors do not leak provider messages or trigger a second submission
   assert.equal(uncertain.status, 200)
   assert.deepEqual(uncertain.native, { code: 'DashScopeResponseUnknown' })
 })
+
+const h3 = { protocol: 'office-minimax-v1', op: 'edit', body: {
+  model: 'MiniMax-H3-Image', prompt: 'test', images: [{ image_url: 'data:image/png;base64,AAAA' }],
+  n: 1, size: '1536x1024', output_format: 'png', response_format: 'b64_json',
+} }
+const minimax = { url: '/minimax/v1/chat/completions', input: { model: 'office-h3-native' } }
+
+test('H3 uses only its official endpoint, selected model and explicit response fields', async () => {
+  for (const [alias, name] of [['office-h3-native', 'MiniMax-H3-Image'], ['office-h3-fast-native', 'MiniMax-H3-Image-Highspeed']]) {
+    const edit = structuredClone(h3)
+    edit.body.callback_url = 'https://unused.invalid'
+    const result = await simulate(edit, { ...minimax, input: { model: alias }, headers: { cookie: 'unused' },
+      reply: { request_id: 'req.h3-1', data: [{ b64_json: 'AQID', url: 'unused' }], extra: 'sensitive' } })
+    assert.equal(result.status, 200)
+    assert.equal(result.data.model, alias)
+    assert.equal(result.calls.length, 1)
+    const [call] = result.calls
+    assert.equal(call.method, 'POST')
+    assert.equal(call.url, 'https://api.minimax.cn/v1/images/edits')
+    assert.equal(call.redirect, 'error')
+    assert.deepEqual(call.headers, { Authorization: auth, 'Content-Type': 'application/json' })
+    assert.deepEqual(JSON.parse(call.body), { ...h3.body, model: name })
+    assert.deepEqual(result.native, { request_id: 'req.h3-1', data: [{ b64_json: 'AQID' }] })
+  }
+})
+
+test('H3 and DashScope paths, aliases and operations are not interchangeable', async () => {
+  for (const [operation, options] of [
+    [h3, { input: minimax.input }], [generate, { url: minimax.url }],
+    [generate, minimax], [h3, {}], [h3, { ...minimax, input: { model: h3.body.model } }],
+    [{ ...h3, protocol }, minimax], [{ ...h3, op: 'poll' }, minimax],
+  ]) {
+    const result = await simulate(operation, options)
+    assert.equal(result.status, 400)
+    assert.equal(result.calls.length, 0)
+  }
+})
+
+test('H3 blocks arbitrary image URLs, unsupported parameters and out-of-bounds payloads', async () => {
+  for (const fields of [
+    { images: [] }, { images: Array(4).fill(h3.body.images[0]) }, { images: [{ image_url: 'https://unused.invalid' }] },
+    { images: [{ image_url: 'data:image/jpeg;base64,AAAA' }] }, { images: [{ image_url: 'data:image/png;base64,***' }] },
+    { prompt: ' ' }, { prompt: '题'.repeat(32001) }, { n: 2 }, { size: '1024x1024' },
+    { model }, { output_format: 'jpeg' }, { response_format: 'url' },
+  ]) {
+    const result = await simulate({ ...h3, body: { ...h3.body, ...fields } }, minimax)
+    assert.equal(result.status, 400)
+    assert.equal(result.calls.length, 0)
+  }
+})
+
+test('H3 upstream failures and invalid images return only a status without retries', async () => {
+  for (const [options, status] of [
+    [{ fail: true }, 502], [{ status: 302 }, 502],
+    [{ status: 429, reply: { message: 'sensitive upstream error' } }, 429],
+    [{ reply: { data: [{ error: 'failed', b64_json: 'AQID' }] } }, 502],
+    [{ reply: { data: [{ b64_json: 'https://unused.invalid' }] } }, 502],
+  ]) {
+    const result = await simulate(h3, { ...minimax, ...options })
+    assert.equal(result.status, 200)
+    assert.equal(result.calls.length, 1)
+    assert.deepEqual(result.native, { officeStatus: status })
+  }
+})

@@ -78,12 +78,22 @@ public record OpenAiVisionModel(VisionModel.Settings settings, RestTemplate http
         }
     }
 
+    // Keep the registered name for capability decisions (e.g. Gemini's reasoning budget).
+    private String wireModel() {
+        if (!OfficeMagpie.enabled(settings.baseUrl())) return settings.modelName();
+        return switch (id()) {
+            case "gemini-hydrogen" -> OfficeMagpie.model(settings.baseUrl(), settings.modelName(), "office-layout-hydrogen");
+            case "qwen-vision" -> OfficeMagpie.model(settings.baseUrl(), settings.modelName(), "office-layout");
+            default -> settings.modelName(); // The isolated location model and legacy fallback already carry their group.
+        };
+    }
+
     private ObjectNode payload(VisionRequest request) {
         String lowerModel = settings.modelName().toLowerCase(Locale.ROOT);
-        var payload = json.createObjectNode().put("model", settings.modelName()).put("stream", false)
+        var payload = json.createObjectNode().put("model", wireModel()).put("stream", false)
             .put("temperature", request.temperature()).put("max_tokens", request.maxTokens());
         if (!"off".equals(request.reasoningEffort())) payload.put("reasoning_effort", request.reasoningEffort());
-        boolean qwenLayout = OfficeMagpie.enabled(settings.baseUrl()) && "group/office-layout".equals(settings.modelName());
+        boolean qwenLayout = OfficeMagpie.enabled(settings.baseUrl()) && "group/office-layout".equals(payload.path("model").asText());
         if ((settings.baseUrl().contains("dashscope.aliyuncs.com") || qwenLayout) && "off".equals(request.reasoningEffort())) {
             payload.put("enable_thinking", false);
         }

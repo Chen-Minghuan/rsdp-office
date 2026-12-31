@@ -1,8 +1,9 @@
 import { createServer } from 'node:http'
+import { request as httpsRequest } from 'node:https'
 import { randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 
-// This private provider accepts only the three operations used by Office.
+// Each private provider has a separate path, model list and fixed upstream.
 // Magpie supplies both the selected model and the upstream Bearer credential.
 const base = 'https://dashscope.aliyuncs.com/api/v1'
 const images = new Set(['qwen-image-3.0', 'qwen-image-3.0-pro'])
@@ -13,6 +14,10 @@ const aliases = new Map([
   ['office-qwen-3-native', 'qwen-image-3.0'],
   ['office-qwen-3-pro-native', 'qwen-image-3.0-pro'],
   ['office-vector-native', embedding],
+])
+const h3Aliases = new Map([
+  ['office-h3-native', 'MiniMax-H3-Image'],
+  ['office-h3-fast-native', 'MiniMax-H3-Image-Highspeed'],
 ])
 const maxInput = 64 * 1024 * 1024
 
@@ -46,16 +51,20 @@ function part(item, formats) {
   return { image }
 }
 
-function operation(input) {
+function envelope(input) {
   const { messages, stream } = input
-  const model = aliases.get(input.model)
-  check(model)
   check(stream === false || stream === undefined)
   check(Array.isArray(messages) && messages.length === 1 && messages[0].role === 'user')
   let text = messages[0].content
   if (Array.isArray(text) && text.length === 1 && text[0].type === 'text') text = text[0].text
   check(typeof text === 'string')
-  const { protocol, op, body, taskId } = JSON.parse(text)
+  return JSON.parse(text)
+}
+
+function operation(input) {
+  const model = aliases.get(input.model)
+  check(model)
+  const { protocol, op, body, taskId } = envelope(input)
   check(protocol === 'office-dashscope-v1')
   if (op === 'embed') {
     const items = body?.input?.contents
@@ -88,7 +97,56 @@ function operation(input) {
     payload: { model, input: { messages: [{ role: 'user', content }] }, parameters } }
 }
 
-async function forward({ path, payload, asyncImage }, authorization, send) {
+function edit(input) {
+  const model = h3Aliases.get(input.model)
+  check(model)
+  const { protocol, op, body } = envelope(input)
+  check(protocol === 'office-minimax-v1' && op === 'edit' && [...h3Aliases.values()].includes(body?.model))
+  check(body.n === 1 && body.size === '1536x1024' && body.output_format === 'png' && body.response_format === 'b64_json')
+  const prompt = body.prompt
+  check(typeof prompt === 'string' && prompt.length <= 64_000 && prompt.trim() && [...prompt].length <= 32_000)
+  check(Array.isArray(body.images) && body.images.length >= 1 && body.images.length <= 3)
+  const images = body.images.map(item => ({
+    image_url: part({ image: item?.image_url }, ['png']).image,
+  }))
+  return { model, prompt, images, n: 1, size: '1536x1024', output_format: 'png', response_format: 'b64_json' }
+}
+
+// H3 may wait more than five minutes for headers. Use one HTTPS request with
+// no redirect handling and an explicit deadline inside the Java client's 615s.
+function sendEdit(url, { headers, method, signal, body }) {
+  return new Promise((resolve, reject) => {
+    const req = httpsRequest(url, { headers, method, signal }, response => {
+      resolve({ status: response.statusCode, body: response })
+    })
+    req.once('error', reject)
+    req.end(body)
+  })
+}
+
+async function forwardEdit(payload, authorization, send = sendEdit) {
+  try {
+    const response = await send('https://api.minimax.cn/v1/images/edits', {
+      method: 'POST', headers: { Authorization: authorization, 'Content-Type': 'application/json' },
+      redirect: 'error', signal: AbortSignal.timeout(605_000), body: JSON.stringify(payload),
+    })
+    if (response.status !== 200) {
+      response.body?.destroy?.()
+      return { officeStatus: response.status >= 400 && response.status < 600 ? response.status : 502 }
+    }
+    const raw = await readJson(response.body, 28_000_000)
+    const first = raw.data?.[0]
+    check(!raw.error && Array.isArray(raw.data) && raw.data.length === 1 && !first?.error)
+    check(typeof first?.b64_json === 'string' && /^[A-Za-z0-9+/]+={0,2}$/.test(first.b64_json))
+    const result = { data: [{ b64_json: first.b64_json }] }
+    if (typeof raw.request_id === 'string' && /^[\w./:-]{1,160}$/.test(raw.request_id)) result.request_id = raw.request_id
+    return result
+  } catch {
+    return { officeStatus: 502 }
+  }
+}
+
+async function forward({ path, payload, asyncImage }, authorization, send = fetch) {
   const headers = { Authorization: authorization, 'Content-Type': 'application/json' }
   if (asyncImage) headers['X-DashScope-Async'] = 'enable'
   // A timeout may follow a successful billable submission. Return native errors
@@ -109,20 +167,21 @@ async function forward({ path, payload, asyncImage }, authorization, send) {
   }
 }
 
-export async function handle(req, res, send = fetch) {
+export async function handle(req, res, send) {
   const reply = (status, body) => {
     res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
     res.end(JSON.stringify(body))
   }
   if (req.method === 'GET' && req.url === '/healthz') return reply(200, { ok: true })
-  if (req.method !== 'POST' || req.url !== '/v1/chat/completions') return reply(404, {})
+  const minimax = req.url === '/minimax/v1/chat/completions'
+  if (req.method !== 'POST' || (!minimax && req.url !== '/v1/chat/completions')) return reply(404, {})
   try {
     const token = req.headers.authorization
     if (!/^Bearer [A-Za-z0-9._~+/=-]{1,512}$/.test(token)) throw new Invalid(401)
     if (!/^application\/json(?:;|$)/i.test(req.headers['content-type'])) throw new Invalid(415)
     if (Number(req.headers['content-length']) > maxInput) throw new Invalid(413)
     const input = await readJson(req.iterator({ destroyOnReturn: false }), maxInput)
-    const data = await forward(operation(input), token, send)
+    const data = minimax ? await forwardEdit(edit(input), token, send) : await forward(operation(input), token, send)
     reply(200, { id: 'chatcmpl-' + randomUUID(), object: 'chat.completion',
       created: Math.floor(Date.now() / 1000), model: input.model,
       choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: JSON.stringify(data) } }] })

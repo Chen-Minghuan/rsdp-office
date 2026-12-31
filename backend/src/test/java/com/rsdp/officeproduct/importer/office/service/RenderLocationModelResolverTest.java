@@ -74,6 +74,38 @@ class RenderLocationModelResolverTest {
         return environment;
     }
 
+    @Test void magpieLayoutModelsKeepTheirRealNamesAndCannotUseTheLocationCredential() throws Exception {
+        var url = "https://magpie-office.internal:8443";
+        var environment = applicationEnvironment()
+            .withProperty("RSDP_RENDER_LOCATION_MODEL_ID", "magpie-location")
+            .withProperty("RSDP_MAGPIE_LOCATION_ENABLED", "true")
+            .withProperty("RSDP_MAGPIE_LOCATION_BASE_URL", url + "/v1")
+            .withProperty("RSDP_MAGPIE_LOCATION_KEY", "location-key")
+            .withProperty("RSDP_RENDER_OPENAI_BASE_URL", url + "/v1")
+            .withProperty("RSDP_RENDER_OPENAI_API_KEY", "business-key")
+            .withProperty("RSDP_MAGPIE_LAYOUT_QWEN_ENABLED", "true")
+            .withProperty("RSDP_VISION_MODEL", "qwen3-vl-plus")
+            .withProperty("DASHSCOPE_BASE_URL", url + "/v1")
+            .withProperty("DASHSCOPE_API_KEY", "business-key");
+        var binder = Binder.get(environment);
+        var rendering = binder.bind("rsdp.render", RenderProperties.class).get();
+        var gateway = binder.bind("rsdp.open-ai-gateway", OpenAiGatewayProperties.class).get();
+        var properties = binder.bind("rsdp.vision", VisionProperties.class).get();
+        var models = new VisionModelResolver(new VisionModelRegistry(properties, gateway, factories));
+        var layouts = models.layoutReferenceModels();
+        assertEquals(List.of("gemini-hydrogen", "qwen-vision"), layouts.stream().map(VisionModel::id).toList());
+        assertEquals(List.of("gemini-4-hydrogen", "qwen3-vl-plus"),
+            layouts.stream().map(m -> m.settings().modelName()).toList());
+        expect(url, "business-key", "group/office-layout-hydrogen");
+        expect(url, "business-key", "group/office-layout");
+        expect(url, "location-key", "group/office-location");
+        layouts.getFirst().recognize(new VisionRequest("JSON", List.of(new byte[120]), 32768, 0, "low"));
+        layouts.getLast().recognize(new VisionRequest("JSON", List.of(new byte[120]), 6000, 0, "off"));
+        new RenderLocationModelResolver(rendering, models, gateway).resolve(BANANA)
+            .recognize(new VisionRequest("JSON", List.of(new byte[120]), 16384, 0, "medium"));
+        server.verify();
+    }
+
     @Test void magpieRoutesLocationOnlyAndUsesItsOwnKey() throws Exception {
         var environment = applicationEnvironment()
             .withProperty("RSDP_RENDER_LOCATION_MODEL_ID", "magpie-location")

@@ -1,4 +1,4 @@
-2026-12-31 [DEPLOY-010 测试站 Magpie 业务分组](tasks/DEPLOY-010-magpie-business.md) 已核对远程主分支基线和 Jenkins #45。168 项定向 Java 测试、5 项协议转换测试和独立容器的 TLS 及分组授权检查通过。最终上线状态见测试流水线。
+2026-12-31 [DEPLOY-010 测试站 Magpie 业务分组](tasks/DEPLOY-010-magpie-business.md) 按主分支恢复图纸四选一和空间生图五选一，参考摆位首选 Hydrogen，另可选 Qwen。受限测试密钥、模型列表及内网 TLS 预检通过。最终上线状态见测试流水线。
 
 2026-12-31 [DEPLOY-009 测试站商品定位接入 Magpie](tasks/DEPLOY-009-magpie-test.md) 测试流水线第 44 次构建发布成功，合成双图经 Hydrogen 完成定位。随后发现基础 Compose 空变量覆盖百炼连接，测试专用覆盖文件已修正并验证默认及独立图纸网关两种配置。未更改正式站。
 

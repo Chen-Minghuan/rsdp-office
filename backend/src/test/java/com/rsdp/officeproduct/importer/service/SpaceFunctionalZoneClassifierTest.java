@@ -1,6 +1,7 @@
 package com.rsdp.officeproduct.importer.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.rsdp.officeproduct.importer.config.OfficeMagpie;
 import com.rsdp.officeproduct.importer.config.OpenAiGatewayProperties;
 import com.rsdp.officeproduct.importer.config.VisionProperties;
 import com.rsdp.officeproduct.importer.service.spatial.SpaceFunctionalZones;
@@ -10,7 +11,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
-import org.springframework.test.web.client.ExpectedCount;
 import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.web.client.RestTemplate;
 
@@ -25,6 +25,7 @@ import static org.springframework.test.web.client.response.MockRestResponseCreat
 class SpaceFunctionalZoneClassifierTest {
     private final ObjectMapper json = new ObjectMapper();
     private VisionProperties properties;
+    private OpenAiGatewayProperties shared;
     private RestTemplate restTemplate;
     private MockRestServiceServer server;
     private SpaceFunctionalZoneClassifier classifier;
@@ -37,25 +38,40 @@ class SpaceFunctionalZoneClassifierTest {
         properties.setModel("qwen3-vl-max");
         restTemplate = new RestTemplate();
         server = MockRestServiceServer.bindTo(restTemplate).build();
-        classifier = new SpaceFunctionalZoneClassifier(restTemplate, properties, json, new FloorPlanVisionClient(restTemplate, properties, json, new OpenAiGatewayProperties()));
+        shared = new OpenAiGatewayProperties();
+        classifier = new SpaceFunctionalZoneClassifier(restTemplate, properties, json,
+            new FloorPlanVisionClient(restTemplate, properties, json, shared));
     }
 
-    @Test
-    void usesZoneGroupForBothDefaultAndDrawingBasedClassification() throws Exception {
-        properties.setBaseUrl("https://magpie-office.internal:8443/v1");
+    @ParameterizedTest
+    @CsvSource({
+        ",              office-zone-vision",
+        "qwen4-max,     office-zone",
+        "gemini-4-neon, office-zone-neon",
+        "gpt-6.2-sol,   office-zone-sol",
+        "gpt-6.2-astra, office-zone-astra"
+    })
+    void magpieClassifiesWithTheDrawingModelOrConfiguredVisionForCad(String modelId, String group) throws Exception {
+        properties.setBaseUrl(OfficeMagpie.BASE);
         properties.setModel("qwen3-vl-plus");
+        shared.setBaseUrl(OfficeMagpie.BASE);
+        shared.setApiKey("test-key");
         String content = json.writeValueAsString(Map.of("zones", List.of(Map.of("index", 0, "functionalZone", "会议区"))));
         String response = json.writeValueAsString(Map.of("choices", List.of(Map.of(
             "finish_reason", "stop", "message", Map.of("content", content)))));
-        server.expect(ExpectedCount.twice(), requestTo(properties.getBaseUrl() + "/chat/completions"))
+        boolean sol = "gpt-6.2-sol".equals(modelId);
+        boolean qwen = modelId == null || "qwen4-max".equals(modelId);
+        server.expect(requestTo(OfficeMagpie.BASE + "/chat/completions"))
             .andExpect(header(HttpHeaders.AUTHORIZATION, "Bearer test-key"))
-            .andExpect(jsonPath("$.model").value("group/office-zone"))
-            .andExpect(jsonPath("$.enable_thinking").value(false))
+            .andExpect(jsonPath("$.model").value("group/" + group))
+            .andExpect(jsonPath("$.response_format.type").value("json_object"))
+            .andExpect(jsonPath(sol ? "$.max_completion_tokens" : "$.max_tokens").value(1024))
+            .andExpect(qwen ? jsonPath("$.enable_thinking").value(false) : jsonPath("$.enable_thinking").doesNotExist())
             .andRespond(withSuccess(response, MediaType.APPLICATION_JSON));
 
         var rooms = List.of(new SpaceFunctionalZoneClassifier.RoomBrief("会议室", "MEETING_ROOM"));
-        assertEquals(List.of(SpaceFunctionalZones.MEETING), classifier.classify(rooms));
-        assertEquals(List.of(SpaceFunctionalZones.MEETING), classifier.classify(rooms, "qwen4-max"));
+        assertEquals(List.of(SpaceFunctionalZones.MEETING),
+            modelId == null ? classifier.classify(rooms) : classifier.classify(rooms, modelId));
         server.verify();
     }
 

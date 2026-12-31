@@ -6,6 +6,7 @@ import com.rsdp.officeproduct.importer.config.OfficeMagpie;
 import com.rsdp.officeproduct.importer.config.RequirementsSummaryProperties;
 import com.rsdp.officeproduct.importer.config.SpaceStructureProperties;
 import com.rsdp.officeproduct.importer.service.FloorPlanVisionClient;
+import com.rsdp.officeproduct.importer.service.vision.VisionModel;
 import com.rsdp.officeproduct.importer.config.RenderProperties;
 import com.rsdp.officeproduct.importer.config.VisionProperties;
 import com.rsdp.officeproduct.importer.service.vision.OpenAiVisionModel;
@@ -49,13 +50,20 @@ public final class LocationGatewayCheck {
             var structure = binder.bind("rsdp.space-structure", SpaceStructureProperties.class).get();
             var env = context.getEnvironment();
             var drawing = new FloorPlanVisionClient(new RestTemplate(), vision, json, shared).modelOptions();
+            var layouts = models.layoutReferenceModels();
             String key = image.apiKey();
             if (!"magpie-location".equals(settings.id()) || !"group/office-location".equals(settings.modelName())
                 || !OfficeMagpie.enabled(settings.baseUrl()) || settings.apiKey().isBlank() || key.equals(settings.apiKey())
-                || !models.layoutReferenceModels().isEmpty() || !drawing.models().equals(List.of("qwen4-max"))
-                || !"qwen3-vl-plus".equals(vision.getModel()) || !shared.connection().apiKey().isEmpty()
-                || render.getMinimax().stream().anyMatch(m -> !m.connection().apiKey().isEmpty())) {
-                throw new IllegalStateException("定位、图纸、摆位或直连隔离配置错误");
+                || !layouts.stream().map(VisionModel::id).toList().equals(List.of("gemini-hydrogen", "qwen-vision"))
+                || !layouts.stream().map(m -> m.settings().modelName()).toList().equals(List.of("gemini-4-hydrogen", vision.getModel()))
+                || layouts.stream().anyMatch(m -> !OfficeMagpie.enabled(m.settings().baseUrl()) || !key.equals(m.settings().apiKey()))
+                || !drawing.models().equals(List.of("qwen4-max", "gemini-4-neon", "gpt-6.2-sol", "gpt-6.2-astra"))
+                || !"gpt-6.2-astra".equals(drawing.defaultModel())
+                || !"qwen3-vl-plus".equals(vision.getModel()) || !image.equals(shared.connection())
+                || !render.getMinimax().stream().map(RenderProperties.ModelConfig::getModelName).toList()
+                    .equals(List.of("MiniMax-H3-Image", "MiniMax-H3-Image-Highspeed"))
+                || render.getMinimax().stream().anyMatch(m -> !m.isEnabled() || !image.equals(m.connection()))) {
+                throw new IllegalStateException("测试站定位、图纸、摆位、H3 模型或内网连接配置错误");
             }
             if (key.isBlank() || !OfficeMagpie.enabled(image.baseUrl()) || !OfficeMagpie.enabled(vision.getBaseUrl())
                 || !key.equals(vision.getApiKey()) || !OfficeMagpie.enabled(summary.getBaseUrl())
@@ -70,7 +78,7 @@ public final class LocationGatewayCheck {
             checkCatalog(client, json, settings.apiKey(), Set.of(settings.modelName()));
             checkCatalog(client, json, key, OfficeMagpie.BUSINESS_GROUPS);
             System.out.println("Magpie preflight OK: TLS, isolated location key, "
-                + OfficeMagpie.BUSINESS_GROUPS.size() + " business groups, no direct credentials");
+                + OfficeMagpie.BUSINESS_GROUPS.size() + " business groups, 4 drawing, 2 layout, 5 render models, no direct credentials");
         }
     }
 
