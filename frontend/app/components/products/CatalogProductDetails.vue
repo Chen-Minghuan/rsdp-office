@@ -8,6 +8,11 @@ const props = withDefaults(defineProps<{
   name?: string | null
   subtitle?: string | null
   categoryLabel?: string | null
+  sceneLabel?: string | null
+  styleLabel?: string | null
+  factoryLabel?: string | null
+  leadTimeLabel?: string | null
+  warrantyLabel?: string | null
   productLevel?: string | null
   availableLevels?: ProductGrade[]
   backTo: RouteLocationRaw
@@ -36,6 +41,12 @@ watch([grades, () => props.productLevel], ([list, level]) => {
   }
 }, { immediate: true })
 const extraRenders = ref<RenderGalleryPreviewItem[]>([])
+
+function summaryText(value: string | null | undefined) {
+  if (value === undefined) return '待核'
+  const trimmed = value?.trim()
+  return trimmed ? trimmed : '—'
+}
 
 function onRenderSwatch(payload: { swatchName: string, swatchColor: string }) {
   extraRenders.value = [
@@ -102,12 +113,12 @@ function onRenderSwatch(payload: { swatchName: string, swatchColor: string }) {
             <ProductsCatalogProductMaterialsPlaceholder v-if="showMaterialsPlaceholder" :selected-grade="selectedGrade || undefined" @render-swatch="onRenderSwatch" />
 
             <div class="grid grid-cols-2 gap-x-6 gap-y-1 border-t border-line pt-4 text-xs leading-5 text-muted">
-              <div>品类：<span class="text-ink">{{ categoryLabel || '待核' }}</span></div>
-              <div>场景：<span class="text-ink">待核</span></div>
-              <div>风格：<span class="text-ink">待核</span></div>
-              <div>厂家：<span class="text-ink">待核</span></div>
-              <div>交期/发货时间：<span class="text-ink">待核</span></div>
-              <div>保修：<span class="text-ink">待核</span></div>
+              <div>品类：<span class="text-ink">{{ summaryText(categoryLabel) }}</span></div>
+              <div>场景：<span class="text-ink">{{ summaryText(sceneLabel) }}</span></div>
+              <div>风格：<span class="text-ink">{{ summaryText(styleLabel) }}</span></div>
+              <div>厂家：<span class="text-ink">{{ summaryText(factoryLabel) }}</span></div>
+              <div>交期/发货时间：<span class="text-ink">{{ summaryText(leadTimeLabel) }}</span></div>
+              <div>保修：<span class="text-ink">{{ summaryText(warrantyLabel) }}</span></div>
             </div>
 
             <section class="min-w-0 pt-1" aria-labelledby="catalog-product-info">

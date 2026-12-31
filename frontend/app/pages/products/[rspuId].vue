@@ -16,8 +16,17 @@ const product = ref<ProductDetail | null>(null)
 const selectedVariantId = ref('')
 const userSelectedVariant = ref(false)
 const materialNames = ref(new Map<string, string>())
+const sceneNames = ref(new Map<string, string>())
+const styleNames = ref(new Map<string, string>())
 const productMaterial = computed(() => (product.value?.materialTags ?? [])
   .map(code => materialNames.value.get(code) || code).join('、'))
+const categoryLabel = computed(() => (product.value?.categoryPath ?? []).filter(Boolean).join(' / ') || null)
+const sceneLabel = computed(() => (product.value?.sceneTags ?? [])
+  .map(code => sceneNames.value.get(code) || code).filter(Boolean).join('、') || null)
+const styleLabel = computed(() => (product.value?.styleCodes ?? [])
+  .map(code => styleNames.value.get(code) || code).filter(Boolean).join('、') || null)
+const factoryLabel = computed(() => product.value?.sourceFactoryName?.trim() || product.value?.ownerFactoryCode?.trim() || null)
+const warrantyLabel = computed(() => product.value?.warrantyYears != null ? `${product.value.warrantyYears} 年` : null)
 
 const activeVariantIds = computed(() => new Set((product.value?.variants ?? [])
   .filter(variant => variant.status === 'active')
@@ -121,10 +130,22 @@ async function loadProduct() {
   try {
     product.value = await api.getProduct(rspuId)
     if (!product.value) error.value = '商品不存在或已删除'
-    else if (product.value.materialTags?.length || product.value.variants.some(variant => variant.materialCode && !variant.materialText?.trim())) {
-      void api.listProductMaterials().then(items => {
-        materialNames.value = new Map(items.map(item => [item.dictCode, item.dictName]))
-      }).catch(() => { /* Keep showing the source codes while the dictionary is unavailable. */ })
+    else {
+      if (product.value.materialTags?.length || product.value.variants.some(variant => variant.materialCode && !variant.materialText?.trim())) {
+        void api.listProductMaterials().then(items => {
+          materialNames.value = new Map(items.map(item => [item.dictCode, item.dictName]))
+        }).catch(() => { /* Keep showing the source codes while the dictionary is unavailable. */ })
+      }
+      if (product.value.sceneTags?.length) {
+        void api.listProductScenes().then(items => {
+          sceneNames.value = new Map(items.map(item => [item.dictCode, item.dictName]))
+        }).catch(() => { /* Keep showing the source codes while the dictionary is unavailable. */ })
+      }
+      if (product.value.styleCodes?.length) {
+        void api.listProductStyles().then(items => {
+          styleNames.value = new Map(items.map(item => [item.dictCode, item.dictName]))
+        }).catch(() => { /* Keep showing the source codes while the dictionary is unavailable. */ })
+      }
     }
     const initial = product.value?.variants.find(variant => variant.status === 'active')?.variantId
       || product.value?.variants[0]?.variantId || ''
@@ -174,6 +195,11 @@ onMounted(loadProduct)
   <div class="min-h-full">
   <ProductsCatalogProductDetails :name="product ? product.productName || '未命名商品' : undefined"
     :subtitle="product ? `型号：${product.rspuCode || product.rspuId}` : undefined"
+    :category-label="categoryLabel"
+    :scene-label="sceneLabel"
+    :style-label="styleLabel"
+    :factory-label="factoryLabel"
+    :warranty-label="warrantyLabel"
     :product-level="selectedVariant?.productLevel || product?.productLevel"
     :available-levels="availableLevels"
     :product-ref="product ? { rspuId: product.rspuId, variantId: selectedVariantId, productName: product.productName || '未命名商品', primaryImageUrl: galleryImages[0]?.url || null } : null"

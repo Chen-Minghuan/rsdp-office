@@ -108,6 +108,10 @@ export interface ProductDetail {
   externalCode: string | null
   productName: string | null
   productLevel?: string | null
+  categoryPath?: string[] | null
+  sceneTags?: string[] | null
+  styleCodes?: string[] | null
+  warrantyYears?: number | null
   colorPrimaryName: string | null
   materialTags?: string[]
   description: string | null
