@@ -10,6 +10,7 @@ import com.rsdp.officeproduct.importer.dto.response.ProductDetailDto;
 import com.rsdp.officeproduct.importer.dto.response.ProductListItemDto;
 import com.rsdp.officeproduct.importer.entity.OfficeUser;
 import com.rsdp.officeproduct.importer.mapper.OfficeUserMapper;
+import com.rsdp.officeproduct.importer.office.dto.OfficeFavoriteFolderDto;
 import com.rsdp.officeproduct.importer.office.dto.OfficeProductBundleDtos.FavoriteSave;
 import com.rsdp.officeproduct.importer.office.dto.OfficeProductBundleDtos.Item;
 import com.rsdp.officeproduct.importer.office.dto.OfficeProductBundleDtos.Save;
@@ -30,15 +31,24 @@ import com.rsdp.officeproduct.importer.service.ProductQueryService;
 import com.rsdp.officeproduct.importer.service.CatalogProductFilterService;
 import com.rsdp.officeproduct.importer.service.RsdpCatalogGateway;
 import org.apache.ibatis.session.SqlSession;
+import org.apache.ibatis.session.SqlSessionFactory;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.mybatis.spring.SqlSessionTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -93,6 +103,11 @@ class LocalFavoritePostgresTest {
                 assertEquals(List.of("P-1"), personal.listFavoriteProductIds());
                 assertEquals(List.of("洽谈"), tagService.save("PRODUCT", "P-1", List.of(" 洽谈 ", "洽谈")).tags());
                 assertEquals(List.of("洽谈"), tagService.list().getFirst().tags());
+                String extraFolder = personal.createFolder("分组二").getFolderId();
+                personal.appendProductFolders("P-1", List.of(extraFolder));
+                personal.appendProductFolders("P-1", List.of(extraFolder));
+                assertEquals(2, personal.listFolders("P-1").stream().filter(OfficeFavoriteFolderDto::isSelected).count());
+                assertEquals(List.of("洽谈"), tagService.list().getFirst().tags());
                 var project = new OfficeProjectFavoriteService(currentUser, mock(OfficeProjectAccessService.class),
                     products, session.getMapper(OfficeProjectFavoriteItemMapper.class));
                 assertTrue(project.saveProjectFavorite("PROJECT", "P-1", true).selected());
@@ -106,11 +121,51 @@ class LocalFavoritePostgresTest {
                 verifyWorkspaceCollections(scoped, session, users.selectById("LOCAL-DEV"));
                 verifyRenderClaimAndStateVersion(session.getMapper(OfficeProductBundleMapper.class));
             }
+            verifyConcurrentBundleLimit(scoped, factory.getObject());
         } finally {
             try (var connection = database.getConnection(); var statement = connection.createStatement()) {
                 statement.execute("drop schema " + schema + " cascade");
             }
         }
+    }
+
+    private void verifyConcurrentBundleLimit(DriverManagerDataSource database, SqlSessionFactory factory) throws Exception {
+        var transactions = new TransactionTemplate(new DataSourceTransactionManager(database));
+        var mapper = new SqlSessionTemplate(factory).getMapper(OfficeProductBundleMapper.class);
+        var users = mock(CurrentUserService.class);
+        var owner = new OfficeUser();
+        owner.setUserId("LOCAL-DEV");
+        when(users.currentUser()).thenReturn(owner);
+        var service = new OfficeProductBundleService(mapper, users, mock(OfficeProjectAccessService.class),
+            mock(OfficeFavoriteService.class), mock(OfficeFavoriteTagService.class), mock(OfficeService.class),
+            mock(LocalProductService.class), new ObjectMapper());
+        assertEquals(1, mapper.create(new OfficeProductBundleMapper.Row("LIMIT-EXISTING", "LOCAL-DEV", "组合", 1, "[]")));
+        for (long number = mapper.countForUser("LOCAL-DEV"); number < 9; number++) {
+            mapper.create(new OfficeProductBundleMapper.Row("LIMIT-" + number, "LOCAL-DEV", "组合", 1, "[]"));
+        }
+        var barrier = new CyclicBarrier(2);
+        Callable<Integer> create = () -> {
+            barrier.await(5, TimeUnit.SECONDS);
+            try {
+                transactions.execute(status -> service.save(UUID.randomUUID().toString(), new Save("新组合", 0, List.of())));
+                return 200;
+            } catch (BusinessException failure) {
+                return failure.getCode();
+            }
+        };
+        try (var workers = Executors.newVirtualThreadPerTaskExecutor()) {
+            var first = workers.submit(create);
+            var second = workers.submit(create);
+            assertEquals(Set.of(200, 409), Set.copyOf(List.of(first.get(10, TimeUnit.SECONDS), second.get(10, TimeUnit.SECONDS))));
+        }
+        assertEquals(10, mapper.countForUser("LOCAL-DEV"));
+        assertEquals("改名", transactions.execute(status -> service.save("LIMIT-EXISTING", new Save("改名", 1, List.of()))).name());
+
+        var otherOwner = new OfficeUser();
+        otherOwner.setUserId("OTHER-OWNER");
+        when(users.currentUser()).thenReturn(otherOwner);
+        assertEquals("其他账号组合", transactions.execute(status -> service.save("LIMIT-OTHER",
+            new Save("其他账号组合", 0, List.of()))).name());
     }
 
     private void verifyRenderClaimAndStateVersion(OfficeProductBundleMapper mapper) {

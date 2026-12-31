@@ -1,5 +1,8 @@
 import type { OfficeObject, CartItem } from './office'
 
+export const PRODUCT_BUNDLE_LIMIT = 10
+export const PRODUCT_BUNDLE_LIMIT_MESSAGE = `最多创建${PRODUCT_BUNDLE_LIMIT}个组合`
+
 export type SchemeSlot = 'A' | 'B' | 'C'
 export interface RoomSchemeState {
   activeSlot: SchemeSlot

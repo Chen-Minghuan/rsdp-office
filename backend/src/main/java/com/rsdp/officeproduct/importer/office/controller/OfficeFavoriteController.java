@@ -57,7 +57,8 @@ public class OfficeFavoriteController {
     @PutMapping("/products/{rspuId}")
     public Result<Void> saveProductFolders(@PathVariable String rspuId,
                                            @RequestBody SaveProductFoldersRequest request) {
-        favoriteService.saveProductFolders(rspuId, request.folderIds());
+        if (request.append()) favoriteService.appendProductFolders(rspuId, request.folderIds());
+        else favoriteService.saveProductFolders(rspuId, request.folderIds());
         return Result.ok(null);
     }
 
@@ -87,7 +88,7 @@ public class OfficeFavoriteController {
     public record CreateFolderRequest(String name) {
     }
 
-    public record SaveProductFoldersRequest(List<String> folderIds) {
+    public record SaveProductFoldersRequest(List<String> folderIds, boolean append) {
     }
 
     public record ReorderFoldersRequest(List<String> folderIds) {

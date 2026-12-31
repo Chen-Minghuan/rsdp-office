@@ -3,10 +3,11 @@ import type { CatalogBrowseFacets, CatalogBrowseRow, CatalogProductFilters, Impo
 import type { ProductBundle } from '~/types/productScheme'
 import { catalogSelectionKeyword, matchCatalogCategoryOption, type CatalogSelectionSlot } from '~/utils/catalogSelection'
 import { groupSelectionCandidates, formatScore } from '~/utils/catalogRecommendationSelection'
-import { cloneProductFilters, countProductFilters, emptyProductFilters, FILTER_KEYS } from '~/utils/productFilter'
+import { cloneProductFilters, countProductFilters, emptyProductFilters, FILTER_KEYS, toggleProductFilter } from '~/utils/productFilter'
 import { localProductId } from '~/utils/catalogProductReference'
 import { localCatalogProduct } from '~/utils/localCatalogProduct'
-import { CATALOG_AUTO_PAGE_SIZE, CATALOG_PAGE_SIZE_OPTIONS, catalogPageSizeSelectValue, computeCatalogAutoPageSize } from '~/utils/catalogPageSize'
+import { CATALOG_PAGE_SIZE_CUSTOM, CATALOG_PAGE_SIZE_MAX, CATALOG_PAGE_SIZE_MIN, CATALOG_PAGE_SIZE_OPTIONS, normalizeCatalogPageSize } from '~/utils/catalogPageSize'
+import CatalogFilterGroups from '~/components/products/CatalogFilterGroups.vue'
 
 const api = useOfficeApi()
 const workspace = useWorkspaceStore()
@@ -18,10 +19,7 @@ const catalogFacets = ref<CatalogBrowseFacets | null>(null)
 const facets = computed(() => catalogFacets.value?.advanced ?? null)
 const appliedFilters = ref<CatalogProductFilters>(emptyProductFilters())
 const filtersOpen = ref(false)
-const advancedOpen = ref(false)
-const advancedSaving = ref(false)
-const advancedError = ref('')
-let advancedApplyRequest = 0
+const filterError = ref('')
 const localCategoryLabels = shallowRef(new Map<string, string>())
 const localTotal = ref(0)
 const canManageLocal = ref(false)
@@ -67,17 +65,16 @@ let smartRequest = 0
 const category = ref('')
 const color = ref('')
 const currentPage = ref(1)
-const pageSize = ref(20)
+const pageSize = ref(100)
 type CatalogPageSizeMode = 'auto' | 'manual'
-const pageSizeMode = ref<CatalogPageSizeMode>('auto')
+const pageSizeMode = ref<'manual'>('manual')
 const pageInput = ref(1)
 const pageSizeOptions = CATALOG_PAGE_SIZE_OPTIONS
-const pageSizeSelectValue = computed(() => catalogPageSizeSelectValue(pageSizeMode.value === 'auto', pageSize.value))
-const productGridHost = ref<HTMLElement | null>(null)
+const customPageSizeSelected = ref(false)
+const customPageSizeInput = ref(String(pageSize.value))
+const pageSizeSelectValue = computed(() => customPageSizeSelected.value ? CATALOG_PAGE_SIZE_CUSTOM : String(pageSize.value))
 const catalogSplit = ref<HTMLElement | null>(null)
 const catalogViewportHeight = ref(680)
-let autoPageSizeObserver: ResizeObserver | null = null
-let measuredAutoLayout = ''
 interface CatalogListCache {
   selectionQuery: string
   search: string
@@ -87,8 +84,8 @@ interface CatalogListCache {
   appliedFilters: CatalogProductFilters
   currentPage: number
   pageSize: number
+  // 兼容旧缓存里可能存在的 'auto'，恢复时统一按 manual 处理。
   pageSizeMode: CatalogPageSizeMode
-  measuredAutoLayout: string
   serverProducts: CatalogBrowseRow[]
   resultTotal: number
   catalogTotal: number
@@ -137,7 +134,6 @@ function saveCatalogCache(cache: ReturnType<typeof activeCache>, key: string, se
     currentPage: currentPage.value,
     pageSize: pageSize.value,
     pageSizeMode: pageSizeMode.value,
-    measuredAutoLayout,
     serverProducts: serverProducts.value,
     resultTotal: resultTotal.value,
     catalogTotal: catalogTotal.value,
@@ -163,9 +159,10 @@ function restoreCatalogCache() {
   if (!selectionActive.value) category.value = cached.category
   color.value = cached.color
   appliedFilters.value = cloneProductFilters(cached.appliedFilters)
-  pageSizeMode.value = cached.pageSizeMode ?? 'auto'
-  measuredAutoLayout = cached.measuredAutoLayout ?? ''
-  pageSize.value = cached.pageSize
+  pageSizeMode.value = 'manual'
+  pageSize.value = normalizeCatalogPageSize(cached.pageSize)
+  customPageSizeSelected.value = !(pageSizeOptions as readonly number[]).includes(pageSize.value)
+  customPageSizeInput.value = String(pageSize.value)
   currentPage.value = cached.currentPage
   pageInput.value = cached.currentPage
   serverProducts.value = cached.serverProducts
@@ -247,7 +244,7 @@ const {
   side: 'left',
   width: filterWidth,
   panel: filterPanel,
-  minWidth: () => advancedOpen.value ? 320 : 180,
+  minWidth: 180,
   maxWidth: filterWidthLimit,
 })
 const {
@@ -294,10 +291,6 @@ const selectionUnavailable = computed(() => selectionRequested.value
   && (!selectionActive.value || !!selectionLoadError.value || (selectionReady.value && !selectionActiveSlot.value)))
 const recommendationView = computed(() => selectionActive.value && catalogMode.value === 'recommendation' && !selectionUnavailable.value)
 
-function addToBundle(product: ImportedProduct) {
-  void bundlePanel.value?.addProduct(product)
-  revealCollection()
-}
 let favoriteIdsRequest = 0
 let favoriteStateVersion = 0
 let projectFavoriteIdsRequest = 0
@@ -655,11 +648,8 @@ watch(storageScope, scope => {
   projectFavoriteIdsRequest++
   favoriteStateVersion++
   projectFavoriteStateVersion++
-  advancedApplyRequest++
   filtersOpen.value = false
-  advancedOpen.value = false
-  advancedSaving.value = false
-  advancedError.value = ''
+  filterError.value = ''
   favoriteProductIds.value = new Set()
   projectFavoriteProductIds.value = new Set()
   favoriteStatusError.value = null
@@ -710,72 +700,34 @@ watch(storageScope, scope => {
   catalogStatusReady.value = false
   if (scope !== 'anonymous') void loadCatalogContext()
 })
-function updateAutoPageSize() {
-  // 筛选抽屉临时缩窄列表，打开和取消时保持原分页。
-  if (pageSizeMode.value !== 'auto' || filtersOpen.value || advancedOpen.value || selectionRecommendationMode.value || !catalogStatusReady.value) return
-  const grid = productGridHost.value?.querySelector<HTMLElement>('.catalog-grid')
-  const firstCard = grid?.querySelector<HTMLElement>('li')
-  if (!grid || !firstCard) return
-  const gridBounds = grid.getBoundingClientRect()
-  const scroll = productGridHost.value?.closest<HTMLElement>('.catalog-product-scroll')
-  // 外框包含滚动条；垂直容量只在窗口高度变化时重算，搜索提示引起的内容高度变化不重复请求。
-  const layoutWidth = scroll?.getBoundingClientRect().width ?? gridBounds.width
-  const layout = `${Math.round(layoutWidth)}:${window.innerHeight}`
-  if (layout === measuredAutoLayout) return
-  const columns = getComputedStyle(grid).gridTemplateColumns.split(' ').filter(Boolean).length
-  const rowGap = Number.parseFloat(getComputedStyle(grid).rowGap) || 0
-  const cardHeight = firstCard.getBoundingClientRect().height
-  if (!columns || !cardHeight) return
-  const pagination = productGridHost.value?.closest('section')?.querySelector<HTMLElement>('[aria-label="商品分页"]')
-  const footerHeight = pagination?.getBoundingClientRect().height || 56
-  const gridTop = gridBounds.top
-  const viewportAvailable = scroll?.clientHeight || window.innerHeight - gridTop - footerHeight - 12
-  const next = computeCatalogAutoPageSize({
-    columns, cardHeight, rowGap, availableHeight: viewportAvailable,
-  })
-  measuredAutoLayout = layout
-  const cached = activeCache()[activeCacheKey()]
-  if (cached && cached.selectionQuery === currentSelectionQuery()) cached.measuredAutoLayout = layout
-  if (pageSize.value !== next) pageSize.value = next
-}
-
-function scheduleAutoPageSize() {
-  void nextTick(() => requestAnimationFrame(updateAutoPageSize))
-}
-
 function changePageSize(event: Event) {
   const value = (event.target as HTMLSelectElement).value
-  const auto = value === CATALOG_AUTO_PAGE_SIZE
-  pageSizeMode.value = auto ? 'auto' : 'manual'
-  // 切换模式后条数可能相同，未发起列表请求时也要记住用户的选择。
-  const cached = activeCache()[activeCacheKey()]
-  if (cached && cached.selectionQuery === currentSelectionQuery()) cached.pageSizeMode = pageSizeMode.value
-  if (auto) {
-    measuredAutoLayout = ''
-    scheduleAutoPageSize()
-  } else pageSize.value = Number(value)
+  if (value === CATALOG_PAGE_SIZE_CUSTOM) {
+    // 选中自定义先展开输入框，等回车或失焦再应用数值。
+    customPageSizeSelected.value = true
+    customPageSizeInput.value = String(pageSize.value)
+    return
+  }
+  customPageSizeSelected.value = false
+  pageSize.value = normalizeCatalogPageSize(value)
 }
 
-function observeAutoPageSizeTargets() {
-  if (!autoPageSizeObserver) return
-  autoPageSizeObserver.disconnect()
-  if (productGridHost.value) autoPageSizeObserver.observe(productGridHost.value)
-  if (collectionPanel.value) autoPageSizeObserver.observe(collectionPanel.value)
-  scheduleAutoPageSize()
+function applyCustomPageSize() {
+  if (!customPageSizeSelected.value) return
+  const next = normalizeCatalogPageSize(customPageSizeInput.value)
+  customPageSizeInput.value = String(next)
+  pageSize.value = next
 }
-watch([productGridHost, collectionPanel], observeAutoPageSizeTargets)
+
+watch(pageSize, value => { customPageSizeInput.value = String(value) })
+
 onMounted(() => {
   window.addEventListener('resize', handleCatalogResize)
-  autoPageSizeObserver = new ResizeObserver(handleCatalogResize)
   updateCatalogViewportHeight()
-  observeAutoPageSizeTargets()
-  scheduleAutoPageSize()
 })
 onBeforeUnmount(() => {
   stopCollectionResize()
   window.removeEventListener('resize', handleCatalogResize)
-  autoPageSizeObserver?.disconnect()
-  autoPageSizeObserver = null
   listRequest++; facetRequest++; statusRequest++; refreshStatusRequest++; smartRequest++; selectionRequest++
 })
 
@@ -830,7 +782,7 @@ async function loadProducts(options: { silent?: boolean, candidateFilters?: Cata
     resultTotal.value = result.total
     catalogTotal.value = result.catalogTotal
     appliedFilters.value = cloneProductFilters(filters)
-    advancedError.value = ''
+    filterError.value = ''
     localTotal.value = result.localTotal
     canManageLocal.value = result.canManageLocal
     sharedUnavailable.value = result.sharedUnavailable
@@ -860,16 +812,21 @@ async function loadProducts(options: { silent?: boolean, candidateFilters?: Cata
       return
     }
     if (silent) return
-    if (isCandidate) advancedError.value = message
+    if (isCandidate) filterError.value = message
     else listError.value = message
   } finally {
     if (!silent && request === listRequest) isLoading.value = false
-    if (request === listRequest) scheduleAutoPageSize()
+    if (request === listRequest) pendingCandidateFilters = null
   }
 }
 
+/** 连续点击多个 chip 时以最新候选条件为基准累加，响应成功后再写回 appliedFilters。 */
+let pendingCandidateFilters: CatalogProductFilters | null = null
+
 async function changeFilters(next: CatalogProductFilters) {
   exitRecommendationMode()
+  filterError.value = ''
+  pendingCandidateFilters = next
   const generation = sessionGeneration.value
   const cacheKey = activeCacheKey()
   pageInput.value = 1
@@ -885,65 +842,60 @@ async function changeFilters(next: CatalogProductFilters) {
   return loadProducts({ candidateFilters: next })
 }
 
+function baseCandidateFilters() {
+  return pendingCandidateFilters ?? appliedFilters.value
+}
+
+function onToggleFilter(key: keyof CatalogProductFilters, code: string) {
+  void changeFilters(toggleProductFilter(baseCandidateFilters(), key, code))
+}
+
+function onClearFilterGroups(keys: Array<keyof CatalogProductFilters>) {
+  const next = cloneProductFilters(baseCandidateFilters())
+  for (const key of keys) next[key] = []
+  void changeFilters(next)
+}
+
+function onSelectCategory(value: string) {
+  category.value = value
+  submitBrowseFilters()
+}
+
+function onSelectColor(value: string) {
+  color.value = value
+  submitBrowseFilters()
+}
+
+/** 颜色材质整组清空：快捷颜色与公共材质一次请求同时清掉，避免两次列表请求。 */
+function onClearColorMaterial() {
+  const next = cloneProductFilters(baseCandidateFilters())
+  const hasMaterials = next.materials.length > 0
+  next.materials = []
+  if (!hasMaterials) {
+    onSelectColor('')
+    return
+  }
+  color.value = ''
+  syncBrowseFilters()
+  void changeFilters(next)
+}
+
 function removeFilterChip(chip: { key: string, code: string }) {
-  const next = cloneProductFilters(appliedFilters.value)
+  const next = cloneProductFilters(baseCandidateFilters())
   const values = next[chip.key as keyof CatalogProductFilters] as Array<string | number>
   const index = values.findIndex(item => String(item) === chip.code)
   if (index >= 0) values.splice(index, 1)
   void changeFilters(next)
 }
 
-async function applyAdvancedFilters(candidate: CatalogProductFilters) {
-  const request = ++advancedApplyRequest
-  advancedSaving.value = true
-  advancedError.value = ''
-  try {
-    await changeFilters(candidate)
-  } finally {
-    if (request === advancedApplyRequest) advancedSaving.value = false
-  }
-}
-
 function toggleFilters() {
   filtersOpen.value = !filtersOpen.value
-  if (!filtersOpen.value) scheduleAutoPageSize()
 }
 
-function openAdvancedFilters() {
-  advancedError.value = ''
-  advancedOpen.value = !advancedOpen.value
-}
-
-const filtersForm = ref<HTMLElement | null>(null)
-const drawerTop = ref(0)
-
-function measureDrawerTop() {
-  if (window.innerWidth <= 640) {
-    drawerTop.value = 0
-    return
-  }
-  if (filtersForm.value) drawerTop.value = Math.round(filtersForm.value.getBoundingClientRect().top)
-}
-
-watch(advancedOpen, (open) => {
-  if (open) {
-    nextTick(measureDrawerTop)
-    window.addEventListener('resize', measureDrawerTop)
-  } else {
-    window.removeEventListener('resize', measureDrawerTop)
-    scheduleAutoPageSize()
-  }
-})
-
-watch([advancedOpen, catalogStatusReady, currentFacetKey], ([open, ready]) => {
-  if (open && ready) void loadFacets()
-})
-
-watch(appliedFilters, () => {
-  if (advancedOpen.value) nextTick(measureDrawerTop)
-})
-
-onBeforeUnmount(() => window.removeEventListener('resize', measureDrawerTop))
+// 平铺筛选在公共库状态就绪后即加载选项，搜索关键词变化时同步刷新。
+watch([catalogStatusReady, currentFacetKey], ([ready]) => {
+  if (ready) void loadFacets()
+}, { immediate: true })
 
 function currentFacetKey() {
   return JSON.stringify([storageScope.value, localOnly.value, effectiveKeyword.value])
@@ -991,7 +943,7 @@ function invalidateFacets({ preserveCategory = false } = {}) {
   facetRequest++
   loadingFacetKey = null
   loadedFacetKey = null
-  catalogFacets.value = null
+  // 保留已有 facets 避免左栏在刷新期间闪空；loadFacets 期间由 CatalogFilterGroups 显示轻量“更新中”提示。
   facetError.value = ''
   facetLoading.value = false
   if (!preserveCategory) category.value = ''
@@ -1073,6 +1025,7 @@ async function toggleWorkspaceSharedCatalog() {
 
 async function resetFilters() {
   exitRecommendationMode()
+  filterError.value = ''
   const generation = sessionGeneration.value
   const cache = activeCache()
   const cacheKey = activeCacheKey()
@@ -1211,24 +1164,33 @@ function handleCatalogResize() {
   updateCatalogViewportHeight()
   if (window.innerWidth <= 1024) stopCollectionResize()
   else setComboPanelHeight(comboPanelHeight.value)
-  scheduleAutoPageSize()
 }
+
+// catalogSplit 位于 catalogStatusReady 的 v-else 分支内：挂载首帧（含从其他页面 SPA 返回）常为未渲染状态，
+// 提示区与上下文提示异步出现也会改变 split 顶部偏移。改为响应式在 DOM 更新后重算，避免一直停留在默认 680px。
+watch([
+  catalogSplit,
+  catalogStatusReady,
+  localOnly,
+  actionError,
+  actionMessage,
+  selectionRecommendationMode,
+  selectionReady,
+  selectionUnavailable,
+  selectionCategoryFallback,
+  sharedUnavailable,
+  isLoading,
+  listError,
+  favoriteStatusError,
+  projectFavoriteStatusError,
+  () => catalogStatus.value?.dealer,
+], () => {
+  void nextTick(updateCatalogViewportHeight)
+}, { flush: 'post' })
 
 function handleCollectionChanged() {
   reloadCollection()
   void bundlePanel.value?.reloadBundles()
-}
-
-function revealCollection() {
-  nextTick(() => {
-    const panel = collectionPanel.value
-    if (!panel) return
-    if (window.innerWidth <= 1024) {
-      const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-      panel.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'start' })
-    }
-    panel.focus({ preventScroll: true })
-  })
 }
 
 function startCollectionResize(event: PointerEvent) {
@@ -1250,7 +1212,6 @@ function stopCollectionResize(event?: PointerEvent) {
   if (!current || (event && current.pointerId !== event.pointerId)) return
   collectionResize = null
   if (current.separator.hasPointerCapture(current.pointerId)) current.separator.releasePointerCapture(current.pointerId)
-  scheduleAutoPageSize()
 }
 
 function onCollectionSeparatorKeydown(event: KeyboardEvent) {
@@ -1262,7 +1223,6 @@ function onCollectionSeparatorKeydown(event: KeyboardEvent) {
   if (next === undefined) return
   event.preventDefault()
   setComboPanelHeight(next)
-  scheduleAutoPageSize()
 }
 
 function togglePersonalFavorite(product: ImportedProduct, anchor: HTMLElement) {
@@ -1280,7 +1240,7 @@ async function saveProductToPersonalGroup(folderId: string) {
   personalPickerSaving.value = true
   actionError.value = null
   try {
-    await api.saveProductFavoriteFolders(product.rspuId, [folderId])
+    await api.appendProductFavoriteFolder(product.rspuId, folderId)
     if (generation !== sessionGeneration.value) return
     favoriteSaved({ rspuId: product.rspuId, folderIds: [folderId] })
     personalGroupPicker.value?.close()
@@ -1446,7 +1406,7 @@ onMounted(() => {
         没有匹配到「{{ selectionCategoryFallback }}」对应的商品品类，已显示当前可浏览的商品。可手动选择分类或搜索商品。
       </p>
       <p v-if="sharedUnavailable && !listError && !isLoading && !selectionRecommendationMode" role="status" class="text-xs text-amber-800">
-        公共库暂时无法加载，当前显示本地商品。
+        公共库暂时无法加载。<template v-if="serverProducts.length">当前显示本地商品。</template>
       </p>
     </div>
 
@@ -1456,9 +1416,9 @@ onMounted(() => {
       <AppIcon name="chevronDown" size="3.5" class="ml-auto transition-transform" :class="{ 'rotate-180': filtersOpen }" />
     </button>
 
-    <div ref="catalogSplit" class="catalog-split" :class="{ 'advanced-open': advancedOpen }" :inert="collectionCenterOpen" :style="{ '--filter-width': `${filterWidth}px`, '--collection-width': `${collectionWidth}px`, '--catalog-height': `${catalogViewportHeight}px` }">
+    <div ref="catalogSplit" class="catalog-split" :inert="collectionCenterOpen" :style="{ '--filter-width': `${filterWidth}px`, '--collection-width': `${collectionWidth}px`, '--catalog-height': `${catalogViewportHeight}px` }">
       <aside id="catalog-filter-column" ref="filterPanel" class="catalog-filter-column" :class="{ 'is-open': filtersOpen }" aria-label="搜索与筛选">
-        <form ref="filtersForm" class="catalog-filters grid items-end gap-2.5 border-b-[3px] border-accent pb-3" aria-label="商品筛选" @submit.prevent="submitSearch">
+        <form class="catalog-filters grid items-end gap-2.5 border-b-[3px] border-accent pb-3" aria-label="商品筛选" @submit.prevent="submitSearch">
           <div class="filter-search grid min-w-0 gap-1">
             <div class="flex flex-wrap items-center justify-between gap-x-2 text-xs font-medium text-neutral-700">
               <label :for="descriptionMode ? 'catalog-description' : 'catalog-keyword'">{{ descriptionMode ? '商品描述' : '搜索商品' }}<span v-if="!descriptionMode && catalogStatus?.effectiveVisible" class="text-muted">（本地及公共库）</span></label>
@@ -1487,23 +1447,8 @@ onMounted(() => {
                 :disabled="descriptionMode && (!description.trim() || smartPending)">搜索</button>
             </div>
           </div>
-          <label class="grid min-w-0 gap-1 text-xs font-medium text-neutral-700">
-            产品分类
-            <select v-model="category" aria-label="筛选产品分类" class="min-w-0 border border-neutral-300 bg-white px-2 py-2.5 text-sm" @focus="loadFacets" @pointerenter="loadFacets" @change="submitBrowseFilters" :disabled="!selectionRecommendationMode && (!statsAvailable || !catalogTotal)">
-              <option value="">全部分类</option>
-              <option v-for="value in categories" :key="value.value" :value="value.value">{{ value.label }}</option>
-            </select>
-          </label>
-          <label class="grid min-w-0 gap-1 text-xs font-medium text-neutral-700">
-            商品颜色
-            <select v-model="color" aria-label="筛选商品颜色" @change="submitBrowseFilters" class="min-w-0 border border-neutral-300 bg-white px-2 py-2.5 text-sm" @focus="loadFacets" @pointerenter="loadFacets" :disabled="!selectionRecommendationMode && (!statsAvailable || !catalogTotal)">
-              <option value="">全部颜色</option>
-              <option v-for="value in colors" :key="value" :value="value">{{ value }}</option>
-            </select>
-          </label>
           <div class="flex flex-wrap items-center gap-2">
-            <button type="button" class="border border-accent bg-white px-3 py-2.5 text-sm font-semibold text-accent-ink hover:bg-cream" @click="openAdvancedFilters">全部筛选<span v-if="advancedCount" class="ml-1 rounded-full bg-accent px-1.5 text-xs font-bold text-white">{{ advancedCount }}</span></button>
-            <button type="button" class="border border-neutral-300 p-2.5 text-neutral-600 hover:bg-neutral-100 disabled:opacity-50" aria-label="刷新商品列表" :disabled="selectionRecommendationMode ? selectionLoading : isLoading" @click="refreshCatalog"><AppIcon name="reset" size="4" :class="{ 'animate-spin': selectionRecommendationMode ? selectionLoading : isLoading }" /></button>
+            <button type="button" class="border border-neutral-300 p-2 text-neutral-600 hover:bg-neutral-100 disabled:opacity-50" aria-label="刷新商品列表" title="刷新商品列表" :disabled="selectionRecommendationMode ? selectionLoading : isLoading" @click="refreshCatalog"><AppIcon name="reset" size="4" :class="{ 'animate-spin': selectionRecommendationMode ? selectionLoading : isLoading }" /></button>
             <button v-if="filtersApplied" type="button" class="px-1 text-xs font-semibold text-accent-ink hover:underline" @click="resetFilters">清空条件</button>
           </div>
         </form>
@@ -1523,9 +1468,16 @@ onMounted(() => {
           <button type="button" class="text-xs font-semibold text-accent-ink hover:underline" @click="changeFilters(emptyProductFilters())">清空全部</button>
         </div>
 
-        <p v-if="facetError && (!advancedOpen || facets)" class="py-2 text-xs text-red-700" role="status">
-          {{ facetError }} <button type="button" class="underline" @click="loadFacets">重试</button>
+        <p v-if="facetError" class="py-2 text-xs text-red-700" role="status">
+          {{ facetError }} <button type="button" class="underline" @click="loadFacets(true)">重试</button>
         </p>
+        <p v-if="filterError" role="alert" class="py-2 text-xs text-red-700">{{ filterError }}</p>
+
+        <CatalogFilterGroups :filters="appliedFilters" :facets="facets" :categories="categories" :category="category"
+          :category-disabled="!selectionRecommendationMode && (!statsAvailable || !catalogTotal)"
+          :color-options="colors" :color="color" :color-disabled="!selectionRecommendationMode && (!statsAvailable || !catalogTotal)"
+          :disabled="localOnly" :loading="facetLoading" @toggle="onToggleFilter" @clear-group="onClearFilterGroups"
+          @select-category="onSelectCategory" @select-color="onSelectColor" @clear-color-material="onClearColorMaterial" @clear-all="resetFilters" />
       </aside>
 
       <div v-if="canResizeFilter" data-testid="catalog-filter-resize-handle" class="catalog-width-resize-handle catalog-filter-resize-handle"
@@ -1567,7 +1519,7 @@ onMounted(() => {
               :project-available="!!workspace.currentProjectId"
               :bundle-available="bundlesAvailable"
               :link-query="catalogCardLinkQuery"
-              @personal="togglePersonalFavorite(group.product, $event)" @project="toggleProjectFavorite(group.product, $event)" @bundle="addToBundle(group.product)">
+              @personal="togglePersonalFavorite(group.product, $event)" @project="toggleProjectFavorite(group.product, $event)">
               <template #details>
                 <div class="space-y-1 text-[11px] leading-4">
                   <p class="font-semibold text-bronze">
@@ -1610,7 +1562,7 @@ onMounted(() => {
           <div class="text-center"><h2 class="mb-2 text-base font-bold">没有找到匹配的商品</h2><p class="mb-4 text-sm text-muted">{{ smartSearch ? '试试其他描述或参考图，或调整筛选条件。' : '试试其他关键词，或调整筛选条件。' }}</p><button type="button" class="rounded-lg bg-cream px-4 py-2 text-sm font-semibold text-bronze-dark" @click="resetFilters">清空筛选</button></div>
         </div>
 
-        <div v-else ref="productGridHost">
+        <div v-else>
           <ProductCatalogGrid>
             <ProductCatalogCard v-for="product in pageProducts" :key="product.rspuId" :product="product"
               :personal-favorite="favoriteProductIds.has(product.rspuId)"
@@ -1618,7 +1570,7 @@ onMounted(() => {
               :project-available="!!workspace.currentProjectId"
               :bundle-available="bundlesAvailable"
               :link-query="catalogCardLinkQuery"
-              @personal="togglePersonalFavorite(product, $event)" @project="toggleProjectFavorite(product, $event)" @bundle="addToBundle(product)"
+              @personal="togglePersonalFavorite(product, $event)" @project="toggleProjectFavorite(product, $event)"
             />
           </ProductCatalogGrid>
         </div>
@@ -1634,9 +1586,15 @@ onMounted(() => {
               <label class="flex items-center gap-2 text-xs text-muted">
                 每页显示
                 <select :value="pageSizeSelectValue" aria-label="每页显示数量" class="rounded-lg border border-line bg-white px-2.5 py-2 text-xs font-medium text-ink outline-bronze" @change="changePageSize">
-                  <option :value="CATALOG_AUTO_PAGE_SIZE">{{ pageSizeMode === 'auto' ? `${pageSize} 条（自动）` : '自动' }}</option>
                   <option v-for="size in pageSizeOptions" :key="size" :value="String(size)">{{ size }} 条</option>
+                  <option :value="CATALOG_PAGE_SIZE_CUSTOM">自定义</option>
                 </select>
+              </label>
+              <label v-if="customPageSizeSelected" class="flex items-center gap-1 text-xs text-muted">
+                <input v-model="customPageSizeInput" type="number" :min="CATALOG_PAGE_SIZE_MIN" :max="CATALOG_PAGE_SIZE_MAX"
+                  aria-label="自定义每页数量" class="h-9 w-20 rounded-lg border border-line bg-white px-2 text-center text-xs text-ink outline-bronze"
+                  @keydown.enter.prevent="applyCustomPageSize" @blur="applyCustomPageSize">
+                <span>条</span>
               </label>
 
               <nav class="flex min-w-0 max-w-full items-center gap-1 overflow-x-auto" aria-label="商品列表页码">
@@ -1661,10 +1619,6 @@ onMounted(() => {
         </div>
         </template>
       </section>
-      <ProductAdvancedFilterDialog :open="advancedOpen" :filters="appliedFilters" :facets="facets"
-        :top="drawerTop"
-        :saving="advancedSaving" :error="advancedError" :loading="facetLoading && !facets" :facet-error="!facets ? facetError : ''"
-        @confirm="applyAdvancedFilters" @cancel="advancedOpen = false" @retry="loadFacets" />
       <aside :id="collectionId" ref="collectionPanel" class="catalog-collections"
         :style="{ '--combo-height': `${comboPanelHeight}px` }" aria-label="产品库收藏" tabindex="-1">
         <div v-if="canResizeCollection" data-testid="combo-panel-resize-handle" class="catalog-width-resize-handle catalog-collection-resize-handle"
@@ -1759,7 +1713,6 @@ onMounted(() => {
 .mobile-filter-toggle { display: none; }
 
 .catalog-split { display: grid; grid-template-columns: var(--filter-width, 220px) minmax(0, 1fr) var(--collection-width, 280px); align-items: stretch; gap: 18px; height: var(--catalog-height, calc(100dvh - 150px)); min-width: 0; min-height: 0; }
-.catalog-split.advanced-open .catalog-filter-column { visibility: hidden; }
 .catalog-filter-column { display: flex; grid-row: 1; grid-column: 1; height: 100%; min-height: 0; min-width: 0; flex-direction: column; gap: 12px; align-self: stretch; overflow-y: auto; padding-right: 6px; scrollbar-color: #d2d2d7 transparent; scrollbar-width: thin; }
 .catalog-width-resize-handle { z-index: 25; width: 12px; cursor: col-resize; touch-action: none; outline: none; }
 .catalog-filter-resize-handle { position: relative; grid-row: 1; grid-column: 1; height: 100%; justify-self: end; margin-right: -6px; }
@@ -1785,24 +1738,15 @@ onMounted(() => {
 .catalog-favorites-panel { min-height: 120px; flex: 1; overflow: hidden; }
 .catalog-favorites-center-overlay { position: absolute; z-index: 80; inset: 0; min-width: 0; min-height: 0; overflow: hidden; background: #fff; }
 
-@media (min-width: 1025px) {
-  .catalog-split.advanced-open :deep(.advanced-filter-dialog) {
-    z-index: 20;
-    grid-row: 1;
-    grid-column: 1;
-    width: 100%;
-  }
-}
-
 @media (max-width: 1240px) and (min-width: 1025px) {
   .products-page-body { padding: 12px 14px 18px; }
-  .catalog-split, .catalog-split.advanced-open { gap: 14px; }
+  .catalog-split { gap: 14px; }
 }
 
 @media (max-width: 1024px) {
   .products-page { height: auto; min-height: 100%; }
   .products-page-body { flex: none; min-height: 100%; padding: 12px 14px 26px; }
-  .catalog-split, .catalog-split.advanced-open { display: flex; height: auto; flex: none; flex-direction: column; align-items: stretch; gap: 14px; }
+  .catalog-split { display: flex; height: auto; flex: none; flex-direction: column; align-items: stretch; gap: 14px; }
   .catalog-filter-column { position: static; width: 100%; height: auto; max-height: none; flex: none; align-self: stretch; overflow: visible; padding-right: 0; }
   .catalog-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .filter-search { grid-column: 1 / -1; }

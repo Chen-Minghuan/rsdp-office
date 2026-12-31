@@ -110,14 +110,6 @@ function toSpecification(variant: LocalProductDetail['variants'][number] | undef
   }
 }
 
-const selectionHint = computed(() => {
-  if (!selectionActive.value) return ''
-  if (selection.loading.value) return '正在读取框式推荐，匹配当前家具的适配规格…'
-  if (selection.error.value) return selection.error.value
-  if (!matchedCandidates.value.length) return '框式推荐未匹配到本商品规格，仍可在上方选择在售规格提交系统核验。'
-  return ''
-})
-
 async function loadProduct() {
   const request = ++productRequest
   isLoading.value = true
@@ -162,11 +154,6 @@ function onSelectVariant(localId: string) {
   selectedVariantId.value = localId
 }
 
-function onSelectMatchedVariant(localId: string) {
-  if (selecting.value) return
-  onSelectVariant(localId)
-}
-
 /** 把推荐候选里的 variantId（OFFICE-LOCAL-<id> 或原始 id）剥回本地 variant.id。 */
 function localVariantIdOf(candidate: { product: { id: string; variantId?: string } }) {
   const raw = candidate.product.variantId || candidate.product.id || ''
@@ -207,62 +194,41 @@ onBeforeUnmount(() => { productRequest++ })
 
 <template>
   <div class="min-h-full">
-    <ProductsCatalogProductDetails :name="detail?.product.name" :back-to="backTo" :images="images" :back-label="adminView ? '返回商品管理' : undefined"
+    <ProductsCatalogProductDetails :name="detail?.product.name"
+      :subtitle="detail ? `型号：${detail.product.factoryModel}` : undefined"
+      :category-label="categoryName || detail?.product.categoryCode || null"
+      :factory-label="detail?.product.factoryCode?.trim() || null"
+      :product-level="detail?.product.productLevel"
+      :product-ref="!adminView && detail ? { rspuId: localRspuReference, variantId: selectedVariantId, productName: detail.product.name, primaryImageUrl: images[0]?.url || null } : null"
+      :back-to="backTo" :images="images" :back-label="adminView ? '返回商品管理' : undefined"
       :loading="isLoading" :error="error" @retry="loadProduct">
+      <template #default>
+        <ProductsCatalogProductSpecifications :selected-id="selectedVariantId" :variants="specifications"
+          editorial
+          :selection-disabled="selecting" :always-show-select="selectionActive" @update:selected-id="onSelectVariant" />
+      </template>
       <template #badges>
-        <span v-if="detail" class="border border-accent-line bg-accent-tint px-2 py-1 text-xs font-semibold text-accent-ink">本地商品</span>
-        <span v-if="selectionActive && matchedCandidates.length" class="border border-bronze bg-bronze/10 px-2 py-1 text-xs font-semibold text-bronze" data-testid="catalog-selection-badge">
+        <span v-if="detail" class="border border-accent-line bg-accent-tint px-2 py-0.5 text-xs font-semibold text-accent-ink">本地商品</span>
+        <span v-if="selectionActive && matchedCandidates.length" class="border border-bronze bg-bronze/10 px-2 py-0.5 text-xs font-semibold text-bronze" data-testid="catalog-selection-badge">
           已适配 {{ matchedCandidates.length }} 个规格
         </span>
       </template>
       <template #actions>
         <NuxtLink v-if="!adminView && detail?.canWrite === true" :to="{ path: '/products/local', query: { edit: detail.product.id } }"
-          class="inline-flex min-h-10 shrink-0 items-center gap-2 bg-accent-ink px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-accent">
-          <AppIcon name="pencil" size="4" aria-hidden="true" />编辑商品
+          class="inline-flex min-h-8 shrink-0 items-center gap-1.5 bg-accent-ink px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-accent">
+          <AppIcon name="pencil" size="3.5" aria-hidden="true" />编辑商品
         </NuxtLink>
       </template>
       <template v-if="detail" #facts>
-        <div class="min-w-0">
-          <dt class="text-xs text-muted">厂内型号</dt>
-          <dd class="mt-1 break-words text-sm font-semibold tabular-nums">{{ detail.product.factoryModel }}</dd>
+        <div class="grid grid-cols-2 gap-x-6">
+          <div>商品编码：<span class="text-ink tabular-nums">{{ detail.product.factoryModel || '待核' }}</span></div>
+          <div>外部编码：<span class="text-ink">—</span></div>
         </div>
-        <div class="min-w-0">
-          <dt class="text-xs text-muted">产品分类</dt>
-          <dd class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 break-words text-sm font-semibold">
-            <span>{{ categoryName || detail.product.categoryCode }}</span>
-            <span v-if="categoryName" class="bg-bg px-1.5 py-0.5 text-xs font-medium text-muted">{{ detail.product.categoryCode }}</span>
-          </dd>
-        </div>
+        <div>材质：<span class="text-ink">{{ selectedVariant?.material || '待核' }}</span></div>
+        <div>颜色：<span class="text-ink">{{ selectedVariant?.color || '—' }}</span></div>
+        <div>定制尺寸：<span class="text-ink">待核</span></div>
+        <div>定制材料/面料：<span class="text-ink">待核（视厂家或款式是否支持来料加工）</span></div>
       </template>
-      <ProductsCatalogProductSpecifications :selected-id="selectedVariantId" :variants="specifications"
-        :selection-disabled="selecting" :always-show-select="selectionActive" @update:selected-id="onSelectVariant" />
-      <section v-if="selectionActive" class="border border-line bg-white p-4 sm:p-5" aria-labelledby="catalog-selection-matches">
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <h2 id="catalog-selection-matches" class="text-base font-semibold">适配当前家具的规格</h2>
-          <span v-if="matchedCandidates.length" class="text-xs text-muted">共 {{ matchedCandidates.length }} 条</span>
-        </div>
-        <p v-if="selectionHint" class="mt-3 text-xs" :class="selection.error.value ? 'text-red-700' : 'text-muted'">{{ selectionHint }}</p>
-        <ul v-else class="mt-3 space-y-2" data-testid="catalog-matched-variants">
-          <li v-for="candidate in matchedCandidates" :key="candidate.product.id">
-            <button type="button"
-              class="flex w-full items-center justify-between gap-3 border px-3 py-2 text-left text-xs transition"
-              :class="localVariantIdOf(candidate) === selectedVariantId ? 'border-bronze bg-bronze/5' : 'border-line bg-white hover:bg-bg'"
-              :disabled="selecting"
-              :data-testid="`catalog-matched-variant-${localVariantIdOf(candidate)}`"
-              @click="onSelectMatchedVariant(localVariantIdOf(candidate))">
-              <span class="min-w-0">
-                <span class="block truncate text-sm font-semibold text-ink">{{ candidate.product.variant || candidate.product.variantId || candidate.product.id }}</span>
-                <span class="mt-0.5 block text-muted">{{ candidate.product.widthMm }}×{{ candidate.product.depthMm }}mm<span v-if="candidate.rotationDeg"> · 需旋转 90°</span></span>
-                <span class="mt-0.5 block text-muted">{{ candidate.matchReason || '同品类' }}</span>
-              </span>
-              <span class="flex-none text-right">
-                <span class="block text-sm font-bold text-bronze">适配度 {{ candidate.relevanceScore == null ? '—' : Number(candidate.relevanceScore.toFixed(2)) }}</span>
-                <span class="block text-muted">{{ Math.floor(candidate.fitRatio * 100) }}% 贴合</span>
-              </span>
-            </button>
-          </li>
-        </ul>
-      </section>
       <template v-if="detail?.canWrite === true && detail.product.shelfStatus === 'off'" #more>
         <div class="flex justify-end border-t border-line pt-4">
           <button type="button" :disabled="deleting"

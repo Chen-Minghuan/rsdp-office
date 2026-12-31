@@ -16,6 +16,12 @@ public interface OfficeProductBundleMapper {
         """)
     List<Row> list(@Param("userId") String userId);
 
+    @Select("SELECT pg_advisory_xact_lock(hashtextextended('office-product-bundles:' || #{userId}, 0))::text")
+    String lockCreation(@Param("userId") String userId);
+
+    @Select("SELECT count(*) FROM office_product_bundle WHERE user_id=#{userId}")
+    long countForUser(@Param("userId") String userId);
+
     @Select("""
         SELECT bundle_id, user_id, name, revision, items_json::text AS items_json
         FROM office_product_bundle WHERE bundle_id=#{bundleId} AND user_id=#{userId}

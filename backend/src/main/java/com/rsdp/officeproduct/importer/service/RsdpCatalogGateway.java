@@ -70,6 +70,7 @@ public class RsdpCatalogGateway {
 
     /** 排版选品目录缓存（30s，按 viewMode 区分）：选品面板高频打开，避免每次都全量回源主项目。 */
     private static final long OFFICE_PRODUCTS_CACHE_TTL_MS = 30_000;
+    static final Duration BROWSE_SNAPSHOT_MAX_AGE = Duration.ofMinutes(2);
     private final Map<String, CacheEntry> officeProductsCache = new ConcurrentHashMap<>();
     private final Map<String, CompletableFuture<CacheEntry>> officeProductsInFlight = new ConcurrentHashMap<>();
     private final Map<String, FilterSnapshotEntry> filterSnapshotCache = new ConcurrentHashMap<>();
@@ -453,6 +454,7 @@ public class RsdpCatalogGateway {
             dto.setRspuId(product.getRspuId());
             dto.setVariantId(v.path("variantId").asText());
             dto.setName(product.getProductName());
+            dto.setProductLevel(product.getProductLevel());
             dto.setColorPrimaryName(product.getColorPrimaryName());
             dto.setCategoryPath(product.getCategoryPath());
             dto.setFurnitureTags(product.getFurnitureTags());
@@ -600,23 +602,43 @@ public class RsdpCatalogGateway {
     }
 
     public List<CatalogFilterProduct> listFilterProducts(String viewMode, boolean refresh) {
-        if ("none".equals(viewMode)) return List.of();
-        FilterSnapshotEntry cached = freshFilterSnapshot(viewMode);
-        if (!refresh && cached != null) return cached.rows();
+        return filterSnapshot(viewMode, refresh, Long.MAX_VALUE).rows();
+    }
+
+    public List<CatalogFilterProduct> listFilterProductsForBrowse(String viewMode) {
+        long maxAge = BROWSE_SNAPSHOT_MAX_AGE.toMillis();
+        var snapshot = filterSnapshot(viewMode, false, maxAge);
+        if (System.currentTimeMillis() - snapshot.fetchedAt() >= maxAge) {
+            throw new BusinessException("公共库暂时无法加载");
+        }
+        return snapshot.rows();
+    }
+
+    private FilterSnapshotEntry filterSnapshot(String viewMode, boolean refresh, long maxAge) {
+        if ("none".equals(viewMode)) return new FilterSnapshotEntry(List.of(), System.currentTimeMillis());
+        FilterSnapshotEntry cached = filterSnapshotCache.get(viewMode);
+        if (!refresh && cached != null) {
+            long age = System.currentTimeMillis() - cached.fetchedAt();
+            if (age < OFFICE_PRODUCTS_CACHE_TTL_MS) return cached;
+            if (age < maxAge) {
+                triggerBackgroundFilterRefresh(viewMode);
+                return cached;
+            }
+        }
 
         var nextRefresh = new CompletableFuture<FilterSnapshotEntry>();
         var activeRefresh = filterSnapshotInFlight.putIfAbsent(viewMode, nextRefresh);
         if (activeRefresh != null) return joinFilterSnapshot(activeRefresh);
         try {
-            if (!refresh) cached = freshFilterSnapshot(viewMode);
-            if (refresh || cached == null) {
-                // Browsing includes off-shelf products; the design recommendation catalog stays active-only.
-                cached = new FilterSnapshotEntry(List.copyOf(loadFilterSnapshot(readProducts(viewMode, false, null))),
-                    System.currentTimeMillis());
-                filterSnapshotCache.put(viewMode, cached);
+            // A previous refresh may have finished between checking the cache and taking ownership.
+            cached = freshFilterSnapshot(viewMode);
+            if (!refresh && cached != null) {
+                nextRefresh.complete(cached);
+                return cached;
             }
-            nextRefresh.complete(cached);
-            return cached.rows();
+            FilterSnapshotEntry rebuilt = rebuildFilterSnapshot(viewMode);
+            nextRefresh.complete(rebuilt);
+            return rebuilt;
         } catch (RuntimeException | Error failure) {
             nextRefresh.completeExceptionally(failure);
             throw failure;
@@ -625,15 +647,50 @@ public class RsdpCatalogGateway {
         }
     }
 
+    /** 当前筛选快照的抓取时间（毫秒），供上层派生结果缓存判断快照是否更新。 */
+    public long filterSnapshotFetchedAt(String viewMode) {
+        FilterSnapshotEntry cached = filterSnapshotCache.get(viewMode);
+        return cached == null ? 0L : cached.fetchedAt();
+    }
+
+    private void triggerBackgroundFilterRefresh(String viewMode) {
+        var nextRefresh = new CompletableFuture<FilterSnapshotEntry>();
+        if (filterSnapshotInFlight.putIfAbsent(viewMode, nextRefresh) != null) return;
+        Thread.startVirtualThread(() -> {
+            try {
+                nextRefresh.complete(rebuildFilterSnapshot(viewMode));
+            } catch (RuntimeException | Error failure) {
+                // 失败只记录日志并保留旧快照（rebuild 成功后才写入缓存），下一个过期请求会再次尝试。
+                log.warn("商品筛选快照后台刷新失败，继续使用旧快照: viewMode={}, 原因={}", viewMode, failure.toString());
+                nextRefresh.completeExceptionally(failure);
+            } finally {
+                filterSnapshotInFlight.remove(viewMode, nextRefresh);
+            }
+        });
+    }
+
+    private FilterSnapshotEntry rebuildFilterSnapshot(String viewMode) {
+        long startedAt = System.currentTimeMillis();
+        // Browsing includes off-shelf products; the design recommendation catalog stays active-only.
+        List<CatalogFilterProduct> rows = List.copyOf(loadFilterSnapshot(readProducts(viewMode, false, null)));
+        var entry = new FilterSnapshotEntry(rows, startedAt);
+        // 并发刷新时只允许较新启动的刷新覆盖缓存，避免慢的后台结果覆盖刚完成的显式刷新。
+        filterSnapshotCache.compute(viewMode, (key, existing) ->
+            existing == null || existing.fetchedAt() <= startedAt ? entry : existing);
+        log.info("商品筛选快照重建完成: viewMode={}, 商品数={}, 耗时={}ms",
+            viewMode, rows.size(), System.currentTimeMillis() - startedAt);
+        return entry;
+    }
+
     private FilterSnapshotEntry freshFilterSnapshot(String viewMode) {
         FilterSnapshotEntry cached = filterSnapshotCache.get(viewMode);
         return cached != null && System.currentTimeMillis() - cached.fetchedAt() < OFFICE_PRODUCTS_CACHE_TTL_MS
             ? cached : null;
     }
 
-    private List<CatalogFilterProduct> joinFilterSnapshot(CompletableFuture<FilterSnapshotEntry> refresh) {
+    private FilterSnapshotEntry joinFilterSnapshot(CompletableFuture<FilterSnapshotEntry> refresh) {
         try {
-            return refresh.join().rows();
+            return refresh.join();
         } catch (CompletionException failure) {
             if (failure.getCause() instanceof RuntimeException cause) throw cause;
             if (failure.getCause() instanceof Error cause) throw cause;
@@ -819,6 +876,11 @@ public class RsdpCatalogGateway {
         dto.setExternalCode(textOrNull(rspu, "externalCode"));
         dto.setProductName(textOrNull(rspu, "productName"));
         dto.setProductLevel(textOrNull(rspu, "productLevel"));
+        dto.setCategoryPath(textValues(embeddedJson(rspu.path("categoryPath"))));
+        dto.setSceneTags(textValues(embeddedJson(rspu.path("sceneTags"))).stream().distinct().toList());
+        dto.setStyleCodes(textValues(embeddedJson(detail.path("styleCodes"))).stream().distinct().toList());
+        JsonNode warranty = rspu.path("warrantyYears");
+        dto.setWarrantyYears(warranty.isIntegralNumber() ? warranty.asInt() : null);
         dto.setSourceChannel(textOrNull(rspu, "sourceChannel"));
         dto.setSourceFactoryName(textOrNull(detail, "sourceFactoryName"));
         if (rspu.path("ownerVerified").asBoolean()) {

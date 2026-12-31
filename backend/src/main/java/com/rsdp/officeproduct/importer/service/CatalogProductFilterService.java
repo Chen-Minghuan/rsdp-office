@@ -25,16 +25,33 @@ public class CatalogProductFilterService {
     private static final Map<String, String> LEVEL_LABELS = Map.of(
         "S", "S级", "A", "A级", "B", "B级", "C", "C级");
     private static final List<String> SPACE_ORDER = List.of("STAFF", "MANAGER", "SENIOR_MANAGER", "PRESIDENT",
-        "MEETING", "NEGOTIATION", "RECEPTION", "PANTRY");
+        "MEETING", "NEGOTIATION", "RECEPTION", "PANTRY", "LIVING", "DINING", "STUDY", "BEDROOM",
+        "COMMERCIAL", "MEDICAL", "VILLA", "SPECIAL");
     private static final Map<String, String> SPACE_LABELS = Map.ofEntries(
         Map.entry("STAFF", "职员空间"), Map.entry("MANAGER", "主管空间"),
         Map.entry("SENIOR_MANAGER", "高管空间"), Map.entry("PRESIDENT", "总裁空间"),
         Map.entry("MEETING", "会议空间"), Map.entry("NEGOTIATION", "洽谈空间"),
         Map.entry("RECEPTION", "接待空间"), Map.entry("PANTRY", "茶水空间"),
+        Map.entry("LIVING", "客厅"), Map.entry("DINING", "餐厅"),
+        Map.entry("STUDY", "书房"), Map.entry("BEDROOM", "卧室"),
+        Map.entry("COMMERCIAL", "商业空间"), Map.entry("MEDICAL", "医疗空间"),
+        Map.entry("VILLA", "别墅豪宅"), Map.entry("SPECIAL", "特殊功能空间"),
         Map.entry("UNSPECIFIED", "未标注"));
-    private static final List<String> PRODUCT_TYPE_ORDER = List.of("DESK", "CABINET", "CHAIR", "SOFA");
-    private static final Map<String, String> PRODUCT_TYPE_LABELS = Map.of(
-        "DESK", "桌类", "CABINET", "柜类", "CHAIR", "椅类", "SOFA", "沙发类", "UNCLASSIFIED", "未归类");
+    private static final List<String> PRODUCT_TYPE_ORDER = List.of("DESK", "CABINET", "CHAIR", "SOFA",
+        "FILE_CABINET", "COUNTER", "COFFEE_TABLE", "BED");
+    private static final Map<String, String> PRODUCT_TYPE_LABELS = Map.ofEntries(
+        Map.entry("DESK", "桌类"), Map.entry("CABINET", "柜类"),
+        Map.entry("CHAIR", "椅子"), Map.entry("SOFA", "沙发"),
+        Map.entry("FILE_CABINET", "文件柜"), Map.entry("COUNTER", "台柜"),
+        Map.entry("COFFEE_TABLE", "茶几边几"), Map.entry("BED", "床"),
+        Map.entry("UNCLASSIFIED", "未归类"));
+    private static final List<String> FEATURE_ORDER = ProductFilterSupport.FEATURE_CODES;
+    private static final Map<String, String> FEATURE_LABELS = Map.ofEntries(
+        Map.entry("CABLE_HOLE", "带穿线孔"), Map.entry("UPHOLSTERED_SEAT", "软包坐卧"),
+        Map.entry("NAP", "可午休"), Map.entry("TABLE_TOP", "桌几台面"),
+        Map.entry("LEISURE", "休闲放松"), Map.entry("MODULAR", "模块组合"),
+        Map.entry("TUCK_UNDER_DESK", "可推入桌底"), Map.entry("FOLDABLE", "可折叠伸缩"),
+        Map.entry("SPACE_SAVING", "省空间"));
     private static final List<String> LEG_ORDER = List.of("STEEL", "SUPPORT_CABINET");
     private static final Map<String, String> LEG_LABELS = Map.of(
         "STEEL", "钢脚", "SUPPORT_CABINET", "支撑柜", "UNSPECIFIED", "未标注");
@@ -113,8 +130,14 @@ public class CatalogProductFilterService {
         Set<String> materials = new LinkedHashSet<>();
         Map<String, Long> materialCounts = new LinkedHashMap<>();
         Map<String, Long> widthRangeCounts = new LinkedHashMap<>();
+        Map<String, Long> featureCounts = new LinkedHashMap<>();
         for (Row row : base) {
             row.attributes().widthRanges().forEach(code -> widthRangeCounts.merge(code, 1L, Long::sum));
+            row.attributes().derivedMaterials().forEach(material -> {
+                materials.add(material);
+                materialCounts.merge(material, 1L, Long::sum);
+            });
+            row.attributes().features().forEach(feature -> featureCounts.merge(feature, 1L, Long::sum));
             for (ProductFilterSupport.Source.Variant variant : row.attributes().variants()) {
                 if (variant.materialText() != null && !variant.materialText().isBlank()) {
                     materials.add(variant.materialText());
@@ -140,6 +163,7 @@ public class CatalogProductFilterService {
         groups.put("widthRanges", fixedOptions(WIDTH_RANGE_ORDER, WIDTH_RANGE_LABELS, widthRangeCounts));
         groups.put("legTypes", fixedOptions(LEG_ORDER, LEG_LABELS, legCounts));
         groups.put("storageTypes", fixedOptions(STORAGE_ORDER, STORAGE_LABELS, storageCounts));
+        groups.put("features", fixedOptions(FEATURE_ORDER, FEATURE_LABELS, featureCounts));
         return new CatalogFacetsDto(groups);
     }
 

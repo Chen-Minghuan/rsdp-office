@@ -93,6 +93,24 @@ try {
   }
   const productsLink = nav.getByRole('link', { name: '产品库', exact: true })
   assert.equal(await productsLink.getAttribute('aria-current'), 'page', '产品库页应高亮产品库入口')
+  const readUnderline = link => link.evaluate(element => {
+    const style = getComputedStyle(element, '::after')
+    const probe = document.createElement('span')
+    probe.style.color = getComputedStyle(document.documentElement).getPropertyValue('--color-accent').trim()
+    document.body.append(probe)
+    const accentColor = getComputedStyle(probe).color
+    probe.remove()
+    return { content: style.content, height: style.height, backgroundColor: style.backgroundColor, accentColor }
+  })
+  const activeUnderline = await readUnderline(productsLink)
+  assert.notEqual(activeUnderline.content, 'none', '选中导航项应生成 ::after 下划线')
+  assert.notEqual(activeUnderline.content, 'normal', '选中导航项 ::after 应设置 content')
+  assert.equal(activeUnderline.height, '2px', '选中导航项下划线高度应为 2px')
+  assert.equal(activeUnderline.backgroundColor, activeUnderline.accentColor, '选中导航项下划线颜色应为 accent 紫')
+  for (const label of labels.filter(label => label !== '产品库')) {
+    const inactiveUnderline = await readUnderline(nav.getByRole('link', { name: label, exact: true }))
+    assert.equal(inactiveUnderline.content, 'none', `未选中导航项「${label}」不应有 ::after 下划线`)
+  }
   const topbar = page.getByTestId('workspace-topbar')
   const productCanvas = nav.getByRole('link', { name: '产品画布', exact: true })
   assert.equal(await productCanvas.locator('svg').count(), 1)

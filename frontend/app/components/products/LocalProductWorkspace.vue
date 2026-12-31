@@ -4,6 +4,7 @@ import { withApiBase } from '~/utils/apiBase'
 import { createUuid } from '~/utils/uuid'
 import { splitWorkbookProducts, workbookPreviewPageSize, workbookSize } from '~/utils/localProductImport'
 import { localReferencePrice } from '~/utils/localReferencePrice'
+import { PRODUCT_GRADE_ORDER, parseProductLevels, serializeProductLevels, type ProductGrade } from '~/utils/productLevels'
 
 const api = useOfficeApi()
 const { storageScope, user, sessionGeneration, sessionChangePending } = useAuth()
@@ -57,6 +58,15 @@ const checkingListSession = ref(false)
 const listActionsPaused = computed(() => checkingListSession.value || sessionChangePending.value)
 const notice = ref('')
 const form = ref<LocalProductInput | null>(null)
+const selectedProductLevels = computed(() => parseProductLevels(form.value?.productLevel))
+function toggleProductLevel(grade: ProductGrade) {
+  if (!form.value) return
+  const current = selectedProductLevels.value
+  const next = current.includes(grade)
+    ? current.filter(item => item !== grade)
+    : [...current, grade]
+  form.value.productLevel = serializeProductLevels(next)
+}
 const categories = ref<{ dictCode: string, dictName: string }[]>([])
 const preview = ref<Awaited<ReturnType<typeof api.previewLocalProductWorkbook>> | null>(null)
 const workbookName = ref('')
@@ -440,9 +450,9 @@ async function openProduct(id?: string) {
         error.value = '当前账号没有商品编辑权限'
         return
       }
-      form.value = { ...detail.product, variants: detail.variants, images: detail.images }
+      form.value = { ...detail.product, productLevel: detail.product.productLevel ?? '', variants: detail.variants, images: detail.images }
     } else {
-      form.value = { name: '', categoryCode: '', factoryModel: '', variants: [emptyVariant()], images: [] }
+      form.value = { name: '', categoryCode: '', factoryModel: '', productLevel: '', variants: [emptyVariant()], images: [] }
     }
     mode.value = 'edit'
   } catch (cause) {
@@ -773,6 +783,22 @@ async function importTemplate() {
             <label class="space-y-1 text-sm"><span>商品名称</span><input v-model.trim="form.name" :class="control" required maxlength="200"></label>
             <ProductsCategoryField v-model="form.categoryCode" :categories="categories" required />
             <label class="space-y-1 text-sm"><span>厂内型号</span><input v-model.trim="form.factoryModel" :class="control" required maxlength="64"></label>
+            <div class="space-y-1 text-sm">
+              <span>商品等级</span>
+              <div class="flex min-h-10 items-center gap-1.5" role="group" aria-label="商品等级">
+                <button
+                  v-for="grade in PRODUCT_GRADE_ORDER"
+                  :key="grade"
+                  type="button"
+                  class="min-w-12 border px-3 py-1.5 text-xs font-semibold transition"
+                  :class="selectedProductLevels.includes(grade) ? 'border-accent bg-accent text-white' : 'border-line bg-white text-ink hover:bg-bg'"
+                  :aria-pressed="selectedProductLevels.includes(grade)"
+                  @click="toggleProductLevel(grade)"
+                >
+                  {{ grade }}级
+                </button>
+              </div>
+            </div>
           </div>
 
           <section class="space-y-3">

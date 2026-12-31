@@ -77,6 +77,7 @@ try {
   let onRecommendationStarted = () => {}
   const candidate = { product, tier: 'CLOSE', fitRatio: 0.98, relevanceScore: 98, rotationDeg: 0, remainingWidthMm: 0, remainingDepthMm: 0, matchReason: '同品类四脚结构' }
   let saved
+  const savedBundles = []
   let selectionRequest
   let recommendationRequests = 0
   let canvasWrites = 0
@@ -88,6 +89,17 @@ try {
     const request = route.request()
     const path = new URL(request.url()).pathname
     const respond = (data, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify({ code: status, message: '成功', data }) })
+    if (path === '/api/v1/products/capabilities') return respond({ managed: false })
+    if (path === '/api/v1/office/product-bundles' && request.method() === 'GET') return respond(savedBundles)
+    if (/^\/api\/v1\/office\/product-bundles\/[^/]+$/.test(path) && request.method() === 'PUT') {
+      const body = request.postDataJSON()
+      const bundle = { bundleId: path.split('/').at(-1), name: body.name, revision: (body.revision || 0) + 1,
+        items: (body.items || []).map(item => ({ ...item, name: product.name, variant: '胡桃木色' })) }
+      const bundleIndex = savedBundles.findIndex(row => row.bundleId === bundle.bundleId)
+      if (bundleIndex >= 0) savedBundles[bundleIndex] = bundle
+      else savedBundles.push(bundle)
+      return respond(bundle)
+    }
     if (path === '/api/v1/images/expired' || path === '/api/v1/office/local-products/images/expired') {
       expiredImageRequests++
       return route.fulfill({ json: { code: 404, message: '图片不存在', data: null } })
@@ -226,6 +238,30 @@ try {
     return respond([])
   })
 
+  // 加入组合只保留拖拽路径：优先用 Playwright 原生 dragTo 拖到组合卡 drop 区；若 HTML5 原生拖拽不生效，
+  // 在同一个 DataTransfer 上依次派发 dragstart / dragover / drop（补 dragend），让卡片 dragProduct 与面板 onDrop 按真实事件协作。
+  async function dragProductCardToCombo(cardSelector, targetSelector, waitAdded) {
+    try {
+      await page.locator(cardSelector).dragTo(page.locator(targetSelector), { timeout: 8000 })
+      await waitAdded({ timeout: 4000 })
+      return
+    } catch {
+      // 原生拖拽未完成，回退到共享 DataTransfer 的 HTML5 拖拽事件序列，不直接调用组件方法。
+    }
+    await page.evaluate(({ source, target }) => {
+      const card = document.querySelector(source)
+      const dropZone = document.querySelector(target)
+      if (!card || !dropZone) throw new Error('拖拽商品卡片或目标组合卡不存在')
+      const dataTransfer = new DataTransfer()
+      card.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer }))
+      if (!dataTransfer.getData('application/x-rsdp-product')) throw new Error('卡片 dragstart 未写入商品 ID')
+      dropZone.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer }))
+      dropZone.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer }))
+      card.dispatchEvent(new DragEvent('dragend', { bubbles: true, cancelable: true, dataTransfer }))
+    }, { source: cardSelector, target: targetSelector })
+    await waitAdded({ timeout: 10000 })
+  }
+
   // 直接打开商品库：没有选品上下文，底部栏不应出现。
   await page.goto(`${baseUrl}/products`, { waitUntil: 'networkidle' })
   assert.equal(await page.getByTestId('catalog-selection-tray').count(), 0, '直接进入商品库不显示底部选品栏')
@@ -310,33 +346,43 @@ try {
   assert.match(await page.getByTestId('catalog-selection-hint').textContent(), /四脚访客椅/)
   await page.waitForFunction(() => /候选 1 个商品 · 匹配规格 1 条/.test(document.querySelector('[data-testid="catalog-selection-hint"]')?.textContent || ''))
   assert.match(await page.getByTestId('catalog-selection-hint').textContent(), /候选 1 个商品 · 匹配规格 1 条/)
-  // 选品上下文里搜索框、分类、颜色、高级筛选、组合、收藏入口都要保留，且推荐模式下立即可用（不能灰掉）。
+  // 选品上下文里搜索框、商品分类 chip、快捷颜色 chip、分组筛选、组合、收藏入口都要保留，且推荐模式下立即可用（不能灰掉）。
+  const filterGroups = page.locator('.catalog-filter-groups')
+  const groupSectionKeys = { '产品等级': 'levels', '商品分类': 'category' }
+  const groupSection = label => filterGroups.getByTestId(`filter-group-${groupSectionKeys[label] || label}`)
+  const categoryGroup = groupSection('商品分类')
+  const categoryChip = value => categoryGroup.locator(`[data-testid="filter-chip-category"][data-value="shared:${value}"]`)
+  const quickColorList = page.getByTestId('filter-colors')
+  const quickColorChip = value => quickColorList.locator(`[data-testid="filter-chip-color"][data-value="${value}"]`)
   const initialSearch = page.getByRole('searchbox', { name: '搜索商品名称或编码' })
-  const initialCategory = page.getByRole('combobox', { name: '筛选产品分类' })
-  const initialColor = page.getByRole('combobox', { name: '筛选商品颜色' })
   await initialSearch.waitFor()
-  await initialCategory.waitFor()
-  await initialColor.waitFor()
+  await categoryChip('椅类').waitFor()
+  await quickColorChip('胡桃木色').waitFor()
   assert.equal(await initialSearch.isDisabled(), false, '推荐模式下搜索框立即可用')
-  assert.equal(await initialCategory.isDisabled(), false, '推荐模式下分类筛选立即可用')
-  assert.equal(await initialColor.isDisabled(), false, '推荐模式下颜色筛选立即可用')
+  assert.equal(await categoryChip('椅类').isDisabled(), false, '推荐模式下商品分类 chip 立即可用')
+  assert.equal(await quickColorChip('胡桃木色').isDisabled(), false, '推荐模式下快捷颜色 chip 立即可用')
+  assert.equal(await page.getByRole('button', { name: /^全部筛选/ }).count(), 0, '抽屉入口已移除，平铺分组常驻')
+
+  // 平铺 facets 在 reload 后自动加载：用 gate 挂起首请求验证加载中不误报等级组，再失败并手动重试。
   let releaseFacets
   facetsGate = new Promise(resolve => { releaseFacets = resolve })
   pauseNextFacets = true
   failNextFacets = true
   const facetsLoad = page.waitForRequest(req => new URL(req.url()).pathname === '/api/v1/products/browse/facets')
-  await page.getByRole('button', { name: '全部筛选', exact: true }).click()
-  const filterDialog = page.getByRole('dialog', { name: '全部筛选' })
-  await filterDialog.getByText('正在加载筛选选项…').waitFor()
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  await filterGroups.getByText('正在加载筛选选项…').waitFor()
   await facetsLoad
-  assert.equal(await filterDialog.getByText('当前范围内没有可用的产品等级选项。').count(), 0, '请求未完成时不得误报没有等级选项')
+  assert.equal(await groupSection('产品等级').count(), 0, 'facets 请求未完成时不得渲染等级组或误报没有等级选项')
   releaseFacets()
-  await filterDialog.getByRole('alert').waitFor()
-  await filterDialog.getByRole('button', { name: '重试' }).click()
-  await filterDialog.getByRole('button', { name: 'A级', exact: true }).waitFor()
-  await filterDialog.getByRole('button', { name: '关闭全部筛选' }).click()
+  const retryFacets = page.locator('#catalog-filter-column').getByRole('button', { name: '重试', exact: true })
+  await retryFacets.waitFor()
+  await page.locator('#catalog-filter-column').getByText('分类和颜色暂时无法加载，请重试。').waitFor()
+  assert.equal(await groupSection('产品等级').count(), 0)
+  await retryFacets.click()
+  await groupSection('产品等级').locator('[data-testid="filter-chip-levels"][data-value="A"]').waitFor()
+  assert.equal(await page.locator('#catalog-filter-column').getByText('分类和颜色暂时无法加载，请重试。').count(), 0)
   await page.getByTestId('catalog-selection-hint').waitFor()
-  await page.waitForFunction(() => !!document.querySelector('select[aria-label="筛选产品分类"] option[value="shared:椅类"]'))
+  await categoryChip('椅类').waitFor()
   await page.getByRole('switch', { name: '公共库' }).waitFor()
   await page.getByTestId('product-card-WG-1938').waitFor()
   assert.equal(await page.getByRole('combobox', { name: '筛选商品状态' }).count(), 0)
@@ -354,9 +400,25 @@ try {
   await page.getByTestId('personal-group-picker').waitFor()
   assert.equal(await favoriteDialog.count(), 0, '新增个人收藏先就近选择分组')
   await page.keyboard.press('Escape')
-  await recommendationCard.getByRole('button', { name: /加入组合/ }).click()
-  await page.getByRole('dialog', { name: '命名组合' }).waitFor()
+  assert.equal(await recommendationCard.getByRole('button', { name: /加入组合/ }).count(), 0, '卡片底部加入组合按钮已移除')
+  // ProductComboPanel 的 drop 处理不变：拖入已有组合卡直接入组（不弹命名弹窗）。
+  // 命名弹窗改由面板创建入口验证并 Escape 关闭；随后建组合、拖入推荐商品卡验证真实拖拽入组流程。
+  const comboPanel = page.getByTestId('combo-panel')
+  await comboPanel.getByRole('button', { name: '创建新的组合' }).click()
+  const comboNameDialog = page.getByRole('dialog', { name: '命名组合' })
+  await comboNameDialog.waitFor()
   await page.keyboard.press('Escape')
+  await comboNameDialog.waitFor({ state: 'hidden' })
+  await comboPanel.getByRole('button', { name: '创建新的组合' }).click()
+  await comboNameDialog.getByRole('textbox', { name: '组合名称' }).fill('访客椅搭配组合')
+  await comboNameDialog.getByRole('button', { name: '确认', exact: true }).click()
+  await comboNameDialog.waitFor({ state: 'hidden' })
+  const firstComboCard = comboPanel.getByTestId('combo-card').first()
+  await firstComboCard.waitFor()
+  await page.waitForFunction(() => document.querySelector('[data-testid="product-card-WG-1938"]')?.getAttribute('draggable') === 'true')
+  await dragProductCardToCombo('[data-testid="product-card-WG-1938"]', '[data-testid="combo-panel"] [data-testid="combo-card"]',
+    opts => firstComboCard.getByRole('link', { name: `查看${product.name}详情` }).waitFor(opts))
+  assert.equal(savedBundles.at(-1).items[0].rspuId, 'WG-1938')
 
   // 用户退出推荐视图后回到普通商品库（保留 selectFor 上下文，卡片仍能进入详情选品）。
   await page.getByTestId('catalog-selection-exit').click()
@@ -364,7 +426,7 @@ try {
   await page.getByTestId('catalog-selection-context').waitFor()
   assert.match(await page.getByTestId('catalog-selection-context').textContent(), /四脚访客椅/)
   await page.getByTestId('product-card-WG-1938').waitFor()
-  await page.getByRole('combobox', { name: '筛选产品分类' }).selectOption('shared:椅类')
+  await categoryChip('椅类').click()
   const writesBeforeDetail = canvasWrites
   rejectCanvasWrites = true
   await page.getByTestId('product-card-WG-1938').getByRole('link').click()
@@ -373,7 +435,7 @@ try {
   await page.getByRole('link', { name: '返回商品库', exact: true }).first().click()
   await page.getByTestId('product-card-WG-1938').waitFor()
   await page.getByTestId('catalog-selection-context').waitFor()
-  await page.waitForFunction(() => document.querySelector('select[aria-label="筛选产品分类"]')?.value === 'shared:椅类')
+  await page.waitForFunction(() => document.querySelector('[data-testid="filter-chip-category"][aria-pressed="true"]')?.textContent?.trim() === '椅类')
   assert.equal(new URL(page.url()).searchParams.get('targetIds'), 'C1,C2')
   assert.equal(await page.getByTestId('catalog-selection-hint').count(), 0)
   rejectCanvasWrites = false
@@ -390,7 +452,7 @@ try {
   const deskSearch = page.getByRole('searchbox', { name: '搜索商品名称或编码' })
   await page.getByText(localDesk.name, { exact: true }).first().waitFor()
   await page.getByTestId('product-card-STAFF-D').waitFor()
-  assert.equal(await page.getByRole('combobox', { name: '筛选产品分类' }).inputValue(), '')
+  assert.equal(await categoryGroup.locator('[data-testid="filter-chip-category"][aria-pressed="true"]').count(), 0)
   assert.equal(await deskSearch.inputValue(), '职员桌')
   assert.equal(await page.getByTestId('catalog-selection-category-fallback').count(), 0)
   assert.equal(await page.getByTestId('product-card-WG-1938').count(), 0)
@@ -426,7 +488,7 @@ try {
   await page.getByTestId('product-card-EXEC-D').waitFor()
   await page.getByText(localExecutiveDesk.name, { exact: true }).waitFor()
   assert.equal(await deskSearch.inputValue(), '高管桌')
-  assert.equal(await page.getByRole('combobox', { name: '筛选产品分类' }).inputValue(), '')
+  assert.equal(await categoryGroup.locator('[data-testid="filter-chip-category"][aria-pressed="true"]').count(), 0)
   assert.equal(await page.getByTestId('catalog-selection-category-fallback').count(), 0)
   assert.equal(await page.getByTestId('product-card-WG-1938').count(), 0)
   const legacyExecutive = new URL(page.url())
@@ -444,10 +506,7 @@ try {
   const legacyMeeting = new URL(page.url())
   legacyMeeting.searchParams.set('category', '会议与洽谈')
   await page.goto(legacyMeeting.href, { waitUntil: 'networkidle' })
-  await page.waitForFunction(() => {
-    const select = document.querySelector('select[aria-label="筛选产品分类"]')
-    return select instanceof HTMLSelectElement && select.value === 'shared:家具 / 桌子'
-  })
+  await page.waitForFunction(() => document.querySelector('[data-testid="filter-chip-category"][aria-pressed="true"]')?.textContent?.trim() === '家具 / 桌子')
   assert.equal(await page.getByTestId('catalog-selection-category-fallback').count(), 0)
 
   // 没有对应品类的槽位不拿家具名当搜索词，保留当前可浏览商品。
@@ -459,7 +518,7 @@ try {
   await page.getByTestId('catalog-selection-category-fallback').waitFor()
   assert.match(await page.getByTestId('catalog-selection-category-fallback').textContent(), /前台工位/)
   assert.equal(await page.getByRole('searchbox', { name: '搜索商品名称或编码' }).inputValue(), '')
-  assert.equal(await page.getByRole('combobox', { name: '筛选产品分类' }).inputValue(), '')
+  assert.equal(await categoryGroup.locator('[data-testid="filter-chip-category"][aria-pressed="true"]').count(), 0)
   await page.getByTestId('product-card-WG-1938').waitFor()
 
   // 分类未匹配只降级一次；刷新进入该上下文后，搜索 facets 也不能清空用户关键词。
@@ -988,7 +1047,8 @@ try {
   assert.equal(await searchbox.inputValue(), '黑色办公椅')
 
   // 普通浏览中切换过分类后，再次点击底部槽位仍能正常回到框式推荐视图。
-  await page.getByRole('combobox', { name: '筛选产品分类' }).selectOption('shared:椅类')
+  await categoryChip('椅类').click()
+  await page.waitForFunction(() => document.querySelector('[data-testid="filter-chip-category"][aria-pressed="true"]')?.textContent?.trim() === '椅类')
   await page.getByTestId('catalog-selection-slot-C1').click()
   await page.getByTestId('product-card-WG-1938').waitFor()
   await loadedHint.waitFor()

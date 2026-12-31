@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { PRODUCT_BUNDLE_LIMIT, PRODUCT_BUNDLE_LIMIT_MESSAGE } from '~/types/productScheme'
 import type { BundleDisplayItem, ProductBundle, ProductBundleFavoriteScope, ProductBundleRender } from '~/types/productScheme'
 import type { ImportedProduct } from '~/types/imported-products'
 import type { RenderModelOption } from '~/types/renderPreview'
@@ -433,8 +434,8 @@ async function saveBundleToProject(projectId: string) {
 }
 
 async function duplicateBundle(bundle: ProductBundle) {
-  if (bundles.value.length >= 10) {
-    panelError.value = '最多创建10个组合'
+  if (bundles.value.length >= PRODUCT_BUNDLE_LIMIT) {
+    panelError.value = PRODUCT_BUNDLE_LIMIT_MESSAGE
     return
   }
   if (copyingIds.value.has(bundle.bundleId)) return
@@ -495,6 +496,10 @@ const editingBundle = ref<ProductBundle | null>(null)
 const pendingProduct = ref<ImportedProduct | null>(null)
 
 function openNameDialog(bundle: ProductBundle | null) {
+  if (!bundle && bundles.value.length >= PRODUCT_BUNDLE_LIMIT) {
+    panelError.value = PRODUCT_BUNDLE_LIMIT_MESSAGE
+    return
+  }
   editingBundle.value = bundle
   nameInput.value = bundle?.name ?? ''
   nameError.value = ''
@@ -503,6 +508,10 @@ function openNameDialog(bundle: ProductBundle | null) {
 
 async function confirmName() {
   if (nameSaving.value) return
+  if (!editingBundle.value && bundles.value.length >= PRODUCT_BUNDLE_LIMIT) {
+    nameError.value = PRODUCT_BUNDLE_LIMIT_MESSAGE
+    return
+  }
   const generation = sessionGeneration.value
   nameSaving.value = true
   nameError.value = ''
@@ -875,7 +884,7 @@ defineExpose({ addProduct, revealBundle, reloadBundles: loadBundles })
                 <AppIcon :name="bundle.personalFavorite ? 'heartSolid' : 'heart'" size="4" />
               </button>
               <button type="button" class="combo-icon" aria-label="复制组合" title="复制组合"
-                :disabled="isSaving(bundle.bundleId) || bundles.length >= 10" @click="duplicateBundle(bundle)">
+                :disabled="isSaving(bundle.bundleId) || bundles.length >= PRODUCT_BUNDLE_LIMIT" @click="duplicateBundle(bundle)">
                 <AppIcon name="note" size="4" />
               </button>
               <button type="button" class="combo-icon combo-delete" aria-label="删除组合" title="删除组合"
@@ -894,9 +903,9 @@ defineExpose({ addProduct, revealBundle, reloadBundles: loadBundles })
 
     <div class="combo-create-wrap border-t border-line px-3 py-3">
       <button type="button" class="w-full border border-bronze py-2 text-xs font-semibold text-bronze-dark transition hover:bg-cream disabled:cursor-not-allowed disabled:opacity-50"
-        :disabled="!available || bundles.length >= 10" :title="bundles.length >= 10 ? '最多创建10个组合' : undefined"
+        :disabled="!available || bundles.length >= PRODUCT_BUNDLE_LIMIT" :title="bundles.length >= PRODUCT_BUNDLE_LIMIT ? PRODUCT_BUNDLE_LIMIT_MESSAGE : undefined"
         @click="openNameDialog(null)">＋ 创建新的组合</button>
-      <p v-if="bundles.length >= 10" class="mt-2 text-center text-xs text-muted">最多创建10个组合</p>
+      <p v-if="bundles.length >= PRODUCT_BUNDLE_LIMIT" class="mt-2 text-center text-xs text-muted">{{ PRODUCT_BUNDLE_LIMIT_MESSAGE }}</p>
     </div>
 
     <dialog ref="renderDialog" class="combo-modal combo-render-modal m-auto" aria-label="AI 组合渲染">
@@ -968,7 +977,7 @@ defineExpose({ addProduct, revealBundle, reloadBundles: loadBundles })
       </div>
       <div class="combo-manage-tools">
         <input v-model="manageSearch" type="search" aria-label="搜索组合" placeholder="搜索组合名称">
-        <button type="button" :disabled="bundles.length >= 10" @click="openNameDialog(null)">＋ 新建组合</button>
+        <button type="button" :disabled="bundles.length >= PRODUCT_BUNDLE_LIMIT" @click="openNameDialog(null)">＋ 新建组合</button>
       </div>
       <div class="combo-manage-list">
         <p v-if="!managedBundles.length" class="combo-manage-empty">没有匹配的组合</p>
@@ -980,7 +989,7 @@ defineExpose({ addProduct, revealBundle, reloadBundles: loadBundles })
           </div>
           <div class="combo-manage-ops">
             <button type="button" @click="openNameDialog(bundle)">重命名</button>
-            <button type="button" :disabled="isSaving(bundle.bundleId) || bundles.length >= 10" @click="duplicateBundle(bundle)">复制</button>
+            <button type="button" :disabled="isSaving(bundle.bundleId) || bundles.length >= PRODUCT_BUNDLE_LIMIT" @click="duplicateBundle(bundle)">复制</button>
             <button type="button" class="danger" :disabled="isSaving(bundle.bundleId)" @click="askDelete(bundle)">删除</button>
           </div>
         </article>

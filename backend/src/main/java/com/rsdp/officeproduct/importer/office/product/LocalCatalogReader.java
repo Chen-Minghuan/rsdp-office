@@ -3,6 +3,7 @@ package com.rsdp.officeproduct.importer.office.product;
 import com.rsdp.officeproduct.importer.entity.OfficeUser;
 import com.rsdp.officeproduct.importer.office.dto.OfficeProductDto;
 import com.rsdp.officeproduct.importer.service.CatalogSmartSearchService;
+import com.rsdp.officeproduct.importer.service.CatalogColorWords;
 import com.rsdp.officeproduct.importer.service.CatalogKeyword;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
@@ -24,6 +25,8 @@ import static com.rsdp.officeproduct.importer.office.product.LocalProductModels.
 @Repository
 @RequiredArgsConstructor
 public class LocalCatalogReader {
+    /** 颜色 IN 列表的占位值，不可能出现在真实颜色文本里。 */
+    private static final String NO_COLOR_MATCH = "__NO_COLOR_MATCH__";
     private static final String SELECT_VARIANTS = """
         select p.product_id, p.category_code, p.name, v.variant_id, v.display_name, v.width_mm, v.depth_mm,
                v.height_mm, v.size_text, v.color_text, v.material_text, v.reference_price,
@@ -35,7 +38,7 @@ public class LocalCatalogReader {
         where
         """ + LocalProductVisibility.predicate("p.workspace_id") + " and v.active and p.shelf_status = 'on'";
     private static final String CATALOG_COLUMNS = """
-        p.product_id, p.revision, p.name, p.category_code, p.factory_code, p.factory_model, p.shelf_status,
+        p.product_id, p.revision, p.name, p.category_code, p.factory_code, p.factory_model, p.shelf_status, p.product_level,
             (select i.image_id from office_product_image i
              where i.workspace_id = p.workspace_id and i.product_id = p.product_id and i.position is not null
              order by i.position, i.image_id limit 1) as primary_image_id,
@@ -53,14 +56,14 @@ public class LocalCatalogReader {
         new CatalogItem(r.getString("product_id"), r.getInt("revision"), r.getString("name"),
             r.getString("category_code"), r.getString("factory_code"), r.getString("factory_model"),
             r.getString("primary_image_id"), r.getBigDecimal("min_reference_price"), r.getBoolean("multiple_variants"),
-            r.getString("shelf_status"));
+            r.getString("shelf_status"), r.getString("product_level"));
     private static final String MATCH = """
         (:search = '' or strpos(lower(p.name), lower(:search)) > 0
                       or strpos(lower(p.factory_model), lower(:search)) > 0)
         and (:category = '' or p.category_code = :category)
         and (:color = '' or exists (
             select 1 from office_product_variant v where v.workspace_id = p.workspace_id
-                and v.product_id = p.product_id and v.active and btrim(v.color_text) = :color))
+                and v.product_id = p.product_id and v.active and btrim(v.color_text) in (:colors)))
         """;
     // 普通商品库搜索：编码/型号/分类精确与前缀优先，名称/型号保留连续包含。
     // 短名一两个错字会把 trigram 相似度压到 0.1~0.25，因此按词长放宽阈值：
@@ -91,7 +94,7 @@ public class LocalCatalogReader {
         and (:category = '' or p.category_code = :category)
         and (:color = '' or exists (
             select 1 from office_product_variant v where v.workspace_id = p.workspace_id
-                and v.product_id = p.product_id and v.active and btrim(v.color_text) = :color))
+                and v.product_id = p.product_id and v.active and btrim(v.color_text) in (:colors)))
         """;
     private static final String BROWSE_MATCH_TIER = """
         case when office_local_search_normalize(p.factory_code) = office_local_search_normalize(:search)
@@ -282,7 +285,7 @@ public class LocalCatalogReader {
                   and (:category = '' or p.category_code = :category)
                   and (:color = '' or exists (
                       select 1 from office_product_variant v where v.workspace_id = p.workspace_id
-                          and v.product_id = p.product_id and v.active and btrim(v.color_text) = :color))
+                          and v.product_id = p.product_id and v.active and btrim(v.color_text) in (:colors)))
             ), q as (select office_local_search_normalize(:search) as value)
             select min(label) as label
             from scoped, q
@@ -387,7 +390,19 @@ public class LocalCatalogReader {
     private MapSqlParameterSource parameters(Scope scope, String search, String category, String color) {
         return scope.parameters().addValue("search", search)
             .addValue("aliasPattern", CatalogKeyword.aliasPattern(search), Types.VARCHAR)
-            .addValue("category", category).addValue("color", color);
+            .addValue("category", category).addValue("color", color)
+            .addValue("colors", rawColorsMatching(scope, color));
+    }
+
+    /**
+     * 颜色筛选按拆词后的单色进行：先在本工作区现有颜色文本里挑出包含该颜色词的原始写法，
+     * 再下推成 IN 精确匹配，复合写法（如「胡桃色 黑色」）的商品因此能被其中任意一个颜色词命中。
+     */
+    private List<String> rawColorsMatching(Scope scope, String color) {
+        if (color == null || color.isBlank()) return List.of(NO_COLOR_MATCH);
+        List<String> raws = CatalogColorWords.rawsContaining(colors(scope), color);
+        // IN 列表不能为空：未选颜色或没有匹配写法时给不可能命中的占位值，空条件仍由 :color = '' 短路。
+        return raws.isEmpty() ? List.of(NO_COLOR_MATCH) : raws;
     }
 
     private String shelfFilter(String shelf) {

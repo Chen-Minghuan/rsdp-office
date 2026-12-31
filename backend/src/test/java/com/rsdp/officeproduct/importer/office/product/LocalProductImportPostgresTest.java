@@ -20,6 +20,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.io.ByteArrayOutputStream;
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.UUID;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
@@ -228,5 +231,33 @@ class LocalProductImportPostgresTest {
         var json = new ObjectMapper().valueToTree(request);
         assertFalse(json.has("skipExisting"));
         assertEquals(3, json.size());
+    }
+
+    @Test void replaysReceiptsFromBeforeProductLevelsAndRejectsAChangedLevel() throws Exception {
+        var mapper = new ObjectMapper();
+        var input = product("OLD-RECEIPT");
+        var receipt = List.of(new Saved("OLD-ID", 1, input.name()));
+        var requests = List.of(
+            new SaveRequest(UUID.randomUUID(), List.of(input)),
+            new SaveRequest(UUID.randomUUID(), List.of(input), UUID.randomUUID()),
+            new SaveRequest(UUID.randomUUID(), List.of(input), null, true));
+        for (var request : requests) {
+            Object hashed = request.previewId() == null && !request.skipExisting()
+                ? List.of(service.normalize(input, null)) : request;
+            String oldJson = mapper.writeValueAsString(hashed).replace(",\"productLevel\":null", "");
+            String oldHash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                .digest(oldJson.getBytes(StandardCharsets.UTF_8)));
+            jdbc.update("""
+                insert into office_product_outbox(workspace_id, batch_id, actor_id, request_hash, result)
+                values ('W', ?, 'WRITER', ?, cast(? as jsonb))
+                """, request.batchId(), oldHash, mapper.writeValueAsString(receipt));
+
+            assertEquals(receipt, save(request));
+            var leveled = new Input(input.id(), input.revision(), input.name(), input.categoryCode(),
+                input.factoryCode(), input.factoryModel(), input.variants(), input.images(), "B");
+            var changed = new SaveRequest(request.batchId(), List.of(leveled), request.previewId(), request.skipExisting());
+            assertEquals(409, assertThrows(BusinessException.class, () -> save(changed)).getCode());
+        }
+        assertEquals(0L, service.capacity().used());
     }
 }

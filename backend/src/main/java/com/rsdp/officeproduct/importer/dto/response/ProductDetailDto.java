@@ -16,6 +16,10 @@ public class ProductDetailDto {
     private String externalCode;
     private String productName;
     private String productLevel;
+    private List<String> categoryPath = List.of();
+    private List<String> sceneTags = List.of();
+    private List<String> styleCodes = List.of();
+    private Integer warrantyYears;
     private String sourceChannel;
     private String ownerFactoryCode;
     private String sourceFactoryName;

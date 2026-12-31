@@ -107,6 +107,11 @@ export interface ProductDetail {
   rspuCode: string | null
   externalCode: string | null
   productName: string | null
+  productLevel?: string | null
+  categoryPath?: string[] | null
+  sceneTags?: string[] | null
+  styleCodes?: string[] | null
+  warrantyYears?: number | null
   colorPrimaryName: string | null
   materialTags?: string[]
   description: string | null
@@ -126,6 +131,9 @@ export interface CatalogProductFilters {
   productTypes: string[]
   materials: string[]
   colors: string[]
+  // 功能特点字典：CABLE_HOLE 带穿线孔、UPHOLSTERED_SEAT 软包坐卧、NAP 可午休、TABLE_TOP 桌几台面、
+  // LEISURE 休闲放松、MODULAR 模块组合、TUCK_UNDER_DESK 可推入桌底、FOLDABLE 可折叠伸缩、SPACE_SAVING 省空间
+  features: string[]
   widthRanges: string[]
   legTypes: string[]
   storageTypes: string[]

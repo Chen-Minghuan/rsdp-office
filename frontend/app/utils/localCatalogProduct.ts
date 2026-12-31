@@ -16,6 +16,7 @@ export function localCatalogProduct(
     rspuCode: item.factoryModel,
     externalCode: null,
     productName: item.name,
+    productLevel: item.productLevel ?? null,
     categoryPath,
     primaryImageUrl: item.primaryImageId ? imagePath(item.primaryImageId) : null,
     retailPrice: null,

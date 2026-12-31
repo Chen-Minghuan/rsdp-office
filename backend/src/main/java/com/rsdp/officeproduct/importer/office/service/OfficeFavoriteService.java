@@ -116,7 +116,10 @@ public class OfficeFavoriteService {
 
     /** Shared validation for cross-type favorites such as product bundles. */
     public List<String> requireOwnedFolderIds(List<String> folderIds) {
-        String userId = requireUserId();
+        return requireOwnedFolderIds(requireUserId(), folderIds);
+    }
+
+    private List<String> requireOwnedFolderIds(String userId, List<String> folderIds) {
         if (folderIds == null) throw new BusinessException("收藏夹选择不能为空");
         LinkedHashSet<String> selected = new LinkedHashSet<>();
         for (String folderId : folderIds) {
@@ -134,6 +137,15 @@ public class OfficeFavoriteService {
 
     @Transactional
     public void saveProductFolders(String rspuId, List<String> folderIds) {
+        changeProductFolders(rspuId, folderIds, false);
+    }
+
+    @Transactional
+    public void appendProductFolders(String rspuId, List<String> folderIds) {
+        changeProductFolders(rspuId, folderIds, true);
+    }
+
+    private void changeProductFolders(String rspuId, List<String> folderIds, boolean append) {
         String userId = requireUserId();
         if (!StringUtils.hasText(rspuId)) {
             throw new BusinessException("商品不能为空");
@@ -142,24 +154,13 @@ public class OfficeFavoriteService {
             throw new BusinessException("收藏夹选择不能为空");
         }
         productQueryService.requireVisibleCollectionProduct(rspuId);
-        LinkedHashSet<String> selected = new LinkedHashSet<>();
-        for (String folderId : folderIds) {
-            if (!StringUtils.hasText(folderId)) {
-                throw new BusinessException("收藏夹不能为空");
-            }
-            selected.add(folderId);
-        }
-        List<String> requested = new ArrayList<>(selected);
-        List<OfficeFavoriteFolder> requestedFolders = requested.isEmpty()
-            ? List.of() : folderMapper.selectBatchIds(requested);
-        if (requestedFolders.size() != requested.size()) {
-            throw new BusinessException("收藏夹不存在");
-        }
-        if (requestedFolders.stream().anyMatch(folder -> !userId.equals(folder.getUserId()))) {
-            throw new AccessDeniedException("无权使用其他用户的收藏夹");
-        }
-
         itemMapper.lockProduct(userId, rspuId);
+        List<String> requested = requireOwnedFolderIds(userId, folderIds);
+        if (append) {
+            requested.forEach(folderId -> itemMapper.insertIgnore(folderId, rspuId));
+            return;
+        }
+        Set<String> selected = Set.copyOf(requested);
         List<OfficeFavoriteItem> currentItems = itemMapper.findByUserId(userId).stream()
             .filter(item -> rspuId.equals(item.getRspuId())).toList();
         Set<String> currentFolderIds = currentItems.stream()

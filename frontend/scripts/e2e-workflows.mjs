@@ -212,7 +212,7 @@ await context.route('**/api/v1/**', async route => {
   }
   if (url.pathname === '/api/v1/products/capabilities') return respond({ managed: true })
   if (url.pathname === '/api/v1/office/product-bundles' && request.method() === 'GET') return respond(savedBundles)
-  if (url.pathname.startsWith('/api/v1/office/product-bundles/') && request.method() === 'PUT') {
+  if (/^\/api\/v1\/office\/product-bundles\/[^/]+$/.test(url.pathname) && request.method() === 'PUT') {
     const { name, revision, items } = request.postDataJSON()
     const bundle = { bundleId: url.pathname.split('/').at(-1), name, revision: revision + 1,
       items: items.map(item => ({ ...item, name: localProduct.name, variant: '加长规格' })) }
@@ -220,6 +220,14 @@ await context.route('**/api/v1/**', async route => {
     if (bundleIndex >= 0) savedBundles[bundleIndex] = bundle
     else savedBundles.push(bundle)
     return respond(bundle)
+  }
+  // 组合选品弹窗的商品列表走 /products/page；这里提供本地茶几供手动选规格验证。
+  if (url.pathname === '/api/v1/products/page' && request.method() === 'GET') {
+    const rows = [{ rspuId: localCollectionId, rspuCode: localProduct.factoryModel, externalCode: null,
+      productName: localProduct.name, categoryPath: [localProduct.categoryCode], colorPrimaryName: null,
+      primaryImageUrl: null, retailPrice: localReferencePrice, status: 'active' }]
+    return respond({ rows, total: rows.length, catalogTotal: rows.length, localTotal: 1,
+      canManageLocal: false, sharedUnavailable: false })
   }
   if (url.pathname === '/api/v1/office/local-products/capacity') return respond({ used: localCapacityUsed, limit: 5000 })
   if (url.pathname === '/api/v1/office/local-products/excel-category-suggestions') {
@@ -543,6 +551,31 @@ const productCards = () => page.getByRole('list', { name: '商品卡片列表' }
 const mainNav = page.getByRole('navigation', { name: '主导航' })
 const productsLink = mainNav.getByRole('link', { name: '产品库', exact: true })
 
+// 加入组合只保留拖拽路径：优先用 Playwright 原生 dragTo 拖到组合卡的 drop 区（li.combo-card 有 @dragover.prevent）。
+// 若 HTML5 原生拖拽受卡片内嵌 <a> 或浏览器时序影响未触发 drop，则在同一个 DataTransfer 上按真实顺序派发
+// dragstart -> dragover -> drop（补 dragend），让卡片 dragProduct 写入商品 ID、面板 onDrop 读取，不调用组件方法。
+async function dragProductCardToCombo(cardSelector, targetSelector, waitAdded) {
+  try {
+    await page.locator(cardSelector).dragTo(page.locator(targetSelector), { timeout: 8000 })
+    await waitAdded({ timeout: 4000 })
+    return
+  } catch {
+    // 原生拖拽未完成，回退到共享 DataTransfer 的 HTML5 拖拽事件序列。
+  }
+  await page.evaluate(({ source, target }) => {
+    const card = document.querySelector(source)
+    const dropZone = document.querySelector(target)
+    if (!card || !dropZone) throw new Error('拖拽商品卡片或目标组合卡不存在')
+    const dataTransfer = new DataTransfer()
+    card.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer }))
+    if (!dataTransfer.getData('application/x-rsdp-product')) throw new Error('卡片 dragstart 未写入商品 ID')
+    dropZone.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer }))
+    dropZone.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer }))
+    card.dispatchEvent(new DragEvent('dragend', { bubbles: true, cancelable: true, dataTransfer }))
+  }, { source: cardSelector, target: targetSelector })
+  await waitAdded({ timeout: 10000 })
+}
+
 
 try {
   await page.goto(`${baseUrl}/products`, { waitUntil: 'networkidle' })
@@ -552,11 +585,11 @@ try {
   assert.equal(await page.getByRole('region', { name: '项目需求' }).count(), 0, '产品库不显示项目需求')
   const pageSizeSelect = page.getByLabel('每页显示数量')
   await pageSizeSelect.waitFor()
-  const autoPageLabel = await pageSizeSelect.locator('option:checked').innerText()
-  assert.match(autoPageLabel, /（自动）/, '默认按屏幕自动计算每页条数')
-  const autoPageCount = Number(autoPageLabel.match(/\d+/)?.[0])
-  await page.waitForFunction(expected => document.querySelectorAll('[aria-label="商品卡片列表"] > li').length === expected, autoPageCount)
-  await pageSizeSelect.selectOption('20')
+  assert.equal(await pageSizeSelect.locator('option:checked').innerText(), '100 条', '默认每页 100 条')
+  await productCards().first().waitFor()
+  await pageSizeSelect.selectOption('custom')
+  await page.getByLabel('自定义每页数量').fill('20')
+  await page.getByLabel('自定义每页数量').press('Enter')
   await page.waitForFunction(() => document.body.innerText.includes('正在显示 1–20'))
   assert.equal(await productsLink.getAttribute('aria-current'), 'page')
   assert.equal(await page.getByTestId('workspace-topbar-context').count(), 0)
@@ -574,14 +607,13 @@ try {
   await page.setViewportSize({ width: 2306, height: 960 })
   assert.equal(await gridColumnCount(), 8, '2306px 超宽屏隐藏工作树后显示八列')
   await page.setViewportSize({ width: 1440, height: 960 })
-  const categoryFilter = page.getByRole('combobox', { name: '筛选产品分类' })
-  const colorFilter = page.getByRole('combobox', { name: '筛选商品颜色' })
-  await categoryFilter.focus()
-  await categoryFilter.getByRole('option', { name: '办公家具 / 办公椅', exact: true }).waitFor({ state: 'attached' })
-  await categoryFilter.selectOption({ label: '办公家具 / 办公椅' })
+  const categoryFilter = page.locator('[data-testid="filter-chip-category"][data-value="shared:办公家具 / 办公椅"]')
+  const colorFilter = page.getByTestId('filter-colors').locator('[data-testid="filter-chip-color"][data-value="深木色"]')
+  await categoryFilter.waitFor()
+  await categoryFilter.click()
   await productCards().nth(1).waitFor()
   assert.equal(await productCards().count(), 2)
-  await colorFilter.selectOption('深木色')
+  await colorFilter.click()
   await productCards().getByText('人体工学椅 3', { exact: true }).waitFor()
   assert.equal(await productCards().count(), 1)
   await page.getByLabel('搜索商品名称或编码').fill('RSDP-021')
@@ -590,8 +622,8 @@ try {
   await page.getByRole('button', { name: '清空筛选', exact: true }).click()
   await productCards().nth(19).waitFor()
   assert.equal(await productCards().count(), 20)
-  assert.equal(await categoryFilter.inputValue(), '')
-  assert.equal(await colorFilter.inputValue(), '')
+  assert.equal(await categoryFilter.getAttribute('aria-pressed'), 'false')
+  assert.equal(await colorFilter.getAttribute('aria-pressed'), 'false')
   const catalogFavorites = page.getByRole('complementary', { name: '产品库收藏' })
   const firstCatalogFavorite = () => catalogFavorites.locator('.favorite-entry-main').filter({ hasText: '人体工学椅 1' }).first()
   const openCollections = catalogFavorites.getByRole('button', { name: '打开收藏中心' })
@@ -873,7 +905,9 @@ try {
 
   favoriteItems.push({ folderId: 'F-DEFAULT', rspuId: 'PRODUCT-2' })
   await page.reload({ waitUntil: 'networkidle' })
-  await pageSizeSelect.selectOption('20')
+  await pageSizeSelect.selectOption('custom')
+  await page.getByLabel('自定义每页数量').fill('20')
+  await page.getByLabel('自定义每页数量').press('Enter')
   await page.waitForFunction(() => document.body.innerText.includes('正在显示 1–20'))
   await page.waitForFunction(() => document.querySelector('[aria-label="个人收藏简约办公桌 2"]')?.getAttribute('aria-pressed') === 'true')
   await secondFavoriteButton.click()
@@ -1011,11 +1045,30 @@ try {
   await productProjectPicker.getByTestId('project-favorite-option').filter({ hasText: '默认办公项目' }).click()
   await productProjectPicker.waitFor({ state: 'hidden' })
   assert.equal(projectFavoriteSaveRequests.at(-1).rspuId, localCollectionId)
-  await page.getByRole('button', { name: `加入组合 ${localProduct.name}` }).click()
+  const localDraggableCard = page.getByTestId(`product-card-${localCollectionId}`)
+  await localDraggableCard.waitFor()
+  assert.equal(await localDraggableCard.getAttribute('draggable'), 'true', '商品卡片开启 HTML5 拖拽')
+  assert.equal(await page.getByRole('button', { name: `加入组合 ${localProduct.name}` }).count(), 0, '卡片底部加入组合按钮已移除')
+  // ProductComboPanel 的 drop 处理不变：只有已有组合卡接收拖入并直接按首个规格入组，不弹命名/选规格弹窗。
+  // 因此先用面板真实创建入口验证「命名组合」，再拖入商品验证 onDrop 直接入组；移除拖入项后走选规格弹窗验证 LARGE。
+  const bundlesPanel = page.getByTestId('combo-panel')
+  await bundlesPanel.getByRole('button', { name: '创建新的组合' }).click()
   const bundleNameDialog = page.getByRole('dialog', { name: '命名组合' })
   await bundleNameDialog.getByRole('textbox', { name: '组合名称' }).fill('本地茶几组合')
   await bundleNameDialog.getByRole('button', { name: '确认', exact: true }).click()
+  await bundleNameDialog.waitFor({ state: 'hidden' })
+  const comboCard = bundlesPanel.getByTestId('combo-card').first()
+  await comboCard.waitFor()
+  await dragProductCardToCombo(`[data-testid="product-card-${localCollectionId}"]`,
+    '[data-testid="combo-panel"] [data-testid="combo-card"]',
+    opts => comboCard.getByRole('link', { name: `查看${localProduct.name}详情` }).waitFor(opts))
+  assert.equal(savedBundles.at(-1).items[0].rspuId, localCollectionId)
+  assert.equal(savedBundles.at(-1).items[0].variantId, 'STANDARD', '拖拽入组默认取首个规格 STANDARD')
+  await comboCard.getByRole('button', { name: `移除${localProduct.name}`, exact: true }).click()
+  await comboCard.getByRole('link', { name: `查看${localProduct.name}详情` }).waitFor({ state: 'hidden' })
+  await comboCard.getByRole('button', { name: '添加商品', exact: true }).first().click()
   const bundlePicker = page.getByRole('dialog', { name: '选择商品' })
+  await bundlePicker.getByRole('checkbox', { name: localProduct.name, exact: true }).check()
   await bundlePicker.getByRole('combobox', { name: '选择商品规格' }).selectOption('LARGE')
   await bundlePicker.getByRole('button', { name: '确认加入', exact: true }).click()
   await bundlePicker.waitFor({ state: 'hidden' })
@@ -1024,7 +1077,6 @@ try {
   await page.reload({ waitUntil: 'networkidle' })
   assert.equal(await localPersonal.getAttribute('aria-pressed'), 'true')
   assert.equal(await localProjectFavorite.getAttribute('aria-pressed'), 'true')
-  const bundlesPanel = page.getByTestId('combo-panel')
   const bundleProductLink = bundlesPanel.getByRole('link', { name: `查看${localProduct.name}详情` })
   await bundleProductLink.waitFor()
   assert.equal(await bundleProductLink.getAttribute('href'),
@@ -1144,7 +1196,9 @@ try {
     return url.pathname === '/api/v1/products/browse' && url.searchParams.get('page') === String(pageNumber) &&
       url.searchParams.get('size') === String(size) && url.searchParams.get('search') === search
   })
-  await page.getByLabel('每页显示数量').selectOption('10')
+  await page.getByLabel('每页显示数量').selectOption('custom')
+  await page.getByLabel('自定义每页数量').fill('10')
+  await page.getByLabel('自定义每页数量').press('Enter')
   await productCards().nth(9).waitFor()
   assert.equal(await productCards().count(), 10)
   await Promise.all([waitForCatalogPage(2, 10), page.getByRole('button', { name: '下一页', exact: true }).click()])
@@ -1223,13 +1277,57 @@ try {
   await page.getByLabel('搜索商品名称或编码').press('Enter')
   await heading('没有找到匹配的商品')
   await page.getByRole('button', { name: '清空筛选' }).click()
-  const autoCount = Number((await page.getByLabel('每页显示数量').locator('option:checked').innerText()).match(/\d+/)?.[0])
-  assert.ok(autoCount > 0)
-  await productCards().nth(autoCount - 1).waitFor()
-  assert.equal(await productCards().count(), autoCount, '清空筛选后按自动每页条数恢复在售列表')
+  // 上面在详情页做过整页 reload，内存中的列表缓存已清空，每页条数回默认 100（每页设置不做本地持久化）。
+  assert.equal(await page.getByLabel('每页显示数量').locator('option:checked').innerText(), '100 条', '整页刷新后每页条数回默认 100')
+  await productCards().first().waitFor()
+  const summaryText = await page.locator('[aria-label="商品分页"]').innerText()
+  const totalActive = Number(summaryText.match(/共\s*(\d+)\s*件商品/)?.[1])
+  assert.ok(totalActive > 0, '清空筛选后恢复在售列表')
+  assert.equal(await productCards().count(), Math.min(100, totalActive), '清空筛选后按当前每页条数展示')
   assert.equal(await page.getByLabel('筛选商品状态').count(), 0, '商品库不再提供在售状态筛选')
 
+  // 回归：离开产品库再点击顶栏「产品库」SPA 返回，全程不改变视口大小，三栏高度仍贴合视口剩余空间，下方不留大片空白。
+  const assertCatalogFillsViewport = async label => {
+    const split = page.locator('.catalog-split')
+    await split.waitFor()
+    await productCards().first().waitFor()
+    await page.locator('[aria-label="商品分页"]').waitFor()
+    await page.waitForFunction(() => {
+      const element = document.querySelector('.catalog-split')
+      if (!element) return false
+      const rect = element.getBoundingClientRect()
+      const expected = Math.max(320, Math.floor(window.innerHeight - rect.top - 20))
+      return Math.abs(rect.height - expected) <= 2
+    }, null, { timeout: 5000 })
+    const metrics = await page.evaluate(() => {
+      const splitRect = document.querySelector('.catalog-split').getBoundingClientRect()
+      const mainRect = document.querySelector('.catalog-main').getBoundingClientRect()
+      const pagerRect = document.querySelector('[aria-label="商品分页"]').getBoundingClientRect()
+      return {
+        innerWidth: window.innerWidth,
+        innerHeight: window.innerHeight,
+        height: splitRect.height,
+        bottom: splitRect.bottom,
+        mainBottom: mainRect.bottom,
+        pagerBottom: pagerRect.bottom,
+        expected: Math.max(320, Math.floor(window.innerHeight - splitRect.top - 20)),
+      }
+    })
+    assert.deepEqual([metrics.innerWidth, metrics.innerHeight], [1440, 960], `${label}：全程未改变视口大小`)
+    assert.ok(Math.abs(metrics.height - metrics.expected) <= 2,
+      `${label}：三栏高度应约等于 window.innerHeight - split顶部 - 20（实际 ${metrics.height}，期望 ${metrics.expected}）`)
+    assert.ok(Math.abs(metrics.mainBottom - metrics.bottom) <= 2, `${label}：商品列底部应与三栏底部对齐`)
+    assert.ok(Math.abs(metrics.pagerBottom - metrics.bottom) <= 2, `${label}：分页区应贴在商品区底部，下方无大段空白`)
+  }
   const workbenchLink = mainNav.getByRole('link', { name: '项目工作台', exact: true })
+  await workbenchLink.click()
+  await page.getByTestId('project-bench-overview').waitFor()
+  assert.equal(new URL(page.url()).pathname === '/products', false, '已离开产品库页面')
+  await productsLink.click()
+  await page.waitForURL(url => url.pathname === '/products')
+  await heading('商品库')
+  await assertCatalogFillsViewport('SPA 离开后再点回产品库')
+
   await workbenchLink.click()
   const workbench = page.getByTestId('project-bench-overview')
   await workbench.getByRole('heading', { name: '默认办公项目', exact: true }).waitFor()

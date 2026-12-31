@@ -81,12 +81,13 @@ const auditProject = computed(() => {
 </template>
 
 <style scoped>
-.topbar-link { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; padding: 6px 2px 7px; border-radius: 0.65rem; color: #262626; font-size: 12px; font-weight: 600; line-height: 1.2; white-space: nowrap; transition: background .16s, color .16s; }
+.topbar-link { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; padding: 6px 2px 7px; border-radius: 0.65rem; color: #262626; font-size: 12px; font-weight: 600; line-height: 1.2; white-space: nowrap; transition: background .16s, color .16s; }
 .topbar-link :deep(.topbar-nav-icon) { color: #4c7ce0; }
 .topbar-link:hover { background: var(--color-accent-tint); color: var(--color-accent-ink); }
 .topbar-link:hover :deep(.topbar-nav-icon) { color: var(--color-accent-ink); }
-.topbar-link[aria-current='page'] { background: var(--color-accent); color: white; }
-.topbar-link[aria-current='page'] :deep(.topbar-nav-icon) { color: white; }
+.topbar-link[aria-current='page'] { background: var(--color-accent-tint); color: var(--color-accent-ink); }
+.topbar-link[aria-current='page']::after { content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: var(--color-accent); pointer-events: none; }
+.topbar-link[aria-current='page'] :deep(.topbar-nav-icon) { color: var(--color-accent-ink); }
 @media (min-width: 640px) {
   .topbar-link { gap: 3px; padding: 6px 8px 7px; font-size: 15px; }
 }

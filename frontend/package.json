@@ -44,6 +44,7 @@
     "e2e:project-teams": "node scripts/e2e-project-teams.mjs",
     "e2e:favorites-page": "node scripts/e2e-favorites-page.mjs",
     "e2e:product-combos": "node scripts/e2e-product-combos.mjs",
+    "e2e:product-detail": "node scripts/e2e-product-detail.mjs",
     "test:catalog-page-size": "node scripts/test-catalog-page-size.mjs",
     "test:auto-layout": "node scripts/test-auto-layout.mjs",
     "test:auto-layout-primary": "node scripts/test-auto-layout-primary.mjs",

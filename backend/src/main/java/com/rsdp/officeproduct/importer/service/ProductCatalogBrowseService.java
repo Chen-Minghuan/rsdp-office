@@ -15,25 +15,36 @@ import com.rsdp.officeproduct.importer.office.service.CurrentUserService;
 import com.rsdp.officeproduct.importer.office.service.OfficeCatalogLinks;
 import com.rsdp.officeproduct.importer.office.service.SharedCatalogService;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
-import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 
 @Service
+@Slf4j
 @RequiredArgsConstructor
 public class ProductCatalogBrowseService {
     private static final String LOCAL_CATEGORY = "local:";
     private static final String SHARED_CATEGORY = "shared:";
     /** 商品库只展示在售公共商品；下架可用性校验仍由选品、组合和报价路径各自执行。 */
     private static final String SHARED_STATUS = "active";
+    /** 上游主库目录分页大小保守封顶 100，避免用户 pageSize（最大 500）透传给上游触发拒绝；本地窗口仍按用户 size 拼接。 */
+    private static final int UPSTREAM_PAGE_SIZE = 100;
+    private static final long SHARED_PRODUCTS_TTL_NANOS = Duration.ofSeconds(30).toNanos();
+    /** 本地分类/颜色来自本地库，facets 缓存用短 TTL 保证本地改动在 20 秒内可见。 */
+    private static final long FACETS_CACHE_TTL_SECONDS = 20;
+    private static final int MAX_FACETS_CACHE_ENTRIES = 128;
     private final CurrentUserService users;
     private final SharedCatalogService visibility;
     private final LocalCatalogReader local;
@@ -42,7 +53,10 @@ public class ProductCatalogBrowseService {
     private final CatalogSmartSearchService smartSearch;
     private final LocalCatalogSearchService localSearch;
     private final OfficeCatalogLinks links;
-    private SharedSnapshot sharedSnapshot;
+    private volatile SharedSnapshot sharedSnapshot;
+    private final AtomicReference<CompletableFuture<SharedSnapshot>> sharedProductsRefresh = new AtomicReference<>();
+    private final RenderInputCache<FacetsCacheKey, Facets> facetsCache =
+        new RenderInputCache<>(Duration.ofSeconds(FACETS_CACHE_TTL_SECONDS), MAX_FACETS_CACHE_ENTRIES, ignored -> 1);
 
     public record Row(CatalogItem local, ProductListItemDto shared) {}
     public record Page(long total, long catalogTotal, long localTotal, boolean canManageLocal, boolean sharedUnavailable,
@@ -55,7 +69,11 @@ public class ProductCatalogBrowseService {
             return new SharedWindow(0, 0, unavailable, List.of());
         }
     }
-    private record SharedSnapshot(long expiresAt, List<ProductListItemDto> products) {}
+    private record SharedSnapshot(long fetchedAt, List<ProductListItemDto> products) {
+        long age() { return System.nanoTime() - fetchedAt; }
+    }
+    private record FacetsCacheKey(String userId, LocalCatalogReader.Scope scope, boolean publicVisible,
+                                  String search, Set<String> hidden, long sharedVersion, long filterSnapshotVersion) {}
 
     public Page page(int page, int size, String search, String category, String color,
                      CatalogProductPageRequest advanced, String searchId) {
@@ -63,7 +81,7 @@ public class ProductCatalogBrowseService {
         boolean localSmart = searchId.startsWith(LocalCatalogSearchService.PREFIX);
         boolean advancedActive = advanced.hasAdvancedFilters();
         if (advancedActive) advanced.validate();
-        if (page < 1 || size < 1 || size > 100 || search.length() > 120 || category.length() > 1000 || color.length() > 256
+        if (page < 1 || size < 1 || size > 500 || search.length() > 120 || category.length() > 1000 || color.length() > 256
                 || smart && (!searchId.matches("(?:local-)?[a-f0-9-]{36}") || !search.isBlank())
                 || !(category.isEmpty() || category.startsWith(LOCAL_CATEGORY) || category.startsWith(SHARED_CATEGORY))) {
             throw new BusinessException("商品目录分页或筛选参数无效");
@@ -142,7 +160,7 @@ public class ProductCatalogBrowseService {
     private List<String> sharedSuggestions(String term, String path, String color, int count) {
         Set<String> hidden = links.hiddenRspuIds();
         boolean aliases = CatalogKeyword.hasAliases(term);
-        return sharedProducts().stream()
+        return sharedProducts(false).stream()
             .filter(row -> visible(row, hidden) && SHARED_STATUS.equals(row.getStatus()))
             .filter(row -> matchesSharedFilters(row, path, color))
             .filter(CatalogKeyword.matches(term))
@@ -184,32 +202,65 @@ public class ProductCatalogBrowseService {
     }
 
     public Facets facets(String search) {
+        long started = System.nanoTime();
         OfficeUser user = users.currentUser();
         var scope = LocalCatalogReader.Scope.forUser(user);
-        List<String> localCategories = scope.canRead() ? local.categories(scope) : List.of();
-        List<String> localColors = scope.canRead() ? local.colors(scope) : List.of();
-        if (!visibility.canViewSharedCatalog(user)) {
-            return new Facets(localCategories, List.of(), localColors, false, CatalogFacetsDto.empty());
+        boolean publicVisible = visibility.canViewSharedCatalog(user);
+        if (!publicVisible) {
+            var result = new Facets(localCategories(scope), List.of(), facetColors(scope, Stream.empty()), false, CatalogFacetsDto.empty());
+            logFacetsTiming(started, false, result);
+            return result;
         }
 
         try {
-            var hidden = links.hiddenRspuIds();
-            List<ProductListItemDto> shared = sharedProducts().stream()
+            List<ProductListItemDto> sharedAll = sharedProducts(true);
+            var hidden = Set.copyOf(links.hiddenRspuIds());
+            String keyword = search == null ? "" : search;
+            SharedSnapshot current = sharedSnapshot;
+            var key = new FacetsCacheKey(user.getUserId(), scope, true, keyword, hidden,
+                current == null ? 0L : current.fetchedAt(), rsdp.filterSnapshotFetchedAt("full"));
+            Facets cached = facetsCache.get(key);
+            if (cached != null) {
+                logFacetsTiming(started, true, cached);
+                return cached;
+            }
+
+            List<String> localCategories = localCategories(scope);
+            List<ProductListItemDto> shared = sharedAll.stream()
                 .filter(row -> visible(row, hidden) && SHARED_STATUS.equals(row.getStatus())).toList();
             List<String> sharedCategories = shared.stream().map(this::categoryPath)
                 .filter(value -> !value.isEmpty()).distinct().toList();
-            List<String> colors = Stream.concat(localColors.stream(), shared.stream()
-                .map(ProductListItemDto::getColorPrimaryName).filter(Objects::nonNull).map(String::strip))
-                .filter(value -> !value.isEmpty()).distinct().toList();
+            List<String> colors = facetColors(scope, shared.stream().map(ProductListItemDto::getColorPrimaryName));
             CatalogProductPageRequest scoped = new CatalogProductPageRequest();
-            scoped.setSearch(search == null ? "" : search);
+            scoped.setSearch(keyword);
             scoped.setStatus(SHARED_STATUS);
-            return new Facets(localCategories, sharedCategories, colors, false,
+            var result = new Facets(localCategories, sharedCategories, colors, false,
                 hidden.isEmpty() ? advancedFilters.facets("full", scoped, false)
                     : advancedFilters.facets("full", scoped, false, hidden));
+            // 只缓存公共库正常返回的结果；降级结果直接抛出/返回不落地缓存，恢复后下一次请求即可拿到新数据。
+            facetsCache.put(key, result);
+            logFacetsTiming(started, false, result);
+            return result;
         } catch (BusinessException | AccessDeniedException error) {
-            return new Facets(localCategories, List.of(), localColors, true, CatalogFacetsDto.empty());
+            // 公共库不可用的错误态不写入缓存，避免恢复后仍读到 sharedUnavailable=true。
+            var unavailable = new Facets(localCategories(scope), List.of(), facetColors(scope, Stream.empty()), true, CatalogFacetsDto.empty());
+            logFacetsTiming(started, false, unavailable);
+            return unavailable;
         }
+    }
+
+    private List<String> localCategories(LocalCatalogReader.Scope scope) {
+        return scope.canRead() ? local.categories(scope) : List.of();
+    }
+
+    private List<String> facetColors(LocalCatalogReader.Scope scope, Stream<String> sharedColors) {
+        Stream<String> localColors = scope.canRead() ? local.colors(scope).stream() : Stream.empty();
+        return CatalogColorWords.expand(Stream.concat(localColors, sharedColors).toList());
+    }
+
+    private void logFacetsTiming(long started, boolean cacheHit, Facets result) {
+        log.info("商品库 facets 计算完成: cacheHit={}, sharedUnavailable={}, 耗时={}ms",
+            cacheHit, result.sharedUnavailable(), TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
     }
 
     private SharedWindow sharedWindow(long start, int size, long localMatches, String search,
@@ -220,23 +271,24 @@ public class ProductCatalogBrowseService {
                 return filteredSharedWindow(start, size, localMatches, search, category, color, filter, null, "", hidden);
             }
 
-            // Start with the likely downstream page. If the requested window crosses its boundary, read one more page.
+            // 按上游页大小（<=100）拉取，再切出本地合并窗口对应的 [sharedStart, sharedEnd)；跨上游页边界时循环补齐。
             long estimatedStart = start - Math.min(localMatches, (start + 1) / 2);
-            CatalogProductPageDto seed = rsdp.pageProducts("full", (int) (estimatedStart / size) + 1, size, search, SHARED_STATUS, null);
+            CatalogProductPageDto seed = rsdp.pageProducts("full",
+                (int) (estimatedStart / UPSTREAM_PAGE_SIZE) + 1, UPSTREAM_PAGE_SIZE, search, SHARED_STATUS, null);
             long end = Math.min(start + size, localMatches + seed.total());
             long sharedStart = sharedBefore(Math.min(start, end), localMatches, seed.total());
             long sharedEnd = sharedBefore(end, localMatches, seed.total());
             List<ProductListItemDto> rows = new ArrayList<>();
             for (long offset = sharedStart; offset < sharedEnd;) {
-                int sourcePage = (int) (offset / size) + 1;
+                int sourcePage = (int) (offset / UPSTREAM_PAGE_SIZE) + 1;
                 List<ProductListItemDto> pageRows = sourcePage == seed.page() ? seed.rows()
-                    : rsdp.pageProducts("full", sourcePage, size, search, SHARED_STATUS, null).rows();
-                int from = (int) (offset % size);
+                    : rsdp.pageProducts("full", sourcePage, UPSTREAM_PAGE_SIZE, search, SHARED_STATUS, null).rows();
+                int from = (int) (offset % UPSTREAM_PAGE_SIZE);
                 int to = Math.min(pageRows.size(), from + (int) (sharedEnd - offset));
                 if (to <= from) break;
                 rows.addAll(pageRows.subList(from, to));
                 offset += to - from;
-                if (to < size) break;
+                if (to < UPSTREAM_PAGE_SIZE) break;
             }
             return new SharedWindow(seed.total(), seed.activeTotal(), false, rows);
         } catch (BusinessException | AccessDeniedException error) {
@@ -247,11 +299,17 @@ public class ProductCatalogBrowseService {
     private SharedWindow filteredSharedWindow(long start, int size, long localMatches, String search,
                                               String category, String color, ProductFilter filter,
                                               OfficeUser user, String searchId, Set<String> hidden) {
-        List<CatalogFilterProduct> snapshot = filter == null ? List.of() : rsdp.listFilterProducts("full", false).stream()
-            .filter(row -> visible(row.summary(), hidden) && SHARED_STATUS.equals(row.summary().getStatus())).toList();
-        List<ProductListItemDto> all = filter == null ? sharedProducts().stream()
-            .filter(row -> visible(row, hidden) && SHARED_STATUS.equals(row.getStatus())).toList()
-            : snapshot.stream().map(CatalogFilterProduct::summary).toList();
+        List<CatalogFilterProduct> snapshot;
+        List<ProductListItemDto> all;
+        try {
+            snapshot = filter == null ? List.of() : rsdp.listFilterProductsForBrowse("full").stream()
+                .filter(row -> visible(row.summary(), hidden) && SHARED_STATUS.equals(row.summary().getStatus())).toList();
+            all = filter == null ? sharedProducts(false).stream()
+                .filter(row -> visible(row, hidden) && SHARED_STATUS.equals(row.getStatus())).toList()
+                : snapshot.stream().map(CatalogFilterProduct::summary).toList();
+        } catch (BusinessException | AccessDeniedException error) {
+            return SharedWindow.empty(true);
+        }
         var eligible = filter == null ? all.stream() : snapshot.stream()
             .filter(row -> ProductFilterSupport.attributes(toSource(row)).matches(filter))
             .map(CatalogFilterProduct::summary);
@@ -268,21 +326,66 @@ public class ProductCatalogBrowseService {
     }
 
     private boolean matchesSharedFilters(ProductListItemDto row, String path, String color) {
+        // 颜色按拆词匹配：复合写法（如「胡桃色 黑色」）的商品，选其中任意一个颜色词都命中。
         return (path.isEmpty() || path.equals(categoryPath(row)))
-            && (color.isEmpty() || row.getColorPrimaryName() != null && color.equals(row.getColorPrimaryName().strip()));
+            && (color.isEmpty() || CatalogColorWords.matches(row.getColorPrimaryName(), color));
     }
 
     private boolean visible(ProductListItemDto row, Set<String> hidden) {
         return row.getRspuId() == null || !hidden.contains(row.getRspuId());
     }
 
-    private synchronized List<ProductListItemDto> sharedProducts() {
-        long now = System.nanoTime();
-        if (sharedSnapshot == null || now - sharedSnapshot.expiresAt() >= 0) {
-            List<ProductListItemDto> products = List.copyOf(rsdp.listSharedCatalogForBrowse());
-            sharedSnapshot = new SharedSnapshot(System.nanoTime() + TimeUnit.SECONDS.toNanos(30), products);
+    private List<ProductListItemDto> sharedProducts(boolean forFacets) {
+        SharedSnapshot cached = sharedSnapshot;
+        long maxAge = RsdpCatalogGateway.BROWSE_SNAPSHOT_MAX_AGE.toNanos();
+        if (cached != null) {
+            long age = cached.age();
+            if (age < SHARED_PRODUCTS_TTL_NANOS) return cached.products();
+            if (forFacets || age < maxAge) {
+                requestSharedProductsRefresh(true);
+                return cached.products();
+            }
         }
-        return sharedSnapshot.products();
+        try {
+            var refreshed = requestSharedProductsRefresh(false).join();
+            if (!forFacets && refreshed.age() >= maxAge) throw new BusinessException("公共库暂时无法加载");
+            return refreshed.products();
+        } catch (CompletionException failure) {
+            if (failure.getCause() instanceof RuntimeException cause) throw cause;
+            if (failure.getCause() instanceof Error cause) throw cause;
+            throw failure;
+        }
+    }
+
+    private CompletableFuture<SharedSnapshot> requestSharedProductsRefresh(boolean background) {
+        var refresh = new CompletableFuture<SharedSnapshot>();
+        var active = sharedProductsRefresh.compareAndExchange(null, refresh);
+        if (active != null) return active;
+        Runnable rebuild = () -> {
+            try {
+                var cached = sharedSnapshot;
+                refresh.complete(cached != null && cached.age() < SHARED_PRODUCTS_TTL_NANOS ? cached : loadSharedProducts());
+            } catch (RuntimeException | Error failure) {
+                refresh.completeExceptionally(failure);
+                if (background) log.warn("公共商品浏览快照后台刷新失败: 原因={}", failure.toString());
+            } finally {
+                sharedProductsRefresh.set(null);
+            }
+        };
+        if (background) Thread.startVirtualThread(rebuild);
+        else rebuild.run();
+        return refresh;
+    }
+
+    private SharedSnapshot loadSharedProducts() {
+        long started = System.nanoTime();
+        List<ProductListItemDto> products = List.copyOf(rsdp.listSharedCatalogForBrowse());
+        long finished = System.nanoTime();
+        var snapshot = new SharedSnapshot(started, products);
+        sharedSnapshot = snapshot;
+        log.info("公共商品浏览快照加载完成: 商品数={}, 耗时={}ms",
+            products.size(), TimeUnit.NANOSECONDS.toMillis(finished - started));
+        return snapshot;
     }
 
     private ProductFilterSupport.Source toSource(CatalogFilterProduct row) {
