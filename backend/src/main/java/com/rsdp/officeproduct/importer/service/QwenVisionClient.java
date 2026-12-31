@@ -260,11 +260,17 @@ public class QwenVisionClient {
         new LegendHint("counter-l", "entry", "L 形前台", 2200, 1500),
         new LegendHint("sofa-meeting-single", "sofa", "单人接待沙发", 780, 760),
         new LegendHint("sofa-double", "sofa", "双人沙发", 1600, 850),
+        new LegendHint("sofa-curved", "sofa", "弧形沙发/卡座", 2400, 1000),
+        new LegendHint("sofa-ring", "sofa", "环形围合卡座沙发", 2600, 2600),
         new LegendHint("coffee-round", "sofa", "圆形茶几", 700, 700),
         new LegendHint("coffee-rect", "sofa", "长方形茶几", 1100, 550),
         new LegendHint("coffee-meeting-side", "sofa", "座间边几", 450, 450),
         new LegendHint("chair-lounge", "sofa", "休闲单椅", 850, 850),
         new LegendHint("sofa-triple", "lounge", "三人沙发", 2100, 850),
+        new LegendHint("sofa-curved", "lounge", "弧形沙发/卡座", 2400, 1000),
+        new LegendHint("sofa-ring", "lounge", "环形围合卡座沙发", 2600, 2600),
+        new LegendHint("bed-double", "lounge", "双人休息床", 1800, 2000),
+        new LegendHint("bed-single", "lounge", "单人午休床", 1200, 2000),
         new LegendHint("chair-lounge", "lounge", "休闲单椅", 850, 850),
         new LegendHint("coffee-round", "lounge", "圆形茶几", 700, 700),
         new LegendHint("coffee-rect", "lounge", "长方形茶几", 1100, 550),
@@ -285,6 +291,7 @@ public class QwenVisionClient {
         new LegendHint("table-dining-round", "dining", "圆形餐桌", 1800, 1800),
         new LegendHint("chair-visitor", "dining", "访客椅", 620, 620),
         new LegendHint("counter-bar", "bar", "吧台", 1800, 600),
+        new LegendHint("counter-island-bar", "bar", "异形岛式水吧台", 3200, 1000),
         new LegendHint("counter-l", "bar", "L 形前台", 2200, 1500),
         new LegendHint("chair-bar", "bar", "吧椅", 500, 500),
         new LegendHint("table-game", "leisure", "休闲娱乐桌", 1400, 700),
@@ -336,16 +343,18 @@ public class QwenVisionClient {
     }
 
     private static final Set<String> L_DESK_TEMPLATES = Set.of("desk-l", "desk-manager-l", "desk-executive-l");
+    private static final Set<String> TOP_BACK_TEMPLATES = Set.of("sofa-curved", "bed-double", "bed-single");
     private static final Set<String> DIRECTIONAL_TEMPLATES = Set.of(
         "desk-straight", "desk-l", "desk-manager", "desk-manager-l", "desk-executive", "desk-executive-l",
         "chair-office", "chair-executive", "chair-lounge", "chair-meeting", "chair-meeting-mid-back", "chair-visitor",
-        "sofa-double", "sofa-triple", "cabinet-entry", "cabinet-low", "cabinet-high", "cabinet-short", "counter-bar");
+        "sofa-double", "sofa-triple", "sofa-curved", "bed-double", "bed-single",
+        "cabinet-entry", "cabinet-low", "cabinet-high", "cabinet-short", "counter-bar");
 
     private static OrientationEvidence orientationEvidence(JsonNode mark, String template) {
         JsonNode angleNode = mark.get("directionAngleDeg");
         if (angleNode != null && angleNode.isNumber() && Double.isFinite(angleNode.asDouble())) {
             int rotation = Math.floorMod((int) Math.round(angleNode.asDouble()), 360);
-            if (template.startsWith("chair-meeting-")) rotation = (rotation + 180) % 360;
+            if (template.startsWith("chair-meeting-") || TOP_BACK_TEMPLATES.contains(template)) rotation = (rotation + 180) % 360;
             boolean reliable = !L_DESK_TEMPLATES.contains(template);
             return new OrientationEvidence(rotation, reliable);
         }
@@ -358,8 +367,8 @@ public class QwenVisionClient {
             case "RIGHT" -> 270;
             default -> "VERTICAL".equals(axis) ? 90 : 0;
         };
-        // S 系列参考线稿以靠背向上为 0°，与普通椅子及沙发图例相差 180°。
-        if (template.startsWith("chair-meeting-")) rotation = (rotation + 180) % 360;
+        // S 系列参考线稿及弧形沙发/休息床以靠背或床头向上为 0°，与普通椅子及沙发图例相差 180°。
+        if (template.startsWith("chair-meeting-") || TOP_BACK_TEMPLATES.contains(template)) rotation = (rotation + 180) % 360;
         boolean reliable = !L_DESK_TEMPLATES.contains(template) && switch (direction) {
             case "DOWN", "LEFT", "UP", "RIGHT" -> true;
             case "NONE" -> !DIRECTIONAL_TEMPLATES.contains(template) && Set.of("HORIZONTAL", "VERTICAL", "NONE").contains(axis);
