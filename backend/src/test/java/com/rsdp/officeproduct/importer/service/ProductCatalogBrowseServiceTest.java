@@ -17,11 +17,17 @@ import com.rsdp.officeproduct.importer.office.service.SharedCatalogService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -43,16 +49,19 @@ class ProductCatalogBrowseServiceTest {
     private static final String SEARCH_ID = "edabf540-8c0b-423d-83b0-9c177f1b8801";
 
     @ParameterizedTest
-    @CsvSource({"23, 57, 10", "57, 23, 10", "1, 24, 5", "24, 1, 5", "0, 22, 10", "22, 0, 10", "3, 3, 1"})
+    @CsvSource({"23, 57, 10", "57, 23, 10", "1, 24, 5", "24, 1, 5", "0, 22, 10", "22, 0, 10", "3, 3, 1",
+        "130, 260, 150", "37, 450, 200", "0, 650, 500"})
     void readsConsecutiveMixedPagesWithoutMissingOrRepeatingRows(int localCount, int sharedCount, int size) {
         seedLocal(localCount);
         when(visibility.canViewSharedCatalog(any())).thenReturn(true);
-        when(rsdp.pageProducts(eq("full"), anyInt(), eq(size), eq(""), eq("active"), isNull())).thenAnswer(call -> {
+        when(rsdp.pageProducts(eq("full"), anyInt(), anyInt(), eq(""), eq("active"), isNull())).thenAnswer(call -> {
             int page = call.getArgument(1);
-            int from = Math.min(sharedCount, (page - 1) * size);
-            List<ProductListItemDto> rows = IntStream.range(from, Math.min(sharedCount, from + size))
+            int upstreamSize = call.getArgument(2);
+            assertThat(upstreamSize).isLessThanOrEqualTo(100);
+            int from = Math.min(sharedCount, (page - 1) * upstreamSize);
+            List<ProductListItemDto> rows = IntStream.range(from, Math.min(sharedCount, from + upstreamSize))
                 .mapToObj(this::sharedRow).toList();
-            return new CatalogProductPageDto(sharedCount, sharedCount, sharedCount, page, size, rows,
+            return new CatalogProductPageDto(sharedCount, sharedCount, sharedCount, page, upstreamSize, rows,
                 CatalogFacetsDto.empty());
         });
 
@@ -105,10 +114,10 @@ class ProductCatalogBrowseServiceTest {
         when(visibility.canViewSharedCatalog(any())).thenReturn(true);
         var first = sharedRow(0);
         var second = sharedRow(1);
-        when(rsdp.pageProducts("full", 1, 20, "", "active", null)).thenReturn(
-            new CatalogProductPageDto(2, 3, 2, 1, 20, List.of(first, second), CatalogFacetsDto.empty()));
-        when(rsdp.pageProducts("full", 1, 20, "会议", "active", null)).thenReturn(
-            new CatalogProductPageDto(1, 3, 2, 1, 20, List.of(first), CatalogFacetsDto.empty()));
+        when(rsdp.pageProducts("full", 1, 100, "", "active", null)).thenReturn(
+            new CatalogProductPageDto(2, 3, 2, 1, 100, List.of(first, second), CatalogFacetsDto.empty()));
+        when(rsdp.pageProducts("full", 1, 100, "会议", "active", null)).thenReturn(
+            new CatalogProductPageDto(1, 3, 2, 1, 100, List.of(first), CatalogFacetsDto.empty()));
 
         var catalog = service.page(1, 20, "", "", "", new CatalogProductPageRequest(), "");
         var matches = service.page(1, 20, "会议", "", "", new CatalogProductPageRequest(), "");
@@ -139,7 +148,7 @@ class ProductCatalogBrowseServiceTest {
     void anUnavailablePublicCatalogStillReturnsPrivateRowsWithAStatusFlag() {
         seedLocal(2);
         when(visibility.canViewSharedCatalog(any())).thenReturn(true);
-        when(rsdp.pageProducts("full", 1, 20, "", "active", null)).thenThrow(new BusinessException("目录暂不可用"));
+        when(rsdp.pageProducts("full", 1, 100, "", "active", null)).thenThrow(new BusinessException("目录暂不可用"));
 
         var page = service.page(1, 20, "", "", "", new CatalogProductPageRequest(), "");
         assertThat(page.sharedUnavailable()).isTrue();
@@ -369,12 +378,12 @@ class ProductCatalogBrowseServiceTest {
         when(links.hiddenRspuIds()).thenReturn(Set.of());
         when(local.browseCounts(WORKSPACE_SCOPE, "会议棹", "", ""))
             .thenReturn(new LocalCatalogReader.Counts(1, 1));
-        when(rsdp.pageProducts(eq("full"), anyInt(), eq(20), anyString(), eq("active"), isNull()))
-            .thenReturn(new CatalogProductPageDto(0, 0, 0, 1, 20, List.of(), CatalogFacetsDto.empty()));
+        when(rsdp.pageProducts(eq("full"), anyInt(), eq(100), anyString(), eq("active"), isNull()))
+            .thenReturn(new CatalogProductPageDto(0, 0, 0, 1, 100, List.of(), CatalogFacetsDto.empty()));
 
         service.page(1, 20, "会议棹", "", "", new CatalogProductPageRequest(), "");
 
-        verify(rsdp).pageProducts("full", 1, 20, "会议棹", "active", null);
+        verify(rsdp).pageProducts("full", 1, 100, "会议棹", "active", null);
         verify(local).browseCounts(WORKSPACE_SCOPE, "会议棹", "", "");
         verify(local).browseRows(WORKSPACE_SCOPE, "会议棹", "", "", 0L, 1);
     }
@@ -418,11 +427,14 @@ class ProductCatalogBrowseServiceTest {
             return IntStream.range((int) offset, Math.min(3, (int) offset + size)).mapToObj(index ->
                 new CatalogItem("local-" + index, 1, "本地桌", "TB", "", "MODEL-" + index, null, null, false)).toList();
         });
-        when(rsdp.pageProducts(eq("full"), anyInt(), eq(2), eq("桌"), eq("active"), isNull())).thenAnswer(call -> {
+        when(rsdp.pageProducts(eq("full"), anyInt(), anyInt(), eq("桌"), eq("active"), isNull())).thenAnswer(call -> {
             int sourcePage = call.getArgument(1);
-            int from = Math.min(5, (sourcePage - 1) * 2);
-            return new CatalogProductPageDto(5, 5, 5, sourcePage, 2,
-                IntStream.range(from, Math.min(5, from + 2)).mapToObj(this::sharedRow).toList(), CatalogFacetsDto.empty());
+            int upstreamSize = call.getArgument(2);
+            assertThat(upstreamSize).isLessThanOrEqualTo(100);
+            int from = Math.min(5, (sourcePage - 1) * upstreamSize);
+            return new CatalogProductPageDto(5, 5, 5, sourcePage, upstreamSize,
+                IntStream.range(from, Math.min(5, from + upstreamSize)).mapToObj(this::sharedRow).toList(),
+                CatalogFacetsDto.empty());
         });
 
         List<String> expected = List.of("local-0", "shared-0", "local-1", "shared-1", "local-2", "shared-2",
@@ -489,6 +501,239 @@ class ProductCatalogBrowseServiceTest {
         assertThat(service.suggestions("桌", "", "", 8, false)).containsExactly("本地桌");
         verifyNoInteractions(rsdp);
         assertThat(service.suggestions("桌", "", "", 8, true)).containsExactly("本地桌");
+    }
+
+    @Test
+    void capsUpstreamSizeAt100WhileServingLargerLocalPageSizesWithoutGapsOrDuplicates() {
+        int sharedCount = 650;
+        for (int localCount : new int[]{0, 37}) {
+            org.mockito.Mockito.reset(local, rsdp, visibility);
+            seedLocal(localCount);
+            when(visibility.canViewSharedCatalog(any())).thenReturn(true);
+            java.util.concurrent.atomic.AtomicInteger calls = new java.util.concurrent.atomic.AtomicInteger();
+            when(rsdp.pageProducts(eq("full"), anyInt(), anyInt(), eq(""), eq("active"), isNull())).thenAnswer(call -> {
+                int requestedUpstreamSize = call.getArgument(2);
+                // 模拟上游硬性限制 size<=100：一旦超限抛异常，若 Office 透传 150/500 就会走 sharedUnavailable 降级。
+                if (requestedUpstreamSize > 100) throw new BusinessException("上游仅允许 size<=100");
+                calls.incrementAndGet();
+                int upstreamPage = call.getArgument(1);
+                int from = (upstreamPage - 1) * requestedUpstreamSize;
+                List<ProductListItemDto> rows = IntStream.range(from, Math.min(sharedCount, from + requestedUpstreamSize))
+                    .mapToObj(this::sharedRow).toList();
+                return new CatalogProductPageDto(sharedCount, sharedCount, sharedCount, upstreamPage, requestedUpstreamSize,
+                    rows, CatalogFacetsDto.empty());
+            });
+
+            List<String> expected = new ArrayList<>();
+            for (int index = 0; index < Math.max(localCount, sharedCount); index++) {
+                if (index < localCount) expected.add("local-" + index);
+                if (index < sharedCount) expected.add("shared-" + index);
+            }
+
+            for (int size : new int[]{150, 200, 500}) {
+                List<String> actual = new ArrayList<>();
+                for (int page = 1; (page - 1) * size < expected.size(); page++) {
+                    calls.set(0);
+                    int offset = (page - 1) * size;
+                    var result = service.page(page, size, "", "", "", new CatalogProductPageRequest(), "");
+                    assertThat(result.sharedUnavailable()).as("page %d size %d sharedUnavailable", page, size).isFalse();
+                    assertThat(result.total()).isEqualTo(expected.size());
+                    assertThat(result.catalogTotal()).isEqualTo(expected.size());
+                    assertThat(result.rows().stream()
+                        .map(row -> row.local() == null ? row.shared().getRspuId() : row.local().id()).toList())
+                        .containsExactlyElementsOf(expected.subList(offset, Math.min(expected.size(), offset + size)));
+                    actual.addAll(result.rows().stream()
+                        .map(row -> row.local() == null ? row.shared().getRspuId() : row.local().id()).toList());
+                    int maxCalls = (int) Math.ceil(size / 100.0) + 1;
+                    assertThat(calls.get()).as("upstream requests for page %d size %d", page, size).isLessThanOrEqualTo(maxCalls);
+                }
+                assertThat(actual).containsExactlyElementsOf(expected);
+            }
+        }
+    }
+
+    @Test
+    void allowsPageSize500AndRejects501EvenWithoutAdvancedFilters() {
+        seedLocal(0);
+        assertThat(service.page(1, 500, "", "", "", new CatalogProductPageRequest(), "").rows()).isEmpty();
+        assertThatThrownBy(() -> service.page(1, 501, "", "", "", new CatalogProductPageRequest(), ""))
+            .isInstanceOf(BusinessException.class)
+            .hasMessageContaining("商品目录分页或筛选参数无效");
+
+        var advanced = new CatalogProductPageRequest();
+        advanced.setSize(500);
+        advanced.setFeatures(List.of("TABLE_TOP"));
+        assertThat(service.page(1, 500, "", "", "", advanced, "").rows()).isEmpty();
+        advanced.setSize(501);
+        assertThatThrownBy(() -> service.page(1, 501, "", "", "", advanced, ""))
+            .isInstanceOf(BusinessException.class);
+    }
+
+    @Test
+    void featuresFilterActivatesAdvancedModeAndExcludesLocalRows() {
+        seedLocal(2);
+        when(visibility.canViewSharedCatalog(any())).thenReturn(true);
+        var chair = sharedRow(0);
+        chair.setProductName("带扶手职员椅");
+        var cabinet = sharedRow(1);
+        cabinet.setProductName("钢制文件柜");
+        var variant = new ProductDetailDto.Variant();
+        variant.setWidthMm(new BigDecimal("600"));
+        when(rsdp.listFilterProducts("full", false)).thenReturn(List.of(
+            new CatalogFilterProduct(chair, "", List.of(variant)),
+            new CatalogFilterProduct(cabinet, "", List.of(variant))));
+        var advanced = new CatalogProductPageRequest();
+        advanced.setFeatures(List.of("TUCK_UNDER_DESK"));
+
+        var page = service.page(1, 20, "", "", "", advanced, "");
+
+        assertThat(page.total()).isEqualTo(1);
+        assertThat(page.rows()).extracting(row -> row.shared().getRspuId()).containsExactly("shared-0");
+        verify(local, never()).browseRows(any(), any(), any(), any(), anyLong(), anyInt());
+    }
+
+    @Test
+    void facetsCachesByKeywordHiddenAndUserScope() {
+        seedLocal(1);
+        users.currentUser().setUserId("USER-1");
+        when(visibility.canViewSharedCatalog(any())).thenReturn(true);
+        when(local.categories(WORKSPACE_SCOPE)).thenReturn(List.of("TB"));
+        when(local.colors(WORKSPACE_SCOPE)).thenReturn(List.of("胡桃色"));
+        when(rsdp.listSharedCatalogForBrowse()).thenReturn(List.of(sharedRow(0)));
+        when(rsdp.filterSnapshotFetchedAt("full")).thenReturn(100L);
+        when(links.hiddenRspuIds()).thenReturn(Set.of());
+
+        var deskDto = facetsDto("A", 11);
+        var chairDto = facetsDto("B", 22);
+        var hiddenDto = facetsDto("C", 33);
+        var otherUserDto = facetsDto("D", 44);
+        when(advancedFilters.facets(eq("full"), argThat(r -> r != null && "桌".equals(r.getSearch())), eq(false)))
+            .thenReturn(deskDto, otherUserDto);
+        when(advancedFilters.facets(eq("full"), argThat(r -> r != null && "椅".equals(r.getSearch())), eq(false)))
+            .thenReturn(chairDto);
+        when(advancedFilters.facets(eq("full"), argThat(r -> r != null && "桌".equals(r.getSearch())), eq(false),
+            eq(Set.of("shared-0")))).thenReturn(hiddenDto);
+
+        assertThat(service.facets("桌").advanced()).isSameAs(deskDto);
+        assertThat(service.facets("桌").advanced()).isSameAs(deskDto);
+        verify(local, times(1)).categories(WORKSPACE_SCOPE);
+        verify(advancedFilters, times(1))
+            .facets(eq("full"), argThat(r -> "桌".equals(r.getSearch())), eq(false));
+
+        assertThat(service.facets("椅").advanced()).isSameAs(chairDto);
+
+        when(links.hiddenRspuIds()).thenReturn(Set.of("shared-0"));
+        assertThat(service.facets("桌").advanced()).isSameAs(hiddenDto);
+
+        when(links.hiddenRspuIds()).thenReturn(Set.of());
+        var otherUser = new OfficeUser();
+        otherUser.setUserId("USER-2");
+        otherUser.setWorkspaceId("WS2");
+        otherUser.setRole("USER");
+        when(users.currentUser()).thenReturn(otherUser);
+        assertThat(service.facets("桌").advanced()).isSameAs(otherUserDto);
+        verify(advancedFilters, times(2))
+            .facets(eq("full"), argThat(r -> "桌".equals(r.getSearch())), eq(false));
+
+        // 公共库开关关闭后立即返回纯本地结果，不能复用之前缓存的公共分类。
+        otherUser.setWorkspaceId("WORKSPACE");
+        when(visibility.canViewSharedCatalog(any())).thenReturn(false);
+        var closed = service.facets("桌");
+        assertThat(closed.sharedCategories()).isEmpty();
+        assertThat(closed.advanced().groups()).isEmpty();
+    }
+
+    @Test
+    void facetsDoesNotCacheSharedUnavailableFallback() {
+        seedLocal(1);
+        when(visibility.canViewSharedCatalog(any())).thenReturn(true);
+        when(links.hiddenRspuIds()).thenReturn(Set.of());
+        when(local.categories(WORKSPACE_SCOPE)).thenReturn(List.of("TB"));
+        when(local.colors(WORKSPACE_SCOPE)).thenReturn(List.of("胡桃色"));
+        var okDto = facetsDto("A", 1);
+        when(advancedFilters.facets(eq("full"), any(CatalogProductPageRequest.class), eq(false))).thenReturn(okDto);
+        when(rsdp.listSharedCatalogForBrowse()).thenThrow(new BusinessException("目录暂不可用"))
+            .thenReturn(List.of(sharedRow(0)));
+
+        assertThat(service.facets("桌").sharedUnavailable()).isTrue();
+        var recovered = service.facets("桌");
+        assertThat(recovered.sharedUnavailable()).isFalse();
+        assertThat(recovered.advanced()).isSameAs(okDto);
+        assertThat(recovered.sharedCategories()).containsExactly("柜类");
+        verify(rsdp, times(2)).listSharedCatalogForBrowse();
+
+        when(advancedFilters.facets(eq("full"), argThat(r -> r != null && "错".equals(r.getSearch())), eq(false)))
+            .thenThrow(new BusinessException("筛选派生异常")).thenReturn(okDto);
+        assertThat(service.facets("错").sharedUnavailable()).isTrue();
+        assertThat(service.facets("错").sharedUnavailable()).isFalse();
+        verify(advancedFilters, times(2))
+            .facets(eq("full"), argThat(r -> "错".equals(r.getSearch())), eq(false));
+    }
+
+    @Test
+    void expiredSharedProductsServeStaleListRefreshOnceInBackgroundAndKeepOldOnFailure() throws Exception {
+        seedLocal(0);
+        when(visibility.canViewSharedCatalog(any())).thenReturn(true);
+        when(links.hiddenRspuIds()).thenReturn(Set.of());
+        var oldRow = sharedRow(1);
+        oldRow.setProductName("职员桌旧款");
+        var newRow = sharedRow(2);
+        newRow.setProductName("职员桌新款");
+        var loads = new AtomicInteger();
+        var refreshStarted = new CountDownLatch(1);
+        var releaseRefresh = new CountDownLatch(1);
+        when(rsdp.listSharedCatalogForBrowse()).thenAnswer(inv -> {
+            if (loads.incrementAndGet() == 1) return List.of(oldRow);
+            refreshStarted.countDown();
+            if (!releaseRefresh.await(5, TimeUnit.SECONDS)) throw new BusinessException("测试等待超时");
+            return List.of(newRow);
+        });
+
+        assertThat(service.suggestions("职员桌", "", "", 8, true)).containsExactly("职员桌旧款");
+        expireSharedSnapshot();
+
+        try {
+            assertThat(service.suggestions("职员桌", "", "", 8, true)).containsExactly("职员桌旧款");
+            assertThat(service.suggestions("职员桌", "", "", 8, true)).containsExactly("职员桌旧款");
+            assertThat(refreshStarted.await(2, TimeUnit.SECONDS)).isTrue();
+            assertThat(loads.get()).isEqualTo(2);
+        } finally {
+            releaseRefresh.countDown();
+        }
+
+        long deadline = System.currentTimeMillis() + 5000;
+        List<String> labels = List.of();
+        while (System.currentTimeMillis() < deadline) {
+            labels = service.suggestions("职员桌", "", "", 8, true);
+            if (labels.contains("职员桌新款")) break;
+            Thread.sleep(20);
+        }
+        assertThat(labels).containsExactly("职员桌新款");
+
+        // 后台重建失败后旧快照仍然可用。
+        var inFlight = (AtomicBoolean) ReflectionTestUtils.getField(service, "sharedProductsRefreshing");
+        long flagDeadline = System.currentTimeMillis() + 2000;
+        while (inFlight.get() && System.currentTimeMillis() < flagDeadline) Thread.sleep(10);
+        expireSharedSnapshot();
+        when(rsdp.listSharedCatalogForBrowse()).thenThrow(new BusinessException("主库挂了"));
+
+        assertThat(service.suggestions("职员桌", "", "", 8, true)).containsExactly("职员桌新款");
+        long failDeadline = System.currentTimeMillis() + 2000;
+        while (inFlight.get() && System.currentTimeMillis() < failDeadline) Thread.sleep(10);
+        assertThat(inFlight.get()).isFalse();
+        assertThat(service.suggestions("职员桌", "", "", 8, true)).containsExactly("职员桌新款");
+    }
+
+    private static CatalogFacetsDto facetsDto(String code, long count) {
+        return new CatalogFacetsDto(Map.of("levels", List.of(CatalogFacetsDto.Option.of(code, code, count))));
+    }
+
+    private void expireSharedSnapshot() throws Exception {
+        Object snapshot = ReflectionTestUtils.getField(service, "sharedSnapshot");
+        Object rows = ReflectionTestUtils.getField(snapshot, "products");
+        var ctor = snapshot.getClass().getDeclaredConstructor(long.class, List.class);
+        ctor.setAccessible(true);
+        ReflectionTestUtils.setField(service, "sharedSnapshot", ctor.newInstance(System.nanoTime() - 1L, rows));
     }
 
     private void seedLocal(int count) {

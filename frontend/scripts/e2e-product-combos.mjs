@@ -622,13 +622,19 @@ try {
   await widthHandle.press('ArrowRight')
   assert.equal(Number(await widthHandle.getAttribute('aria-valuenow')), Math.round(afterWidth))
 
-  // 打开高级筛选后仍使用同一条收藏栏宽度，左栏至少保留高级筛选所需宽度。
-  await page.getByRole('button', { name: '全部筛选', exact: true }).click()
-  const advanced = page.getByRole('dialog', { name: '全部筛选', exact: true })
-  await advanced.waitFor({ state: 'visible' })
-  assert.ok(Math.abs((await rail.boundingBox()).width - afterWidth) < 2, '高级筛选保留组合栏拖宽')
-  assert.ok((await filterColumn.boundingBox()).width >= 320, '高级筛选沿用左栏轨道并保留最小宽度')
-  await advanced.getByRole('button', { name: '关闭全部筛选' }).click()
+  const filterGroupsResetButton = filterColumn.getByRole('button', { name: '全部清除', exact: true })
+  // 平铺分组筛选常驻左栏（本 mock 高级 groups 为空时不渲染高级组），保留最小宽度与组合栏拖宽。
+  assert.equal(await page.getByRole('button', { name: '全部筛选', exact: true }).count(), 0, '不再提供全部筛选抽屉按钮')
+  await filterGroupsResetButton.waitFor()
+  await page.getByText('等级、空间、品类、材质、功能等筛选仅作用于公共库').waitFor()
+  assert.ok(Math.abs((await rail.boundingBox()).width - afterWidth) < 2, '平铺筛选保留组合栏拖宽')
+  const filterHandleAfter = page.getByTestId('catalog-filter-resize-handle')
+  assert.equal(await filterHandleAfter.getAttribute('aria-valuemin'), '180', '左栏最小宽度固定 180')
+  await filterHandleAfter.focus()
+  await filterHandleAfter.press('Home')
+  await page.waitForFunction(() => Number(document.querySelector('[data-testid="catalog-filter-resize-handle"]')?.getAttribute('aria-valuenow')) === 180)
+  assert.ok(Math.abs((await filterColumn.boundingBox()).width - 180) < 2, '左栏 Home 收拢到最小宽度 180px')
+  assert.ok(Math.abs((await rail.boundingBox()).width - afterWidth) < 2, '左栏最小宽度调整不改变收藏栏拖宽')
 
   // 高度分隔条：键盘可达双方 120px 下限，方向键步进仍受边界约束。
   const separator = page.getByRole('separator', { name: '调整组合与收藏夹高度', exact: true })

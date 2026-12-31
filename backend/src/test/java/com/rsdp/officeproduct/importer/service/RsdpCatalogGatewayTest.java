@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.rsdp.officeproduct.importer.common.BusinessException;
 import com.rsdp.officeproduct.importer.office.dto.OfficeProductDto;
 import org.junit.jupiter.api.Test;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -733,6 +734,114 @@ class RsdpCatalogGatewayTest {
         assertTrue(gateway.listFilterProducts("full", false).isEmpty());
         assertEquals("NEW", gateway.listFilterProducts("full", true).getFirst().summary().getRspuId());
         verify(client, times(2)).get(list);
+    }
+
+    @Test
+    void staleFilterSnapshotReturnsOldRowsAndRefreshesOnceInBackground() throws Exception {
+        RsdpClient client = mock(RsdpClient.class);
+        var gateway = new RsdpCatalogGateway(client, json);
+        String list = "/api/v1/products?page=1&size=500&viewMode=full";
+        var listCalls = new AtomicInteger();
+        var bgStarted = new CountDownLatch(1);
+        var releaseBg = new CountDownLatch(1);
+        when(client.get(list)).thenAnswer(call -> {
+            if (listCalls.incrementAndGet() == 1) {
+                return json.readTree("{\"total\":1,\"rows\":[{\"rspuId\":\"P1\",\"status\":\"active\"}]}");
+            }
+            bgStarted.countDown();
+            assertTrue(releaseBg.await(5, TimeUnit.SECONDS));
+            return json.readTree("{\"total\":1,\"rows\":[{\"rspuId\":\"P2\",\"status\":\"active\"}]}");
+        });
+        when(client.get("/api/v1/products/P1")).thenReturn(json.readTree("{\"rspu\":{\"rspuId\":\"P1\",\"description\":\"旧\"}}"));
+        when(client.get("/api/v1/products/P2")).thenReturn(json.readTree("{\"rspu\":{\"rspuId\":\"P2\",\"description\":\"新\"}}"));
+        when(client.get("/api/v1/products/P1/variants")).thenReturn(json.createArrayNode());
+        when(client.get("/api/v1/products/P2/variants")).thenReturn(json.createArrayNode());
+
+        assertEquals("P1", gateway.listFilterProducts("full", false).getFirst().summary().getRspuId());
+        long initialFetchedAt = gateway.filterSnapshotFetchedAt("full");
+        expireFilterSnapshot(gateway, "full");
+
+        try {
+            var staleFirst = gateway.listFilterProducts("full", false);
+            var staleSecond = gateway.listFilterProducts("full", false);
+            assertEquals("P1", staleFirst.getFirst().summary().getRspuId());
+            assertEquals("P1", staleSecond.getFirst().summary().getRspuId());
+            assertTrue(bgStarted.await(2, TimeUnit.SECONDS));
+            assertEquals(2, listCalls.get(), "并发过期请求只触发一次后台重建");
+        } finally {
+            releaseBg.countDown();
+        }
+
+        long deadline = System.currentTimeMillis() + 5000;
+        List<CatalogFilterProduct> updated = List.of();
+        while (System.currentTimeMillis() < deadline) {
+            updated = gateway.listFilterProducts("full", false);
+            if ("P2".equals(updated.getFirst().summary().getRspuId())) break;
+            Thread.sleep(20);
+        }
+        assertEquals("P2", updated.getFirst().summary().getRspuId());
+        assertTrue(gateway.filterSnapshotFetchedAt("full") > initialFetchedAt);
+        assertEquals(2, listCalls.get(), "新快照落缓存后不再重复拉取");
+    }
+
+    @Test
+    void explicitFilterRefreshStillBlocksAndReturnsNewDataWhenSnapshotExpired() throws Exception {
+        RsdpClient client = mock(RsdpClient.class);
+        var gateway = new RsdpCatalogGateway(client, json);
+        String list = "/api/v1/products?page=1&size=500&viewMode=full";
+        when(client.get(list)).thenReturn(
+            json.readTree("{\"total\":1,\"rows\":[{\"rspuId\":\"P1\",\"status\":\"active\"}]}"),
+            json.readTree("{\"total\":1,\"rows\":[{\"rspuId\":\"P2\",\"status\":\"active\"}]}"));
+        for (String id : List.of("P1", "P2")) {
+            when(client.get("/api/v1/products/" + id)).thenReturn(json.readTree("{\"rspu\":{\"rspuId\":\"" + id + "\"}}"));
+            when(client.get("/api/v1/products/" + id + "/variants")).thenReturn(json.createArrayNode());
+        }
+
+        assertEquals("P1", gateway.listFilterProducts("full", false).getFirst().summary().getRspuId());
+        expireFilterSnapshot(gateway, "full");
+
+        var refreshed = gateway.listFilterProducts("full", true);
+        assertEquals("P2", refreshed.getFirst().summary().getRspuId());
+        assertEquals("P2", gateway.listFilterProducts("full", false).getFirst().summary().getRspuId());
+        verify(client, times(2)).get(list);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void failedBackgroundFilterRefreshKeepsOldSnapshotForSubsequentReads() throws Exception {
+        RsdpClient client = mock(RsdpClient.class);
+        var gateway = new RsdpCatalogGateway(client, json);
+        String list = "/api/v1/products?page=1&size=500&viewMode=full";
+        when(client.get(list)).thenReturn(json.readTree("{\"total\":1,\"rows\":[{\"rspuId\":\"P1\",\"status\":\"active\"}]}"))
+            .thenThrow(new BusinessException("主库暂不可用"));
+        when(client.get("/api/v1/products/P1")).thenReturn(json.readTree("{\"rspu\":{\"rspuId\":\"P1\"}}"));
+        when(client.get("/api/v1/products/P1/variants")).thenReturn(json.createArrayNode());
+
+        gateway.listFilterProducts("full", false);
+        expireFilterSnapshot(gateway, "full");
+        long staleFetchedAt = gateway.filterSnapshotFetchedAt("full");
+
+        var stale = gateway.listFilterProducts("full", false);
+        assertEquals("P1", stale.getFirst().summary().getRspuId());
+
+        Map<?, ?> inFlight = (Map<?, ?>) ReflectionTestUtils.getField(gateway, "filterSnapshotInFlight");
+        long deadline = System.currentTimeMillis() + 5000;
+        while (!inFlight.isEmpty() && System.currentTimeMillis() < deadline) Thread.sleep(20);
+
+        assertTrue(inFlight.isEmpty(), "后台刷新失败后必须清理 in-flight 占位");
+        assertEquals(staleFetchedAt, gateway.filterSnapshotFetchedAt("full"), "失败结果不能覆盖旧快照时间戳");
+        assertEquals("P1", gateway.listFilterProducts("full", false).getFirst().summary().getRspuId());
+    }
+
+    @SuppressWarnings("unchecked")
+    private void expireFilterSnapshot(RsdpCatalogGateway gateway, String viewMode) throws Exception {
+        Map<String, Object> cache = (Map<String, Object>) ReflectionTestUtils.getField(gateway, "filterSnapshotCache");
+        Object current = cache.get(viewMode);
+        assertNotNull(current);
+        List<?> rows = (List<?>) ReflectionTestUtils.getField(current, "rows");
+        var ctor = current.getClass().getDeclaredConstructor(List.class, long.class);
+        ctor.setAccessible(true);
+        cache.put(viewMode, ctor.newInstance(rows, System.currentTimeMillis() - 120_000L));
     }
 
 }

@@ -16,7 +16,7 @@ const props = defineProps<{
   linkQuery?: Record<string, string>
 }>()
 
-const emit = defineEmits<{ personal: [anchor: HTMLElement]; project: [anchor: HTMLElement]; bundle: [] }>()
+const emit = defineEmits<{ personal: [anchor: HTMLElement]; project: [anchor: HTMLElement] }>()
 const to = computed<RouteLocationRaw>(() => {
   const target = catalogProductPath(props.product.rspuId)
   if (!props.linkQuery || !Object.keys(props.linkQuery).length) return target
@@ -42,7 +42,7 @@ function dragProduct(event: DragEvent) {
 
 <template>
   <ProductCatalogTile :name="name"
-    :image-url="product.primaryImageUrl" :to="to"
+    :image-url="product.primaryImageUrl" :to="to" :level="product.productLevel"
     :data-testid="`product-card-${product.rspuId}`"
     :draggable="bundleAvailable && product.status === 'active'" @dragstart="dragProduct">
     <template #metadata>
@@ -54,9 +54,6 @@ function dragProduct(event: DragEvent) {
         <span class="wrap-break-word text-sm font-semibold text-accent-ink tabular-nums">{{ price }}</span>
       </div>
     </template>
-    <button v-if="product.status === 'active'" type="button"
-      class="border-t border-line px-2.5 py-1.5 text-left text-xs font-medium text-accent-ink enabled:hover:bg-accent-tint disabled:opacity-45"
-      :aria-label="`加入组合 ${name}`" :disabled="!bundleAvailable" @click="emit('bundle')">加入组合</button>
     <button v-if="!isDataEntry" type="button" class="favorite-action absolute top-2 left-2 z-10 grid size-8 place-items-center border border-neutral-200 bg-white text-accent-ink disabled:opacity-40"
       :class="{ 'is-saved': projectFavorite }" :aria-label="`项目收藏${product.productName || '商品'}`"
       :aria-pressed="projectFavorite" :disabled="!projectAvailable" :title="projectActionTitle" @click="emit('project', $event.currentTarget as HTMLElement)">

@@ -1,11 +1,17 @@
 <script setup lang="ts">
 import type { RouteLocationRaw } from 'vue-router'
 
-defineProps<{
+const props = defineProps<{
   name: string
   imageUrl?: string | null
   to: RouteLocationRaw
+  level?: string | null
 }>()
+
+const levelChips = computed(() => {
+  const level = props.level?.trim()
+  return level ? [level] : []
+})
 </script>
 
 <template>
@@ -19,6 +25,9 @@ defineProps<{
       </div>
       <div class="flex flex-1 flex-col gap-1 px-2.5 py-2">
         <span class="line-clamp-2 wrap-break-word text-sm font-semibold leading-5 group-hover:text-accent-ink" :title="name">{{ name }}</span>
+        <div v-if="levelChips.length" class="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[10.5px] leading-4 text-neutral-500">
+          <span v-for="chip in levelChips" :key="chip" :title="`${chip}级`">{{ chip }}</span>
+        </div>
         <slot name="metadata" />
       </div>
     </NuxtLink>

@@ -16,6 +16,8 @@ public class OfficeProductDto {
     private BigDecimal depthMm;
     private BigDecimal heightMm;
     private String name;
+    /** 商品级等级（S/A/B/C），来自主库 RSPU；本地商品没有该字段。 */
+    private String productLevel;
     /** 商品级主色原文；当前变体颜色为空时以此为准。 */
     private String colorPrimaryName;
     private List<String> categoryPath;

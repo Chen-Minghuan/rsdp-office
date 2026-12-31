@@ -274,6 +274,8 @@ export interface Product {
   heightMm?: number
   id: string
   name: string
+  /** 商品级等级（S/A/B/C），推荐候选用于卡片展示；本地商品没有该字段。 */
+  productLevel?: string | null
   /** RSPU 主色原文；空值表示未分类。 */
   colorPrimaryName?: string
   desc: string

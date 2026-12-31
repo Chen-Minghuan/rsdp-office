@@ -48,6 +48,7 @@ function candidateToImportedProduct(candidate: ModuleProductCandidate, rspuId: s
     rspuCode: null,
     externalCode: null,
     productName: product.name || '未命名商品',
+    productLevel: product.productLevel ?? null,
     categoryPath: null,
     colorPrimaryName: product.colorPrimaryName || null,
     primaryImageUrl: product.imageUrl || null,
