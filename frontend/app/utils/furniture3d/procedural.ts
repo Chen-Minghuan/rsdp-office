@@ -184,6 +184,55 @@ function cylinder(rTop: number, rBottom: number, h: number, color: number, x = 0
   return mesh
 }
 
+function extrudeShape(shape: THREE.Shape, depth: number, color: number, y: number, opts: MatOptions = {}) {
+  const geo = new THREE.ExtrudeGeometry(shape, { depth, bevelEnabled: false })
+  geo.rotateX(-Math.PI / 2)
+  const mesh = new THREE.Mesh(geo, mat(color, opts))
+  mesh.position.y = y
+  mesh.castShadow = true
+  mesh.receiveShadow = true
+  return mesh
+}
+
+function stadiumShape(w: number, d: number, steps = 16): THREE.Shape {
+  const r = Math.min(w, d) / 2
+  const hx = Math.max(0, w / 2 - r)
+  const hy = Math.max(0, d / 2 - r)
+  const shape = new THREE.Shape()
+  const addArc = (cx: number, cy: number, start: number, end: number, first = false) => {
+    for (let i = 0; i <= steps; i++) {
+      const a = start + (end - start) * (i / steps)
+      const x = cx + Math.cos(a) * r
+      const y = cy + Math.sin(a) * r
+      if (first && i === 0) shape.moveTo(x, y)
+      else shape.lineTo(x, y)
+    }
+  }
+  addArc(hx, hy, 0, Math.PI / 2, true)
+  addArc(-hx, hy, Math.PI / 2, Math.PI)
+  addArc(-hx, -hy, Math.PI, Math.PI * 1.5)
+  addArc(hx, -hy, Math.PI * 1.5, Math.PI * 2)
+  shape.closePath()
+  return shape
+}
+
+function arcBandShape(rxOut: number, ryOut: number, rxIn: number, ryIn: number, startDeg: number, endDeg: number, steps = 24): THREE.Shape {
+  const shape = new THREE.Shape()
+  for (let i = 0; i <= steps; i++) {
+    const rad = (startDeg + (endDeg - startDeg) * (i / steps)) * Math.PI / 180
+    const x = rxOut * Math.cos(rad)
+    const y = ryOut * Math.sin(rad)
+    if (i === 0) shape.moveTo(x, y)
+    else shape.lineTo(x, y)
+  }
+  for (let i = steps; i >= 0; i--) {
+    const rad = (startDeg + (endDeg - startDeg) * (i / steps)) * Math.PI / 180
+    shape.lineTo(rxIn * Math.cos(rad), ryIn * Math.sin(rad))
+  }
+  shape.closePath()
+  return shape
+}
+
 const METAL: MatOptions = { roughness: 0.38, metalness: 0.65 }
 
 /** 四条金属圆柱腿，内收 inset，顶到 y=top。 */
@@ -334,7 +383,102 @@ function buildTable(p: ProceduralFurnitureParams): THREE.Group {
   return g
 }
 
+function buildCurvedSofa(p: ProceduralFurnitureParams): THREE.Group {
+  const g = new THREE.Group()
+  const fabric = tint(COLORS.sofa, p.seed)
+  const cushion = tint(fabric, (p.seed ?? 0) + 500)
+  const woodDark = tint(COLORS.woodDark, p.seed)
+  const weave = weaveTexture()
+  const backH = Math.max(720, p.heightMm)
+  const armH = 560
+  const arch = (t: number) => 1 - t * t
+  const outerPt = (t: number, inset = 0): [number, number] => [
+    t * p.w * (0.495 - inset * 0.04),
+    -p.d * 0.48 + (1 - arch(t)) * p.d * 0.34 + inset * p.d * 0.06,
+  ]
+  const backInPt = (t: number): [number, number] => [
+    t * p.w * 0.42,
+    -p.d * 0.26 + (1 - arch(t)) * p.d * 0.36,
+  ]
+  const frontPt = (t: number, inset = 0): [number, number] => [
+    t * p.w * (0.43 - inset * 0.03),
+    p.d * 0.22 + (1 - arch(t)) * p.d * 0.26 - inset * p.d * 0.06,
+  ]
+  const stripShape = (a: (t: number) => [number, number], b: (t: number) => [number, number], t0: number, t1: number, steps = 20) => {
+    const shape = new THREE.Shape()
+    for (let i = 0; i <= steps; i++) {
+      const [x, y] = a(t0 + (t1 - t0) * (i / steps))
+      if (i === 0) shape.moveTo(x, y)
+      else shape.lineTo(x, y)
+    }
+    for (let i = steps; i >= 0; i--) {
+      const [x, y] = b(t0 + (t1 - t0) * (i / steps))
+      shape.lineTo(x, y)
+    }
+    shape.closePath()
+    return shape
+  }
+  // Plinth + seat base + backrest wall (outer convex at canvas top → Three +z)
+  g.add(extrudeShape(stripShape(t => outerPt(t, 0.35), t => frontPt(t, 0.35), -0.96, 0.96), 80, woodDark, 0, { map: grainTexture(), roughness: 0.6 }))
+  g.add(extrudeShape(stripShape(outerPt, frontPt, -1, 1), 280, fabric, 80, { map: weave, roughness: 0.95 }))
+  g.add(extrudeShape(stripShape(outerPt, backInPt, -1, 1), backH - 360, fabric, 360, { map: weave, roughness: 0.95 }))
+  // Wrap-around curved end arms
+  g.add(extrudeShape(stripShape(backInPt, frontPt, -1, -0.82, 8), armH - 360, fabric, 360, { map: weave, roughness: 0.95 }))
+  g.add(extrudeShape(stripShape(backInPt, frontPt, 0.82, 1, 8), armH - 360, fabric, 360, { map: weave, roughness: 0.95 }))
+  // 3 segmented curved seat cushions
+  const cushionRanges: Array<[number, number]> = [[-0.8, -0.28], [-0.26, 0.26], [0.28, 0.8]]
+  for (const [t0, t1] of cushionRanges) {
+    g.add(extrudeShape(stripShape(backInPt, frontPt, t0, t1, 10), 120, cushion, 360, { map: weave, roughness: 0.95 }))
+  }
+  // Two accent throw pillows near the curved corners
+  for (const side of [-1, 1]) {
+    const [px, py] = backInPt(side * 0.62)
+    const pillow = box(240, 220, 95, tint(COLORS.pillow, p.seed), px, 560, -py - 60, { map: weave, roughness: 0.95, radius: 40 })
+    pillow.rotation.set(-0.18, -side * 0.32, side * 0.08)
+    g.add(pillow)
+  }
+  return g
+}
+
+function buildRingSofa(p: ProceduralFurnitureParams): THREE.Group {
+  const g = new THREE.Group()
+  const fabric = tint(COLORS.sofa, p.seed)
+  const cushion = tint(fabric, (p.seed ?? 0) + 500)
+  const woodDark = tint(COLORS.woodDark, p.seed)
+  const wood = tint(COLORS.wood, p.seed)
+  const weave = weaveTexture()
+  const backH = Math.max(720, p.heightMm)
+  const rxOut = p.w * 0.49, ryOut = p.d * 0.49
+  const rxBack = p.w * 0.415, ryBack = p.d * 0.415
+  const rxIn = p.w * 0.295, ryIn = p.d * 0.295
+  // Two symmetric ~148° arc booths matching ManualFurnitureGlyph (leaving ~32° passages on left & right)
+  const arcs: Array<[number, number]> = [[196, 344], [16, 164]]
+  for (const [startDeg, endDeg] of arcs) {
+    g.add(extrudeShape(arcBandShape(rxOut * 0.985, ryOut * 0.985, rxIn * 1.02, ryIn * 1.02, startDeg, endDeg), 80, woodDark, 0, { map: grainTexture(), roughness: 0.6 }))
+    g.add(extrudeShape(arcBandShape(rxOut, ryOut, rxIn, ryIn, startDeg, endDeg), 280, fabric, 80, { map: weave, roughness: 0.95 }))
+    g.add(extrudeShape(arcBandShape(rxOut, ryOut, rxBack, ryBack, startDeg, endDeg), backH - 360, fabric, 360, { map: weave, roughness: 0.95 }))
+    const gap = 1.6
+    for (let i = 0; i < 4; i++) {
+      const s = startDeg + (endDeg - startDeg) * (i / 4) + (i === 0 ? 0.5 : gap * 0.5)
+      const e = startDeg + (endDeg - startDeg) * ((i + 1) / 4) - (i === 3 ? 0.5 : gap * 0.5)
+      g.add(extrudeShape(arcBandShape(rxBack, ryBack, rxIn, ryIn, s, e, 8), 110, cushion, 360, { map: weave, roughness: 0.95 }))
+    }
+  }
+  // Center round/elliptical table
+  const tableTop = Math.min(720, p.heightMm)
+  const topMesh = cylinder(0.5, 0.5, 44, wood, 0, tableTop - 22, 0, { segments: 36, map: grainTexture(), roughness: 0.55 })
+  topMesh.scale.set(p.w * 0.31, 1, p.d * 0.31)
+  g.add(topMesh)
+  const colR = Math.min(p.w, p.d) * 0.045
+  g.add(cylinder(colR, colR * 1.08, tableTop - 44, COLORS.metal, 0, (tableTop - 44) / 2, 0, METAL))
+  const baseR = Math.min(p.w, p.d) * 0.1
+  g.add(cylinder(baseR * 0.94, baseR, 26, COLORS.metal, 0, 13, 0, METAL))
+  return g
+}
+
 function buildSofa(p: ProceduralFurnitureParams): THREE.Group {
+  if (p.templateId === 'sofa-curved') return buildCurvedSofa(p)
+  if (p.templateId === 'sofa-ring') return buildRingSofa(p)
   const g = new THREE.Group()
   const fabric = tint(COLORS.sofa, p.seed)
   const weave = weaveTexture()
@@ -386,7 +530,34 @@ function buildCabinet(p: ProceduralFurnitureParams): THREE.Group {
   return g
 }
 
+function buildIslandBarCounter(p: ProceduralFurnitureParams): THREE.Group {
+  const g = new THREE.Group()
+  const h = Math.max(p.heightMm, 1000)
+  // Capsule/stadium kickplate + cabinet body + countertop matching ManualFurnitureGlyph
+  g.add(extrudeShape(stadiumShape(Math.max(100, p.w - 140), Math.max(100, p.d - 140)), 80, COLORS.metal, 0, METAL))
+  g.add(extrudeShape(stadiumShape(Math.max(120, p.w - 60), Math.max(120, p.d - 60)), h - 140, tint(COLORS.panel, p.seed), 80, { roughness: 0.6 }))
+  g.add(extrudeShape(stadiumShape(p.w, p.d), 60, tint(COLORS.wood, p.seed), h - 60, { map: grainTexture(), roughness: 0.55 }))
+  // Double stainless-steel sink basin on the right (matching SVG translate(w*0.65, d*0.54) → Three (0.15*w, -0.04*d))
+  const sinkCx = p.w * 0.15
+  const sinkCz = -p.d * 0.04
+  const basinW = Math.min(p.d * 0.36, p.w * 0.14)
+  const basinD = Math.min(p.d * 0.34, p.w * 0.17)
+  const gap = Math.max(24, p.d * 0.05)
+  const rimW = basinW * 2 + gap + 60
+  const rimD = basinD + 60
+  g.add(box(rimW, 12, rimD, 0xb8bec4, sinkCx, h + 6, sinkCz, { roughness: 0.3, metalness: 0.78, radius: 10 }))
+  g.add(box(basinW, 14, basinD, 0x525860, sinkCx - basinW / 2 - gap / 2, h + 8, sinkCz, { roughness: 0.35, metalness: 0.65, radius: 10 }))
+  g.add(box(basinW, 14, basinD, 0x525860, sinkCx + basinW / 2 + gap / 2, h + 8, sinkCz, { roughness: 0.35, metalness: 0.65, radius: 10 }))
+  // Gooseneck faucet behind the basins
+  const faucetZ = sinkCz + basinD / 2 + p.d * 0.045
+  g.add(cylinder(16, 20, 220, COLORS.metal, sinkCx, h + 110, faucetZ, METAL))
+  g.add(cylinder(12, 12, 110, COLORS.metal, sinkCx, h + 215, faucetZ - 45, METAL).rotateX(Math.PI / 2))
+  g.add(cylinder(11, 13, 42, COLORS.metal, sinkCx, h + 195, faucetZ - 98, METAL))
+  return g
+}
+
 function buildCounter(p: ProceduralFurnitureParams): THREE.Group {
+  if (p.templateId === 'counter-island-bar') return buildIslandBarCounter(p)
   const g = new THREE.Group()
   const h = Math.max(p.heightMm, 1000)
   g.add(box(p.w, h - 80, p.d - 120, tint(COLORS.panel, p.seed), 0, (h - 80) / 2, 40, { roughness: 0.6, radius: 20 }))
@@ -473,6 +644,34 @@ function buildFourDesk(p: ProceduralFurnitureParams): THREE.Group {
   return g
 }
 
+function buildBed(p: ProceduralFurnitureParams): THREE.Group {
+  const g = new THREE.Group()
+  const baseH = 260, matH = 200
+  const headH = Math.max(p.heightMm, 900)
+  const headD = Math.min(120, p.d * 0.06)
+  const wood = tint(COLORS.woodDark, p.seed)
+  const fabric = tint(COLORS.panel, p.seed)
+  const blanket = tint(COLORS.sofa, p.seed)
+  // 2D 线稿床头在画布上方（y ≈ 0），对应 Three +z；床尾被子在 -z 侧。
+  g.add(box(p.w, baseH, p.d, wood, 0, baseH / 2, 0, { map: grainTexture(), roughness: 0.6, radius: 12 }))
+  g.add(box(p.w * 0.94, matH, p.d * 0.91, fabric, 0, baseH + matH / 2, -headD * 0.45, { map: weaveTexture(), roughness: 0.92, radius: 28 }))
+  g.add(box(p.w * 0.96, 46, p.d * 0.62, blanket, 0, baseH + matH + 14, -p.d * 0.17, { map: weaveTexture(), roughness: 0.95, radius: 18 }))
+  g.add(box(p.w * 0.96, 52, p.d * 0.08, fabric, 0, baseH + matH + 18, p.d * 0.14, { map: weaveTexture(), roughness: 0.92, radius: 16 }))
+  g.add(box(p.w, headH, headD, wood, 0, headH / 2, p.d / 2 - headD / 2, { map: grainTexture(), roughness: 0.55, radius: 14 }))
+  const isDouble = p.templateId === 'bed-double' || (p.templateId !== 'bed-single' && p.w >= 1500)
+  const pillowW = isDouble ? p.w * 0.36 : p.w * 0.54
+  const pillowD = Math.min(360, p.d * 0.18)
+  const pillowY = baseH + matH + 45
+  const pillowZ = p.d / 2 - headD - pillowD / 2 - 40
+  if (isDouble) {
+    g.add(box(pillowW, 90, pillowD, COLORS.pillow, -p.w * 0.22, pillowY, pillowZ, { map: weaveTexture(), roughness: 0.95, radius: 26 }))
+    g.add(box(pillowW, 90, pillowD, COLORS.pillow, p.w * 0.22, pillowY, pillowZ, { map: weaveTexture(), roughness: 0.95, radius: 26 }))
+  } else {
+    g.add(box(pillowW, 90, pillowD, COLORS.pillow, 0, pillowY, pillowZ, { map: weaveTexture(), roughness: 0.95, radius: 26 }))
+  }
+  return g
+}
+
 function buildWallPanel(p: ProceduralFurnitureParams): THREE.Group {
   const g = new THREE.Group()
   const h = Math.max(p.heightMm, 1200)
@@ -498,6 +697,7 @@ export function buildProceduralFurniture(p: ProceduralFurnitureParams): THREE.Gr
     case 'chair': model = buildChair(p); break
     case 'table': case 'round-table': case 'oval-table': model = buildTable(p); break
     case 'sofa': model = buildSofa(p); break
+    case 'bed': model = buildBed(p); break
     case 'cabinet': model = buildCabinet(p); break
     case 'counter': model = buildCounter(p); break
     case 'plant': model = buildPlant(p); break
