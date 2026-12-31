@@ -133,7 +133,7 @@ public class WorkbookPreviewCache {
                 }
             }
             inputs.add(new Input(null, product.revision(), product.name(), product.categoryCode(),
-                product.factoryCode(), product.factoryModel(), product.variants(), images));
+                product.factoryCode(), product.factoryModel(), product.variants(), images, product.productLevel()));
         }
         return new Materialized(inputs, session.source);
     }

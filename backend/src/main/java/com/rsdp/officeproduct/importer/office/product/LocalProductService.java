@@ -33,6 +33,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 import static com.rsdp.officeproduct.importer.office.product.LocalProductModels.*;
 
@@ -41,9 +42,11 @@ import static com.rsdp.officeproduct.importer.office.product.LocalProductModels.
 public class LocalProductService {
     private static final int PAGE_SIZE = 30;
     private static final int WORKSPACE_PRODUCT_LIMIT = 5_000;
+    private static final List<String> LEVELS = List.of("S", "A", "B", "C");
     private static final RowMapper<Summary> SUMMARY = (r, i) -> new Summary(
         r.getString("product_id"), r.getInt("revision"), r.getString("name"), r.getString("category_code"),
-        r.getString("factory_code"), r.getString("factory_model"), r.getString("shelf_status"));
+        r.getString("factory_code"), r.getString("factory_model"), r.getString("shelf_status"),
+        r.getString("product_level"));
     private static final RowMapper<ShelfProductRow> SHELF_ROW = (r, i) -> new ShelfProductRow(
         r.getString("product_id"), r.getInt("revision"), r.getString("shelf_status"), r.getString("name"), r.getString("workspace_id"));
     private static final RowMapper<ImageInput> IMAGE = (r, i) -> new ImageInput(r.getString(1), r.getString(2), r.getBytes(3));
@@ -446,8 +449,9 @@ public class LocalProductService {
         if (input.id() == null) {
             jdbc.update("""
                 insert into office_product(product_id, workspace_id, name, category_code, factory_code, factory_model,
-                    revision, created_by, updated_by) values (?, ?, ?, ?, ?, ?, 1, ?, ?)
-                """, id, workspace, input.name(), input.categoryCode(), input.factoryCode(), input.factoryModel(), actor, actor);
+                    product_level, revision, created_by, updated_by) values (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+                """, id, workspace, input.name(), input.categoryCode(), input.factoryCode(), input.factoryModel(),
+                input.productLevel(), actor, actor);
         } else {
             Summary current = find(workspace, id);
             if (ownFactory && !current.factoryCode().isEmpty() && !current.factoryCode().equals(input.factoryCode())) {
@@ -459,10 +463,10 @@ public class LocalProductService {
             revision = current.revision() + 1;
             int updated = jdbc.update("""
                 update office_product set name = ?, category_code = ?, factory_code = ?, factory_model = ?,
-                    revision = ?, updated_by = ?, updated_at = now()
+                    product_level = ?, revision = ?, updated_by = ?, updated_at = now()
                 where workspace_id = ? and product_id = ? and revision = ?
                 """, input.name(), input.categoryCode(), input.factoryCode(), input.factoryModel(),
-                revision, actor, workspace, id, current.revision());
+                input.productLevel(), revision, actor, workspace, id, current.revision());
             if (updated != 1) throw new BusinessException(409, "商品已被修改，请刷新后重新编辑");
         }
         List<SubmittedVariant> variants = saveVariants(workspace, id, input.variants(), canPrice);
@@ -637,7 +641,20 @@ public class LocalProductService {
         return new Input(input.id(), input.revision(), required(input.name(), "商品名称", 200),
             required(input.categoryCode(), "分类编码", 16).toUpperCase(Locale.ROOT),
             boundFactory == null || boundFactory.isEmpty() ? "" : required(boundFactory, "供应厂编码", 16).toUpperCase(Locale.ROOT),
-            required(input.factoryModel(), "厂内型号", 64), variants, images);
+            required(input.factoryModel(), "厂内型号", 64), variants, images, normalizeLevel(input.productLevel()));
+    }
+
+    private static String normalizeLevel(String value) {
+        if (value == null || value.isBlank()) return null;
+        Set<String> found = new HashSet<>();
+        for (String raw : value.split("[,\\s/、]+")) {
+            String token = raw.strip().toUpperCase(Locale.ROOT);
+            if (token.isEmpty()) continue;
+            if (!LEVELS.contains(token)) throw new BusinessException("商品等级须为 S、A、B 或 C");
+            found.add(token);
+        }
+        if (found.isEmpty()) return null;
+        return LEVELS.stream().filter(found::contains).collect(Collectors.joining(","));
     }
 
     static void validateImage(ImageInput image) {
