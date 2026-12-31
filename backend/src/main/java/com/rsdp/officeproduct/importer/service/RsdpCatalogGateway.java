@@ -453,6 +453,7 @@ public class RsdpCatalogGateway {
             dto.setRspuId(product.getRspuId());
             dto.setVariantId(v.path("variantId").asText());
             dto.setName(product.getProductName());
+            dto.setProductLevel(product.getProductLevel());
             dto.setColorPrimaryName(product.getColorPrimaryName());
             dto.setCategoryPath(product.getCategoryPath());
             dto.setFurnitureTags(product.getFurnitureTags());
@@ -601,28 +602,68 @@ public class RsdpCatalogGateway {
 
     public List<CatalogFilterProduct> listFilterProducts(String viewMode, boolean refresh) {
         if ("none".equals(viewMode)) return List.of();
-        FilterSnapshotEntry cached = freshFilterSnapshot(viewMode);
-        if (!refresh && cached != null) return cached.rows();
+        FilterSnapshotEntry cached = filterSnapshotCache.get(viewMode);
+        if (!refresh && cached != null) {
+            if (System.currentTimeMillis() - cached.fetchedAt() < OFFICE_PRODUCTS_CACHE_TTL_MS) return cached.rows();
+            // 过期先返回旧快照，后台虚拟线程异步重建；商品刚录入时筛选与 facets 最多滞后约一个刷新周期，可接受。
+            triggerBackgroundFilterRefresh(viewMode);
+            return cached.rows();
+        }
 
         var nextRefresh = new CompletableFuture<FilterSnapshotEntry>();
         var activeRefresh = filterSnapshotInFlight.putIfAbsent(viewMode, nextRefresh);
         if (activeRefresh != null) return joinFilterSnapshot(activeRefresh);
         try {
-            if (!refresh) cached = freshFilterSnapshot(viewMode);
-            if (refresh || cached == null) {
-                // Browsing includes off-shelf products; the design recommendation catalog stays active-only.
-                cached = new FilterSnapshotEntry(List.copyOf(loadFilterSnapshot(readProducts(viewMode, false, null))),
-                    System.currentTimeMillis());
-                filterSnapshotCache.put(viewMode, cached);
+            // A previous refresh may have finished between checking the cache and taking ownership.
+            cached = freshFilterSnapshot(viewMode);
+            if (!refresh && cached != null) {
+                nextRefresh.complete(cached);
+                return cached.rows();
             }
-            nextRefresh.complete(cached);
-            return cached.rows();
+            FilterSnapshotEntry rebuilt = rebuildFilterSnapshot(viewMode);
+            nextRefresh.complete(rebuilt);
+            return rebuilt.rows();
         } catch (RuntimeException | Error failure) {
             nextRefresh.completeExceptionally(failure);
             throw failure;
         } finally {
             filterSnapshotInFlight.remove(viewMode, nextRefresh);
         }
+    }
+
+    /** 当前筛选快照的抓取时间（毫秒），供上层派生结果缓存判断快照是否更新。 */
+    public long filterSnapshotFetchedAt(String viewMode) {
+        FilterSnapshotEntry cached = filterSnapshotCache.get(viewMode);
+        return cached == null ? 0L : cached.fetchedAt();
+    }
+
+    private void triggerBackgroundFilterRefresh(String viewMode) {
+        var nextRefresh = new CompletableFuture<FilterSnapshotEntry>();
+        if (filterSnapshotInFlight.putIfAbsent(viewMode, nextRefresh) != null) return;
+        Thread.startVirtualThread(() -> {
+            try {
+                nextRefresh.complete(rebuildFilterSnapshot(viewMode));
+            } catch (RuntimeException | Error failure) {
+                // 失败只记录日志并保留旧快照（rebuild 成功后才写入缓存），下一个过期请求会再次尝试。
+                log.warn("商品筛选快照后台刷新失败，继续使用旧快照: viewMode={}, 原因={}", viewMode, failure.toString());
+                nextRefresh.completeExceptionally(failure);
+            } finally {
+                filterSnapshotInFlight.remove(viewMode, nextRefresh);
+            }
+        });
+    }
+
+    private FilterSnapshotEntry rebuildFilterSnapshot(String viewMode) {
+        long startedAt = System.currentTimeMillis();
+        // Browsing includes off-shelf products; the design recommendation catalog stays active-only.
+        List<CatalogFilterProduct> rows = List.copyOf(loadFilterSnapshot(readProducts(viewMode, false, null)));
+        var entry = new FilterSnapshotEntry(rows, startedAt);
+        // 并发刷新时只允许较新启动的刷新覆盖缓存，避免慢的后台结果覆盖刚完成的显式刷新。
+        filterSnapshotCache.compute(viewMode, (key, existing) ->
+            existing == null || existing.fetchedAt() <= startedAt ? entry : existing);
+        log.info("商品筛选快照重建完成: viewMode={}, 商品数={}, 耗时={}ms",
+            viewMode, rows.size(), System.currentTimeMillis() - startedAt);
+        return entry;
     }
 
     private FilterSnapshotEntry freshFilterSnapshot(String viewMode) {

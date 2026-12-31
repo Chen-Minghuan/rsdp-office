@@ -19,6 +19,40 @@ public final class ProductFilterSupport {
         new Rule("茶水柜", "PANTRY")
     );
 
+    /**
+     * 新增空间场景补充规则：仅在原办公空间规则（SPACE_RULES）未命中时尝试，命中不到仍 UNSPECIFIED。
+     * 关键词依据原型空间系列与家居命名习惯，先显式场景词后家具词，避免宽泛误判：
+     * - 显式场景词：客厅/餐厅/书房/卧室（居家四类空间）；商业/洽谈/接待/展示（未带「洽谈台」「前台」等办公字样的
+     *   商业洽谈接待与展示家具，如洽谈椅、接待沙发、展示柜）；医疗/医用（医疗空间）；别墅/豪宅（别墅豪宅）；特殊功能（特殊功能空间）。
+     * - 家具词兜底：沙发→LIVING（客厅休闲主家具）、餐桌/餐椅→DINING、书桌→STUDY、床→BEDROOM（床头柜归卧室空间合理）。
+     * 显式场景词优先于家具词，因此「别墅沙发」归 VILLA、「医用床」归 MEDICAL 而不被家具词抢占。
+     */
+    private static final List<Rule> EXTRA_SPACE_RULES = List.of(
+        new Rule("客厅", "LIVING"),
+        new Rule("餐厅", "DINING"),
+        new Rule("书房", "STUDY"),
+        new Rule("卧室", "BEDROOM"),
+        new Rule("商业", "COMMERCIAL"),
+        new Rule("洽谈", "COMMERCIAL"),
+        new Rule("接待", "COMMERCIAL"),
+        new Rule("展示", "COMMERCIAL"),
+        new Rule("医疗", "MEDICAL"),
+        new Rule("医用", "MEDICAL"),
+        new Rule("别墅", "VILLA"),
+        new Rule("豪宅", "VILLA"),
+        new Rule("特殊功能", "SPECIAL"),
+        new Rule("沙发", "LIVING"),
+        new Rule("餐桌", "DINING"),
+        new Rule("餐椅", "DINING"),
+        new Rule("书桌", "STUDY"),
+        new Rule("床", "BEDROOM")
+    );
+
+    public static final List<String> FEATURE_CODES = List.of(
+        "CABLE_HOLE", "UPHOLSTERED_SEAT", "NAP", "TABLE_TOP", "LEISURE",
+        "MODULAR", "TUCK_UNDER_DESK", "FOLDABLE", "SPACE_SAVING"
+    );
+
     private static final List<Rule> STORAGE_RULES = List.of(
         new Rule("活动小柜", "MOBILE_SMALL_CABINET"),
         new Rule("长副柜", "LONG_SIDE_CABINET"),
@@ -80,12 +114,15 @@ public final class ProductFilterSupport {
 
     public record Attributes(String productLevel, String spaceType, String productType,
                              Set<String> colorNames, Set<String> legTypes, String storageType,
-                             Set<String> widthRanges, List<Source.Variant> variants) {
+                             Set<String> widthRanges, List<Source.Variant> variants,
+                             Set<String> derivedMaterials, Set<String> features) {
         public Attributes {
             colorNames = Set.copyOf(colorNames);
             legTypes = Set.copyOf(legTypes);
             widthRanges = Set.copyOf(widthRanges);
             variants = List.copyOf(variants);
+            derivedMaterials = Set.copyOf(derivedMaterials);
+            features = Set.copyOf(features);
         }
 
         public boolean matches(ProductFilter filter) {
@@ -101,23 +138,63 @@ public final class ProductFilterSupport {
             widthRanges.add(widthRangeCode(variant.widthMm()));
         }
         if (widthRanges.isEmpty()) widthRanges.add("UNSPECIFIED");
+        String productType = productType(source.productName());
         return new Attributes(source.productLevel(), spaceType(source.productName()),
-            productType(source.productName()), colorNames(source.colorPrimaryName()),
+            productType, colorNames(source.colorPrimaryName()),
             legTypes(source.productName(), source.description()),
-            storageType(source.productName(), source.description()), widthRanges, source.variants());
+            storageType(source.productName(), source.description()), widthRanges, source.variants(),
+            derivedMaterials(source.productName()), features(source.productName(), productType));
     }
 
     public static String spaceType(String name) {
-        return firstMatch(name, SPACE_RULES, "UNSPECIFIED");
+        String officeSpace = firstMatch(name, SPACE_RULES, null);
+        if (officeSpace != null) return officeSpace;
+        return firstMatch(name, EXTRA_SPACE_RULES, "UNSPECIFIED");
     }
 
+    /** 先具体后笼统：文件柜优先于柜类，茶几边几优先于桌类，台柜优先于台/桌，床优先于沙发（床头柜除外）。 */
     public static String productType(String name) {
         String text = text(name);
+        if (text.contains("文件柜")) return "FILE_CABINET";
+        if (text.contains("茶几") || text.contains("边几")) return "COFFEE_TABLE";
+        if (text.contains("台柜")) return "COUNTER";
+        if (text.contains("床") && !text.contains("床头柜")) return "BED";
         if (text.contains("沙发")) return "SOFA";
         if (text.contains("椅")) return "CHAIR";
-        if (text.contains("台") || text.contains("桌") || text.contains("茶几")) return "DESK";
+        if (text.contains("台") || text.contains("桌")) return "DESK";
         if (text.contains("柜")) return "CABINET";
         return "UNCLASSIFIED";
+    }
+
+    /** 按商品名派生材质标签（原型 productTags 收敛版）：只匹配「真皮」不匹配单独的「皮」，避免误伤仿皮/皮饰名称。 */
+    public static Set<String> derivedMaterials(String name) {
+        String value = text(name);
+        Set<String> tags = new LinkedHashSet<>();
+        if (value.contains("真皮")) tags.add("真皮");
+        if (containsAny(value, "布艺", "布", "软包", "绒")) tags.add("软包面料");
+        if (containsAny(value, "实木", "胡桃", "橡木", "原木", "檀", "木框")) tags.add("实木木质");
+        if (value.contains("玻璃")) tags.add("玻璃展示");
+        return tags;
+    }
+
+    /** 功能特点标签（与品类派生 + 名称关键词）：字典与顺序见 FEATURE_CODES。 */
+    public static Set<String> features(String name, String productType) {
+        String value = text(name);
+        Set<String> features = new LinkedHashSet<>();
+        if ("CABINET".equals(productType) || "FILE_CABINET".equals(productType) || value.contains("穿线")) {
+            features.add("CABLE_HOLE");
+        }
+        if ("SOFA".equals(productType) || "BED".equals(productType)) features.add("UPHOLSTERED_SEAT");
+        if ("SOFA".equals(productType)) features.add("NAP");
+        if ("DESK".equals(productType) || "COFFEE_TABLE".equals(productType) || "COUNTER".equals(productType)) {
+            features.add("TABLE_TOP");
+        }
+        if (containsAny(value, "休闲", "单椅", "扶手")) features.add("LEISURE");
+        if (containsAny(value, "模块", "转角", "组合")) features.add("MODULAR");
+        if ("CHAIR".equals(productType)) features.add("TUCK_UNDER_DESK");
+        if (containsAny(value, "折叠", "伸缩")) features.add("FOLDABLE");
+        if ("BED".equals(productType)) features.add("SPACE_SAVING");
+        return features;
     }
 
     public static Set<String> colorNames(String raw) {
@@ -150,6 +227,13 @@ public final class ProductFilterSupport {
             if (value.contains(rule.keyword())) return rule.code();
         }
         return fallback;
+    }
+
+    private static boolean containsAny(String text, String... keywords) {
+        for (String keyword : keywords) {
+            if (text.contains(keyword)) return true;
+        }
+        return false;
     }
 
     private static String text(String value) {

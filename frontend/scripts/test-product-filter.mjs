@@ -9,7 +9,7 @@ import {
 
 const initial = emptyProductFilters()
 assert.equal(countProductFilters(initial), 0)
-assert.deepEqual(FILTER_KEYS, ['levels', 'spaceTypes', 'productTypes', 'materials', 'colors', 'widthRanges', 'legTypes', 'storageTypes'])
+assert.deepEqual(FILTER_KEYS, ['levels', 'spaceTypes', 'productTypes', 'materials', 'colors', 'features', 'widthRanges', 'legTypes', 'storageTypes'])
 
 const next = toggleProductFilter(initial, 'spaceTypes', 'STAFF')
 assert.deepEqual(next.spaceTypes, ['STAFF'])

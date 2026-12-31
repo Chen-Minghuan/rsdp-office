@@ -1,22 +1,14 @@
-export const CATALOG_PAGE_SIZE_OPTIONS = [10, 20, 50, 100] as const
-export const CATALOG_AUTO_PAGE_SIZE = 'auto'
-export const CATALOG_PAGE_SIZE_MAX = 100
+export const CATALOG_PAGE_SIZE_OPTIONS = [100, 150, 200] as const
+export const CATALOG_PAGE_SIZE_CUSTOM = 'custom'
+export const CATALOG_DEFAULT_PAGE_SIZE = 100
+export const CATALOG_PAGE_SIZE_MIN = 1
+export const CATALOG_PAGE_SIZE_MAX = 500
 
-export function computeCatalogAutoPageSize(input: {
-  columns: number
-  cardHeight: number
-  rowGap: number
-  availableHeight: number
-  maximum?: number
-}) {
-  const columns = Math.max(1, Math.floor(input.columns || 0))
-  const rowGap = Math.max(0, input.rowGap || 0)
-  const cardHeight = Math.max(1, input.cardHeight || 0)
-  const availableHeight = Math.max(0, input.availableHeight || 0)
-  const rows = Math.max(1, Math.ceil(availableHeight / (cardHeight + rowGap)))
-  return Math.min(input.maximum ?? CATALOG_PAGE_SIZE_MAX, columns * rows)
-}
-
-export function catalogPageSizeSelectValue(auto: boolean, pageSize: number) {
-  return auto ? CATALOG_AUTO_PAGE_SIZE : String(pageSize)
+/** 每页数量归一化：非数字、非正整数或超出 1–500 一律回退默认值 100。 */
+export function normalizeCatalogPageSize(value: unknown): number {
+  const size = typeof value === 'number' ? value : Number(String(value ?? '').trim())
+  if (!Number.isFinite(size)) return CATALOG_DEFAULT_PAGE_SIZE
+  const rounded = Math.floor(size)
+  if (rounded < CATALOG_PAGE_SIZE_MIN || rounded > CATALOG_PAGE_SIZE_MAX) return CATALOG_DEFAULT_PAGE_SIZE
+  return rounded
 }

@@ -16,8 +16,11 @@ public class CatalogProductPageRequest {
 
     private static final Set<String> LEVELS = Set.of("S", "A", "B", "C");
     private static final Set<String> SPACE_TYPES = Set.of("STAFF", "MANAGER", "SENIOR_MANAGER", "PRESIDENT",
-        "MEETING", "NEGOTIATION", "RECEPTION", "PANTRY", "UNSPECIFIED");
-    private static final Set<String> PRODUCT_TYPES = Set.of("DESK", "CABINET", "CHAIR", "SOFA", "UNCLASSIFIED");
+        "MEETING", "NEGOTIATION", "RECEPTION", "PANTRY", "LIVING", "DINING", "STUDY", "BEDROOM",
+        "COMMERCIAL", "MEDICAL", "VILLA", "SPECIAL", "UNSPECIFIED");
+    private static final Set<String> PRODUCT_TYPES = Set.of("DESK", "CABINET", "CHAIR", "SOFA",
+        "FILE_CABINET", "COUNTER", "COFFEE_TABLE", "BED", "UNCLASSIFIED");
+    private static final Set<String> FEATURES = Set.copyOf(ProductFilterSupport.FEATURE_CODES);
     private static final Set<String> LEG_TYPES = Set.of("STEEL", "SUPPORT_CABINET", "UNSPECIFIED");
     private static final Set<String> STORAGE_TYPES = Set.of("MOBILE_SMALL_CABINET", "LONG_SIDE_CABINET",
         "HIGH_CABINET", "BACK_CABINET", "SUPPORT_CABINET", "SIDE_CABINET", "DRAWER", "UNSPECIFIED");
@@ -42,9 +45,10 @@ public class CatalogProductPageRequest {
     private List<String> widthRanges = List.of();
     private List<String> legTypes = List.of();
     private List<String> storageTypes = List.of();
+    private List<String> features = List.of();
 
     public void validate() {
-        if (page < 1 || size < 1 || size > 100 || search == null || search.length() > 120
+        if (page < 1 || size < 1 || size > 500 || search == null || search.length() > 120
                 || status == null || !List.of("", "active", "other").contains(status)) {
             throw new BusinessException("商品目录分页或筛选参数无效");
         }
@@ -55,6 +59,7 @@ public class CatalogProductPageRequest {
         requireCodes(storageTypes, STORAGE_TYPES);
         requireCodes(colors, COLORS);
         requireCodes(widthRanges, WIDTH_RANGES);
+        requireCodes(features, FEATURES);
         if (materials.size() > 50 || materials.stream()
                 .anyMatch(value -> value == null || value.isBlank() || value.length() > 128)) {
             throw new BusinessException("商品筛选材质参数无效");
@@ -62,11 +67,12 @@ public class CatalogProductPageRequest {
     }
 
     public ProductFilter toFilter() {
-        return new ProductFilter(levels, spaceTypes, productTypes, materials, colors, widthRanges, legTypes, storageTypes);
+        return new ProductFilter(levels, spaceTypes, productTypes, materials, colors, widthRanges, legTypes,
+            storageTypes, features);
     }
 
     public boolean hasAdvancedFilters() {
-        return Stream.of(levels, spaceTypes, productTypes, materials, colors, widthRanges, legTypes, storageTypes)
+        return Stream.of(levels, spaceTypes, productTypes, materials, colors, widthRanges, legTypes, storageTypes, features)
             .anyMatch(list -> !list.isEmpty());
     }
 
