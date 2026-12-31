@@ -890,6 +890,8 @@ export function useOfficeApi() {
   const localProductTemplateUrl = () => apiUrl(`${localProductsPath}/excel-template`)
   const listLocalProductCategories = () => request<{ dictCode: string, dictName: string }[]>('GET', '/api/v1/dicts/category')
   const listProductMaterials = () => request<{ dictCode: string, dictName: string }[]>('GET', '/api/v1/dicts/material')
+  const listProductScenes = () => request<{ dictCode: string, dictName: string }[]>('GET', '/api/v1/dicts/scene')
+  const listProductStyles = () => request<{ dictCode: string, dictName: string }[]>('GET', '/api/v1/dicts/style')
 
   const suggestWorkbookFields = (headers: Record<number, string>) => request<WorkbookFieldColumns>(
     'POST', `${localProductsPath}/excel-field-suggestions`, { headers })
@@ -1050,6 +1052,8 @@ export function useOfficeApi() {
     localProductTemplateUrl,
     listLocalProductCategories,
     listProductMaterials,
+    listProductScenes,
+    listProductStyles,
     previewLocalProductWorkbook,
     suggestWorkbookFields,
     suggestWorkbookCategories,

@@ -35,7 +35,7 @@ public class LocalCatalogReader {
         where
         """ + LocalProductVisibility.predicate("p.workspace_id") + " and v.active and p.shelf_status = 'on'";
     private static final String CATALOG_COLUMNS = """
-        p.product_id, p.revision, p.name, p.category_code, p.factory_code, p.factory_model, p.shelf_status,
+        p.product_id, p.revision, p.name, p.category_code, p.factory_code, p.factory_model, p.shelf_status, p.product_level,
             (select i.image_id from office_product_image i
              where i.workspace_id = p.workspace_id and i.product_id = p.product_id and i.position is not null
              order by i.position, i.image_id limit 1) as primary_image_id,
@@ -53,7 +53,7 @@ public class LocalCatalogReader {
         new CatalogItem(r.getString("product_id"), r.getInt("revision"), r.getString("name"),
             r.getString("category_code"), r.getString("factory_code"), r.getString("factory_model"),
             r.getString("primary_image_id"), r.getBigDecimal("min_reference_price"), r.getBoolean("multiple_variants"),
-            r.getString("shelf_status"));
+            r.getString("shelf_status"), r.getString("product_level"));
     private static final String MATCH = """
         (:search = '' or strpos(lower(p.name), lower(:search)) > 0
                       or strpos(lower(p.factory_model), lower(:search)) > 0)

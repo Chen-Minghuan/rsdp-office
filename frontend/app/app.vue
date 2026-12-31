@@ -18,6 +18,11 @@ const isProposalPage = computed(() => route.value.path === '/proposal')
 const isProductCatalogPage = computed(() => route.value.path === '/products')
 const isFavoritesPage = computed(() => route.value.path === '/favorites')
 const isLocalProductPage = computed(() => route.value.path === '/products/local' || route.value.path.startsWith('/products/local/'))
+const isProductDetailPage = computed(() => {
+  const name = String(route.value.name || '')
+  return name === 'products-rspuId' || name === 'products-local-productId'
+    || route.value.path.startsWith('/products/admin/')
+})
 const renderPage = computed(() => isRenderPage(route.value))
 const isProjectPage = computed(() => isProjectBench.value || isProjectWorkflow.value)
 const pageKey = computed(() => route.value.path === '/proposal' ? '/proposal' : isProjectWorkflow.value ? workspace.currentFloorId : route.value.path)
@@ -140,7 +145,7 @@ watch([() => route.value.path, isProjectWorkflow], () => { void initializeWorksp
     <div v-if="store.canvasCartBusy" role="status" class="absolute left-1/2 top-4 z-50 -translate-x-1/2 rounded-md bg-white px-4 py-2 text-xs shadow">正在提交画布和选品…</div>
     <NotifyHost class="fixed left-1/2 top-14 z-50 -translate-x-1/2" :scope-ids="['canvas-cart', 'canvas-annotation', 'product-canvas']" />
     <div :inert="store.canvasCartBusy" :class="isSpatialWorkbench ? '' : 'flex flex-1 min-h-0 flex-col md:flex-row'">
-      <AppSidebar v-if="!isSpatialWorkbench && !isProductCatalogPage && !isFavoritesPage && !isLocalProductPage" :collapsible="isProposalPage" />
+      <AppSidebar v-if="!isSpatialWorkbench && !isProductCatalogPage && !isFavoritesPage && !isLocalProductPage && !isProductDetailPage" :collapsible="isProposalPage" />
       <main :class="isSpatialWorkbench ? '' : 'flex flex-1 flex-col min-w-0 min-h-0 overflow-y-auto'">
         <div v-if="floorPending" class="grid flex-1 place-items-center text-sm text-muted">正在加载当前楼层…</div>
         <ProjectEmptyState v-else-if="isDesignWorkflow && !workspace.currentFloorId" />

@@ -42,7 +42,12 @@ public final class LocalProductModels {
     public record ImageInput(String id, String mediaType, byte[] content) {}
     public record ImageRef(String id, String mediaType) {}
     public record Input(String id, Integer revision, String name, String categoryCode, String factoryCode,
-                        String factoryModel, List<Variant> variants, List<ImageInput> images) {}
+                        String factoryModel, List<Variant> variants, List<ImageInput> images, String productLevel) {
+        public Input(String id, Integer revision, String name, String categoryCode, String factoryCode,
+                     String factoryModel, List<Variant> variants, List<ImageInput> images) {
+            this(id, revision, name, categoryCode, factoryCode, factoryModel, variants, images, null);
+        }
+    }
     public record SaveRequest(UUID batchId, List<Input> products, UUID previewId,
                               @JsonInclude(JsonInclude.Include.NON_DEFAULT) boolean skipExisting) {
         public SaveRequest(UUID batchId, List<Input> products, UUID previewId) { this(batchId, products, previewId, false); }
@@ -50,20 +55,30 @@ public final class LocalProductModels {
     }
     public record Saved(String id, int revision, String name) {}
     public record Summary(String id, int revision, String name, String categoryCode, String factoryCode,
-                          String factoryModel, String shelfStatus) {
+                          String factoryModel, String shelfStatus, String productLevel) {
+        public Summary(String id, int revision, String name, String categoryCode, String factoryCode,
+                       String factoryModel, String shelfStatus) {
+            this(id, revision, name, categoryCode, factoryCode, factoryModel, shelfStatus, null);
+        }
         public Summary(String id, int revision, String name, String categoryCode, String factoryCode,
                        String factoryModel) {
-            this(id, revision, name, categoryCode, factoryCode, factoryModel, SHELF_ON);
+            this(id, revision, name, categoryCode, factoryCode, factoryModel, SHELF_ON, null);
         }
     }
     public record CatalogItem(String id, int revision, String name, String categoryCode, String factoryCode,
                               String factoryModel, String primaryImageId, BigDecimal minReferencePrice,
-                              boolean multipleVariants, String shelfStatus) {
+                              boolean multipleVariants, String shelfStatus, String productLevel) {
+        public CatalogItem(String id, int revision, String name, String categoryCode, String factoryCode,
+                           String factoryModel, String primaryImageId, BigDecimal minReferencePrice,
+                           boolean multipleVariants, String shelfStatus) {
+            this(id, revision, name, categoryCode, factoryCode, factoryModel, primaryImageId, minReferencePrice,
+                multipleVariants, shelfStatus, null);
+        }
         public CatalogItem(String id, int revision, String name, String categoryCode, String factoryCode,
                            String factoryModel, String primaryImageId, BigDecimal minReferencePrice,
                            boolean multipleVariants) {
             this(id, revision, name, categoryCode, factoryCode, factoryModel, primaryImageId, minReferencePrice,
-                multipleVariants, SHELF_ON);
+                multipleVariants, SHELF_ON, null);
         }
     }
     public record Detail(Summary product, List<Variant> variants, List<ImageRef> images, boolean canWrite) {}

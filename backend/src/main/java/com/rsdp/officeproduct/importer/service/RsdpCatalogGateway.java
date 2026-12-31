@@ -819,6 +819,11 @@ public class RsdpCatalogGateway {
         dto.setExternalCode(textOrNull(rspu, "externalCode"));
         dto.setProductName(textOrNull(rspu, "productName"));
         dto.setProductLevel(textOrNull(rspu, "productLevel"));
+        dto.setCategoryPath(textValues(embeddedJson(rspu.path("categoryPath"))));
+        dto.setSceneTags(textValues(embeddedJson(rspu.path("sceneTags"))).stream().distinct().toList());
+        dto.setStyleCodes(textValues(embeddedJson(detail.path("styleCodes"))).stream().distinct().toList());
+        JsonNode warranty = rspu.path("warrantyYears");
+        dto.setWarrantyYears(warranty.isIntegralNumber() ? warranty.asInt() : null);
         dto.setSourceChannel(textOrNull(rspu, "sourceChannel"));
         dto.setSourceFactoryName(textOrNull(detail, "sourceFactoryName"));
         if (rspu.path("ownerVerified").asBoolean()) {

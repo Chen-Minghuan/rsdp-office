@@ -29,11 +29,12 @@ export interface LocalProductInput {
   categoryCode: string
   factoryCode?: string
   factoryModel: string
+  productLevel?: string | null
   variants: LocalProductVariant[]
   images: LocalProductImage[]
 }
 
-export type LocalProductSummary = Pick<LocalProductInput, 'name' | 'categoryCode' | 'factoryModel'> & {
+export type LocalProductSummary = Pick<LocalProductInput, 'name' | 'categoryCode' | 'factoryModel' | 'productLevel'> & {
   id: string
   revision: number
   factoryCode: string
