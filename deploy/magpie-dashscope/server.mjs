@@ -133,5 +133,8 @@ export async function handle(req, res, send = fetch) {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  createServer({ requestTimeout: 60_000 }, (req, res) => handle(req, res)).listen(8787, '0.0.0.0')
+  const server = createServer({ requestTimeout: 60_000 }, (req, res) => handle(req, res))
+  // Node is PID 1 here. Drain active requests on Compose shutdown, even on Alpine.
+  process.once('SIGTERM', () => server.close())
+  server.listen(8787, '0.0.0.0')
 }
