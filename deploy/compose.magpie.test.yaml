@@ -6,6 +6,12 @@ services:
       magpie-clients:
         gw_priority: -1
     environment:
+      # The old container names shadow rsdp.vision.api-key/base-url, even when empty.
+      # Keep the .env names but bind drawing overrides to the separate OpenAI fields.
+      RSDP_VISION_API_KEY: !reset null
+      RSDP_VISION_BASE_URL: !reset null
+      RSDP_VISION_OPEN_AI_API_KEY: ${RSDP_VISION_API_KEY:-}
+      RSDP_VISION_OPEN_AI_BASE_URL: ${RSDP_VISION_BASE_URL:-}
       RSDP_RENDER_LOCATION_MODEL_ID: magpie-location
       RSDP_MAGPIE_LOCATION_ENABLED: 'true'
       RSDP_MAGPIE_LOCATION_BASE_URL: https://magpie-office.internal:8443/v1

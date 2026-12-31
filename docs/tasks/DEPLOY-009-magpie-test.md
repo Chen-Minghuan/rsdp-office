@@ -27,3 +27,9 @@ Docker 内网 `magpie-office_clients` 的别名 `magpie-office.internal` 指向 
 回退定位时保留生图独立设置，将定位改成已配置的直连实例并同步调整对应预检，或恢复上一测试版本的 Compose 和镜像。新版本含数据库变更，回退前先核查新写入和旧版本兼容性。不直接用旧备份覆盖运行中的测试库。
 
 发布前已完成 55 项定向 Java 测试、JAR 打包、测试环境 Compose 校验和 Jenkins 账号下的真实网关预检。完整构建与部署结果以对应 Jenkins 构建记录为准。
+
+## 首次发布复核
+
+Jenkins 测试任务第 44 次构建成功。测试后端使用两张合成图调用定位服务，网关记录 Hydrogen 返回 HTTP 200，F1 定位成功。未使用客户项目图纸。
+
+登录复核发现，新版基础 Compose 传入的空 `RSDP_VISION_API_KEY` 和 `RSDP_VISION_BASE_URL` 覆盖了 Spring 的百炼配置。仅在测试覆盖文件中清除这两个容器变量，保留服务器 .env 变量名，将其映射到 `RSDP_VISION_OPEN_AI_API_KEY` 和 `RSDP_VISION_OPEN_AI_BASE_URL`。独立容器已校验默认和自定义图纸网关两种绑定。每次发布后核对图纸列表含 Qwen4-Max、参考图摆位沿用原模型、定位组未出现在这两个列表。正式站后续升级前也需检查此项。
