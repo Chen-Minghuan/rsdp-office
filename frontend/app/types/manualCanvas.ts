@@ -94,7 +94,7 @@ export type FurnitureCategory = '职员桌' | '主管桌' | '高管桌' | '前�
 /** 家具几何种类。 */
 export type FurnitureKind =
   | 'desk' | 'l-desk' | 'rounded-l-desk' | 'u-desk' | 'y-desk' | 'four-desk' | 'pair-desk' | 'chair' | 'round-table' | 'oval-table'
-  | 'table' | 'cabinet' | 'sofa' | 'counter' | 'device' | 'plant' | 'wall'
+  | 'table' | 'cabinet' | 'sofa' | 'bed' | 'counter' | 'device' | 'plant' | 'wall'
 
 /** 家具模板。 */
 export interface FurnitureTemplate {

@@ -105,6 +105,7 @@ export function furnitureHeightMm(templateId: string | undefined): number {
     case 'desk': case 'l-desk': case 'rounded-l-desk': case 'u-desk': case 'y-desk': case 'four-desk': case 'pair-desk': return 750
     case 'counter': return 1050
     case 'sofa': return 720
+    case 'bed': return 900
     case 'cabinet': return 900
     case 'plant': return 1300
     case 'wall': return 1600

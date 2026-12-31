@@ -16,7 +16,7 @@ public final class OfficeFurnitureRelevance {
 
     private OfficeFurnitureRelevance() {}
 
-    private enum Family { TABLE, OFFICE_DESK, LOW_TABLE, MEETING, TEA, DINING, GAME, SEAT, SOFA, STORAGE, COUNTER, PLANT, BOARD }
+    private enum Family { TABLE, OFFICE_DESK, LOW_TABLE, MEETING, TEA, DINING, GAME, SEAT, SOFA, BED, STORAGE, COUNTER, PLANT, BOARD }
 
     enum Type {
         TABLE(Family.TABLE, "桌类", "桌类", "桌台", "桌子", "小桌", "方桌", "圆桌", "table"),
@@ -42,6 +42,7 @@ public final class OfficeFurnitureRelevance {
         BAR_CHAIR(Family.SEAT, "吧椅", "吧椅", "吧凳", "高脚椅", "bar stool", "bar chair"),
         DINING_CHAIR(Family.SEAT, "餐椅", "餐椅", "餐凳", "dining chair"),
         SOFA(Family.SOFA, "沙发", "沙发", "sofa", "couch"),
+        BED(Family.BED, "休息床", "休息床", "午休床", "双人床", "单人床", "折叠床", "床", "bed"),
         CABINET(Family.STORAGE, "收纳柜", "收纳柜", "文件柜", "柜类", "柜子", "储物柜", "茶水柜", "矮柜", "高柜", "边柜", "斗柜", "书柜", "cabinet", "credenza"),
         PEDESTAL(Family.STORAGE, "活动柜／底抽柜", "活动柜", "底抽柜", "移动柜", "三抽柜", "推柜", "pedestal"),
         ENTRY_CABINET(Family.STORAGE, "玄关柜", "玄关柜", "门厅柜", "鞋柜", "entry cabinet"),
@@ -93,9 +94,10 @@ public final class OfficeFurnitureRelevance {
             case "chair-visitor", "chair-meeting-visitor" -> Type.VISITOR_CHAIR;
             case "chair-lounge", "chair-meeting-lounge" -> Type.LOUNGE_CHAIR;
             case "chair-bar", "chair-meeting-stool" -> Type.BAR_CHAIR;
-            case "sofa-double", "sofa-triple", "sofa-meeting-single", "sofa-meeting-double", "chair-meeting-booth" -> Type.SOFA;
+            case "sofa-double", "sofa-triple", "sofa-curved", "sofa-ring", "sofa-meeting-single", "sofa-meeting-double", "chair-meeting-booth" -> Type.SOFA;
+            case "bed-double", "bed-single" -> Type.BED;
             case "counter-straight", "counter-l" -> Type.COUNTER;
-            case "counter-bar" -> Type.BAR_COUNTER;
+            case "counter-bar", "counter-island-bar" -> Type.BAR_COUNTER;
             case "cabinet-low", "cabinet-mobile" -> Type.PEDESTAL;
             case "cabinet-short", "cabinet-high" -> Type.CABINET;
             case "cabinet-entry" -> Type.ENTRY_CABINET;

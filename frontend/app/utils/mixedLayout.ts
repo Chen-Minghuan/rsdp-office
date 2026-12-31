@@ -446,8 +446,8 @@ export const REFERENCE_TEMPLATES: Record<string, string[]> = {
     'desk-executive', 'desk-executive-l', 'chair-office', 'chair-executive',
   ],
   entry: ['cabinet-entry', 'cabinet-low', 'cabinet-high', 'cabinet-short', 'cabinet-mobile', 'cabinet-side', 'counter-straight', 'counter-l'],
-  sofa: ['sofa-meeting-single', 'sofa-double', 'sofa-triple', 'coffee-round', 'coffee-rect', 'coffee-meeting-side', 'chair-lounge'],
-  lounge: ['sofa-meeting-single', 'sofa-double', 'sofa-triple', 'chair-lounge', 'coffee-round', 'coffee-rect', 'coffee-meeting-side'],
+  sofa: ['sofa-meeting-single', 'sofa-double', 'sofa-triple', 'sofa-curved', 'sofa-ring', 'coffee-round', 'coffee-rect', 'coffee-meeting-side', 'chair-lounge'],
+  lounge: ['sofa-meeting-single', 'sofa-double', 'sofa-triple', 'sofa-curved', 'sofa-ring', 'bed-double', 'bed-single', 'chair-lounge', 'coffee-round', 'coffee-rect', 'coffee-meeting-side'],
   meeting: [
     'table-meeting-square', 'table-meeting-round-two', 'table-meeting-round',
     'table-conference-four', 'table-conference-rect', 'table-conference-long',
@@ -459,7 +459,7 @@ export const REFERENCE_TEMPLATES: Record<string, string[]> = {
   ],
   tea: ['table-tea-rect', 'table-meeting-square', 'chair-visitor'],
   dining: ['table-dining-rect', 'table-dining-round', 'table-meeting-square', 'chair-visitor'],
-  bar: ['counter-bar', 'counter-l', 'table-meeting-bar-high', 'table-meeting-wall-high', 'chair-bar'],
+  bar: ['counter-bar', 'counter-island-bar', 'counter-l', 'table-meeting-bar-high', 'table-meeting-wall-high', 'chair-bar'],
   leisure: ['table-game', 'table-meeting-square', 'chair-lounge'],
 }
 
