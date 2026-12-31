@@ -22,6 +22,8 @@ class PromptResourcesTest {
             PromptResources.VersionedPrompt prompt = PromptResources.loadVersioned(path);
             assertTrue(prompt.version().matches("[0-9]+\\.[0-9]+\\.[0-9]+"), path);
             assertFalse(prompt.body().isBlank(), path);
+            // Qwen checks the literal word JSON when response_format is json_object.
+            assertTrue(prompt.body().toLowerCase(java.util.Locale.ROOT).contains("json"), path + " missing JSON instruction");
             for (String heading : List.of("## role", "## task", "## context", "## output", "## constraints")) {
                 assertTrue(prompt.body().contains(heading), path + " missing " + heading);
             }
