@@ -93,7 +93,7 @@ try {
     comments.forEach(node => node.remove())
     return { id: card.dataset.moduleId, name: card.getAttribute('aria-label'), geometry: glyph.innerHTML }
   }))
-  assert.equal(modules.length, 72)
+  assert.equal(modules.length, 71)
   assert.equal(await catalog().locator('[data-module-id="desk-four-hidden-desk-only"]').count(), 1, '职员四人桌 2400 出现在目录')
   assert.equal(await catalog().locator('[data-module-id="desk-four-open-desk-only"]').count(), 0, '四人桌不再区分隐藏/不隐藏柜')
   assert.equal(await catalog().locator('[data-module-id="desk-pair-desk-only"]').count(), 1, '职员直线对桌 1200 出现在目录')

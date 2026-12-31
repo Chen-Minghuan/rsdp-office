@@ -103,17 +103,23 @@ try {
       const css = getComputedStyle(shape)
       return css.fill === 'rgb(243, 237, 248)' && Number(css.fillOpacity) === 1
     }).length
+    const whiteShapeCount = shapes.filter(shape => {
+      const css = getComputedStyle(shape)
+      return css.fill === 'rgb(255, 255, 255)' && Number(css.fillOpacity) === 1
+    }).length
     return {
       id: item.closest('[data-id]')?.getAttribute('data-id'),
       template: item.closest('svg')?.getAttribute('data-furniture-template'),
       productSelected: item.classList.contains('product-selected'),
       tintShapeCount,
+      whiteShapeCount,
     }
   }))
   const unselected = await inspect()
   assert.equal(unselected.length, templates.length, '每个注册模板都必须在设计画布实际渲染')
   assert.deepEqual(new Set(unselected.map(item => item.id)), new Set(templates.map(template => template.id)), '不得绕过统一家具渲染入口')
   assert.deepEqual(unselected.filter(item => item.productSelected || item.tintShapeCount > 0), [], '未选品家具不得显示淡紫底')
+  assert.deepEqual(unselected.filter(item => item.whiteShapeCount === 0), [], '全部未选品注册模板必须显示不透明白底')
   assert.equal(await badges.count(), 0, '全部单件且未选品时不显示角标')
 
   await page.evaluate(() => {
