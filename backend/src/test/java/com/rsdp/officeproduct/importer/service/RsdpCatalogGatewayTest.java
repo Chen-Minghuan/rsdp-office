@@ -758,8 +758,8 @@ class RsdpCatalogGatewayTest {
         when(client.get("/api/v1/products/P2/variants")).thenReturn(json.createArrayNode());
 
         assertEquals("P1", gateway.listFilterProducts("full", false).getFirst().summary().getRspuId());
-        long initialFetchedAt = gateway.filterSnapshotFetchedAt("full");
         expireFilterSnapshot(gateway, "full");
+        long expiredFetchedAt = gateway.filterSnapshotFetchedAt("full");
 
         try {
             var staleFirst = gateway.listFilterProducts("full", false);
@@ -780,7 +780,7 @@ class RsdpCatalogGatewayTest {
             Thread.sleep(20);
         }
         assertEquals("P2", updated.getFirst().summary().getRspuId());
-        assertTrue(gateway.filterSnapshotFetchedAt("full") > initialFetchedAt);
+        assertTrue(gateway.filterSnapshotFetchedAt("full") > expiredFetchedAt);
         assertEquals(2, listCalls.get(), "新快照落缓存后不再重复拉取");
     }
 
@@ -831,6 +831,27 @@ class RsdpCatalogGatewayTest {
         assertTrue(inFlight.isEmpty(), "后台刷新失败后必须清理 in-flight 占位");
         assertEquals(staleFetchedAt, gateway.filterSnapshotFetchedAt("full"), "失败结果不能覆盖旧快照时间戳");
         assertEquals("P1", gateway.listFilterProducts("full", false).getFirst().summary().getRspuId());
+    }
+
+    @Test
+    void expiredFilterSnapshotMustReloadForBrowseAndRecheckStatus() throws Exception {
+        RsdpClient client = mock(RsdpClient.class);
+        var gateway = new RsdpCatalogGateway(client, json);
+        String list = "/api/v1/products?page=1&size=500&viewMode=full";
+        when(client.get(list)).thenReturn(json.readTree("{\"total\":1,\"rows\":[{\"rspuId\":\"P1\",\"status\":\"active\"}]}"))
+            .thenThrow(new BusinessException("主库暂不可用"), new BusinessException("主库暂不可用"))
+            .thenReturn(json.readTree("{\"total\":1,\"rows\":[{\"rspuId\":\"P1\",\"status\":\"inactive\"}]}"));
+        when(client.get("/api/v1/products/P1")).thenReturn(json.readTree("{\"rspu\":{\"rspuId\":\"P1\"}}"));
+        when(client.get("/api/v1/products/P1/variants")).thenReturn(json.createArrayNode());
+
+        assertEquals("active", gateway.listFilterProductsForBrowse("full").getFirst().summary().getStatus());
+        expireFilterSnapshot(gateway, "full");
+        assertThrows(BusinessException.class, () -> gateway.listFilterProductsForBrowse("full"));
+        assertThrows(BusinessException.class, () -> gateway.listFilterProductsForBrowse("full"));
+
+        var snapshot = gateway.listFilterProductsForBrowse("full");
+        assertEquals("inactive", snapshot.getFirst().summary().getStatus());
+        verify(client, times(4)).get(list);
     }
 
     @SuppressWarnings("unchecked")

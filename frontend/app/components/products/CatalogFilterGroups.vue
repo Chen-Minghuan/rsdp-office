@@ -61,23 +61,8 @@ function hasGroupContent(key: keyof CatalogProductFilters) {
   return optionsFor(key).length > 0 || selectedCount([key]) > 0
 }
 
-/** 本地分类 label 可能带「 · 编码」后缀；比较时去掉后缀与末尾「类」字。 */
-function categoryBaseName(label: string) {
-  const name = label.split(' · ')[0]!.trim()
-  return name.endsWith('类') ? name.slice(0, -1) : name
-}
-
-const categoryChips = computed(() => {
-  const productTypes = optionsFor('productTypes')
-  return props.categories.filter(option => {
-    const full = option.label.trim()
-    const base = categoryBaseName(option.label)
-    return !productTypes.some((item) => {
-      const typeLabel = item.label.trim()
-      return typeLabel === full || typeLabel === base || categoryBaseName(item.label) === base
-    })
-  })
-})
+// 分类值含来源与筛选键。公共品类按属性匹配，可以与同名目录路径、本地字典编码并存。
+const categoryChips = computed(() => [...new Map(props.categories.map(option => [option.value, option])).values()])
 
 const materialOptions = computed(() => optionsFor('materials'))
 const colorChipViews = computed(() => {

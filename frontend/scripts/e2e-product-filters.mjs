@@ -231,9 +231,9 @@ await context.route('**/api/v1/**', async route => {
     nextFacetDelayMs = 0
     if (delay) await new Promise(resolve => setTimeout(resolve, delay))
     return respond({
-      localCategories: [], sharedCategories: dynamicFacetCategories
+      localCategories: localColorProbe ? ['CHR'] : [], sharedCategories: dynamicFacetCategories
         ? [...new Set(filterBase(params).flatMap(product => product.categoryPath))]
-        : ['DESK', 'CABINET', 'CHAIR', '桌类', '桌'],
+        : ['DESK', 'CABINET', 'CHAIR', '桌类', '桌', 'DESK'],
       sharedUnavailable: false,
       colors: [...expandColors(products.map(product => product.colorPrimaryName)), ...SWATCH_PROBE_COLORS, ...(localColorProbe ? ["本地藏蓝"] : [])],
       advanced: buildFacets(filterBase(params)),
@@ -296,7 +296,8 @@ await context.route('**/api/v1/**', async route => {
     const advancedActive = params.levels.length + params.spaceTypes.length + params.productTypes.length + params.materials.length
       + params.colors.length + params.features.length + params.widthRanges.length + params.legTypes.length + params.storageTypes.length > 0
     const localMatching = !localColorProbe || advancedActive ? [] : localColorProducts.filter(item =>
-      (!params.color || params.color === "本地藏蓝") && (!params.search || item.name.toLowerCase().includes(params.search)))
+      (!params.category || params.category === 'local:' + item.categoryCode)
+      && (!params.color || params.color === "本地藏蓝") && (!params.search || item.name.toLowerCase().includes(params.search)))
     const combined = [
       ...localMatching.map(item => ({ local: item, shared: null })),
       ...ordered.map(({ description, material, width, createdAt, updatedAt, ...summary }) => ({ local: null, shared: summary })),
@@ -323,6 +324,7 @@ await context.route('**/api/v1/**', async route => {
     })
   }
   if (url.pathname === '/api/v1/dicts/material') return respond([{ dictCode: 'WO', dictName: '实木' }])
+  if (url.pathname === '/api/v1/dicts/category') return respond([{ dictCode: 'CHR', dictName: '椅子' }])
   if (url.pathname === '/api/v1/products' && request.method() === 'GET') return respond(products.map(({ description, material, width, ...summary }) => summary))
   if (url.pathname === '/api/v1/office/favorites/product-ids') return respond([])
   if (url.pathname === '/api/v1/office/favorites/items') return respond([])
@@ -377,17 +379,15 @@ try {
   assert.match(await totalText(), /共 210 件商品/)
   assert.equal(await cards.count(), 100)
 
-  // 分组顺序固定，商品分类去掉与产品品类同名（含去末尾“类”字）的项。
+  // 分组顺序固定，目录路径仅按实际筛选值去重。
   assert.deepEqual(await filterGroups.locator('section.filter-group').evaluateAll(sections => sections.map(el => el.getAttribute('aria-label'))), [
     '产品等级', '空间场景', '产品品类', '商品分类', '颜色材质', '功能特点', '尺寸分类', '桌脚分类', '收纳分类',
   ])
   const categoryGroup = groupSection('商品分类')
-  assert.equal(await categoryGroup.locator('[data-testid="filter-chip-category"]').count(), 3)
-  for (const code of ['DESK', 'CABINET', 'CHAIR']) {
+  assert.equal(await categoryGroup.locator('[data-testid="filter-chip-category"]').count(), 5)
+  for (const code of ['DESK', 'CABINET', 'CHAIR', '桌类', '桌']) {
     await categoryChip(code).waitFor()
   }
-  assert.equal(await categoryChip('桌类').count(), 0, '与产品品类同名的字典项不重复显示')
-  assert.equal(await categoryChip('桌').count(), 0, '去末尾“类”字后相同的字典项不重复显示')
   const chipListStyle = await groupSection('空间场景').locator('.chip-list').evaluate(el => {
     const style = getComputedStyle(el)
     return { maxHeight: style.maxHeight, overflowY: style.overflowY }
@@ -615,6 +615,16 @@ try {
   await page.getByRole('button', { name: '刷新商品列表' }).click()
   await page.waitForFunction(() => document.body.innerText.includes('共 212 件商品'))
   await waitForListSettled()
+  const localChair = categoryChip('local:CHR')
+  await localChair.filter({ hasText: '椅子 · CHR' }).waitFor()
+  await filterChip('productTypes', 'CHAIR').filter({ hasText: '椅子' }).waitFor()
+  await localChair.click()
+  await page.getByTestId('product-card-OFFICE-LOCAL-LOCAL-C1').waitFor()
+  await waitForListSettled()
+  assert.equal(pageRequests.at(-1).category, 'local:CHR')
+  assert.match(await totalText(), /共 2 件商品/)
+  await localChair.click()
+  await page.waitForFunction(() => document.body.innerText.includes('共 212 件商品'))
   const localColorChip = colorChip('本地藏蓝')
   await localColorChip.waitFor()
   await localColorChip.click()
@@ -748,6 +758,25 @@ try {
   await waitForListSettled()
   assert.deepEqual(pageRequests.at(-1).levels, [])
 
+  await pickChip('levels', 'B')
+  const levelTag = chips.filter({ hasText: 'B级' })
+  await levelTag.waitFor()
+  delayListOnceMs = 1500
+  const pendingMaterial = page.waitForRequest(request => {
+    const url = new URL(request.url())
+    return url.pathname === '/api/v1/products/browse' && url.searchParams.getAll('levels').includes('B')
+      && url.searchParams.getAll('materials').includes('WO')
+  })
+  await pickChip('materials', 'WO')
+  await pendingMaterial
+  await levelTag.click()
+  await waitForListSettled()
+  assert.deepEqual(pageRequests.at(-1).levels, [])
+  assert.deepEqual(pageRequests.at(-1).materials, ['WO'], '移除等级标签保留尚未返回的材质条件')
+  assert.equal(await filterChip('materials', 'WO').getAttribute('aria-pressed'), 'true')
+  await page.getByRole('button', { name: '清空全部', exact: true }).click()
+  await page.waitForFunction(() => document.body.innerText.includes('共 210 件商品'))
+
   // 搜索后筛选回到第一页且只发一次请求（自定义 20 条配合职员 60 条可翻到第 2 页）。
   await searchInput.fill('职员台')
   await searchInput.press('Enter')
@@ -880,7 +909,7 @@ try {
   await page.waitForURL(/\/products\/P-\d+/)
   await page.getByRole('region', { name: '商品资料' }).getByText('实木', { exact: true }).waitFor()
   await page.getByText('架子：进口白蜡木实木', { exact: true }).waitFor()
-  await page.getByRole('region', { name: '商品规格' }).getByText('实木', { exact: true }).waitFor()
+  await page.getByRole('region', { name: '规格与报价' }).getByTestId('catalog-product-dimensions').waitFor()
   assert.equal(await page.getByText('见商品资料', { exact: true }).count(), 0, '规格材质缺失时直接回落商品材质')
   assert.equal(await page.getByText('商品记录', { exact: true }).count(), 0, '普通账号看不到商品记录')
   await page.goto(`${baseUrl}/products`, { waitUntil: 'networkidle' })

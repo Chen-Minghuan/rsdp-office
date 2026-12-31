@@ -134,6 +134,12 @@ AI 弹层支持显式生图模型选择（打开时保持未选择，不自动�
 
 隔离 PostgreSQL 下 `mvn -o -f backend/pom.xml test` 共 1,426 项，1,419 通过、7 跳过、0 失败。覆盖收藏分组追加、旧格式回执重试，以及两次并发创建争抢第 10 个组合。前端生产构建、`pnpm e2e:product-detail` 和 `pnpm e2e:product-combos` 通过。两组浏览器验证均使用模拟 API。`e2e:workflows` 与合并基线同样在旧规格下拉定位超时，`e2e:catalog-selection` 与合并基线同样在旧匹配规格入口定位超时。
 
+## 2026-12-31 平铺筛选评审修复
+
+本地同步至 `49212530`。公共商品浏览与高级筛选统一执行快照使用上限。本地分类、单色选项和连续筛选行为见[商品库筛选契约](../project-knowledge/catalog-filter-and-pagination.md#2026-12-31-合并后修复)。
+
+隔离 PostgreSQL 下 Java 1,453 项通过、7 项跳过。前端生产构建、筛选逻辑与分页单测、商品筛选及商品详情模拟回归通过。`e2e:workflows` 与 `e2e:catalog-selection` 在修复前后均卡在旧规格入口。公共库故障由模拟上游验证。
+
 ## 验证记录
 
 | 日期 | 环境/样本 | 命令或操作 | 结果与边界 |

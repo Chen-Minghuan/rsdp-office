@@ -881,7 +881,7 @@ function onClearColorMaterial() {
 }
 
 function removeFilterChip(chip: { key: string, code: string }) {
-  const next = cloneProductFilters(appliedFilters.value)
+  const next = cloneProductFilters(baseCandidateFilters())
   const values = next[chip.key as keyof CatalogProductFilters] as Array<string | number>
   const index = values.findIndex(item => String(item) === chip.code)
   if (index >= 0) values.splice(index, 1)
@@ -1406,7 +1406,7 @@ onMounted(() => {
         没有匹配到「{{ selectionCategoryFallback }}」对应的商品品类，已显示当前可浏览的商品。可手动选择分类或搜索商品。
       </p>
       <p v-if="sharedUnavailable && !listError && !isLoading && !selectionRecommendationMode" role="status" class="text-xs text-amber-800">
-        公共库暂时无法加载，当前显示本地商品。
+        公共库暂时无法加载。<template v-if="serverProducts.length">当前显示本地商品。</template>
       </p>
     </div>
 

@@ -70,6 +70,7 @@ public class RsdpCatalogGateway {
 
     /** 排版选品目录缓存（30s，按 viewMode 区分）：选品面板高频打开，避免每次都全量回源主项目。 */
     private static final long OFFICE_PRODUCTS_CACHE_TTL_MS = 30_000;
+    static final Duration BROWSE_SNAPSHOT_MAX_AGE = Duration.ofMinutes(2);
     private final Map<String, CacheEntry> officeProductsCache = new ConcurrentHashMap<>();
     private final Map<String, CompletableFuture<CacheEntry>> officeProductsInFlight = new ConcurrentHashMap<>();
     private final Map<String, FilterSnapshotEntry> filterSnapshotCache = new ConcurrentHashMap<>();
@@ -601,13 +602,28 @@ public class RsdpCatalogGateway {
     }
 
     public List<CatalogFilterProduct> listFilterProducts(String viewMode, boolean refresh) {
-        if ("none".equals(viewMode)) return List.of();
+        return filterSnapshot(viewMode, refresh, Long.MAX_VALUE).rows();
+    }
+
+    public List<CatalogFilterProduct> listFilterProductsForBrowse(String viewMode) {
+        long maxAge = BROWSE_SNAPSHOT_MAX_AGE.toMillis();
+        var snapshot = filterSnapshot(viewMode, false, maxAge);
+        if (System.currentTimeMillis() - snapshot.fetchedAt() >= maxAge) {
+            throw new BusinessException("公共库暂时无法加载");
+        }
+        return snapshot.rows();
+    }
+
+    private FilterSnapshotEntry filterSnapshot(String viewMode, boolean refresh, long maxAge) {
+        if ("none".equals(viewMode)) return new FilterSnapshotEntry(List.of(), System.currentTimeMillis());
         FilterSnapshotEntry cached = filterSnapshotCache.get(viewMode);
         if (!refresh && cached != null) {
-            if (System.currentTimeMillis() - cached.fetchedAt() < OFFICE_PRODUCTS_CACHE_TTL_MS) return cached.rows();
-            // 过期先返回旧快照，后台虚拟线程异步重建；商品刚录入时筛选与 facets 最多滞后约一个刷新周期，可接受。
-            triggerBackgroundFilterRefresh(viewMode);
-            return cached.rows();
+            long age = System.currentTimeMillis() - cached.fetchedAt();
+            if (age < OFFICE_PRODUCTS_CACHE_TTL_MS) return cached;
+            if (age < maxAge) {
+                triggerBackgroundFilterRefresh(viewMode);
+                return cached;
+            }
         }
 
         var nextRefresh = new CompletableFuture<FilterSnapshotEntry>();
@@ -618,11 +634,11 @@ public class RsdpCatalogGateway {
             cached = freshFilterSnapshot(viewMode);
             if (!refresh && cached != null) {
                 nextRefresh.complete(cached);
-                return cached.rows();
+                return cached;
             }
             FilterSnapshotEntry rebuilt = rebuildFilterSnapshot(viewMode);
             nextRefresh.complete(rebuilt);
-            return rebuilt.rows();
+            return rebuilt;
         } catch (RuntimeException | Error failure) {
             nextRefresh.completeExceptionally(failure);
             throw failure;
@@ -672,9 +688,9 @@ public class RsdpCatalogGateway {
             ? cached : null;
     }
 
-    private List<CatalogFilterProduct> joinFilterSnapshot(CompletableFuture<FilterSnapshotEntry> refresh) {
+    private FilterSnapshotEntry joinFilterSnapshot(CompletableFuture<FilterSnapshotEntry> refresh) {
         try {
-            return refresh.join().rows();
+            return refresh.join();
         } catch (CompletionException failure) {
             if (failure.getCause() instanceof RuntimeException cause) throw cause;
             if (failure.getCause() instanceof Error cause) throw cause;

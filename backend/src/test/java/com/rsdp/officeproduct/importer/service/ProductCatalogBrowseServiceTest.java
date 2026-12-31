@@ -26,7 +26,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 
@@ -134,13 +134,14 @@ class ProductCatalogBrowseServiceTest {
     void closingPublicCatalogLeavesLocalRowsAndFacetsWithoutCallingRsdp() {
         seedLocal(2);
         when(local.categories(WORKSPACE_SCOPE)).thenReturn(List.of("TB"));
-        when(local.colors(WORKSPACE_SCOPE)).thenReturn(List.of("胡桃色"));
+        when(local.colors(WORKSPACE_SCOPE)).thenReturn(List.of("胡桃色 黑色", "黑", "灯带"));
 
         var page = service.page(1, 20, "", "", "", new CatalogProductPageRequest(), "");
         assertThat(page.rows()).extracting(row -> row.local().id()).containsExactly("local-0", "local-1");
         assertThat(page.catalogTotal()).isEqualTo(2);
         assertThat(service.facets("").localCategories()).containsExactly("TB");
         assertThat(service.facets("").sharedCategories()).isEmpty();
+        assertThat(service.facets("").colors()).containsExactly("胡桃色", "黑色");
         verifyNoInteractions(rsdp);
     }
 
@@ -187,7 +188,7 @@ class ProductCatalogBrowseServiceTest {
         var variant = new ProductDetailDto.Variant();
         variant.setWidthMm(new BigDecimal("1400"));
         variant.setMaterialText("PB");
-        when(rsdp.listFilterProducts("full", false))
+        when(rsdp.listFilterProductsForBrowse("full"))
             .thenReturn(List.of(new CatalogFilterProduct(summary, "钢脚", List.of(variant))));
         var advanced = new CatalogProductPageRequest();
         advanced.setWidthRanges(List.of("R1200_1600"));
@@ -214,7 +215,7 @@ class ProductCatalogBrowseServiceTest {
         var variant = new ProductDetailDto.Variant();
         variant.setWidthMm(new BigDecimal("1400"));
         variant.setMaterialText("PB");
-        when(rsdp.listFilterProducts("full", false)).thenReturn(List.of(
+        when(rsdp.listFilterProductsForBrowse("full")).thenReturn(List.of(
             new CatalogFilterProduct(active, "钢脚", List.of(variant)),
             new CatalogFilterProduct(offSale, "钢脚", List.of(variant))));
         var advanced = new CatalogProductPageRequest();
@@ -261,7 +262,7 @@ class ProductCatalogBrowseServiceTest {
         narrow.setWidthMm(new BigDecimal("1400"));
         var wide = new ProductDetailDto.Variant();
         wide.setWidthMm(new BigDecimal("2400"));
-        when(rsdp.listFilterProducts("full", false)).thenReturn(List.of(
+        when(rsdp.listFilterProductsForBrowse("full")).thenReturn(List.of(
             new CatalogFilterProduct(a, "", List.of(narrow)),
             new CatalogFilterProduct(b, "", List.of(narrow)),
             new CatalogFilterProduct(tooWide, "", List.of(wide)),
@@ -579,7 +580,7 @@ class ProductCatalogBrowseServiceTest {
         cabinet.setProductName("钢制文件柜");
         var variant = new ProductDetailDto.Variant();
         variant.setWidthMm(new BigDecimal("600"));
-        when(rsdp.listFilterProducts("full", false)).thenReturn(List.of(
+        when(rsdp.listFilterProductsForBrowse("full")).thenReturn(List.of(
             new CatalogFilterProduct(chair, "", List.of(variant)),
             new CatalogFilterProduct(cabinet, "", List.of(variant))));
         var advanced = new CatalogProductPageRequest();
@@ -649,13 +650,15 @@ class ProductCatalogBrowseServiceTest {
         when(visibility.canViewSharedCatalog(any())).thenReturn(true);
         when(links.hiddenRspuIds()).thenReturn(Set.of());
         when(local.categories(WORKSPACE_SCOPE)).thenReturn(List.of("TB"));
-        when(local.colors(WORKSPACE_SCOPE)).thenReturn(List.of("胡桃色"));
+        when(local.colors(WORKSPACE_SCOPE)).thenReturn(List.of("胡桃色 黑色", "黑", "灯带"));
         var okDto = facetsDto("A", 1);
         when(advancedFilters.facets(eq("full"), any(CatalogProductPageRequest.class), eq(false))).thenReturn(okDto);
         when(rsdp.listSharedCatalogForBrowse()).thenThrow(new BusinessException("目录暂不可用"))
             .thenReturn(List.of(sharedRow(0)));
 
-        assertThat(service.facets("桌").sharedUnavailable()).isTrue();
+        var unavailable = service.facets("桌");
+        assertThat(unavailable.sharedUnavailable()).isTrue();
+        assertThat(unavailable.colors()).containsExactly("胡桃色", "黑色");
         var recovered = service.facets("桌");
         assertThat(recovered.sharedUnavailable()).isFalse();
         assertThat(recovered.advanced()).isSameAs(okDto);
@@ -690,7 +693,7 @@ class ProductCatalogBrowseServiceTest {
         });
 
         assertThat(service.suggestions("职员桌", "", "", 8, true)).containsExactly("职员桌旧款");
-        expireSharedSnapshot();
+        ageSharedSnapshot(31);
 
         try {
             assertThat(service.suggestions("职员桌", "", "", 8, true)).containsExactly("职员桌旧款");
@@ -711,29 +714,84 @@ class ProductCatalogBrowseServiceTest {
         assertThat(labels).containsExactly("职员桌新款");
 
         // 后台重建失败后旧快照仍然可用。
-        var inFlight = (AtomicBoolean) ReflectionTestUtils.getField(service, "sharedProductsRefreshing");
+        var inFlight = (AtomicReference<?>) ReflectionTestUtils.getField(service, "sharedProductsRefresh");
         long flagDeadline = System.currentTimeMillis() + 2000;
-        while (inFlight.get() && System.currentTimeMillis() < flagDeadline) Thread.sleep(10);
-        expireSharedSnapshot();
+        while (inFlight.get() != null && System.currentTimeMillis() < flagDeadline) Thread.sleep(10);
+        ageSharedSnapshot(31);
         when(rsdp.listSharedCatalogForBrowse()).thenThrow(new BusinessException("主库挂了"));
 
         assertThat(service.suggestions("职员桌", "", "", 8, true)).containsExactly("职员桌新款");
         long failDeadline = System.currentTimeMillis() + 2000;
-        while (inFlight.get() && System.currentTimeMillis() < failDeadline) Thread.sleep(10);
-        assertThat(inFlight.get()).isFalse();
+        while (inFlight.get() != null && System.currentTimeMillis() < failDeadline) Thread.sleep(10);
+        assertThat(inFlight.get()).isNull();
         assertThat(service.suggestions("职员桌", "", "", 8, true)).containsExactly("职员桌新款");
+    }
+
+    @Test
+    void olderBrowseSnapshotDoesNotSupplyRowsOrCountsWhenUpstreamFails() throws Exception {
+        seedLocal(1);
+        when(visibility.canViewSharedCatalog(any())).thenReturn(true);
+        when(links.hiddenRspuIds()).thenReturn(Set.of());
+        var old = sharedRow(0);
+        old.setColorPrimaryName("黑色");
+        var delisted = sharedRow(0);
+        delisted.setColorPrimaryName("黑色");
+        delisted.setStatus("inactive");
+        when(rsdp.listSharedCatalogForBrowse()).thenReturn(List.of(old))
+            .thenThrow(new BusinessException("目录暂不可用"), new BusinessException("目录暂不可用"))
+            .thenReturn(List.of(delisted));
+        when(local.browseCounts(WORKSPACE_SCOPE, "", "", "黑色")).thenReturn(new LocalCatalogReader.Counts(1, 1));
+        var localRows = local.browseRows(WORKSPACE_SCOPE, "", "", "", 0, 1);
+        when(local.browseRows(WORKSPACE_SCOPE, "", "", "黑色", 0, 1)).thenReturn(localRows);
+        var request = new CatalogProductPageRequest();
+        assertThat(service.page(1, 20, "", "", "黑色", request, "").total()).isEqualTo(2);
+        ageSharedSnapshot(121);
+
+        var colorPage = service.page(1, 20, "", "", "黑色", request, "");
+        assertThat(colorPage.sharedUnavailable()).isTrue();
+        assertThat(colorPage.catalogTotal()).isEqualTo(1);
+        assertThat(colorPage.total()).isEqualTo(1);
+        assertThat(colorPage.rows()).extracting(ProductCatalogBrowseService.Row::shared).containsOnlyNulls();
+
+        var categoryPage = service.page(1, 20, "", "shared:柜类", "", request, "");
+        assertThat(categoryPage.sharedUnavailable()).isTrue();
+        assertThat(categoryPage.total()).isZero();
+        assertThat(categoryPage.rows()).isEmpty();
+
+        var recovered = service.page(1, 20, "", "", "黑色", request, "");
+        assertThat(recovered.sharedUnavailable()).isFalse();
+        assertThat(recovered.total()).isEqualTo(1);
+        assertThat(recovered.catalogTotal()).isEqualTo(1);
+        verify(rsdp, times(4)).listSharedCatalogForBrowse();
+    }
+
+    @Test
+    void advancedResultsFlagUnavailableWithoutIncludingExpiredProducts() {
+        seedLocal(1);
+        when(visibility.canViewSharedCatalog(any())).thenReturn(true);
+        when(links.hiddenRspuIds()).thenReturn(Set.of());
+        when(rsdp.listFilterProductsForBrowse("full")).thenThrow(new BusinessException("目录暂不可用"));
+        var request = new CatalogProductPageRequest();
+        request.setLevels(List.of("B"));
+
+        var page = service.page(1, 20, "", "", "", request, "");
+
+        assertThat(page.sharedUnavailable()).isTrue();
+        assertThat(page.total()).isZero();
+        assertThat(page.catalogTotal()).isEqualTo(1);
+        assertThat(page.rows()).isEmpty();
     }
 
     private static CatalogFacetsDto facetsDto(String code, long count) {
         return new CatalogFacetsDto(Map.of("levels", List.of(CatalogFacetsDto.Option.of(code, code, count))));
     }
 
-    private void expireSharedSnapshot() throws Exception {
+    private void ageSharedSnapshot(long seconds) throws Exception {
         Object snapshot = ReflectionTestUtils.getField(service, "sharedSnapshot");
         Object rows = ReflectionTestUtils.getField(snapshot, "products");
         var ctor = snapshot.getClass().getDeclaredConstructor(long.class, List.class);
         ctor.setAccessible(true);
-        ReflectionTestUtils.setField(service, "sharedSnapshot", ctor.newInstance(System.nanoTime() - 1L, rows));
+        ReflectionTestUtils.setField(service, "sharedSnapshot", ctor.newInstance(System.nanoTime() - TimeUnit.SECONDS.toNanos(seconds), rows));
     }
 
     private void seedLocal(int count) {
