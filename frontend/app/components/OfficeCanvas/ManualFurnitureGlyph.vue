@@ -23,6 +23,33 @@ const ring = computed(() => meetingRingLinework(props.item.templateId, w.value, 
 const wing = computed(() => Math.min(props.item.wingWidthMm ?? 550, w.value / 2, d.value / 2))
 const transform = computed(() => `translate(${props.item.xMm} ${props.item.yMm}) rotate(${props.item.rotationDeg}) translate(${-w.value / 2} ${-d.value / 2})`)
 const sofaSeats = computed(() => props.item.templateId === 'sofa-triple' ? 3 : props.item.templateId === 'sofa-double' ? 2 : 1)
+// 环形围合卡座沙发（sofa-ring）：上下两段 ~148° 大环抱圆弧卡座，左右各留 ~32° 直切通道口，中心配圆桌。
+const ringSofaBooth = computed(() => {
+  if (props.item.templateId !== 'sofa-ring') return null
+  const cx = w.value / 2, cy = d.value / 2
+  const rxOut = w.value * 0.49, ryOut = d.value * 0.49
+  const rxBack = w.value * 0.415, ryBack = d.value * 0.415
+  const rxIn = w.value * 0.295, ryIn = d.value * 0.295
+  const pt = (rx: number, ry: number, deg: number) => {
+    const rad = deg * Math.PI / 180
+    return `${(cx + rx * Math.cos(rad)).toFixed(2)} ${(cy + ry * Math.sin(rad)).toFixed(2)}`
+  }
+  const makeArcBand = (startDeg: number, endDeg: number) => {
+    const outer = `M ${pt(rxOut, ryOut, startDeg)} A ${rxOut.toFixed(2)} ${ryOut.toFixed(2)} 0 0 1 ${pt(rxOut, ryOut, endDeg)} L ${pt(rxIn, ryIn, endDeg)} A ${rxIn.toFixed(2)} ${ryIn.toFixed(2)} 0 0 0 ${pt(rxIn, ryIn, startDeg)} Z`
+    const backrest = `M ${pt(rxBack, ryBack, startDeg)} A ${rxBack.toFixed(2)} ${ryBack.toFixed(2)} 0 0 1 ${pt(rxBack, ryBack, endDeg)}`
+    const dividers = [1, 2, 3].map(i => {
+      const deg = startDeg + (endDeg - startDeg) * (i / 4)
+      return `M ${pt(rxBack, ryBack, deg)} L ${pt(rxIn, ryIn, deg)}`
+    }).join(' ')
+    return { outer, backrest, dividers }
+  }
+  return {
+    cx, cy,
+    rxTbl: w.value * 0.155, ryTbl: d.value * 0.155,
+    rxTblIn: w.value * 0.058, ryTblIn: d.value * 0.058,
+    arcs: [makeArcBand(196, 344), makeArcBand(16, 164)],
+  }
+})
 const isReferenceStraightDesk = computed(() => [
   'desk-straight', 'desk-screen-straight', 'desk-manager', 'desk-manager-double', 'desk-executive',
 ].includes(deskTemplateId.value))
@@ -281,6 +308,75 @@ const ySeats = computed(() => {
     <template v-else-if="template.kind === 'oval-table'">
       <ellipse :cx="w / 2" :cy="d / 2" :rx="w / 2" :ry="d / 2" />
       <rect :x="w * 0.43" :y="d * 0.45" :width="w * 0.14" :height="d * 0.1" rx="10" />
+    </template>
+    <template v-else-if="item.templateId === 'sofa-curved'">
+      <path :d="`M ${0.053899*w} ${0.278621*d} A ${0.927342*w} ${2.259542*d} 0 0 1 ${0.946101*w} ${0.278621*d} A ${0.103862*w} ${0.253069*d} 0 0 1 ${0.980164*w} ${0.649234*d} L ${0.900846*w} ${0.915241*d} A ${0.084388*w} ${0.205618*d} 0 0 1 ${0.791732*w} ${0.974314*d} A ${0.602773*w} ${1.468702*d} 0 0 0 ${0.208268*w} ${0.974314*d} A ${0.084388*w} ${0.205618*d} 0 0 1 ${0.099154*w} ${0.915241*d} L ${0.019836*w} ${0.649234*d} A ${0.103862*w} ${0.253069*d} 0 0 1 ${0.053899*w} ${0.278621*d} Z`" />
+      <path :d="`M ${0.216889*w} ${0.341724*d} A ${0.836463*w} ${2.038107*d} 0 0 1 ${0.783111*w} ${0.341724*d} A ${0.054008*w} ${0.131596*d} 0 0 1 ${0.814269*w} ${0.518534*d} L ${0.774016*w} ${0.74153*d} A ${0.054008*w} ${0.131596*d} 0 0 1 ${0.706813*w} ${0.812822*d} A ${0.628738*w} ${1.531969*d} 0 0 0 ${0.293187*w} ${0.812822*d} A ${0.054008*w} ${0.131596*d} 0 0 1 ${0.225984*w} ${0.74153*d} L ${0.185731*w} ${0.518534*d} A ${0.054008*w} ${0.131596*d} 0 0 1 ${0.216889*w} ${0.341724*d} Z`" />
+      <path :d="`M ${0.384835*w} ${0.240845*d} L ${0.413434*w} ${0.742162*d} M ${0.615165*w} ${0.240845*d} L ${0.586566*w} ${0.742162*d}`" fill="none" />
+    </template>
+    <template v-else-if="ringSofaBooth">
+      <g v-for="(arc, index) in ringSofaBooth.arcs" :key="`ring-sofa-${index}`">
+        <path :d="arc.outer" />
+        <path :d="arc.backrest" fill="none" />
+        <path :d="arc.dividers" fill="none" />
+      </g>
+      <ellipse :cx="ringSofaBooth.cx" :cy="ringSofaBooth.cy" :rx="ringSofaBooth.rxTbl" :ry="ringSofaBooth.ryTbl" />
+      <ellipse :cx="ringSofaBooth.cx" :cy="ringSofaBooth.cy" :rx="ringSofaBooth.rxTblIn" :ry="ringSofaBooth.ryTblIn" fill="none" />
+    </template>
+    <template v-else-if="item.templateId === 'bed-double'">
+      <rect x="0" y="0" :width="w" :height="d" :rx="Math.min(w, d) * 0.028" />
+      <path
+        :d="`M ${w * 0.032} ${d * 0.104} L ${w * 0.032} ${d * 0.962} L ${w * 0.968} ${d * 0.962} L ${w * 0.968} ${d * 0.104}`"
+        fill="none" stroke-opacity="0.7"
+      />
+      <rect :x="w * 0.032" :y="d * 0.026" :width="w * 0.936" :height="d * 0.06" :rx="Math.min(w, d) * 0.012" />
+      <rect :x="w * 0.082" :y="d * 0.114" :width="w * 0.384" :height="d * 0.168" :rx="Math.min(w, d) * 0.024" />
+      <rect :x="w * 0.534" :y="d * 0.114" :width="w * 0.384" :height="d * 0.168" :rx="Math.min(w, d) * 0.024" />
+      <line x1="0" :y1="d * 0.338" :x2="w" :y2="d * 0.338" />
+      <line :x1="w * 0.032" :y1="d * 0.366" :x2="w * 0.968" :y2="d * 0.366" stroke-opacity="0.7" />
+      <path
+        :d="`M ${w * 0.032} ${d * 0.4} L ${w * 0.082} ${d * 0.366} M ${w * 0.968} ${d * 0.4} L ${w * 0.918} ${d * 0.366}`"
+        fill="none"
+      />
+    </template>
+    <template v-else-if="item.templateId === 'bed-single'">
+      <rect x="0" y="0" :width="w" :height="d" :rx="Math.min(w, d) * 0.028" />
+      <path
+        :d="`M ${w * 0.032} ${d * 0.104} L ${w * 0.032} ${d * 0.962} L ${w * 0.968} ${d * 0.962} L ${w * 0.968} ${d * 0.104}`"
+        fill="none" stroke-opacity="0.7"
+      />
+      <rect :x="w * 0.032" :y="d * 0.026" :width="w * 0.936" :height="d * 0.06" :rx="Math.min(w, d) * 0.012" />
+      <rect :x="w * 0.22" :y="d * 0.114" :width="w * 0.56" :height="d * 0.168" :rx="Math.min(w, d) * 0.036" />
+      <line x1="0" :y1="d * 0.345" :x2="w" :y2="d * 0.345" />
+      <path
+        :d="`M ${w * 0.032} ${d * 0.395} L ${w * 0.098} ${d * 0.345} M ${w * 0.968} ${d * 0.395} L ${w * 0.902} ${d * 0.345}`"
+        fill="none"
+      />
+    </template>
+    <template v-else-if="item.templateId === 'counter-island-bar'">
+      <rect x="0" y="0" :width="w" :height="d" :rx="Math.min(w, d) / 2" />
+      <rect
+        :x="Math.min(w, d) * 0.07" :y="Math.min(w, d) * 0.07"
+        :width="w - Math.min(w, d) * 0.14" :height="d - Math.min(w, d) * 0.14"
+        :rx="Math.min(w, d) * 0.43" fill="none" stroke-opacity="0.7"
+      />
+      <g :transform="`translate(${w * 0.65} ${d * 0.54})`">
+        <rect
+          :x="-Math.min(d * 0.38, w * 0.15) - d * 0.025" :y="-Math.min(d * 0.36, w * 0.18) / 2"
+          :width="Math.min(d * 0.38, w * 0.15)" :height="Math.min(d * 0.36, w * 0.18)"
+          :rx="d * 0.03"
+        />
+        <rect
+          :x="d * 0.025" :y="-Math.min(d * 0.36, w * 0.18) / 2"
+          :width="Math.min(d * 0.38, w * 0.15)" :height="Math.min(d * 0.36, w * 0.18)"
+          :rx="d * 0.03"
+        />
+        <circle cx="0" :cy="-Math.min(d * 0.36, w * 0.18) / 2 - d * 0.042" :r="d * 0.021" />
+        <path
+          :d="`M 0 ${-Math.min(d * 0.36, w * 0.18) / 2 - d * 0.021} V ${-Math.min(d * 0.36, w * 0.18) / 2 + d * 0.045}`"
+          fill="none" stroke-linecap="round"
+        />
+      </g>
     </template>
     <template v-else-if="template.kind === 'sofa'">
       <rect :x="0" :y="0" :width="w" :height="d" :rx="Math.min(w, d) * 0.12" />
