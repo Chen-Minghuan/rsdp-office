@@ -131,7 +131,7 @@ const ySeats = computed(() => {
       <path class="table-feature" :d="tableLinework.feature" />
     </g>
     <g v-else-if="referencePaths" :data-reference-furniture="referenceCode" :transform="`scale(${w / 100} ${d / 100})`">
-      <g v-if="productSelected" stroke="none" pointer-events="none">
+      <g v-if="referenceFillPaths.length" stroke="none" pointer-events="none">
         <path v-for="(path, index) in referenceFillPaths" :key="'fill-' + index" :d="path" />
       </g>
       <rect width="100" height="100" fill="transparent" stroke="none" />

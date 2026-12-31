@@ -4891,7 +4891,7 @@ function furnitureProduct(o: FurnitureObject) {
             :wing-width-mm="f.wingWidthMm" :show-seat="officeFurnitureShowsSeat(f)"
             :selected="selectedFurnitureIds.includes(f.id) || measurementHighlighted('furniture', f.id)" :product-selected="hasSelectedProduct(f)" :highlight-color="measurementHighlighted('furniture', f.id) ? '#16a34a' : undefined" :stroke-scale="1 / store.zoom" />
           <div v-else class="h-full w-full border flex items-center justify-center text-[10px]"
-            :class="[hasSelectedProduct(f) ? 'bg-accent-tint' : 'bg-white/90', measurementHighlighted('furniture', f.id) ? 'border-green-600' : selectedFurnitureIds.includes(f.id) && !productMatchActive ? 'border-[#306fcb]' : 'border-[#78736d]']">{{ f.label || furnitureProduct(f)?.name || '家具' }}</div>
+            :class="[hasSelectedProduct(f) ? 'bg-accent-tint' : 'bg-white', measurementHighlighted('furniture', f.id) ? 'border-green-600' : selectedFurnitureIds.includes(f.id) && !productMatchActive ? 'border-[#306fcb]' : 'border-[#78736d]']">{{ f.label || furnitureProduct(f)?.name || '家具' }}</div>
         </div>
       </div>
 
